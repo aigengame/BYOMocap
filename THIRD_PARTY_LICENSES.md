@@ -14,7 +14,7 @@
 | **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | CC BY 4.0 (attribution required) |
 | **ComfyUI** | [`comfyanonymous/ComfyUI`](https://github.com/comfyanonymous/ComfyUI) | GPL-3.0 (external visual orchestration framework; workflow JSON templates in this repo remain MIT) |
 | **MiniMax-H3 / Hailuo** | MiniMax Video Generation (`720p@24fps`) | Governed by provider terms (Showcase benchmark reference; swappable for any `720p+` I2V/FLF2V model) |
-| **Wan 2.1 / Wan 2.2** | [`Wan-Video/Wan2.1`](https://github.com/Wan-Video/Wan2.1) / [`Wan2.2`](https://github.com/Wan-Video/Wan2.2) | Apache-2.0 (optional local open-weights video generator for ComfyUI) |
+| **Wan 2.1 / Wan 2.2** | [`Wan-Video/Wan2.1`](https://github.com/Wan-Video/Wan2.1) / [`Wan2.2`](https://github.com/Wan-Video/Wan2.2) | Apache-2.0 (optional open-weight video generator, self-hosted on local/cloud GPU or via hosted APIs) |
 | **Blender** | Blender Foundation (`Blender 5.x` / `4.x`) | GPL-3.0 (executed externally via CLI; standalone Python scripts in this repo remain MIT) |
 
 ## Showcase Media Notice

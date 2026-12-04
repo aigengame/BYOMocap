@@ -102,7 +102,7 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 > **Important — No Model Weights or Character Assets Included**: This repository contains **zero** model weights, body-model `.npz` files, or proprietary character `.blend` meshes. Follow [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) to configure your environments and obtain required upstream assets (`ComfyUI` + your chosen video generator, `AMASS SMPL-H / MANO`, gated Meta `SAM 3D Body`, `FlowHMR`, `YOLO26m`, `2xNomosUni SPAN`, `WiLoR-mini`).
 
 ### Step 1 — Configure Runtime Environments & Prepare Models
-1. **Orchestration & Video Generation (ComfyUI)**: Install [ComfyUI](https://github.com/comfyanonymous/ComfyUI) + [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite), place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/`, and choose your preferred `720p+` I2V / FLF2V video model — e.g. cloud API (**MiniMax-H3 / Hailuo**, **Kling**, **Seedance**) or local open-weights (**Wan 2.1 / Wan 2.2**). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md).
+1. **Orchestration & Video Generation (ComfyUI)**: Install [ComfyUI](https://github.com/comfyanonymous/ComfyUI) + [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite), place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/`, and plug in any `720p+` I2V / FLF2V video model — via **hosted API nodes** (e.g., **MiniMax-H3 / Hailuo**, **Kling**, **Seedance**, or hosted **Wan** APIs) or **self-hosted open-weight models** on your own local or cloud GPU (e.g., **Wan 2.1 / Wan 2.2**, **HunyuanVideo**). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md).
 2. **Local Retargeting Environment**: Install **Blender 4.x / 5.x** and Python 3.10+ (`numpy`, `scipy`, `wilor-mini`).
 3. **Cache Downstream 3D Vision Models to Google Drive (Optional, One-Time, Zero GPU Quota)**:
 ```bash
@@ -115,7 +115,7 @@ python3 scripts/colab/cache_models_to_drive.py \
 - **Fast Trial (Zero Video Generation Needed)**: Want to test 3D extraction and Blender IK immediately? Use the pre-upscaled sample [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4) and jump straight to **Step 4**.
 - **Generate Your Own Action**:
   1. Copy [`showcase/actor_ref/proxy_actor_v2_35deg_master.png`](showcase/actor_ref/proxy_actor_v2_35deg_master.png) (or your own Proxy Actor image) into `ComfyUI/input/`.
-  2. Drag [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) into ComfyUI — run locally with **Wan 2.1/2.2**, or swap the generator subgraph for your preferred cloud API node (**MiniMax-H3 / Hailuo**, **Kling**, **Seedance**, etc.).
+  2. Drag [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) into ComfyUI — run self-hosted **Wan 2.1/2.2** weights on your GPU (local or cloud), or swap the generator subgraph for any hosted API node (**MiniMax-H3 / Hailuo**, **Kling**, **Seedance**, hosted **Wan**, etc.).
   3. Keep the locked-camera `0.5×` slow-motion contract (`720p+ @ 24fps`, zero pan/zoom, full body inside frame, rigid prop) → outputs `input_720p_slow.mp4`. See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for single-stage I2V & two-stage FLF2V prompt recipes.
 
 ### Step 3 — Upscale Generated 720p Slow-Mo Video to 1080p (Zero Finger Hallucination)

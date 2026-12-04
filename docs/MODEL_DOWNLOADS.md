@@ -20,12 +20,12 @@ All GPU stages (`ComfyUI`, `SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeab
 
 BYOMocap does **not** lock you into a single video generator. Choose any `720p+ @ 24fps` I2V / FLF2V model that runs inside ComfyUI (or exports clean MP4 into `ComfyUI/input/`):
 
-| Model / Backend | Deployment | Typical VRAM / Access | Notes & BYOMocap Fit |
+| Model / Backend | Access / Hosting Options | Typical Requirements | Notes & BYOMocap Fit |
 |---|---|---|---|
-| **MiniMax-H3 / Hailuo** *(Showcase benchmark reference)* | Cloud API / ComfyUI API node | Cloud credits (no local GPU) | High temporal stability on fast two-handed weapon strikes and acrobatic leaps |
-| **Wan 2.1 / Wan 2.2 (I2V / FLF2V 14B FP8)** | Local ComfyUI native (`workflows/comfyui/proxy_i2v_wan_template.json`) | 16–24 GB VRAM (FP8 / GGUF) | Apache-2.0 open weights; zero per-clip cost; chains directly into SPAN 1080p in one graph |
-| **Kling / Seedance / Veo** | Cloud API / ComfyUI API node | Cloud credits | Strong FLF2V support for multi-beat airborne actions (`Key-A -> Key-B -> Key-C`) |
-| **HunyuanVideo / LTX-Video** | Local ComfyUI | 12–24 GB VRAM | Lightweight local alternatives for grounded strikes, blocks, and idles |
+| **MiniMax-H3 / Hailuo** *(Showcase benchmark reference)* | Hosted API / ComfyUI API node | API credits (no GPU needed) | High temporal stability on fast two-handed weapon strikes and acrobatic leaps |
+| **Wan 2.1 / Wan 2.2 (I2V / FLF2V 14B FP8)** | Self-hosted in ComfyUI (local or cloud GPU via `proxy_i2v_wan_template.json`) **or** Hosted API | 16–24 GB VRAM when self-hosted (FP8 / GGUF), or API credits | Apache-2.0 open weights; chains directly into SPAN 1080p in one ComfyUI graph |
+| **Kling / Seedance / Veo** | Hosted API / ComfyUI API node | API credits | Strong FLF2V support for multi-beat airborne actions (`Key-A -> Key-B -> Key-C`) |
+| **HunyuanVideo / LTX-Video** | Self-hosted in ComfyUI (local or cloud GPU) **or** Hosted API | 12–24 GB VRAM when self-hosted | Open-weight alternatives well suited for grounded strikes, blocks, and idles |
 
 See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for ComfyUI wiring, prompt contracts, and single-stage I2V vs. two-stage FLF2V recipes.
 

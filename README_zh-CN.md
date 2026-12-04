@@ -17,7 +17,7 @@
 ---
 
 > **无需动捕服，无需动捕棚，无需真人演员。**  
-> **BYOMocap** 以 **ComfyUI** 为全管线编排集成框架，将专为 3D 视觉估计器设计的合成动捕代理演员（Mocap Proxy Actor）与可插拔慢放 AI 视频生成（支持 `MiniMax-H3`、`Wan 2.1/2.2`、`Kling` 等任意 I2V/FLF2V 模型）衔接，再通过 3D 动作恢复（`FlowHMR` + `WiLoR-mini`）与跨平台无头 Blender IK，端到端产出 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎动画**——算力部署完全解耦，GPU 阶段可自由运行在 **本地 CUDA 显卡（16–24 GB）** 或 **Colab T4/L4（`~3.5 分钟/条`）** + 跨平台 Blender（macOS / Linux / Windows）。
+> **BYOMocap** 以 **ComfyUI** 为全管线编排集成框架，将专为 3D 视觉估计器设计的合成动捕代理演员（Mocap Proxy Actor）与可插拔慢放 AI 视频生成（支持 `MiniMax-H3`、`Wan 2.1/2.2`、`Kling` 等任意 I2V/FLF2V 模型）衔接，再通过 3D 动作恢复（`FlowHMR` + `WiLoR-mini`）与跨平台无头 Blender IK，端到端产出 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎动画**——算力部署完全解耦，GPU 阶段可自由运行在 **本地 CUDA 显卡（16–24 GB）** 或 **Colab T4/L4（`~3.5 分钟/条`）** + Blender（macOS / Linux / Windows）。
 
 ## 实效展示（Showcase）：AI 输入视频 → 游戏级 3D 动作
 
@@ -102,7 +102,7 @@ BYOMocap 站在开源 3D 视觉生态之上，聚焦解决独立游戏开发者�
 > **重要声明（不含模型权重与角色资产）**：本仓库不包含任何第三方模型权重、人体模型 `.npz` 或演示角色 `.blend` 网格。请按 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) 配置运行环境并获取所需上游资产（`ComfyUI` 与自选视频生成模型、`AMASS SMPL-H / MANO`、需申请授权的 Meta `SAM 3D Body`、`FlowHMR`、`YOLO26m`、`2xNomosUni SPAN`、`WiLoR-mini`）。
 
 ### 1. 配置运行环境与准备模型（ComfyUI、视频候选模型与 3D 视觉权重）
-1. **编排框架与视频生成模型（ComfyUI）**：安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI) 与 [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并按硬件/预算自选一款 `720p+` I2V / FLF2V 视频生成模型——例如云端 API（**MiniMax-H3 / Hailuo**、**Kling**、**Seedance**）或本地开源模型（**Wan 2.1 / Wan 2.2**）。详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
+1. **编排框架与视频生成模型（ComfyUI）**：安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI) 与 [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并按需接入一款 `720p+` I2V / FLF2V 视频生成模型——既可通过 **托管 API 节点** 调用（如 **MiniMax-H3 / Hailuo**、**Kling**、**Seedance** 或托管版 **Wan** API 等），也可在本地或云端 GPU **自托管开源权重** 直接推理（如 **Wan 2.1 / Wan 2.2**、**HunyuanVideo**）。详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
 2. **本地重定向环境**：安装 **Blender 4.x / 5.x** 与 Python 3.10+（`numpy`、`scipy`、`wilor-mini`）。
 3. **将下游 3D 视觉模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
 ```bash
@@ -115,7 +115,7 @@ python3 scripts/colab/cache_models_to_drive.py \
 - **快速试跑（零视频生成成本）**：若想先体验下游 3D 提取与 Blender IK，可直接使用仓库内置的 1080p 演示输入 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
 - **生成自定义动作**：
   1. 将 [`showcase/actor_ref/proxy_actor_v2_35deg_master.png`](showcase/actor_ref/proxy_actor_v2_35deg_master.png)（或你自己的动捕代理演员参考图）复制到 `ComfyUI/input/`。
-  2. 将 [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) 拖入 ComfyUI——可直接用本地 **Wan 2.1/2.2** 运行，或将生成子图替换为偏好的云端 API 节点（**MiniMax-H3 / Hailuo**、**Kling**、**Seedance** 等）。
+  2. 将 [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) 拖入 ComfyUI——可直接加载自托管的 **Wan 2.1/2.2** 权重（本地或云端 GPU），或将生成子图替换为偏好的托管 API 节点（**MiniMax-H3 / Hailuo**、**Kling**、**Seedance**、托管版 **Wan** 等）。
   3. 保持固定 35° 机位 + `0.5×` 慢放契约（`720p+ @ 24fps`、无运镜推拉、全身不出画、刚性道具）→ 输出 `input_720p_slow.mp4`。单段 I2V 与两段式 FLF2V 提示词配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。
 
 ### 3. 720p 慢放视频 1080p 无幻觉超分（`2xNomosUni SPAN`）

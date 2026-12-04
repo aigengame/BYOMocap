@@ -225,7 +225,7 @@
       "outputs": [],
       "properties": { "text": "" },
       "widgets_values": [
-        "BYOMocap Stage 2 — Plug-and-Play AI Video Generation Reference Template (ComfyUI)\n\n• Swap the generator subgraph freely: this template uses native ComfyUI Wan 2.1/2.2 I2V nodes for fully local generation, OR replace nodes 2–9 with your preferred ComfyUI cloud API node (e.g., MiniMax-H3 / Hailuo, Kling, Seedance, Veo) using the exact same LoadImage + Positive Prompt contract.\n• Copy showcase/actor_ref/proxy_actor_v2_35deg_master.png into ComfyUI/input/ before running.\n• For high-dynamic airborne moves (e.g., Leap Slam), use a First-Last-Frame (FLF2V) node with start/apex/landing keyframes — see docs/VIDEO_GEN_GUIDE.md.\n• Next: feed the output directly into workflows/comfyui/span_1080p_upscale.json (Step 3) or chain ImageUpscaleWithModel (2xNomosUni SPAN) right after VAEDecode."
+        "BYOMocap Stage 2 — Plug-and-Play AI Video Generation Reference Template (ComfyUI)\n\n• Swap the generator subgraph freely: this template uses native ComfyUI Wan 2.1/2.2 I2V nodes for self-hosted inference (local or cloud GPU), OR replace nodes 2–9 with any hosted ComfyUI API node (e.g., MiniMax-H3 / Hailuo, Kling, Seedance, Veo, or hosted Wan API) using the exact same LoadImage + Positive Prompt contract.\n• Copy showcase/actor_ref/proxy_actor_v2_35deg_master.png into ComfyUI/input/ before running.\n• For high-dynamic airborne moves (e.g., Leap Slam), use a First-Last-Frame (FLF2V) node with start/apex/landing keyframes — see docs/VIDEO_GEN_GUIDE.md.\n• Next: feed the output directly into workflows/comfyui/span_1080p_upscale.json (Step 3) or chain ImageUpscaleWithModel (2xNomosUni SPAN) right after VAEDecode."
       ]
     }
   ],

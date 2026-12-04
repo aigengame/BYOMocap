@@ -2,16 +2,16 @@
 
 This guide covers **Step 2** of the **BYOMocap** pipeline: turning a canonical [Mocap Proxy Actor v2](ACTOR_PROXY_SPEC.md) studio anchor into a clean `720p+ @ 24fps` (`0.5×` slow-motion) video ready for `1080p` SPAN super-resolution and 3D motion recovery.
 
-**BYOMocap is generator-agnostic by design** (*Bring Your Own Generator*). ComfyUI orchestrates the reference image, prompt contract, video generator (cloud API node or local open-weights model), and `2xNomosUni SPAN` super-resolution in one reproducible workflow.
+**BYOMocap is generator-agnostic by design** (*Bring Your Own Generator*). ComfyUI orchestrates the reference image, prompt contract, video generator (via hosted API nodes or self-hosted open-weight models on local/cloud GPUs), and `2xNomosUni SPAN` super-resolution in one reproducible workflow.
 
 ---
 
-## 1. Quick Decision: Choose Your Video Generator
+## 1. Quick Decision: Choose Your Video Generator & Access Mode
 
-| Route | Candidate Models | How to Run in ComfyUI | Strengths | Trade-offs |
+| Access Mode | Candidate Models | How to Run in ComfyUI | Strengths | Trade-offs |
 |---|---|---|---|---|
-| **Cloud API (High Motion Coherence)** | **MiniMax-H3 / Hailuo** *(used for Showcase benchmarks)*, **Kling**, **Seedance**, **Veo** | Official / partner ComfyUI API nodes or provider web UI → save MP4 into `ComfyUI/input/` | Best physics on fast two-handed weapons, acrobatic leaps, and FLF2V transitions; zero local GPU needed | Paid API credits; external rate limits |
-| **Local Open-Weights (Zero Per-Clip Cost)** | **Wan 2.1 / Wan 2.2 (I2V / FLF2V)**, **HunyuanVideo**, **LTX-Video** | Native ComfyUI nodes (start from [`workflows/comfyui/proxy_i2v_wan_template.json`](../workflows/comfyui/proxy_i2v_wan_template.json)) | 100% local privacy, repeatable seeds, single-graph chaining directly into SPAN 1080p SR | Requires 16–24 GB VRAM (or FP8/GGUF quantization) |
+| **Hosted API / Managed Service** | Proprietary or hosted open-weight models — e.g., **MiniMax-H3 / Hailuo** *(Showcase benchmark reference)*, **Kling**, **Seedance**, **Veo**, or hosted **Wan** APIs | Official / partner ComfyUI API nodes or provider web UI → save MP4 into `ComfyUI/input/` | Strong physics on fast two-handed weapons, acrobatic leaps, and FLF2V transitions; no self-hosted video GPU required | Paid API credits; external rate limits |
+| **Self-Hosted Open-Weight Models** *(Local or Cloud GPU)* | **Wan 2.1 / Wan 2.2 (I2V / FLF2V)**, **HunyuanVideo**, **LTX-Video** | Native ComfyUI nodes (start from [`workflows/comfyui/proxy_i2v_wan_template.json`](../workflows/comfyui/proxy_i2v_wan_template.json)) | Full control & privacy, repeatable seeds, single-graph chaining directly into SPAN 1080p SR (on local CUDA or cloud GPU) | Requires 16–24 GB VRAM (or FP8/GGUF quantization) |
 
 > **Want to test downstream 3D extraction first without generating a video?** Skip directly to **Step 4** using the pre-upscaled sample clip [`showcase/videos/input_thrust_1080p.mp4`](../showcase/videos/input_thrust_1080p.mp4) or [`showcase/videos/input_leap_slam_1080p.mp4`](../showcase/videos/input_leap_slam_1080p.mp4).
 
