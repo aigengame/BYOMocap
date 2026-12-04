@@ -35,7 +35,7 @@
 | **高辨识裸手（无手套、无袖口遮挡）** | 配合 1080p SPAN + 3D 腕点 ROI → `WiLoR-mini` 召回率最高达 **100%** 并稳定判别掌心正反握 |
 | **双端橙标刚性长棍** | 抑制 AI 视频中的武器弯曲/融化 → 支撑双阶段耦合 IK 实现 **`< 4 mm`** 双手持械锁定 |
 
-完整制作规范与提示词要素详见 [docs/ACTOR_PROXY_SPEC.md](docs/ACTOR_PROXY_SPEC.md)。
+完整制作规范与提示词要素详见 [docs/JET_SPEC.md](docs/JET_SPEC.md)。
 
 正是因为 **Jet** 在源头清除了衣物遮挡、机位漂移与道具形变，下游管线才能直接从 Jet 演出的慢放视频中恢复高保真 3D 动作，并一键重定向到**任意风格**的目标游戏角色：
 
@@ -233,7 +233,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 - [环境配置与模型获取指南（第 1 步）](docs/MODEL_DOWNLOADS.md)
 - [AI 慢放动作视频生成指南（第 2 步 — ComfyUI 编排）](docs/VIDEO_GEN_GUIDE.md)
 - [ComfyUI 编排工作流说明](workflows/comfyui/README.md)
-- [Jet — 虚拟动捕演员 v2 视觉参考规范](docs/ACTOR_PROXY_SPEC.md)
+- [Jet — 虚拟动捕演员 v2 视觉参考规范](docs/JET_SPEC.md)
 - [双阶段手械耦合 IK 与骨骼绑定配置（Rig Profiles）适配](docs/RETARGET_AND_IK.md)
 - [第三方开源与数据许可声明](THIRD_PARTY_LICENSES.md)
 

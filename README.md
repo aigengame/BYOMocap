@@ -35,7 +35,7 @@
 | **Bare Hands (Zero Gloves or Sleeve Overlap)** | Paired with 1080p SPAN + 3D Wrist ROI → up to **100%** `WiLoR-mini` recall & clean palm polarity |
 | **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed Coupled IK lock |
 
-See [docs/ACTOR_PROXY_SPEC.md](docs/ACTOR_PROXY_SPEC.md) for **Jet**'s full visual tracking specification and prompt guidelines.
+See [docs/JET_SPEC.md](docs/JET_SPEC.md) for **Jet**'s full visual tracking specification and prompt guidelines.
 
 Because **Jet** eliminates clothing occlusion, camera drift, and prop warping at the source, downstream models recover clean 3D motion from Jet's slow-motion clips and retarget it onto **any** target game character:
 
@@ -233,7 +233,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 - [Environment Setup & Model Downloads (Step 1)](docs/MODEL_DOWNLOADS.md)
 - [AI Slow-Motion Video Generation Guide (Step 2 — ComfyUI)](docs/VIDEO_GEN_GUIDE.md)
 - [ComfyUI Orchestration Workflows](workflows/comfyui/README.md)
-- [Jet — Virtual Mocap Actor v2 Visual Specification](docs/ACTOR_PROXY_SPEC.md)
+- [Jet — Virtual Mocap Actor v2 Visual Specification](docs/JET_SPEC.md)
 - [Two-Pass Coupled Weapon-Hand IK & Rig Profiles](docs/RETARGET_AND_IK.md)
 - [Third-Party Licenses & Compliance Notice](THIRD_PARTY_LICENSES.md)
 

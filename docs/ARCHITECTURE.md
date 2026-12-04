@@ -25,7 +25,7 @@ To avoid coupling pipeline responsibilities to specific hardware or cloud hosts,
 
 ## 2. Pipeline Component Details
 
-1. **Jet — Virtual Mocap Actor v2 (`docs/ACTOR_PROXY_SPEC.md`, Domain 1)**
+1. **Jet — Virtual Mocap Actor v2 (`docs/JET_SPEC.md`, Domain 1)**
    - **Jet** is a vision-engineered virtual mocap performer (35° fixed oblique angle, diagonal floor perspective grid, jet-black compression suit with 10 high-contrast cyan limb bands, silver pelvis belt, bare hands, rigid orange-tip prop).
    - Eliminates loose cloth occlusion, camera drift, and low-contrast silhouettes before video generation even begins.
 2. **Pluggable Slow-Motion Generative Video (`720p+, 0.5x slow`, Domain 1 / Step 2)**

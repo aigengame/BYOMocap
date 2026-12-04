@@ -1,6 +1,6 @@
 # AI Slow-Motion Video Generation Guide (Step 2 — ComfyUI)
 
-This guide covers **Step 2** of **BYOMocap**: turning **Jet**—our canonical [Virtual Mocap Actor v2](ACTOR_PROXY_SPEC.md) studio anchor—into a clean `720p+` (`0.5×` slow-motion) video ready for `1080p` SPAN super-resolution (Step 3) and 3D motion recovery (Steps 4–6).
+This guide covers **Step 2** of **BYOMocap**: turning **Jet**—our canonical [Virtual Mocap Actor v2](JET_SPEC.md) studio anchor—into a clean `720p+` (`0.5×` slow-motion) video ready for `1080p` SPAN super-resolution (Step 3) and 3D motion recovery (Steps 4–6).
 
 **BYOMocap is generator-agnostic.** ComfyUI orchestrates the reference image, prompt contract, your chosen video generator, and `2xNomosUni SPAN` super-resolution across reproducible workflows (which can optionally be chained into a single graph).
 
