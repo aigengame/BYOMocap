@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Colab GPU Runner: FlowHMR (`flowhmr_base` + `--static_camera`, optional `--also-latest`) + SMPL-H FK.
+"""GPU Runner (Colab or Local CUDA): FlowHMR (`flowhmr_base` + `--static_camera`, optional `--also-latest`) + SMPL-H FK.
 
 Part of the BYOMocap pipeline:
-  Proxy Actor v2 -> Video Gen (720p@24fps+0.5x slow) -> 1080p SPAN SR
-  -> FlowHMR (`flowhmr_base` + `--static_camera`, optionally `--also-latest`) + WiLoR-mini
+  Proxy Actor v2 -> Video Gen (720p+@24fps, 0.5x slow) -> 1080p SPAN SR
+  -> FlowHMR (`flowhmr_base` + `--static_camera`, optionally `--also-latest`) -> WiLoR-mini
   -> Body-Hand Fusion -> Coupled Weapon-Hand IK
 
-Model resolution order (zero-download when cached in Drive):
-  1. Mounted Google Drive (`--drive-root`)
+Model resolution order:
+  1. Direct `--smplh-npz` path (for SMPL-H) or local/Drive model cache (`--drive-root`)
   2. `rclone` remote (`--remote`, if `--rclone-conf` exists)
   3. HuggingFace / GitHub fallback (uses `HF_TOKEN` or `--hf-token-file`)
 """
@@ -24,7 +24,11 @@ import tarfile
 import time
 from pathlib import Path
 
-REPO = Path("/content/FlowHMR")
+
+def default_work_dir() -> Path:
+    if os.access("/content", os.W_OK):
+        return Path("/content")
+    return Path("./work_flowhmr")
 
 
 def run(cmd: list[str], *, cwd: Path | None = None, env: dict | None = None, check: bool = True) -> None:
@@ -137,24 +141,32 @@ def export_smplh_fk(raw_npz: Path, smplh_npz: Path, out_fk_npz: Path) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Run FlowHMR (base_static [+ optional latest]) + SMPL-H FK")
+    d_work = default_work_dir()
+    d_drive = "/content/drive/MyDrive/byomocap" if os.access("/content", os.W_OK) else str(d_work / "models")
+    ap = argparse.ArgumentParser(description="Run FlowHMR (base_static [+ optional latest]) + SMPL-H FK on Colab or Local CUDA")
     ap.add_argument("--video", required=True)
     ap.add_argument("--tag", default="clip")
-    ap.add_argument("--also-latest", action="store_true", help="Also run flowhmr_latest (+~1.3s, -26% jitter for smooth flat-ground moves)")
-    ap.add_argument("--drive-root", default=os.environ.get("BYOMOCAP_DRIVE_ROOT", "/content/drive/MyDrive/byomocap"))
+    ap.add_argument("--also-latest", action="store_true", help="Also run flowhmr_latest (+~1.3s, -26%% jitter for smooth flat-ground moves)")
+    ap.add_argument("--work-dir", default=str(d_work), help="Working directory for FlowHMR checkout and markers (defaults to /content on Colab, ./work_flowhmr locally)")
+    ap.add_argument("--smplh-npz", default=None, help="Direct path to AMASS SMPL-H neutral/model.npz (useful on local workstations without Drive layout)")
+    ap.add_argument("--drive-root", default=os.environ.get("BYOMOCAP_DRIVE_ROOT", d_drive), help="Model cache root (Colab Drive mount or local cache directory)")
     ap.add_argument("--remote", default=os.environ.get("BYOMOCAP_RCLONE_REMOTE", "gdrive:byomocap"))
-    ap.add_argument("--rclone-conf", default="/content/.rclone.conf")
-    ap.add_argument("--hf-token-file", default="/content/.hf_token")
-    ap.add_argument("--out-dir", default="/content/flowhmr_exports")
-    ap.add_argument("--out-tar", default="/content/flowhmr_export.tar")
+    ap.add_argument("--rclone-conf", default=None, help="Optional ephemeral rclone.conf path (defaults to <work-dir>/.rclone.conf)")
+    ap.add_argument("--hf-token-file", default=None, help="Optional ephemeral HF token file (defaults to <work-dir>/.hf_token; else uses HF_TOKEN env)")
+    ap.add_argument("--out-dir", default=None, help="Output directory for FK/raw NPZ exports (defaults to <work-dir>/flowhmr_exports)")
+    ap.add_argument("--out-tar", default=None, help="Optional tar archive path (defaults to <work-dir>/flowhmr_export.tar)")
     args = ap.parse_args()
 
     t0 = time.time()
-    video = Path(args.video)
+    work_dir = Path(args.work_dir).resolve()
+    work_dir.mkdir(parents=True, exist_ok=True)
+    repo = work_dir / "FlowHMR"
+    video = Path(args.video).resolve()
     drive_root = Path(args.drive_root)
-    rclone_conf = Path(args.rclone_conf)
-    token_file = Path(args.hf_token_file)
-    out_dir = Path(args.out_dir)
+    rclone_conf = Path(args.rclone_conf) if args.rclone_conf else (work_dir / ".rclone.conf")
+    token_file = Path(args.hf_token_file) if args.hf_token_file else (work_dir / ".hf_token")
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else (work_dir / "flowhmr_exports")
+    out_tar = Path(args.out_tar).resolve() if args.out_tar else (work_dir / "flowhmr_export.tar")
     out_dir.mkdir(parents=True, exist_ok=True)
     assert video.exists(), f"Missing video: {video}"
 
@@ -187,8 +199,8 @@ def main() -> None:
         return True
 
     # Reassemble SMPL-H if uploaded as chunks
-    parts = sorted(glob.glob("/content/smplh_part_*"))
-    smplh_raw = Path("/content/smplh_neutral.npz")
+    parts = sorted(glob.glob(str(work_dir / "smplh_part_*")))
+    smplh_raw = Path(args.smplh_npz).resolve() if args.smplh_npz else (work_dir / "smplh_neutral.npz")
     if parts and not smplh_raw.exists():
         with smplh_raw.open("wb") as wf:
             for p in parts:
@@ -202,11 +214,11 @@ def main() -> None:
 
     variants = ["flowhmr_base", "flowhmr_latest"] if args.also_latest else ["flowhmr_base"]
     try:
-        if not REPO.exists():
-            run(["git", "clone", "--depth", "1", "https://github.com/flowhmr/flowhmr.git", str(REPO)])
-        run(["git", "submodule", "update", "--init", "--recursive", "--", "third_party/sam-3d-body"], cwd=REPO)
+        if not repo.exists():
+            run(["git", "clone", "--depth", "1", "https://github.com/flowhmr/flowhmr.git", str(repo)])
+        run(["git", "submodule", "update", "--init", "--recursive", "--", "third_party/sam-3d-body"], cwd=repo)
 
-        marker = Path("/content/.flowhmr_deps_ok")
+        marker = work_dir / ".flowhmr_deps_ok"
         if not marker.exists():
             pkgs = [
                 "accelerate", "torchdiffeq==0.2.5", "transforms3d==0.4.2",
@@ -220,16 +232,16 @@ def main() -> None:
             run([sys.executable, "-m", "pip", "install", "-q", *pkgs])
             marker.write_text("ok")
 
-        smplh_dst = REPO / "assets/body_models/smplh/neutral/model.npz"
+        smplh_dst = repo / "assets/body_models/smplh/neutral/model.npz"
         smplh_dst.parent.mkdir(parents=True, exist_ok=True)
         if not smplh_dst.exists():
-            if not link_or_copy("body_models/smplh/neutral/model.npz", smplh_dst):
-                if smplh_raw.exists():
-                    shutil.copy2(smplh_raw, smplh_dst)
-                elif not rclone_pull("body_models/smplh/neutral/model.npz", smplh_dst):
-                    raise FileNotFoundError("Missing SMPL-H neutral/model.npz; see docs/MODEL_DOWNLOADS.md")
+            if smplh_raw.exists():
+                shutil.copy2(smplh_raw, smplh_dst)
+            elif not link_or_copy("body_models/smplh/neutral/model.npz", smplh_dst):
+                if not rclone_pull("body_models/smplh/neutral/model.npz", smplh_dst):
+                    raise FileNotFoundError("Missing SMPL-H neutral/model.npz; pass --smplh-npz or see docs/MODEL_DOWNLOADS.md")
 
-        jreg_dst = REPO / "assets/body_models/smpl_neutral_J_regressor.pt"
+        jreg_dst = repo / "assets/body_models/smpl_neutral_J_regressor.pt"
         if not jreg_dst.exists():
             if not link_or_copy("01_models/flowhmr/assets/body_models/smpl_neutral_J_regressor.pt", jreg_dst):
                 if not rclone_pull("01_models/flowhmr/assets/body_models/smpl_neutral_J_regressor.pt", jreg_dst):
@@ -239,44 +251,47 @@ def main() -> None:
                         "-o", str(jreg_dst),
                     ])
 
-        dinov3_cache = Path("/root/.cache/torch/hub/main.zip")
+        dinov3_cache = Path.home() / ".cache/torch/hub/main.zip"
         if not dinov3_cache.exists():
             link_or_copy("01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip", dinov3_cache)
 
         from huggingface_hub import hf_hub_download, snapshot_download
 
-        yolo_dst = REPO / "ckpts/yolo26m/yolo26m.pt"
+        yolo_dst = repo / "ckpts/yolo26m/yolo26m.pt"
         if not yolo_dst.exists():
             if not link_or_copy("01_models/flowhmr/ckpts/yolo26m/yolo26m.pt", yolo_dst):
                 if not rclone_pull("01_models/flowhmr/ckpts/yolo26m/yolo26m.pt", yolo_dst):
                     yolo_dst.parent.mkdir(parents=True, exist_ok=True)
                     hf_hub_download("Ultralytics/YOLO26", "yolo26m.pt", local_dir=str(yolo_dst.parent), token=hf_token)
 
-        sam_dir = REPO / "ckpts/sam-3d-body-dinov3"
+        sam_dir = repo / "ckpts/sam-3d-body-dinov3"
         if not (sam_dir / "model.ckpt").exists():
             if not link_or_copy("01_models/flowhmr/ckpts/sam-3d-body-dinov3", sam_dir, is_dir=True):
                 if not rclone_pull("01_models/flowhmr/ckpts/sam-3d-body-dinov3", sam_dir, is_dir=True):
                     snapshot_download("facebook/sam-3d-body-dinov3", local_dir=str(sam_dir), token=hf_token)
 
-        cfg_dst = REPO / "checkpoints/config.json"
+        cfg_dst = repo / "checkpoints/config.json"
         if not cfg_dst.exists():
             if not link_or_copy("01_models/flowhmr/checkpoints/config.json", cfg_dst):
                 rclone_pull("01_models/flowhmr/checkpoints/config.json", cfg_dst)
 
         for var in variants:
-            ck_dst = REPO / f"checkpoints/{var}/{var}.ckpt"
+            ck_dst = repo / f"checkpoints/{var}/{var}.ckpt"
             if not ck_dst.exists():
-                if not link_or_copy(f"01_models/flowhmr/checkpoints/{var}", REPO / f"checkpoints/{var}", is_dir=True):
-                    if not rclone_pull(f"01_models/flowhmr/checkpoints/{var}", REPO / f"checkpoints/{var}", is_dir=True):
+                if not link_or_copy(f"01_models/flowhmr/checkpoints/{var}", repo / f"checkpoints/{var}", is_dir=True):
+                    if not rclone_pull(f"01_models/flowhmr/checkpoints/{var}", repo / f"checkpoints/{var}", is_dir=True):
                         snapshot_download(
                             "fafsaf1/flowhmr-0.46B",
                             allow_patterns=[f"{var}/*", "config.json"],
-                            local_dir=str(REPO / "checkpoints"),
+                            local_dir=str(repo / "checkpoints"),
                             token=hf_token,
                         )
     finally:
-        token_file.unlink(missing_ok=True)
-        rclone_conf.unlink(missing_ok=True)
+        # Only remove ephemeral credential files placed inside work_dir (never user's persistent ~/.config files)
+        if token_file.exists() and token_file.resolve().parent == work_dir:
+            token_file.unlink(missing_ok=True)
+        if rclone_conf.exists() and rclone_conf.resolve().parent == work_dir:
+            rclone_conf.unlink(missing_ok=True)
         env.pop("HF_TOKEN", None)
         env.pop("HUGGING_FACE_HUB_TOKEN", None)
 
@@ -286,7 +301,7 @@ def main() -> None:
     chunk_sz = "32" if vram_mb >= 20000 else "16"
 
     all_meta: dict = {"tag": args.tag, "vram_mb": vram_mb, "sam_chunk_size": int(chunk_sz), "variants": {}}
-    out_raw_dir = REPO / "output" / video.stem
+    out_raw_dir = repo / "output" / video.stem
 
     for idx, var in enumerate(variants):
         tr = time.time()
@@ -297,7 +312,7 @@ def main() -> None:
         ]
         if idx == 0:
             cmd.append("--overwrite")
-        run(cmd, cwd=REPO, env=env)
+        run(cmd, cwd=repo, env=env)
 
         cand_npz = out_raw_dir / f"{var}.npz"
         assert cand_npz.exists(), f"Missing {cand_npz}"
@@ -311,7 +326,7 @@ def main() -> None:
 
     (out_dir / f"{args.tag}_flowhmr_meta.json").write_text(json.dumps(all_meta, indent=2) + "\n")
 
-    out_tar = Path(args.out_tar)
+    out_tar.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(out_tar, "w") as tf:
         for p in sorted(out_dir.rglob("*")):
             if p.is_file():

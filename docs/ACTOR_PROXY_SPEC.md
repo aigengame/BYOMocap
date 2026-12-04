@@ -1,6 +1,6 @@
 # Mocap Proxy Actor v2 — Canonical Studio Reference Specification
 
-Reusable identity & studio reference specification for **BYOMocap** (`35° Oblique-Front Monocular Generative Mocap Proxy Pipeline`: `Proxy Actor v2 -> MiniMax-H3 720p@24fps+0.5x slow -> 1080p SPAN SR -> FlowHMR (base_static) + WiLoR-mini (1280+ROI) -> Coupled IK`).
+Reusable identity & studio reference specification for **BYOMocap** (35° oblique-front studio rig for slow-motion AI video generation, 1080p SPAN super-resolution, FlowHMR + WiLoR-mini 3D recovery, and Two-Pass Coupled IK — see [ARCHITECTURE.md](ARCHITECTURE.md)).
 
 ## Reference Assets (`showcase/actor_ref/`)
 
@@ -9,7 +9,7 @@ Reusable identity & studio reference specification for **BYOMocap** (`35° Obliq
 
 ## Visual-Tracking Engineering Spec (Zero OOD Domain Shift)
 
-Why design a dedicated proxy actor instead of generating videos of your final fantasy/armored character directly? Loose capes, armor pauldrons, gloves, and busy backgrounds degrade monocular 3D HMR depth and hand PnP accuracy. Engineering the synthetic actor for vision models yields dramatic stability gains:
+Why design a dedicated proxy actor instead of generating videos of your final fantasy/armored character directly? Loose capes, armor pauldrons, gloves, and busy backgrounds degrade monocular 3D HMR depth and hand detection/pose accuracy. Engineering the synthetic actor for vision models yields dramatic stability gains:
 
 1. **10 Thin Bright Cyan Joint Bands**: Upper deltoids/shoulders, elbows, wrists, knees, ankles — provide unambiguous visual joint landmarks without triggering out-of-distribution texture artifacts.
 2. **Pelvis Anchor**: Single subtle matte light-silver-gray horizontal athletic waistband wrapping the iliac/pelvis line to stabilize pelvis yaw and tilt estimation in SAM-3D-Body / FlowHMR.

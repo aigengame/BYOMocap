@@ -1,5 +1,6 @@
 # BYOMocap Pipeline Configuration Template
-# Copy to `configs/pipeline.yaml` and customize paths for your workspace / Google Drive.
+# NOTE: `scripts/local/extract_wilor_hands.py --config` parses the `wilor_hands` section below.
+# All other sections serve as pipeline reference metadata documenting canonical parameters and paths.
 
 drive_cache:
   mount_root: "/content/drive/MyDrive/byomocap"
@@ -13,10 +14,24 @@ drive_cache:
     dinov3_hub_zip: "01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip"
     span_sr_model: "01_models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors"
 
+orchestrator:
+  framework: "comfyui"
+  workflows:
+    span_sr_1080p: "workflows/comfyui/span_1080p_upscale.json"
+
 video_generation:
   actor_reference_dir: "showcase/actor_ref"
-  generator: "MiniMax-H3"          # Any 720p+ FLF2V / I2V generator can be substituted
-  resolution: "1280x704"
+  generator: "MiniMax-H3"          # Showcase benchmark reference; see docs/VIDEO_GEN_GUIDE.md for candidates
+  candidate_generators:
+    - "MiniMax-H3"                 # Showcase benchmark reference
+    - "Wan2.1-I2V-14B"
+    - "Wan2.2-I2V"
+    - "Kling"
+    - "Seedance"
+    - "Veo"
+    - "HunyuanVideo"
+    - "LTX-Video"
+  resolution: "1280x704"           # e.g. 1280x704 (MiniMax-H3) or 1280x720 (Wan)
   fps: 24
   speed_factor: 0.5                # 0.5x slow-motion doubles effective temporal resolution
 

@@ -12,7 +12,10 @@
 | **WiLoR-mini** | [`WarmTail/WiLoR-mini`](https://github.com/WarmTail/WiLoR-mini) | Upstream MIT / research weights (depends on MANO hand model) |
 | **YOLO26m** | Ultralytics [`Ultralytics/YOLO26`](https://huggingface.co/Ultralytics/YOLO26) | AGPL-3.0 / Ultralytics Enterprise license |
 | **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | CC BY 4.0 (attribution required) |
-| **MiniMax-H3** | MiniMax Video Generation (`720p@24fps`) | Governed by model/provider terms (can be swapped for any 720p+ FLF2V/I2V generator) |
+| **ComfyUI** | [`comfyanonymous/ComfyUI`](https://github.com/comfyanonymous/ComfyUI) | GPL-3.0 (external visual orchestration framework; workflow JSON templates in this repo remain MIT) |
+| **ComfyUI-VideoHelperSuite** | [`Kosinkadink/ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) | GPL-3.0 (external ComfyUI extension required for `VHS_LoadVideo` / `VHS_VideoCombine` in `workflows/comfyui/`) |
+| **MiniMax-H3 / Hailuo** | MiniMax Video Generation (`720p@24fps`) | Governed by provider terms (Showcase benchmark reference; swappable for any `720p+` I2V/FLF2V model) |
+| **Wan 2.1 / Wan 2.2** | [`Wan-Video/Wan2.1`](https://github.com/Wan-Video/Wan2.1) / [`Wan2.2`](https://github.com/Wan-Video/Wan2.2) | Apache-2.0 (optional video generator) |
 | **Blender** | Blender Foundation (`Blender 5.x` / `4.x`) | GPL-3.0 (executed externally via CLI; standalone Python scripts in this repo remain MIT) |
 
 ## Showcase Media Notice

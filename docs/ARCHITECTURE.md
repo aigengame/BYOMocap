@@ -1,33 +1,55 @@
 # BYOMocap Architecture & Empirical Design Notes
 
-This document explains *why* each stage of **BYOMocap** exists and records the empirical A/B measurements behind every default choice.
+This document explains *why* each component of **BYOMocap** exists and records the empirical A/B measurements behind every default choice.
 
-## 1. Six-Stage Pipeline Overview
+## 1. Orthogonal Architecture: Functional Domains × Orchestration × Compute
 
-1. **Stage 1 — Mocap Proxy Actor v2 (`docs/ACTOR_PROXY_SPEC.md`)**
+To avoid coupling pipeline responsibilities to specific hardware or cloud hosts, **BYOMocap** separates three orthogonal dimensions:
+
+1. **Functional Domains (Data-Contract Partition)**:
+   - **Domain 1 — Synthetic Video Capture (Steps 2–3)**: `Proxy Actor v2` → `Pluggable AI Video Gen` → `1080p SPAN SR` → outputs **`clip_1080p.mp4`** (`1920×1080`, native generator FPS).
+   - **Domain 2 — 3D Motion Recovery & Fusion (Steps 4–6)**: `FlowHMR (Body)` → `WiLoR-mini (Hands, 3D-wrist guided)` → `Circular-Mean World Fusion` → outputs **`motion_fullbody_v2.npz`** (unified Y-up world skeleton + hand vectors).
+   - **Domain 3 — Rig Retargeting, QA & Engine Export (Step 7)**: `Two-Pass Coupled Weapon-Hand IK` + `Gate-4 Biomechanical QA` → outputs **decoupled `glTF 2.0 (.glb)`** for Godot / Unreal / Unity.
+2. **Orchestration Plane (ComfyUI + Headless CLI, Extensible via Custom Nodes)**:
+   - Out of the box, **ComfyUI** orchestrates Domain 1 (`workflows/comfyui/`, Steps 2–3), while Domains 2–3 (Steps 4–7) execute via decoupled headless CLI scripts over clean `.mp4` / `.npz` file contracts.
+   - Because every downstream stage is CLI-decoupled, users can **wrap the entire pipeline into ComfyUI Custom Nodes** whenever end-to-end visual node-graph orchestration is desired (also tracked on the Roadmap).
+3. **Compute & Deployment Topology (Compute-Agnostic)**:
+   - Downstream 3D extraction (`SPAN SR + FlowHMR + WiLoR-mini`) runs in **`~3.5 min/clip` on a 16 GB GPU** (Local CUDA or Colab T4/L4). Video generation resource requirements depend on the user's chosen model.
+
+| Topology | GPU Workloads (ComfyUI / SPAN / FlowHMR / WiLoR) | Blender IK & glTF Export | Best For |
+|---|---|---|---|
+| **All-Local Workstation** | Local CUDA GPU (`16 GB+` for downstream 3D extraction; video gen VRAM varies by model) | Same machine (Headless Blender) | Offline studios, zero cloud transfer |
+| **Colab / Hybrid** | Google Colab T4/L4 | Any local machine (macOS / Linux / Windows) | Developers without a dedicated local CUDA GPU |
+
+---
+
+## 2. Pipeline Component Details
+
+1. **Mocap Proxy Actor v2 (`docs/ACTOR_PROXY_SPEC.md`, Domain 1)**
    - Generates a vision-estimator-friendly studio actor (35° fixed oblique angle, diagonal floor perspective grid, 10 high-contrast cyan limb bands, silver pelvis belt, bare hands, rigid orange-tip prop).
    - Eliminates loose cloth occlusion, camera drift, and low-contrast silhouettes before video generation even begins.
-2. **Stage 2 — Slow-Motion Generative Video (`720p@24fps + 0.5x slow`)**
+2. **Pluggable Slow-Motion Generative Video (`720p+, 0.5x slow`, Domain 1 / Step 2)**
    - Generating combat/athletic strikes at `0.5x` slow-motion doubles effective temporal resolution and suppresses motion blur on fast-moving hands and weapons.
-   - Works with MiniMax-H3 (I2V / FLF2V) or any modern 720p+ first-last-frame video generator.
-3. **Stage 3 — Zero-Hallucination 1080p Super-Resolution (`2xNomosUni SPAN`)**
+   - Orchestrated in **ComfyUI** (see `workflows/comfyui/README.md` and `docs/VIDEO_GEN_GUIDE.md`) so users can plug in any `720p+` I2V / FLF2V model of their choice (e.g., **MiniMax-H3 / Hailuo** used in Showcase benchmarks, **Wan 2.1 / Wan 2.2**, **Kling**, **Seedance**, **Veo**, **HunyuanVideo**, **LTX-Video**).
+3. **Zero-Hallucination 1080p Super-Resolution (`2xNomosUni SPAN`, Domain 1 / Step 3)**
    - Diffusion upscalers hallucinate distorted fingers when hands occupy `< 40px`.
-   - `2xNomosUni_span_multijpg_ldl.safetensors` (CC BY 4.0) runs via `spandrel` FP16 in `~30s/clip` on a T4, restoring razor-sharp finger edges with zero hallucination.
-4. **Stage 4a — Full-Body 3D Recovery (`FlowHMR base_static [+ optional --also-latest]`)**
-   - **Static camera (`--static_camera`) vs `pi4`**: On a fixed 35° studio rig, trajectory delta between `--static_camera` and `--camera pi4` is `< 0.2 cm`. `--static_camera` skips Pi4 SLAM, saving VRAM and fitting cleanly on 16 GB Colab T4 (`--sam_chunk_size 16`) and 24 GB L4 (`--sam_chunk_size 32`).
+   - `2xNomosUni_span_multijpg_ldl.safetensors` (CC BY 4.0) runs in ComfyUI (`workflows/comfyui/span_1080p_upscale.json`) or via `spandrel` FP16 CLI (`scripts/colab/run_span_sr_1080p.py`, `~30s/clip` on a T4), restoring razor-sharp finger edges with zero hallucination.
+4. **Full-Body 3D Recovery (`FlowHMR base_static [+ optional --also-latest]`, Domain 2 / Step 4)**
+   - **Static camera (`--static_camera`) vs `pi4`**: On a fixed 35° studio rig, trajectory delta between `--static_camera` and `--camera pi4` is `< 0.2 cm`. `--static_camera` skips Pi4 SLAM, saving VRAM and fitting cleanly on 16 GB GPUs (`--sam_chunk_size 16`) and 24 GB GPUs (`--sam_chunk_size 32`).
    - **`flowhmr_base` vs `flowhmr_latest` vs `GVHMR`**:
      - `flowhmr_base` preserves full dynamic range (airborne scissor-tuck leaps, deep bow-stance lunges) while reducing raw floor drift by **-80%** (`9.72 cm -> 1.91 cm` on thrust; `4.39 cm -> 0.13 cm` on leap slam).
-     - `flowhmr_latest` applies PHC+ RL physics smoothing (`-26%` lower jitter) but slightly damps extreme acrobatic poses. Use `--also-latest` (`+1.3 s`, reusing Stage 1–3 SAM features) on smooth flat-ground moves (blocks, idles, transitions) and pick the better clip.
-5. **Stage 4b + 5 — Occlusion-Resilient Hand Fusion (`WiLoR-mini 1280 + 3D Wrist ROI` + `fuse_body_hands.py`)**
+     - `flowhmr_latest` applies PHC+ RL physics smoothing (`-26%` lower jitter) but slightly damps extreme acrobatic poses. Use `--also-latest` (`+1.3 s`, reusing FlowHMR's cached detection & SAM features) on smooth flat-ground moves (blocks, idles, transitions) and pick the better clip.
+5. **Wrist-Guided Hand Extraction & World Fusion (`WiLoR-mini 1280 + 3D Wrist ROI` → `fuse_body_hands.py`, Domain 2 / Steps 5–6)**
    - FlowHMR's native SMPL-H hands fail on heavily occluded hands (palm-Y correlation `-0.30..+0.04`).
+   - **Sequential Dependency**: `extract_wilor_hands.py` requires Step 4's body `.npz` (`--gvhmr-npz`) for 3D wrist positions (`joints_3d[t, 20/21]`) used in camera PnP and Pass-2 native-resolution wrist ROI cropping.
    - **Detector sweet spot**: Default YOLO `imgsz=640` downscales 1080p back to 360p; `imgsz=1920` triggers shoe/foot false positives. Capping adaptive `det_imgsz <= 1280` + two-pass **3D wrist-projected native-resolution ROI** raises hard-frame hand detection from `52.1% -> 100%` (thrust R) and `11.8% -> 78.5%` (leap slam).
-   - **Coordinate Alignment**: `fuse_body_hands.py` unwraps axis-angles, resamples FlowHMR 30fps to match 24fps video length `T`, and solves the exact world Y-yaw offset via circular mean `atan2(mean(sin), mean(cos))` (immune to `±180°` wrap flips) to rotate WiLoR palm/thumb/hand vectors into FlowHMR world coordinates.
-6. **Stage 6 — Layer-2 Coupled Weapon-Hand IK + Gate-4 Validator (`docs/RETARGET_AND_IK.md`)**
-   - Breaks the monocular weapon lever-arm amplification (`~2.1m weapon / 0.3m hand spacing`) by stabilizing the weapon rail on the action's gameplay plane while solving closed-loop 2-bone arm IK + 2-bone leg grounding IK + automated `G1/G2/G3` validation.
+   - **Coordinate Alignment**: `fuse_body_hands.py` (pure NumPy, zero Blender dependency) unwraps axis-angles, resamples FlowHMR frames to match the WiLoR clip length `T`, and solves the exact world Y-yaw offset via circular mean `atan2(mean(sin), mean(cos))` (immune to `±180°` wrap flips) to rotate WiLoR palm/thumb/hand vectors into FlowHMR world coordinates, producing the standardized `motion_fullbody_v2.npz` contract.
+6. **Two-Pass Coupled Weapon-Hand IK + Automated Biomechanical QA (Gate-4) (`docs/RETARGET_AND_IK.md`, Domain 3 / Step 7)**
+   - Breaks monocular weapon lever-arm amplification (`~2.1m weapon / 0.3m hand spacing`) by stabilizing the weapon rail on the action's gameplay plane while solving closed-loop 2-bone arm IK + 2-bone leg grounding IK + automated `G1/G2/G3` validation and decoupled `glTF 2.0` export in headless Blender.
 
-## 2. Unified Full-Body Motion Contract (`motion_fullbody_v2.npz`)
+## 3. Unified Full-Body Motion Contract (`motion_fullbody_v2.npz`)
 
-`scripts/local/fuse_body_hands.py` outputs a standardized `.npz` consumed by Blender retargeting:
+`scripts/local/fuse_body_hands.py` outputs a standardized `.npz` (`motion_fullbody_v2.npz` schema) consumed by Blender retargeting:
 
 | Key | Shape | Coordinate System & Meaning |
 |---|---|---|
@@ -36,7 +58,7 @@ This document explains *why* each stage of **BYOMocap** exists and records the e
 | `transl` | `(T, 3)` | Root translation in meters (Y-up) |
 | `betas` | `(T, 10)` | SMPL shape parameters |
 | `joints_3d` | `(T, 24, 3)` | World 3D joint positions via exact SMPL-H FK |
-| `fps` | `(1,)` | Source video framerate (typically `24.0`) |
+| `fps` | `(1,)` | Clip framerate propagated from the fused inputs |
 | `palm_normal_world` | `(T, 2, 3)` | WiLoR `[L, R]` unit palm normals rotated into FlowHMR world |
 | `thumb_axis_world` | `(T, 2, 3)` | WiLoR `[L, R]` unit thumb axes rotated into FlowHMR world |
 | `hand_fwd_world` | `(T, 2, 3)` | WiLoR `[L, R]` unit wrist-to-MCP vectors rotated into FlowHMR world |
