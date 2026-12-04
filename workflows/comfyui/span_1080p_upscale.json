@@ -21,9 +21,8 @@
       "widgets_values": {
         "video": "input_720p_slow.mp4",
         "force_rate": 0,
-        "force_size": "Disabled",
-        "custom_width": 512,
-        "custom_height": 512,
+        "custom_width": 0,
+        "custom_height": 0,
         "frame_load_cap": 0,
         "skip_first_frames": 0,
         "select_every_nth": 1
@@ -82,7 +81,7 @@
         "lanczos",
         1920,
         1080,
-        "disabled"
+        "center"
       ]
     },
     {
@@ -116,7 +115,7 @@
       "id": 6,
       "type": "Note",
       "pos": [400, 290],
-      "size": [550, 170],
+      "size": [560, 185],
       "flags": {},
       "order": 5,
       "mode": 0,
@@ -124,7 +123,7 @@
       "outputs": [],
       "properties": { "text": "" },
       "widgets_values": [
-        "BYOMocap Stage 3 — Zero-Hallucination 1080p SPAN Super-Resolution\n\n1. Place 2xNomosUni_span_multijpg_ldl.safetensors in ComfyUI/models/upscale_models/\n2. Load your generated 720p@24fps 0.5x slow-mo video in VHS_LoadVideo (keep native 24 fps; do NOT apply 60 fps optical-flow interpolation before FlowHMR/WiLoR).\n3. Output is a crisp 1920x1080 CRF-15 MP4 ready for Step 4 (FlowHMR) and Step 5 (WiLoR-mini).\n4. Prefer headless CLI? Run scripts/colab/run_span_sr_1080p.py for identical output."
+        "BYOMocap Step 3 — Reference ComfyUI Template for 1080p SPAN Super-Resolution\n\n1. Place 2xNomosUni_span_multijpg_ldl.safetensors in ComfyUI/models/upscale_models/.\n2. Keep custom_width=0 and custom_height=0 in VHS_LoadVideo so input loads at native resolution.\n3. ImageScale uses lanczos + center crop to reach 1920x1080 without aspect stretching. Set VHS_VideoCombine frame_rate to match your source clip (24 fps default; do NOT interpolate to 60 fps).\n4. Verify widget bindings in your installed ComfyUI-VideoHelperSuite version, or use scripts/colab/run_span_sr_1080p.py (which uses OpenCV INTER_AREA / exact vertical center crop and reads source FPS automatically)."
       ]
     }
   ],
@@ -136,8 +135,8 @@
   ],
   "groups": [
     {
-      "title": "BYOMocap — 1080p SPAN Super-Resolution (Zero Finger Hallucination)",
-      "bounding": [20, 60, 1320, 430],
+      "title": "BYOMocap — 1080p SPAN Super-Resolution Reference Template (Zero Finger Hallucination)",
+      "bounding": [20, 60, 1320, 445],
       "color": "#2A4A62",
       "font_size": 20
     }

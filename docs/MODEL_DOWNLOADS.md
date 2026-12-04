@@ -6,28 +6,19 @@
 
 ## 1. Runtime & Orchestration Environments (Compute-Agnostic)
 
-All GPU stages (`ComfyUI`, `SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably on a **Local CUDA GPU (16–24 GB VRAM)** or on **Google Colab T4/L4** — choose whichever compute topology fits your hardware:
+Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably on a **Local CUDA GPU (`16 GB+ VRAM`)** or on **Google Colab T4/L4** (`~3.5 min/clip`). Video generation hardware requirements depend on the generator you choose.
 
 | Capability | Software / Framework | Where It Runs | Key Packages / Extensions |
 |---|---|---|---|
-| **Visual Workflow Orchestration (Domain 1; extensible via Custom Nodes)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** | Local CUDA GPU or Colab GPU | [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) (`VHS_LoadVideo`, `VHS_VideoCombine`); copy `2xNomosUni_span_multijpg_ldl.safetensors` to `ComfyUI/models/upscale_models/` |
-| **3D Motion Recovery & Fusion** | **Python 3.10+ / PyTorch** (CLI or ComfyUI runner) | Local CUDA GPU or Colab T4/L4 | `FlowHMR`, `wilor-mini`, `spandrel`, `numpy`, `scipy` (plus `rclone` if using Colab Drive caching) |
-| **IK Retargeting & glTF Export** | **Blender 4.x / 5.x** (Headless CLI) | Any OS (macOS / Linux / Windows) | Blender bundled Python (`numpy`, `scipy`) for `retarget_coupled_ik.py` and `validate_motion.py` |
+| **Visual Workflow Orchestration (Domain 1; extensible via Custom Nodes)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** | Local CUDA GPU or Colab GPU | [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) (`VHS_LoadVideo`, `VHS_VideoCombine`); place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/` |
+| **3D Motion Recovery & Fusion (Domain 2)** | **Python 3.10+ / PyTorch (Headless CLI)** | Local CUDA GPU or Colab T4/L4 | `torch`, `numpy`, `scipy`, `opencv-python-headless`, `Pillow`, `ffmpeg`, `spandrel`, `wilor-mini` (plus `rclone` if using Colab Drive caching) |
+| **IK Retargeting & glTF Export (Domain 3)** | **Blender 4.x / 5.x (Headless CLI)** | Any OS (macOS / Linux / Windows) | Blender bundled Python (`numpy`) for `retarget_coupled_ik.py` and `validate_motion.py` |
 
 ---
 
-## 2. Candidate AI Video Generation Models (Step 2 — Choose One)
+## 2. Candidate AI Video Generation Models (Step 2)
 
-BYOMocap does **not** lock you into a single video generator or access method. Pick any `720p+ @ 24fps` I2V / FLF2V model that fits your workflow:
-
-| Model | Notes & BYOMocap Fit |
-|---|---|
-| **MiniMax-H3 / Hailuo** *(Showcase benchmark reference)* | High temporal stability on fast two-handed weapon strikes and acrobatic leaps |
-| **Wan 2.1 / Wan 2.2 (I2V / FLF2V)** | Apache-2.0 open weights; native ComfyUI reference template included (`workflows/comfyui/proxy_i2v_wan_template.json`) |
-| **Kling / Seedance / Veo** | Strong FLF2V support for multi-beat airborne actions (`Key-A -> Key-B -> Key-C`) |
-| **HunyuanVideo / LTX-Video** | Lightweight alternatives well suited for grounded strikes, blocks, and idles |
-
-See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for ComfyUI wiring, prompt contracts, and single-stage I2V vs. two-stage FLF2V recipes.
+BYOMocap is generator-agnostic: pick any `720p+` I2V / FLF2V model (such as **MiniMax-H3 / Hailuo**, **Wan 2.1 / Wan 2.2**, **Kling**, **Seedance**, **Veo**, **HunyuanVideo**, or **LTX-Video**). See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for the authoritative candidate model table, prompt contracts, and single-stage I2V vs. two-stage FLF2V recipes.
 
 ---
 
@@ -44,11 +35,16 @@ See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for ComfyUI wiring, prompt contract
 | 7 | **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | `8.9 MB` | CC BY 4.0; used in both ComfyUI (`models/upscale_models/`) and `run_span_sr_1080p.py` |
 | 8 | **WiLoR-mini** | GitHub [`WarmTail/WiLoR-mini`](https://github.com/WarmTail/WiLoR-mini) | `~250 MB` | Auto-downloaded when installing `wilor-mini` |
 
+### Local GPU Workstation Quick Path
+On a local CUDA machine, you do **not** need Google Drive or `rclone`:
+- `run_span_sr_1080p.py` automatically defaults `--model` to `models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors` (auto-downloading if absent).
+- `run_flowhmr_extract.py` automatically defaults `--work-dir` to `./work_flowhmr` when `/content` is not writable. Export `HF_TOKEN` (for gated `facebook/sam-3d-body-dinov3`) and pass `--smplh-npz /path/to/smplh/neutral/model.npz --out-dir .` — all other FlowHMR checkpoints download automatically into `./work_flowhmr/FlowHMR/`.
+
 ---
 
 ## 4. If Running on Colab — Optional Google Drive Model Cache (Zero GPU Quota)
 
-> **Local GPU users**: Skip this section and store the required models directly on local disk.  
+> **Local GPU users**: Skip this section and use the Local GPU Workstation Quick Path above.  
 > **Colab users**: Caching weights once in Google Drive lets future Colab GPU sessions start in seconds without re-downloading multi-GB checkpoints.
 
 Upload `smplh/neutral/model.npz` once to your Google Drive at:
@@ -96,4 +92,4 @@ drive.flush_and_unmount()
 
 ## 5. Security Hygiene
 - **Never** commit `.hf_token`, `rclone.conf`, `client_secret_*.json`, API keys, or SMPL-H/MANO files to Git (`.gitignore` already excludes all of them).
-- Both `cache_models_to_drive.py` and `run_flowhmr_extract.py` automatically delete `/content/.hf_token` and `/content/.rclone.conf` once model loading finishes.
+- `run_flowhmr_extract.py` automatically deletes ephemeral `.hf_token` and `.rclone.conf` files placed inside `--work-dir` once model loading finishes (and never removes persistent configs outside `--work-dir`).

@@ -13,6 +13,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,12 @@ SPAN_URL = (
     "https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl/resolve/main/"
     "2xNomosUni_span_multijpg_ldl.safetensors"
 )
+
+
+def default_model_path() -> str:
+    if os.access("/content", os.W_OK):
+        return "/content/sr_models/2xNomosUni_span_multijpg_ldl.safetensors"
+    return "models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors"
 
 
 def ensure_deps() -> None:
@@ -40,7 +47,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Upscale video to 1080p via 2xNomosUni SPAN")
     ap.add_argument("--video", required=True, help="Input MP4 (e.g. 720p or 544p)")
     ap.add_argument("--out", required=True, help="Output 1920x1080 MP4")
-    ap.add_argument("--model", default="/content/sr_models/2xNomosUni_span_multijpg_ldl.safetensors")
+    ap.add_argument("--model", default=default_model_path(), help="Path to 2xNomosUni SPAN weights (auto-downloaded if absent)")
     ap.add_argument("--target-width", type=int, default=1920)
     ap.add_argument("--target-height", type=int, default=1080)
     ap.add_argument("--crf", type=int, default=15)

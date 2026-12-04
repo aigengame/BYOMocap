@@ -1,19 +1,19 @@
-# AI Slow-Motion Video Generation Guide (Step 2 — ComfyUI Orchestration)
+# AI Slow-Motion Video Generation Guide (Step 2 — ComfyUI)
 
-This guide covers **Step 2** of the **BYOMocap** pipeline: turning a canonical [Mocap Proxy Actor v2](ACTOR_PROXY_SPEC.md) studio anchor into a clean `720p+ @ 24fps` (`0.5×` slow-motion) video ready for `1080p` SPAN super-resolution and 3D motion recovery.
+This guide covers **Step 2** of **BYOMocap**: turning a canonical [Mocap Proxy Actor v2](ACTOR_PROXY_SPEC.md) studio anchor into a clean `720p+` (`0.5×` slow-motion) video ready for `1080p` SPAN super-resolution (Step 3) and 3D motion recovery (Steps 4–6).
 
-**BYOMocap is generator-agnostic by design** (*Bring Your Own Generator*). ComfyUI orchestrates the reference image, prompt contract, your chosen video generator, and `2xNomosUni SPAN` super-resolution in one reproducible workflow.
+**BYOMocap is generator-agnostic.** ComfyUI orchestrates the reference image, prompt contract, your chosen video generator, and `2xNomosUni SPAN` super-resolution across reproducible workflows (which can optionally be chained into a single graph).
 
 ---
 
-## 1. Candidate Video Generation Models
+## 1. Candidate Video Generation Models (Authoritative List)
 
-Choose any `720p+ @ 24fps` I2V / FLF2V model (and whichever ComfyUI integration or deployment method suits your setup):
+Choose any `720p+` I2V / FLF2V model (and whichever ComfyUI integration or deployment method suits your setup):
 
 | Candidate Models | Highlights & BYOMocap Fit |
 |---|---|
-| **MiniMax-H3 / Hailuo** *(Showcase benchmark reference)* | High temporal stability on fast two-handed weapon strikes and acrobatic leaps |
-| **Wan 2.1 / Wan 2.2 (I2V / FLF2V)** | Apache-2.0 open weights; reference ComfyUI workflow included ([`workflows/comfyui/proxy_i2v_wan_template.json`](../workflows/comfyui/proxy_i2v_wan_template.json)) |
+| **MiniMax-H3 / Hailuo** *(Showcase benchmark reference)* | High temporal stability on fast two-handed weapon strikes and acrobatic leaps (`24 fps` native) |
+| **Wan 2.1 / Wan 2.2 (I2V / FLF2V)** | Apache-2.0 open weights with built-in ComfyUI core nodes (note: match `VHS_VideoCombine` frame rate to native model FPS, e.g. `16 fps` for Wan 2.1) |
 | **Kling / Seedance / Veo** | Strong FLF2V transitions for multi-beat airborne actions (`Key-A -> Key-B -> Key-C`) |
 | **HunyuanVideo / LTX-Video** | Lightweight alternatives well suited for grounded strikes, blocks, and idles |
 
@@ -25,10 +25,11 @@ Choose any `720p+ @ 24fps` I2V / FLF2V model (and whichever ComfyUI integration 
 
 - **Single-Stage I2V (Image-to-Video)** — Best for grounded strikes, lunges, blocks, and idles (e.g., **Staff Thrust**):
   - Input: `proxy_actor_v2_35deg_master.png` as `start_image`.
-  - Duration: `3–5 s` at `0.5×` slow motion (`24 fps`).
+  - Duration: `3–5 s` at `0.5×` slow motion (keep native generator FPS).
 - **Two-Stage FLF2V (First-Last-Frame-to-Video)** — Best for extreme airborne or multi-beat acrobatics (e.g., **Leap Slam**):
   - Generate consistent studio keyframes (Start Stance `Key-A` → Airborne Apex `Key-B` → Grounded Impact `Key-C`) from the same 35° fixed camera.
-  - Generate Segment 1 (`Key-A -> Key-B`) and Segment 2 (`Key-B -> Key-C`) at `0.35×–0.5×` slow motion, then concatenate frame-accurately in ComfyUI (`VHS_BatchManager` / `ImageBatch`) before Step 3 (`SPAN 1080p`).
+  - Generate Segment 1 (`Key-A -> Key-B`) and Segment 2 (`Key-B -> Key-C`) at `0.35×–0.5×` slow motion.
+  - Concatenate frame-accurately in ComfyUI using **`ImageBatch`** while dropping the duplicated `Key-B` boundary frame from Segment 2 (e.g., `skip_first_frames=1` in `VHS_LoadVideo` or `ImageFromBatch`) before Step 3 (`SPAN 1080p`).
 
 ---
 
@@ -71,5 +72,5 @@ Reject and re-roll a generated clip if you observe any of the following failure 
 | Camera pans, zooms, or tilts | Breaks `--static_camera` assumption and causes vertical floor drift | Strengthen camera-lock phrasing; switch to FLF2V with identical studio floor grid in start & end frames |
 | Feet or overhead hands leave frame | FlowHMR hallucinates occluded limb depth | Zoom out your Proxy Actor reference margin (`~15%` headroom + floor margin) |
 | Heavy hand motion blur | WiLoR-mini recall drops sharply | Slow down prompt (`0.4×–0.5×`) or split into 2-stage FLF2V |
-| Pre-applied 60 fps optical-flow interpolation (RIFE/Topaz) | Smears fingers and creates ghosted prop edges | **Never** interpolate pixels to 60 fps before Step 4/5 — keep native `24 fps`; Step 7 remaps to `60 fps` cleanly in skeletal space via `timing_knots` |
+| Pre-applied 60 fps optical-flow interpolation (RIFE/Topaz) | Smears fingers and creates ghosted prop edges | **Never** interpolate pixels to 60 fps before Step 4/5 — keep native generator FPS; Step 7 remaps cleanly to `60 fps` in skeletal space via `timing_knots` |
 | Soft / bending weapon | Inflates left/right grip-lock error | Explicitly specify `rigid straight wooden staff` and verify against orange end caps |

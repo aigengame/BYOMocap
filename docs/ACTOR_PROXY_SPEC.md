@@ -1,6 +1,6 @@
 # Mocap Proxy Actor v2 — Canonical Studio Reference Specification
 
-Reusable identity & studio reference specification for **BYOMocap** (`35° Oblique-Front Monocular Generative Mocap Proxy Pipeline`: `ComfyUI (Proxy Actor v2 -> Pluggable 720p+@24fps 0.5x slow I2V/FLF2V [MiniMax-H3 / Wan / etc.] -> 1080p SPAN SR) -> FlowHMR (base_static) + WiLoR-mini (1280+ROI) -> Two-Pass Coupled IK`).
+Reusable identity & studio reference specification for **BYOMocap** (35° oblique-front studio rig for slow-motion AI video generation, 1080p SPAN super-resolution, FlowHMR + WiLoR-mini 3D recovery, and Two-Pass Coupled IK — see [ARCHITECTURE.md](ARCHITECTURE.md)).
 
 ## Reference Assets (`showcase/actor_ref/`)
 
