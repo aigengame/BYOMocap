@@ -1,9 +1,11 @@
 # BYOMocap — Build Your Own Mocap
 
-**Virtual-Actor Mocap Pipeline: From Generative Video to Game-Ready 3D Motion**
+<p align="center">
+  <strong>AI Mocap Pipeline: From Generative Video to Game-Ready 3D Motion</strong>
+</p>
 
-<p>
-  <img src="assets/byomocap-hero.svg" alt="BYOMocap — Build Your Own Mocap: Virtual-Actor Generative Video to Game-Ready 3D Motion Pipeline" width="460" />
+<p align="center">
+  <img src="assets/byomocap-hero.svg" alt="BYOMocap — Build Your Own Mocap: AI Mocap Pipeline from Generative Video to Game-Ready 3D Motion" width="100%" />
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)

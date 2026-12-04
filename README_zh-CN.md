@@ -1,9 +1,11 @@
 # BYOMocap — Build Your Own Mocap
 
-**虚拟演员驱动的生成式视频 → 游戏级 3D 动作生产管线**
+<p align="center">
+  <strong>AI 动捕管线：从生成式视频到游戏级 3D 动作</strong>
+</p>
 
-<p>
-  <img src="assets/byomocap-hero.svg" alt="BYOMocap — Build Your Own Mocap：虚拟演员驱动的生成式视频到游戏级 3D 动作管线" width="460" />
+<p align="center">
+  <img src="assets/byomocap-hero.svg" alt="BYOMocap — Build Your Own Mocap：从生成式视频到游戏级 3D 动作的 AI 动捕管线" width="100%" />
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
