@@ -116,7 +116,7 @@ python3 scripts/colab/cache_models_to_drive.py \
 - **Fast Trial (Zero Video Generation Needed)**: Want to test 3D extraction and Blender IK immediately? Use the pre-upscaled sample [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4) and jump straight to **Step 4**.
 - **Generate Your Own Action**:
   1. Copy [`showcase/actor_ref/proxy_actor_v2_35deg_master.png`](showcase/actor_ref/proxy_actor_v2_35deg_master.png) (or your own Proxy Actor image) into `ComfyUI/input/`.
-  2. Drag [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) into ComfyUI — use **Wan 2.1 / Wan 2.2** out of the box, or swap the generator subgraph for **MiniMax-H3 / Hailuo**, **Kling**, **Seedance**, or any preferred I2V / FLF2V model.
+  2. In ComfyUI, wire the reference image into your preferred `720p+` I2V / FLF2V generator (the Showcase clips above were generated with **MiniMax-H3**; [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) is included as a native ComfyUI **Wan** node wiring example that can be swapped for **MiniMax-H3**, **Kling**, **Seedance**, or any I2V / FLF2V node).
   3. Keep the locked-camera `0.5×` slow-motion contract (`720p+ @ 24fps`, zero pan/zoom, full body inside frame, rigid prop) → outputs `input_720p_slow.mp4`. See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for single-stage I2V & two-stage FLF2V prompt recipes.
 
 ### Step 3 — Upscale Generated 720p Slow-Mo Video to 1080p (Zero Finger Hallucination)

@@ -102,7 +102,7 @@ BYOMocap 站在开源 3D 视觉生态之上，聚焦解决独立游戏开发者�
 > **重要声明（不含模型权重与角色资产）**：本仓库不包含任何第三方模型权重、人体模型 `.npz` 或演示角色 `.blend` 网格。请按 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) 配置运行环境并获取所需上游资产（`ComfyUI` 与自选视频生成模型、`AMASS SMPL-H / MANO`、需申请授权的 Meta `SAM 3D Body`、`FlowHMR`、`YOLO26m`、`2xNomosUni SPAN`、`WiLoR-mini`）。
 
 ### 1. 配置运行环境与准备模型（ComfyUI、视频候选模型与 3D 视觉权重）
-1. **编排框架与视频生成模型（ComfyUI）**：安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI) 与 [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并准备任意一款 `720p+` I2V / FLF2V 视频生成模型（如 **MiniMax-H3 / Hailuo**、**Wan 2.1 / Wan 2.2**、**Kling**、**Seedance**、**HunyuanVideo** 等，接入与运行方式由你自行决定）。详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
+1. **编排框架与视频生成模型（ComfyUI）**：安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI) 与 [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并准备任意一款 `720p+` I2V / FLF2V 视频生成模型（如 **MiniMax-H3 / Hailuo**、**Wan 2.1 / Wan 2.2**、**Kling**、**Seedance**、**HunyuanVideo** 等）。详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
 2. **下游 3D 与 Blender 环境**：安装 **Blender 4.x / 5.x** 与 Python 3.10+（`numpy`、`scipy`、`wilor-mini`），并获取所需的 3D 视觉与人体模型（`AMASS SMPL-H / MANO`、`SAM 3D Body`、`FlowHMR`、`YOLO26m`）。
 3. **如使用 Colab 部署 — 将下游 3D 视觉模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
 ```bash
@@ -112,11 +112,11 @@ python3 scripts/colab/cache_models_to_drive.py \
   --drive-root /content/drive/MyDrive/byomocap
 ```
 
-### 2. AI 慢放动作视频生成（通过 ComfyUI 编排）
+### 2. AI 慢放动作视频生成
 - **快速试跑（零视频生成成本）**：若想先体验下游 3D 提取与 Blender IK，可直接使用仓库内置的 1080p 演示输入 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
 - **生成自定义动作**：
   1. 将 [`showcase/actor_ref/proxy_actor_v2_35deg_master.png`](showcase/actor_ref/proxy_actor_v2_35deg_master.png)（或你自己的动捕代理演员参考图）复制到 `ComfyUI/input/`。
-  2. 将 [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) 拖入 ComfyUI——默认使用 **Wan 2.1 / Wan 2.2**，也可将生成子图替换为 **MiniMax-H3 / Hailuo**、**Kling**、**Seedance** 或任意偏好的 I2V / FLF2V 模型。
+  2. 在 ComfyUI 中接入你偏好的 `720p+` I2V / FLF2V 视频生成节点（上方 Showcase 实测基准采用 **MiniMax-H3**；仓库同时附带基于 ComfyUI 原生 **Wan** 节点的接线参考模板 [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json)，可自由替换为 **MiniMax-H3**、**Kling**、**Seedance** 或任意 I2V / FLF2V 节点）。
   3. 保持固定 35° 机位 + `0.5×` 慢放契约（`720p+ @ 24fps`、无运镜推拉、全身不出画、刚性道具）→ 输出 `input_720p_slow.mp4`。单段 I2V 与两段式 FLF2V 提示词配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。
 
 ### 3. 720p 慢放视频 1080p 无幻觉超分（`2xNomosUni SPAN`）
