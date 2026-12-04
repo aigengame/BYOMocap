@@ -52,7 +52,7 @@
   <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Pipeline — ComfyUI 全管线编排、三大功能域与算力无关部署架构" width="100%" />
 </p>
 
-- **ComfyUI 全管线编排与算力解耦**：**ComfyUI** 是贯穿整条管线的可视化编排集成框架（[`workflows/comfyui/`](workflows/comfyui/README.md) 现已提供 Domain 1 即用工作流，Domain 2–3 通过 `.mp4` / `.npz` 标准契约以 CLI 对接并规划节点化封装）。所有 GPU 阶段（`ComfyUI`、`SPAN 超分`、`FlowHMR`、`WiLoR-mini`）均与宿主解耦，可按需运行在 **本地 CUDA 显卡（16–24 GB）** 或 **Colab T4/L4**，配合 macOS / Linux / Windows 无头 Blender 完成引擎导出。
+- **ComfyUI 全管线编排**：**ComfyUI** 是贯穿整条管线的可视化编排集成框架（[`workflows/comfyui/`](workflows/comfyui/README.md) 现已提供 Domain 1 即用工作流；Domain 2–3 通过 `.mp4` / `.npz` 标准契约以 CLI 对接，并规划隔离环境自定义节点封装）。
 - **默认 3D 全身恢复主干（`flowhmr_base` + `--static_camera`）**：保留腾空、低弓步、劈砍等高动态爆发幅度，地面高度漂移低至 `0.1–1.9 cm`；在 35° 固定棚拍机位下与 `--camera pi4` 差异 `< 0.2 cm`，16 GB 显存即可稳定运行。
 - **平地稳态平滑招式（附加 `--also-latest`）**：格挡、起手/收势、待机转换等平地招式可在执行 `scripts/colab/run_flowhmr_extract.py` 时附加 `--also-latest`（复用 FlowHMR 缓存的前序检测与 SAM 特征，仅多花约 `+1.3 s`，全身抖动再降约 `26%`），按动作幅度与顺滑度择优使用。
 
@@ -93,7 +93,7 @@ BYOMocap 站在开源 3D 视觉生态之上，聚焦解决独立游戏开发者�
 | **全身 3D 恢复** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **`FlowHMR (base_static)`**（地面漂移降 `80%`、保留爆发幅度）+ 可选 `--also-latest`（约 `+1.3 s`，全身抖动再降 `26%`） |
 | **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`** + 圆均值世界偏航角对齐融合 |
 | **重定向与质检** | 依赖动画师在 DCC 软件中逐帧手动清理（Mocap Cleanup） | 直接 FK 拷贝易出现滑步、穿模或双手脱械 | **双阶段手械耦合 IK**（解析 2-Bone 臂/腿 + 武器轨迹锁定）+ **自动化生物力学与动作契约质检（Gate-4）** |
-| **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **算力与部署无关**：GPU 阶段（ComfyUI / SPAN / FlowHMR / WiLoR）可跑 **本地 CUDA（16–24 GB）** 或 **Colab T4/L4（`~3.5 分钟/条`）** + 跨平台无头 Blender → 网格/动画解耦 glTF 2.0 |
+| **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **算力无关、低门槛**：单条约 `3.5 分钟`（16 GB+ 显存即可，本地/云端不限）+ 跨平台无头 Blender → 网格/动画解耦 glTF 2.0 |
 
 ---
 
@@ -127,7 +127,7 @@ python3 scripts/colab/run_span_sr_1080p.py \
   --out clip_1080p.mp4
 ```
 
-### 4. FlowHMR（`base_static` + SMPL-H FK，本地 CUDA 或 Colab GPU）提取全身 3D 动作
+### 4. FlowHMR（`base_static` + SMPL-H FK）提取全身 3D 动作
 ```bash
 # 默认模式（爆发力武术/腾空动作）：
 python3 scripts/colab/run_flowhmr_extract.py \

@@ -52,7 +52,7 @@ See [docs/ACTOR_PROXY_SPEC.md](docs/ACTOR_PROXY_SPEC.md) for the complete visual
   <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Pipeline — ComfyUI Orchestration across Synthetic Video Capture, 3D Motion Recovery and Fusion, and Retarget/Export (Compute-Agnostic)" width="100%" />
 </p>
 
-- **Full-Pipeline ComfyUI Orchestration (Compute-Agnostic)**: **ComfyUI** is the visual orchestration layer across the pipeline ([`workflows/comfyui/`](workflows/comfyui/README.md) ships ready-to-import workflows for Domain 1; Domains 2–3 connect over `.mp4` / `.npz` contracts via CLI today and pluggable ComfyUI nodes on the Roadmap). All GPU stages (`ComfyUI`, `SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably on a **Local CUDA GPU (16–24 GB)** or **Colab T4/L4**, paired with headless Blender on macOS / Linux / Windows.
+- **Full-Pipeline ComfyUI Orchestration**: **ComfyUI** serves as the visual orchestration layer across the pipeline ([`workflows/comfyui/`](workflows/comfyui/README.md) ships ready-to-import workflows for Domain 1; Domains 2–3 connect cleanly over `.mp4` / `.npz` contracts via CLI today and pluggable ComfyUI nodes on the Roadmap).
 - **Default 3D Body Recovery (`flowhmr_base` + `--static_camera`)**: Preserves explosive martial poses (airborne tucks, deep bow-stance lunges) with `0.1–1.9 cm` floor drift; matches `--camera pi4` within `< 0.2 cm` on a fixed 35° studio rig while fitting cleanly in 16 GB VRAM.
 - **Smooth flat-ground moves (`--also-latest`)**: For blocks, idles, or grounded transitions, append `--also-latest` to `scripts/colab/run_flowhmr_extract.py` (reusing FlowHMR's cached detection & SAM features in only `~+1.3 s` for `~26%` less full-body jitter) and choose the better fit per move.
 
@@ -93,7 +93,7 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 | **Body Recovery** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **`FlowHMR (base_static)`** (`-80%` floor drift, full dynamic range) + optional `--also-latest` (`~+1.3 s`, `~26%` less full-body jitter) |
 | **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** fused via circular-mean world-yaw alignment |
 | **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **biomechanical & action-contract QA (Gate-4)** |
-| **Runtime & Cost** | Specialized studio hardware | Often tied to a fixed local GPU or single-OS app | **Compute-agnostic**: run GPU stages (ComfyUI / SPAN / FlowHMR / WiLoR) on **Local CUDA (16–24 GB)** or **Colab T4/L4 (`~3.5 min/clip`)** + cross-platform headless Blender → decoupled glTF 2.0 |
+| **Runtime & Cost** | Specialized studio hardware | Often tied to a fixed local GPU or single-OS app | **Compute-agnostic & low-cost**: `~3.5 min/clip` on any 16 GB+ GPU (local or cloud) + cross-platform headless Blender → decoupled glTF 2.0 |
 
 ---
 
@@ -127,7 +127,7 @@ python3 scripts/colab/run_span_sr_1080p.py \
   --out clip_1080p.mp4
 ```
 
-### Step 4 — Extract Full-Body 3D Motion via FlowHMR (`base_static` + SMPL-H FK, Local CUDA or Colab GPU)
+### Step 4 — Extract Full-Body 3D Motion via FlowHMR (`base_static` + SMPL-H FK)
 ```bash
 # Default (high-dynamic combat / leaps):
 python3 scripts/colab/run_flowhmr_extract.py \
