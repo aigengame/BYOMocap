@@ -17,7 +17,7 @@
 ---
 
 > **无需动捕服，无需动捕棚，无需真人演员。**  
-> **BYOMocap** 以 **ComfyUI** 为编排集成框架，将专为 3D 视觉估计器设计的合成动捕代理演员（Mocap Proxy Actor）与可插拔慢放 AI 视频生成（支持 `MiniMax-H3`、`Wan 2.1/2.2`、`Kling` 等任意 I2V/FLF2V 模型）衔接，再通过 3D 动作恢复（`FlowHMR` + `WiLoR-mini`）与跨平台无头 Blender IK，在单卡 Colab T4（`~3.5 分钟/条`）+ Blender（macOS / Linux / Windows）上端到端产出 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎动画**。
+> **BYOMocap** 以 **ComfyUI** 为全管线编排集成框架，将专为 3D 视觉估计器设计的合成动捕代理演员（Mocap Proxy Actor）与可插拔慢放 AI 视频生成（支持 `MiniMax-H3`、`Wan 2.1/2.2`、`Kling` 等任意 I2V/FLF2V 模型）衔接，再通过 3D 动作恢复（`FlowHMR` + `WiLoR-mini`）与跨平台无头 Blender IK，端到端产出 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎动画**——算力部署完全解耦，GPU 阶段可自由运行在 **本地 CUDA 显卡（16–24 GB）** 或 **Colab T4/L4（`~3.5 分钟/条`）** + 跨平台 Blender（macOS / Linux / Windows）。
 
 ## 实效展示（Showcase）：AI 输入视频 → 游戏级 3D 动作
 
@@ -49,11 +49,11 @@
 ## 端到端管线（BYOMocap Pipeline）
 
 <p>
-  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Pipeline — ComfyUI 编排、3D 动作恢复与无头 Blender glTF 导出管线" width="100%" />
+  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Pipeline — ComfyUI 全管线编排、三大功能域与算力无关部署架构" width="100%" />
 </p>
 
-- **ComfyUI 编排与生成层（Stage 01–03）**：通过可视化工作流（[`workflows/comfyui/`](workflows/comfyui/README.md)）编排动捕代理演员 v2 参考加载、用户自选的 `0.5×` 慢放 AI 视频生成模型（云端 `MiniMax-H3 / Hailuo`、`Kling`、`Seedance` 或本地开源 `Wan 2.1/2.2` 等）与 `2xNomosUni SPAN` 1080p 无幻觉超分（亦提供等效无头 CLI 脚本）。
-- **默认 3D 全身恢复主干（`flowhmr_base` + `--static_camera`）**：保留腾空、低弓步、劈砍等高动态爆发幅度，地面高度漂移低至 `0.1–1.9 cm`；在 35° 固定棚拍机位下与 `--camera pi4` 差异 `< 0.2 cm`，16 GB Colab T4 即可稳定运行。
+- **ComfyUI 全管线编排与算力解耦**：**ComfyUI** 是贯穿整条管线的可视化编排集成框架（[`workflows/comfyui/`](workflows/comfyui/README.md) 现已提供 Domain 1 即用工作流，Domain 2–3 通过 `.mp4` / `.npz` 标准契约以 CLI 对接并规划节点化封装）。所有 GPU 阶段（`ComfyUI`、`SPAN 超分`、`FlowHMR`、`WiLoR-mini`）均与宿主解耦，可按需运行在 **本地 CUDA 显卡（16–24 GB）** 或 **Colab T4/L4**，配合 macOS / Linux / Windows 无头 Blender 完成引擎导出。
+- **默认 3D 全身恢复主干（`flowhmr_base` + `--static_camera`）**：保留腾空、低弓步、劈砍等高动态爆发幅度，地面高度漂移低至 `0.1–1.9 cm`；在 35° 固定棚拍机位下与 `--camera pi4` 差异 `< 0.2 cm`，16 GB 显存即可稳定运行。
 - **平地稳态平滑招式（附加 `--also-latest`）**：格挡、起手/收势、待机转换等平地招式可在执行 `scripts/colab/run_flowhmr_extract.py` 时附加 `--also-latest`（复用 FlowHMR 缓存的前序检测与 SAM 特征，仅多花约 `+1.3 s`，全身抖动再降约 `26%`），按动作幅度与顺滑度择优使用。
 
 ---
@@ -93,7 +93,7 @@ BYOMocap 站在开源 3D 视觉生态之上，聚焦解决独立游戏开发者�
 | **全身 3D 恢复** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **`FlowHMR (base_static)`**（地面漂移降 `80%`、保留爆发幅度）+ 可选 `--also-latest`（约 `+1.3 s`，全身抖动再降 `26%`） |
 | **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`** + 圆均值世界偏航角对齐融合 |
 | **重定向与质检** | 依赖动画师在 DCC 软件中逐帧手动清理（Mocap Cleanup） | 直接 FK 拷贝易出现滑步、穿模或双手脱械 | **双阶段手械耦合 IK**（解析 2-Bone 臂/腿 + 武器轨迹锁定）+ **自动化生物力学与动作契约质检（Gate-4）** |
-| **成本与平台** | 需专业棚拍设备 | 常绑定高配本地显卡或单一操作系统 | **ComfyUI**（本地/云端）+ **Colab T4/L4（`~3.5 分钟/条`）** + 跨平台无头 Blender（macOS / Linux / Windows）→ 网格/动画解耦 glTF 2.0 |
+| **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **算力与部署无关**：GPU 阶段（ComfyUI / SPAN / FlowHMR / WiLoR）可跑 **本地 CUDA（16–24 GB）** 或 **Colab T4/L4（`~3.5 分钟/条`）** + 跨平台无头 Blender → 网格/动画解耦 glTF 2.0 |
 
 ---
 
@@ -127,7 +127,7 @@ python3 scripts/colab/run_span_sr_1080p.py \
   --out clip_1080p.mp4
 ```
 
-### 4. FlowHMR（`base_static` + SMPL-H FK）提取全身 3D 动作
+### 4. FlowHMR（`base_static` + SMPL-H FK，本地 CUDA 或 Colab GPU）提取全身 3D 动作
 ```bash
 # 默认模式（爆发力武术/腾空动作）：
 python3 scripts/colab/run_flowhmr_extract.py \

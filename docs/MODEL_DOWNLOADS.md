@@ -4,13 +4,15 @@
 
 ---
 
-## 1. Runtime & Orchestration Environments
+## 1. Runtime & Orchestration Environments (Compute-Agnostic)
 
-| Layer | Runtime | Role in BYOMocap | Key Packages / Extensions |
+All GPU stages (`ComfyUI`, `SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably on a **Local CUDA GPU (16–24 GB VRAM)** or on **Google Colab T4/L4** — choose whichever compute topology fits your hardware:
+
+| Capability | Software / Framework | Where It Runs | Key Packages / Extensions |
 |---|---|---|---|
-| **Orchestration & Generation (Stage 1–3)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** (local or cloud) | Pipeline orchestration framework for Proxy Actor reference loading, pluggable AI slow-motion video generation, and `2xNomosUni SPAN` 1080p super-resolution | [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) (`VHS_LoadVideo`, `VHS_VideoCombine`); copy `2xNomosUni_span_multijpg_ldl.safetensors` to `ComfyUI/models/upscale_models/` |
-| **3D Motion Extraction (Stage 4a–4b)** | **Google Colab T4/L4** (or local CUDA GPU) + Python 3.10+ | Runs `FlowHMR (base_static / --also-latest)`, `WiLoR-mini`, and optional CLI `run_span_sr_1080p.py` | PyTorch, `spandrel`, `wilor-mini`, `rclone` (optional for headless Drive caching) |
-| **IK Retargeting & Export (Stage 5–6)** | **Blender 4.x / 5.x** (macOS / Linux / Windows) | Headless `fuse_body_hands.py`, `retarget_coupled_ik.py`, `validate_motion.py`, and decoupled `glTF 2.0 (.glb)` export | Blender bundled Python (`numpy`, `scipy`) |
+| **Full-Pipeline Orchestration** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** | Local CUDA GPU or Colab GPU | [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) (`VHS_LoadVideo`, `VHS_VideoCombine`); copy `2xNomosUni_span_multijpg_ldl.safetensors` to `ComfyUI/models/upscale_models/` |
+| **3D Motion Recovery & Fusion** | **Python 3.10+ / PyTorch** (CLI or ComfyUI runner) | Local CUDA GPU or Colab T4/L4 | `FlowHMR`, `wilor-mini`, `spandrel`, `numpy`, `scipy`; optional `rclone` for Google Drive model caching |
+| **IK Retargeting & glTF Export** | **Blender 4.x / 5.x** (Headless CLI) | Any OS (macOS / Linux / Windows) | Blender bundled Python (`numpy`, `scipy`) for `retarget_coupled_ik.py` and `validate_motion.py` |
 
 ---
 

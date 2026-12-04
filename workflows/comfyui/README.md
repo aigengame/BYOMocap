@@ -1,6 +1,9 @@
 # BYOMocap ComfyUI Workflows
 
-**ComfyUI** serves as BYOMocap's visual orchestration and generation integration layer for **Stage 1–3** (Proxy Actor reference setup, pluggable AI slow-motion video generation, and zero-hallucination `2xNomosUni SPAN` 1080p super-resolution), producing a standardized `clip_1080p.mp4` contract for downstream 3D extraction (`FlowHMR` + `WiLoR-mini`) and headless Blender IK export.
+**ComfyUI** is BYOMocap's overarching visual orchestration framework — compute-agnostic across **Local CUDA GPUs (16–24 GB)** and **Google Colab GPUs**.
+
+- **Shipped today (Domain 1 — Stages 01–03)**: Ready-to-import workflows for Proxy Actor reference loading, pluggable slow-motion AI video generation, and deterministic `2xNomosUni SPAN` 1080p super-resolution, outputting the standardized `clip_1080p.mp4` contract.
+- **Downstream integration (Domains 2–3 — Stages 04–06)**: 3D motion recovery (`FlowHMR` + `WiLoR-mini` + `fuse_body_hands.py`) and headless Blender IK export connect cleanly over the `.mp4` and `.npz` contracts (executed via CLI today on either local CUDA or Colab GPU, and designed to plug into the same ComfyUI graph via isolated-environment Custom Nodes on the Roadmap).
 
 ## Included Workflows
 

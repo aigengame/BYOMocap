@@ -1,8 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 302" width="780" height="245" role="img" aria-label="BYOMocap 3-Zone End-to-End Pipeline: ComfyUI Orchestration, 3D Extraction, and Headless Blender glTF Export">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 344" width="780" height="274" role="img" aria-label="BYOMocap Pipeline: ComfyUI Orchestration across Synthetic Capture, 3D Motion Recovery and Fusion, and Engine Export (Compute-Agnostic)">
   <defs>
     <linearGradient id="pBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#090E1A"/>
       <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="orchBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1A183A"/>
+      <stop offset="55%" stop-color="#112236"/>
+      <stop offset="100%" stop-color="#0F2624"/>
     </linearGradient>
     <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 1 1 L 9 5 L 1 9 z" fill="#22D3EE"/>
@@ -20,143 +25,143 @@
   </defs>
 
   <!-- Outer card frame -->
-  <rect x="2" y="2" width="956" height="298" rx="16" fill="url(#pBg)" stroke="#1E293B" stroke-width="1.5"/>
+  <rect x="2" y="2" width="976" height="340" rx="16" fill="url(#pBg)" stroke="#1E293B" stroke-width="1.5"/>
 
-  <!-- Top subtitle -->
-  <text x="22" y="29" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.5" font-weight="600" letter-spacing="0.15">ComfyUI Orchestration → 3D Motion Recovery → Game-Ready glTF 2.0</text>
+  <!-- ================= TOP LAYER: ORCHESTRATION PLANE (Spans Full Pipeline) ================= -->
+  <rect x="18" y="16" width="944" height="30" rx="9" fill="url(#orchBar)" stroke="#6366F1" stroke-opacity="0.55" stroke-width="1.2"/>
+  <rect x="28" y="22" width="114" height="18" rx="9" fill="#312E81"/>
+  <text x="85" y="34.2" text-anchor="middle" fill="#E0E7FF" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.8" font-weight="700" letter-spacing="0.4">ORCHESTRATION</text>
+  <text x="154" y="34.8" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11" font-weight="700">ComfyUI Full-Pipeline Framework</text>
+  <text x="358" y="34.8" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="10.2" font-weight="500">·  01–03 Ready-to-Import Workflows  |  04–06 Headless CLI &amp; Pluggable ComfyUI Nodes (Roadmap)</text>
 
-  <!-- 3-Zone Legend Pills (Top Right) -->
-  <g transform="translate(490, 15)">
-    <rect x="0" y="0" width="144" height="20" rx="10" fill="#171632" stroke="#818CF8" stroke-opacity="0.6"/>
-    <circle cx="12" cy="10" r="3.5" fill="#818CF8"/>
-    <text x="22" y="13.5" fill="#C7D2FE" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3" font-weight="600">ComfyUI (Gen &amp; SR)</text>
+  <!-- ================= MIDDLE LAYER: 3 FUNCTIONAL DOMAINS (Strictly By Data Contract) ================= -->
+  <!-- Domain 1: Synthetic Video Capture (Stages 01-03) -->
+  <rect x="18" y="58" width="404" height="236" rx="12" fill="#101327" stroke="#312E81" stroke-dasharray="4 4"/>
+  <text x="30" y="76" fill="#A5B4FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.3">DOMAIN 1 · SYNTHETIC VIDEO CAPTURE</text>
+  <text x="410" y="76" text-anchor="end" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="600">Output: 1080p MP4</text>
+  <text x="220" y="283" text-anchor="middle" fill="#818CF8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2" font-weight="600">Zero-Actor Virtual Stage · Fixed 35° Rig · 0.5× Slow-Mo</text>
 
-    <rect x="152" y="0" width="144" height="20" rx="10" fill="#0E2030" stroke="#22D3EE" stroke-opacity="0.55"/>
-    <circle cx="164" cy="10" r="3.5" fill="#22D3EE"/>
-    <text x="174" y="13.5" fill="#A5F3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3" font-weight="600">Colab / GPU (3D Extract)</text>
+  <!-- Domain 2: 3D Motion Recovery & Fusion (Stages 04a, 04b, 05) -->
+  <rect x="434" y="58" width="322" height="236" rx="12" fill="#0C1928" stroke="#155E75" stroke-dasharray="4 4"/>
+  <text x="446" y="76" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.3">DOMAIN 2 · 3D RECOVERY &amp; FUSION</text>
+  <text x="744" y="76" text-anchor="end" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="600">Output: fullbody.npz</text>
+  <text x="595" y="283" text-anchor="middle" fill="#22D3EE" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2" font-weight="600">World-Grounded SMPL-H + Hands → Unified .npz Contract</text>
 
-    <rect x="304" y="0" width="146" height="20" rx="10" fill="#0F1F1D" stroke="#34D399" stroke-opacity="0.55"/>
-    <circle cx="316" cy="10" r="3.5" fill="#34D399"/>
-    <text x="326" y="13.5" fill="#A7F3D0" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3" font-weight="600">Headless Blender (IK)</text>
-  </g>
-
-  <!-- ================= THREE ENVIRONMENT ZONE BACKDROPS ================= -->
-  <!-- Zone 1: ComfyUI Orchestration (Stages 01-03) -->
-  <rect x="18" y="48" width="416" height="236" rx="12" fill="#101327" stroke="#312E81" stroke-dasharray="4 4"/>
-  <text x="226" y="272" text-anchor="middle" fill="#818CF8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="600" letter-spacing="0.2">ComfyUI Workflow Orchestration (Stage 01–03 · SPAN also supports Colab CLI)</text>
-
-  <!-- Zone 2: Cloud / Local GPU 3D Extraction (Stages 04a-04b) -->
-  <rect x="444" y="48" width="160" height="236" rx="12" fill="#0C1928" stroke="#155E75" stroke-dasharray="4 4"/>
-  <text x="524" y="272" text-anchor="middle" fill="#22D3EE" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="600" letter-spacing="0.2">Colab T4/L4 or Local GPU</text>
-
-  <!-- Zone 3: Local Headless Blender (Stages 05-06) -->
-  <rect x="614" y="48" width="328" height="236" rx="12" fill="#0B1819" stroke="#164E3F" stroke-dasharray="4 4"/>
-  <text x="778" y="272" text-anchor="middle" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="600" letter-spacing="0.2">Cross-Platform Headless Blender (macOS / Linux / Windows)</text>
+  <!-- Domain 3: Rig Retargeting, QA & Engine Export (Stage 06) -->
+  <rect x="768" y="58" width="194" height="236" rx="12" fill="#0B1819" stroke="#164E3F" stroke-dasharray="4 4"/>
+  <text x="780" y="76" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.3">DOMAIN 3 · RETARGET &amp; EXPORT</text>
+  <text x="865" y="283" text-anchor="middle" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2" font-weight="600">Profile-Driven Headless Blender</text>
 
   <!-- ================= STAGE 01: Proxy Actor v2 ================= -->
-  <g transform="translate(30, 94)">
-    <rect x="0" y="0" width="116" height="128" rx="11" fill="#161B33" stroke="#6366F1" stroke-opacity="0.75" stroke-width="1.4"/>
+  <g transform="translate(28, 102)">
+    <rect x="0" y="0" width="114" height="128" rx="11" fill="#161B33" stroke="#6366F1" stroke-opacity="0.75" stroke-width="1.4"/>
     <rect x="10" y="10" width="30" height="16" rx="8" fill="#312E81"/>
     <text x="25" y="21.5" text-anchor="middle" fill="#C7D2FE" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="700">01</text>
-    <text x="10" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.8" font-weight="700">Proxy Actor v2</text>
-    <text x="10" y="64" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3">• 35° studio rig</text>
-    <text x="10" y="79" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3">• 10 cyan bands</text>
-    <text x="10" y="94" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3">• Diagonal grid</text>
-    <text x="10" y="109" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3">• Bare hands</text>
+    <text x="10" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.6" font-weight="700">Proxy Actor v2</text>
+    <text x="10" y="64" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• 35° studio rig</text>
+    <text x="10" y="79" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• 10 cyan bands</text>
+    <text x="10" y="94" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• Diagonal grid</text>
+    <text x="10" y="109" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• Bare hands</text>
   </g>
 
   <!-- Arrow 01 -> 02 -->
-  <line x1="146" y1="158" x2="164" y2="158" stroke="#818CF8" stroke-width="2" marker-end="url(#arrViolet)"/>
+  <line x1="142" y1="166" x2="158" y2="166" stroke="#818CF8" stroke-width="2" marker-end="url(#arrViolet)"/>
 
   <!-- ================= STAGE 02: AI Video Gen (Pluggable) ================= -->
-  <g transform="translate(168, 94)">
-    <rect x="0" y="0" width="122" height="128" rx="11" fill="#161B33" stroke="#818CF8" stroke-opacity="0.85" stroke-width="1.5"/>
+  <g transform="translate(162, 102)">
+    <rect x="0" y="0" width="120" height="128" rx="11" fill="#161B33" stroke="#818CF8" stroke-opacity="0.85" stroke-width="1.5"/>
     <rect x="10" y="10" width="30" height="16" rx="8" fill="#312E81"/>
     <text x="25" y="21.5" text-anchor="middle" fill="#C7D2FE" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="700">02</text>
-    <text x="46" y="21.5" fill="#A5B4FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="700">PLUGGABLE</text>
-    <text x="10" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.8" font-weight="700">AI Video Gen</text>
-    <text x="10" y="63" fill="#A5B4FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2" font-weight="600">H3 / Wan / Any I2V</text>
-    <text x="10" y="80" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3">• 720p+ @ 24 fps</text>
-    <text x="10" y="95" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3">• 0.5× slow-mo</text>
-    <text x="10" y="110" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3">• Static camera</text>
+    <text x="45" y="21.5" fill="#A5B4FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.4" font-weight="700">PLUGGABLE</text>
+    <text x="10" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.6" font-weight="700">AI Video Gen</text>
+    <text x="10" y="63" fill="#A5B4FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.1" font-weight="600">H3 / Wan / Any I2V</text>
+    <text x="10" y="80" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• 720p+ @ 24 fps</text>
+    <text x="10" y="95" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• 0.5× slow-mo</text>
+    <text x="10" y="110" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• Static camera</text>
   </g>
 
   <!-- Arrow 02 -> 03 -->
-  <line x1="290" y1="158" x2="308" y2="158" stroke="#818CF8" stroke-width="2" marker-end="url(#arrViolet)"/>
+  <line x1="282" y1="166" x2="298" y2="166" stroke="#818CF8" stroke-width="2" marker-end="url(#arrViolet)"/>
 
   <!-- ================= STAGE 03: 1080p SPAN SR ================= -->
-  <g transform="translate(312, 94)">
-    <rect x="0" y="0" width="108" height="128" rx="11" fill="#131E33" stroke="#38BDF8" stroke-opacity="0.75" stroke-width="1.4"/>
+  <g transform="translate(302, 102)">
+    <rect x="0" y="0" width="110" height="128" rx="11" fill="#131E33" stroke="#38BDF8" stroke-opacity="0.75" stroke-width="1.4"/>
     <rect x="10" y="10" width="30" height="16" rx="8" fill="#0C4A6E"/>
     <text x="25" y="21.5" text-anchor="middle" fill="#BAE6FD" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="700">03</text>
-    <text x="10" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.8" font-weight="700">1080p SR</text>
-    <text x="10" y="63" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2" font-weight="600">2xNomosUni SPAN</text>
-    <text x="10" y="80" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• ComfyUI / CLI</text>
-    <text x="10" y="95" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• Zero finger</text>
-    <text x="16" y="109" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">hallucination</text>
+    <text x="10" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.6" font-weight="700">1080p SR</text>
+    <text x="10" y="63" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.1" font-weight="600">2xNomosUni SPAN</text>
+    <text x="10" y="80" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.1">• ComfyUI / CLI</text>
+    <text x="10" y="95" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.1">• Zero finger</text>
+    <text x="16" y="109" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.1">hallucination</text>
   </g>
 
   <!-- Fork Arrows 03 -> 04a & 04b -->
-  <path d="M420,138 C436,138 436,107 452,107" fill="none" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrCyan)"/>
-  <path d="M420,178 C436,178 436,211 452,211" fill="none" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrCyan)"/>
+  <path d="M412,146 C428,146 428,132 442,132" fill="none" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrCyan)"/>
+  <path d="M412,186 C428,186 428,224 442,224" fill="none" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrCyan)"/>
 
   <!-- ================= STAGE 04a: FlowHMR (Body) ================= -->
-  <g transform="translate(456, 64)">
-    <rect x="0" y="0" width="136" height="86" rx="10" fill="#102233" stroke="#22D3EE" stroke-width="1.6" filter="url(#pGlow)"/>
+  <g transform="translate(446, 90)">
+    <rect x="0" y="0" width="142" height="84" rx="10" fill="#102233" stroke="#22D3EE" stroke-width="1.6" filter="url(#pGlow)"/>
     <rect x="10" y="8" width="32" height="15" rx="7.5" fill="#164E63"/>
     <text x="26" y="18.8" text-anchor="middle" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.5" font-weight="700">04a</text>
-    <text x="48" y="19" fill="#22D3EE" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700">BODY</text>
+    <text x="48" y="19" fill="#22D3EE" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3" font-weight="700">BODY</text>
     <text x="10" y="39" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.5" font-weight="700">FlowHMR</text>
-    <text x="10" y="55" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9">base_static (+latest)</text>
-    <text x="10" y="71" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="600">-80% floor drift</text>
+    <text x="10" y="54" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9">base_static (+latest)</text>
+    <text x="10" y="70" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="600">-80% floor drift</text>
   </g>
 
   <!-- ================= STAGE 04b: WiLoR-mini (Hands) ================= -->
-  <g transform="translate(456, 168)">
-    <rect x="0" y="0" width="136" height="86" rx="10" fill="#102233" stroke="#22D3EE" stroke-opacity="0.8" stroke-width="1.5"/>
+  <g transform="translate(446, 182)">
+    <rect x="0" y="0" width="142" height="84" rx="10" fill="#102233" stroke="#22D3EE" stroke-opacity="0.8" stroke-width="1.5"/>
     <rect x="10" y="8" width="32" height="15" rx="7.5" fill="#164E63"/>
     <text x="26" y="18.8" text-anchor="middle" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.5" font-weight="700">04b</text>
-    <text x="48" y="19" fill="#38BDF8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700">HANDS</text>
+    <text x="48" y="19" fill="#38BDF8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3" font-weight="700">HANDS</text>
     <text x="10" y="39" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.5" font-weight="700">WiLoR-mini</text>
-    <text x="10" y="55" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9">1280 + 3D Wrist ROI</text>
-    <text x="10" y="71" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="600">Up to 100% recall</text>
+    <text x="10" y="54" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9">1280 + 3D Wrist ROI</text>
+    <text x="10" y="70" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="600">Up to 100% recall</text>
   </g>
 
   <!-- Merge Arrows 04a/04b -> 05 -->
-  <path d="M592,107 C608,107 608,144 622,144" fill="none" stroke="#34D399" stroke-width="2" marker-end="url(#arrGreen)"/>
-  <path d="M592,211 C608,211 608,172 622,172" fill="none" stroke="#34D399" stroke-width="2" marker-end="url(#arrGreen)"/>
+  <path d="M588,132 C604,132 604,152 616,152" fill="none" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrCyan)"/>
+  <path d="M588,224 C604,224 604,178 616,178" fill="none" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrCyan)"/>
 
-  <!-- ================= STAGE 05: Circular-Mean Fusion ================= -->
-  <g transform="translate(626, 94)">
-    <rect x="0" y="0" width="122" height="128" rx="11" fill="#0F2321" stroke="#34D399" stroke-opacity="0.75" stroke-width="1.4"/>
-    <rect x="10" y="10" width="30" height="16" rx="8" fill="#064E3B"/>
-    <text x="25" y="21.5" text-anchor="middle" fill="#A7F3D0" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="700">05</text>
-    <text x="10" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.8" font-weight="700">Body + Hand</text>
-    <text x="10" y="62" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="600">World Fusion</text>
-    <text x="10" y="79" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3">• Circular-mean</text>
-    <text x="16" y="93" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3">Y-yaw align</text>
-    <text x="10" y="109" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3">• Unified .npz</text>
+  <!-- ================= STAGE 05: Circular-Mean Fusion (Inside Domain 2) ================= -->
+  <g transform="translate(620, 102)">
+    <rect x="0" y="0" width="126" height="128" rx="11" fill="#0F232E" stroke="#22D3EE" stroke-opacity="0.75" stroke-width="1.4"/>
+    <rect x="10" y="10" width="30" height="16" rx="8" fill="#164E63"/>
+    <text x="25" y="21.5" text-anchor="middle" fill="#A5F3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="700">05</text>
+    <text x="10" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.6" font-weight="700">Body + Hand</text>
+    <text x="10" y="62" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4" font-weight="600">World Fusion</text>
+    <text x="10" y="79" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• Circular-mean</text>
+    <text x="16" y="93" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">Y-yaw align</text>
+    <text x="10" y="109" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2">• Unified .npz</text>
   </g>
 
   <!-- Arrow 05 -> 06 -->
-  <line x1="748" y1="158" x2="770" y2="158" stroke="#34D399" stroke-width="2" marker-end="url(#arrGreen)"/>
+  <line x1="746" y1="166" x2="780" y2="166" stroke="#34D399" stroke-width="2" marker-end="url(#arrGreen)"/>
 
-  <!-- ================= STAGE 06: Coupled IK + QA + glTF ================= -->
-  <g transform="translate(774, 76)">
-    <rect x="0" y="0" width="154" height="164" rx="11" fill="#0F2622" stroke="#34D399" stroke-width="1.8" filter="url(#pGlow)"/>
+  <!-- ================= STAGE 06: Coupled IK + QA + glTF (Domain 3) ================= -->
+  <g transform="translate(784, 94)">
+    <rect x="0" y="0" width="164" height="168" rx="11" fill="#0F2622" stroke="#34D399" stroke-width="1.8" filter="url(#pGlow)"/>
     <rect x="12" y="10" width="30" height="16" rx="8" fill="#065F46"/>
     <text x="27" y="21.5" text-anchor="middle" fill="#A7F3D0" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="700">06</text>
-    <text x="48" y="21.5" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700">GAME-READY</text>
+    <text x="48" y="21.5" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.3" font-weight="700">GAME-READY</text>
 
     <text x="12" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="12.2" font-weight="800">Coupled IK + QA</text>
-    <text x="12" y="65" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5">• 2-Bone Arm/Leg IK</text>
-    <text x="12" y="80" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5">• Sub-4mm grip lock</text>
-    <text x="12" y="95" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5">• Timing-knot 60fps</text>
-    <text x="12" y="110" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5">• Gate-4 Scorecard</text>
+    <text x="12" y="65" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• 2-Bone Arm/Leg IK</text>
+    <text x="12" y="80" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Sub-4mm grip lock</text>
+    <text x="12" y="95" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Timing-knot 60fps</text>
+    <text x="12" y="110" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Gate-4 Scorecard</text>
 
     <!-- Engine Export Pill -->
-    <rect x="12" y="124" width="130" height="28" rx="8" fill="#064E3B" stroke="#34D399" stroke-opacity="0.7"/>
-    <text x="77" y="137" text-anchor="middle" fill="#ECFDF5" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700">Decoupled glTF 2.0</text>
-    <text x="77" y="148" text-anchor="middle" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.2">Godot · Unreal · Unity</text>
+    <rect x="12" y="126" width="140" height="29" rx="8" fill="#064E3B" stroke="#34D399" stroke-opacity="0.7"/>
+    <text x="82" y="139.5" text-anchor="middle" fill="#ECFDF5" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.6" font-weight="700">Decoupled glTF 2.0</text>
+    <text x="82" y="150.5" text-anchor="middle" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.3">Godot · Unreal · Unity</text>
   </g>
+
+  <!-- ================= BOTTOM LAYER: COMPUTE & DEPLOYMENT AGNOSTIC STRIP ================= -->
+  <rect x="18" y="304" width="944" height="28" rx="8" fill="#0D1524" stroke="#1E293B" stroke-width="1"/>
+  <rect x="28" y="309" width="128" height="18" rx="9" fill="#0F2924" stroke="#34D399" stroke-opacity="0.45"/>
+  <text x="92" y="321.2" text-anchor="middle" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.5" font-weight="700" letter-spacing="0.3">COMPUTE-AGNOSTIC</text>
+  <text x="168" y="321.6" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.8" font-weight="500">Run GPU stages (ComfyUI · SPAN · FlowHMR · WiLoR) on Local CUDA (16–24 GB) or Colab T4/L4  ·  Headless Blender on macOS / Linux / Windows</text>
 </svg>
