@@ -348,9 +348,10 @@ def main() -> None:
             cfg[k] = v
 
     gv = dict(np.load(args.gvhmr_npz))
-    joints_3d = gv["joints_3d"]  # (T_gv, 24, 3)
+    joints_3d = np.asarray(gv["joints_3d"], dtype=np.float32)  # (T_gv, 24+, 3)
 
     cap = cv2.VideoCapture(args.video)
+    vid_fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
     frames_bgr = []
     while True:
         ok, fr = cap.read()
@@ -358,8 +359,30 @@ def main() -> None:
             break
         frames_bgr.append(fr)
     cap.release()
-    T = min(len(frames_bgr), len(joints_3d))
+    T = len(frames_bgr)
+    assert T > 0, f"No frames decoded from {args.video}"
     H, W = frames_bgr[0].shape[:2]
+
+    # Resample body prior arrays to exact video frame count T if FlowHMR/GVHMR fps differed
+    if len(joints_3d) != T and len(joints_3d) > 1:
+        t_src = len(joints_3d)
+        xs = np.linspace(0.0, t_src - 1.0, T)
+        x0 = np.floor(xs).astype(np.int64)
+        x1 = np.minimum(x0 + 1, t_src - 1)
+        alpha = (xs - x0).astype(np.float32)
+
+        def _lin_resamp(arr: np.ndarray) -> np.ndarray:
+            flat = arr.reshape(t_src, -1).astype(np.float32)
+            out = flat[x0] * (1.0 - alpha[:, None]) + flat[x1] * alpha[:, None]
+            return out.reshape((T,) + arr.shape[1:])
+
+        print(f"[RESAMPLE] Aligning body prior {t_src}f -> video {T}f ({vid_fps:.2f}fps)", flush=True)
+        joints_3d = _lin_resamp(joints_3d)
+        gv["joints_3d"] = joints_3d
+        for key in ("global_orient", "body_pose", "transl", "trans", "poses", "betas"):
+            if key in gv and np.asarray(gv[key]).ndim >= 1 and len(gv[key]) == t_src:
+                gv[key] = _lin_resamp(np.asarray(gv[key]))
+    gv["fps"] = np.array([vid_fps], dtype=np.float32)
 
     det_imgsz = resolve_det_imgsz(
         W, H,

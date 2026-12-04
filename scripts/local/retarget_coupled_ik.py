@@ -200,6 +200,8 @@ def retarget_decoupled_action(arm, cfg: dict, M_align, sole_offsets, grip_r, gri
     hips_rest_pos = mw @ arm.data.bones["CTRL-hips"].head_local
 
     # Pass 1: Apply real-human body prior to measure grounding + live wrists & elbows
+    if arm.animation_data is None:
+        arm.animation_data_create()
     base.reset_all_ctrl_bones(arm)
     arm.animation_data.action = None
     sole_zs = []
@@ -786,6 +788,8 @@ def main():
     ap.add_argument("--config", required=True, help="Action JSON config (single dict or list of dicts)")
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
     ap.add_argument("--rig-profile", default="", help="Optional JSON rig profile (configs/rig_profiles/*.json)")
+    ap.add_argument("--npz-override", default="", help="Optional fullbody .npz path overriding `npz` in every matched action config")
+    ap.add_argument("--action-filter", default="", help="Optional comma-separated action names or tags to process from --config")
     ap.add_argument("--blend-out", default="", help="Optional output .blend path (defaults to in-place if --save)")
     ap.add_argument("--save", action="store_true")
     ap.add_argument("--export-glb-dir", default="", help="Optional output directory to export decoupled character_model.glb + character_anims.glb")
@@ -798,6 +802,13 @@ def main():
     cfgs = json.loads(open(args.config).read())
     if isinstance(cfgs, dict):
         cfgs = [cfgs]
+    if args.action_filter:
+        allow = {s.strip() for s in args.action_filter.split(",") if s.strip()}
+        cfgs = [c for c in cfgs if c.get("action") in allow or c.get("tag") in allow]
+        assert cfgs, f"No action config matched --action-filter={args.action_filter!r}"
+    if args.npz_override:
+        for c in cfgs:
+            c["npz"] = args.npz_override
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene

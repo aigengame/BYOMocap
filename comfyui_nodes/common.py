@@ -1,0 +1,125 @@
+"""Shared subprocess, VRAM-release, and path utilities for BYOMocap ComfyUI Custom Nodes.
+
+Kept strictly free of heavy top-level imports (`torch`, `cv2`, `comfy`, `bpy`) so
+both ComfyUI plugin discovery and standalone CLI usage stay fast and side-effect free.
+"""
+from __future__ import annotations
+
+import gc
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def resolve_repo_path(raw: str) -> str:
+    """Resolve non-empty relative paths against REPO_ROOT if not found relative to CWD."""
+    val = (raw or "").strip()
+    if not val:
+        return ""
+    p = Path(val).expanduser()
+    if p.is_absolute() or p.exists():
+        return str(p.resolve())
+    cand = REPO_ROOT / p
+    if cand.exists():
+        return str(cand.resolve())
+    return str(p)
+
+
+def resolve_python_exe(python_exe: str) -> str:
+    val = (python_exe or "").strip()
+    return val if val else sys.executable
+
+
+def resolve_blender_exe(blender_exe: str) -> str:
+    val = (blender_exe or "").strip()
+    if val:
+        found = shutil.which(val)
+        return found if found else val
+    for cand in (
+        "blender",
+        "/content/blender/blender",
+        "/Applications/Blender.app/Contents/MacOS/Blender",
+    ):
+        found = shutil.which(cand)
+        if found:
+            return found
+        if Path(cand).is_file():
+            return cand
+    return "blender"
+
+
+def release_comfy_vram() -> None:
+    """Ask ComfyUI (if loaded in this process) to unload cached models and release VRAM.
+
+    Essential on 16-24 GB GPUs when transitioning from 33B MiniMax-H3 / SPAN SR
+    to FlowHMR + SAM 3D Body or WiLoR-mini subprocesses.
+    """
+    try:
+        import comfy.model_management as mm  # type: ignore
+
+        mm.unload_all_models()
+        mm.soft_empty_cache()
+    except Exception:
+        pass
+
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+    except Exception:
+        pass
+
+    gc.collect()
+
+
+def run_cli(
+    cmd: list[str],
+    *,
+    cwd: Path | str | None = None,
+    env: dict[str, str] | None = None,
+    label: str = "BYOMocap",
+) -> str:
+    """Execute a BYOMocap CLI script in an isolated subprocess and return combined output."""
+    work_cwd = str(cwd) if cwd else str(REPO_ROOT)
+    run_env = os.environ.copy()
+    if env:
+        run_env.update(env)
+
+    print(f"[{label}] $ {' '.join(cmd)}", flush=True)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=work_cwd,
+        env=run_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    lines: list[str] = []
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+        lines.append(line)
+    rc = proc.wait()
+    output = "".join(lines)
+    if rc != 0:
+        tail = "".join(lines[-40:])
+        raise RuntimeError(f"[{label}] Command exited with code {rc}:\n{' '.join(cmd)}\n--- tail ---\n{tail}")
+    return output
+
+
+def load_image_tensor(path: str | Path):
+    """Load an image file into a ComfyUI IMAGE tensor of shape [1, H, W, 3] float32 in [0, 1]."""
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    img = Image.open(path).convert("RGB")
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    return torch.from_numpy(arr)[None, ...]
