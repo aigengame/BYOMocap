@@ -1,34 +1,67 @@
-# BYOMocap ComfyUI Workflows
+# BYOMocap ComfyUI Custom Nodes & Workflows
 
-Out of the box, **ComfyUI** orchestrates **Domain 1 (Synthetic Video Capture — Steps 2–3)** on either a **Local CUDA GPU** or **Google Colab GPU**, while **Domains 2–3 (3D Recovery, Fusion & Blender Export — Steps 4–7)** execute via decoupled headless CLI scripts over standard `.mp4` and `.npz` contracts.
+**BYOMocap** supports **Dual-Mode Orchestration** over a single codebase with zero duplicated CV or IK logic:
 
-- **Shipped today (Domain 1 — Steps 2–3)**: ComfyUI wiring contract for pluggable slow-motion AI video generation (Step 2) plus a reference workflow JSON for deterministic `2xNomosUni SPAN` 1080p super-resolution (Step 3), outputting `clip_1080p.mp4`.
-- **Full-Pipeline Extensibility (Domains 2–3 — Steps 4–7)**: Because `FlowHMR`, `WiLoR-mini`, `fuse_body_hands.py`, and headless Blender `retarget_coupled_ik.py` all run as clean CLI commands with explicit file contracts, you can **wrap the entire pipeline into ComfyUI Custom Nodes** for end-to-end visual orchestration whenever needed (also tracked on the Roadmap).
+1. **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: Clone or symlink this repository directly into `ComfyUI/custom_nodes/BYOMocap` and run the entire pipeline—from Proxy Actor image and open-source 33B **MiniMax-H3** video generation (`1280×704 @ 24 fps`, `0.5×` slow-mo) through 1080p SPAN SR, FlowHMR, WiLoR-mini, world fusion, and headless Blender Coupled IK → decoupled `glTF 2.0 (.glb)`—inside **one single ComfyUI graph**.
+2. **Mode B — Standalone Modular CLI (Steps 2–7)**: Every BYOMocap ComfyUI Custom Node is a thin subprocess-isolated wrapper around the atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`). You can invoke, compose, or re-run any single stage independently from the terminal.
 
-## 1. Step 2 — Video Generation Wiring Contract (Any Generator)
+---
 
-Because video generator nodes and widget schemas evolve rapidly across ComfyUI versions and model families, BYOMocap defines a **generator-agnostic ComfyUI wiring contract** rather than bundling an unverified generator-specific JSON:
+## 1. Install BYOMocap as a ComfyUI Custom Node Pack
+
+No external ComfyUI video extensions are required for the Full E2E pipeline:
+
+```bash
+cd /path/to/ComfyUI/custom_nodes
+git clone https://github.com/aigengame/BYOMocap.git
+# (or symlink an existing checkout: ln -s /path/to/BYOMocap /path/to/ComfyUI/custom_nodes/BYOMocap)
+```
+
+> **24 GB VRAM / 52 GB RAM GPUs (e.g., Colab L4, RTX 3090/4090 with 32–64 GB RAM)**:
+> When running the full open-source 33B `Comfy-Org/MiniMax-H3` (`INT8_CONVROT`) + 32B `Qwen3VL` + `VideoVAE` (~62 GB total weights) in the same ComfyUI process as downstream 3D mocap nodes, launch ComfyUI with:
+> ```bash
+> python3 main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
+> ```
+> `--fast-disk` keeps DynamicVRAM weights disk-backed in reclaimable OS page cache (`~26 GiB` active RAM during 33B sampling, zero speed penalty), and `BYOMocapSaveVideo` flushes ComfyUI VRAM and host RAM pins (`unload_all_models` + `free_pins` + `cleanup_models_gc` + `malloc_trim(0)`) before handing off to `BYOMocapSpanSR` and `BYOMocapFlowHMR`.
+
+---
+
+## 2. Built-In BYOMocap Custom Nodes (`comfyui_nodes/`)
+
+| Node (`class_type`) | Category | Step | Underlying Atomic CLI | Key Outputs |
+|---|---|---|---|---|
+| `BYOMocapSaveVideo` | `BYOMocap/Video` | Step 2→3 Bridge | Streaming `ffmpeg` (`libx264`, `yuv420p`) + ComfyUI VRAM/RAM flush | `video_path` (`STRING`), `frame_count` (`INT`) |
+| `BYOMocapSpanSR` | `BYOMocap/Video` | Step 3 (1080p SR) | `scripts/colab/run_span_sr_1080p.py` (streaming FP16, `< 200 MB` RAM) | `video_1080p_path` (`STRING`) |
+| `BYOMocapFlowHMR` | `BYOMocap/3D Recovery` | Step 4 (Body 3D) | `scripts/colab/run_flowhmr_extract.py` (`--static_camera`, optional `--also-latest`) | `flowhmr_fk_npz`, `flowhmr_latest_fk_npz`, `meta_json` |
+| `BYOMocapWiLoRHands` | `BYOMocap/3D Recovery` | Step 5 (Hands 3D) | `scripts/local/extract_wilor_hands.py` (`1280 + 3D Wrist ROI`) | `wilor_npz` (`STRING`), `qc_preview` (`IMAGE` for native `SaveImage`) |
+| `BYOMocapFuseBodyHands` | `BYOMocap/3D Recovery` | Step 6 (Fusion) | `scripts/local/fuse_body_hands.py` (circular-mean world-yaw alignment) | `fullbody_npz` (`STRING`) |
+| `BYOMocapBlenderCoupledIK` | `BYOMocap/Export` | Step 7 (IK & glTF) | `scripts/local/retarget_coupled_ik.py` (+ `generate_test_rig.py` if `blend_in="AUTO_TEST_RIG"`) | `character_model_glb`, `character_anims_glb`, `animated_blend`, `scorecard_json` |
+
+- **Environment Isolation**: Every subprocess node accepts an optional `python_exe` (or `blender_exe`) override so FlowHMR, WiLoR-mini, and Blender can run in dedicated virtualenvs/containers without polluting ComfyUI's base Python environment.
+
+---
+
+## 3. Live-Verified Workflows
+
+| File | Scope | Verification Status | Notes |
+|---|---|---|---|
+| [`byomocap_full_e2e_minimax_h3_api.json`](byomocap_full_e2e_minimax_h3_api.json) | **Full Steps 2–7 E2E** (`LoadImage` → 33B `MiniMaxH3ImageToVideo` → `VAEDecode` → `BYOMocapSaveVideo` → `BYOMocapSpanSR` → `BYOMocapFlowHMR` → `BYOMocapWiLoRHands` + `SaveImage` → `BYOMocapFuseBodyHands` → `BYOMocapBlenderCoupledIK`) | **Live-verified on Colab L4** (single unbroken prompt: `13m55s` total; `MiniMax-H3` 20 steps `7m00s` + `SPAN` `14.1s` + `FlowHMR` `67.6s` + `WiLoR` + `Fuse` + `Blender 5.2.1` → decoupled `.glb`) | ComfyUI API prompt format (`POST /prompt`). Set `smplh_npz` (local) or `drive_root` / `rclone_remote` (Colab), and replace `blend_in="AUTO_TEST_RIG"` with your character `.blend` when ready. |
+| [`byomocap_steps3_to_7_api.json`](byomocap_steps3_to_7_api.json) | **Steps 3–7 Downstream E2E** (`BYOMocapSpanSR` → `FlowHMR` → `WiLoR` → `Fuse` → `Blender Coupled IK`) | **Live-verified on Colab L4** (`4m06s` incl. cold FlowHMR pull; `~2m` warm cache) | Generator-agnostic entry point: wire ANY `720p+` slow-motion video (from **Wan 2.1/2.2**, **Kling**, **Seedance**, **Veo**, **HunyuanVideo**, or `showcase/videos/input_thrust_1080p.mp4`) into node `100`. |
+| [`span_1080p_upscale.json`](span_1080p_upscale.json) | **Step 3 Only** (Optional UI template) | Reference UI template | Uses native `UpscaleModelLoader` + `ImageUpscaleWithModel` + `VHS_LoadVideo` / `VHS_VideoCombine` (requires [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite); for low host-RAM GPUs, prefer `BYOMocapSpanSR`). |
+
+---
+
+## 4. Using Other Video Generators (Generator-Agnostic Wiring Contract)
+
+To swap **MiniMax-H3** for another `720p+` I2V / FLF2V model (`Wan 2.1 / Wan 2.2`, `Kling`, `Seedance`, `Veo`, `HunyuanVideo`, `LTX-Video`), replace nodes `1`–`11` in `byomocap_full_e2e_minimax_h3_api.json` while keeping the same handoff into `BYOMocapSaveVideo` (node `12`):
 
 ```text
 LoadImage (showcase/actor_ref/proxy_actor_v2_35deg_master.png)
-  └──▶ [Your Chosen I2V / FLF2V Generator Subgraph: MiniMax-H3, Wan, Kling, Seedance, etc.]
+  └──▶ [Any 720p+ I2V / FLF2V Generator Subgraph: MiniMax-H3, Wan, Kling, Seedance, etc.]
          + Locked-Camera 0.5× Slow-Motion Prompt (see docs/VIDEO_GEN_GUIDE.md)
-  └──▶ VHS_VideoCombine (native generator FPS, CRF 15–16, yuv420p) → input_720p_slow.mp4
+  └──▶ BYOMocapSaveVideo (native generator FPS, CRF 15, free_comfy_vram=True)
+  └──▶ BYOMocapSpanSR → BYOMocapFlowHMR → BYOMocapWiLoRHands → BYOMocapFuseBodyHands → BYOMocapBlenderCoupledIK
 ```
 
-- Start from your chosen generator's official ComfyUI workflow (e.g., MiniMax-H3 used for our Showcase benchmarks, or ComfyUI's built-in Wan / HunyuanVideo / LTX-Video templates).
-- Keep the generator's **native framerate** (e.g., `24 fps` for MiniMax-H3, `16 fps` for Wan 2.1) — never apply 60 fps pixel-space optical-flow interpolation before Step 4/5.
-- For two-stage FLF2V (e.g., Leap Slam), concatenate Segment 1 and Segment 2 with `ImageBatch` while dropping the duplicated boundary frame (`skip_first_frames=1` on Segment 2); see [`docs/VIDEO_GEN_GUIDE.md`](../../docs/VIDEO_GEN_GUIDE.md).
-
-## 2. Step 3 — 1080p SPAN Super-Resolution Reference Template
-
-| File | Quick Start Step | Purpose | Required Nodes / Weights |
-|---|---|---|---|
-| [`span_1080p_upscale.json`](span_1080p_upscale.json) | **Step 3** (1080p SPAN SR) | Reference template for deterministic `2xNomosUni SPAN` super-resolution (`720p -> 1920x1080` via `lanczos` + `center` crop, `CRF 15`, zero finger hallucination). Verify widget bindings in your installed `ComfyUI-VideoHelperSuite` version, or use `scripts/colab/run_span_sr_1080p.py` (which reads source FPS automatically and uses `INTER_AREA` / exact vertical center crop). | Native ComfyUI + [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) + `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/` |
-
-## 3. Setup Checklist
-
-1. Copy [`showcase/actor_ref/proxy_actor_v2_35deg_master.png`](../../showcase/actor_ref/proxy_actor_v2_35deg_master.png) (or your own Proxy Actor image) into `ComfyUI/input/`.
-2. Install [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) via ComfyUI Manager for `VHS_LoadVideo` and `VHS_VideoCombine`.
-3. Download [`2xNomosUni_span_multijpg_ldl.safetensors`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) into `ComfyUI/models/upscale_models/`.
-4. Generate your slow-motion clip in Step 2 using your chosen generator (see [`docs/VIDEO_GEN_GUIDE.md`](../../docs/VIDEO_GEN_GUIDE.md)), then run `span_1080p_upscale.json` (or chain `ImageUpscaleWithModel` + `ImageScale` directly onto Step 2's decoded frames) to produce `clip_1080p.mp4` for **Step 4 (`FlowHMR`)** and **Step 5 (`WiLoR-mini`)**.
+- Always keep the generator's **native framerate** (e.g., `24 fps` for MiniMax-H3, `16 fps` for Wan 2.1) — never apply 60 fps pixel-space optical-flow interpolation before Steps 4–5.
+- For automated Colab L4 end-to-end verification (including model download, server startup with `--fast-disk --cache-none`, prompt submission, and bundle archiving), see [`scripts/colab/run_comfyui_e2e_verify.py`](../../scripts/colab/run_comfyui_e2e_verify.py).

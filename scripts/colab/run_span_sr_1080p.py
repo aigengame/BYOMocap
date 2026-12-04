@@ -96,16 +96,16 @@ def main() -> None:
 
     t0 = time.time()
     n = 0
-    with torch.no_grad():
+    with torch.inference_mode():
         while True:
             ok, bgr = cap.read()
             if not ok:
                 break
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            ten = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).float().div_(255.0).to(device)
+            ten = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).float().div(255.0).to(device)
             if use_fp16:
                 ten = ten.half()
-            sr = model(ten).clamp_(0.0, 1.0).float().squeeze(0).permute(1, 2, 0).mul_(255.0).byte().cpu().numpy()
+            sr = model(ten).clamp(0.0, 1.0).float().squeeze(0).permute(1, 2, 0).mul(255.0).byte().cpu().numpy()
             sr_bgr = cv2.cvtColor(sr, cv2.COLOR_RGB2BGR)
 
             sh, sw = sr_bgr.shape[:2]

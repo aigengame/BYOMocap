@@ -10,15 +10,23 @@ Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably o
 
 | Capability | Software / Framework | Where It Runs | Key Packages / Extensions |
 |---|---|---|---|
-| **Visual Workflow Orchestration (Domain 1; extensible via Custom Nodes)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** | Local CUDA GPU or Colab GPU | [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) (`VHS_LoadVideo`, `VHS_VideoCombine`); place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/` |
-| **3D Motion Recovery & Fusion (Domain 2)** | **Python 3.10+ / PyTorch (Headless CLI)** | Local CUDA GPU or Colab T4/L4 | `torch`, `numpy`, `scipy`, `opencv-python-headless`, `Pillow`, `ffmpeg`, `spandrel`, `wilor-mini` (plus `rclone` if using Colab Drive caching) |
+| **Full ComfyUI E2E Pipeline (Steps 2–7)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** + built-in **BYOMocap Custom Nodes** | Local CUDA GPU or Colab L4/A100 | `git clone` BYOMocap directly into `ComfyUI/custom_nodes/BYOMocap` (zero external ComfyUI extensions required; on 24 GB VRAM / 52 GB RAM GPUs such as Colab L4, launch ComfyUI with `--fast-disk --cache-none`) |
+| **Standalone Modular CLI (Steps 2–6)** | **Python 3.10+ / PyTorch (Headless CLI)** | Local CUDA GPU or Colab T4/L4 | `torch`, `numpy`, `scipy`, `opencv-python-headless`, `Pillow`, `ffmpeg`, `spandrel`, `wilor-mini` (same scripts invoked under the hood by BYOMocap ComfyUI nodes; add `rclone` if using Colab Drive caching) |
 | **IK Retargeting & glTF Export (Domain 3)** | **Blender 4.x / 5.x (Headless CLI)** | Any OS (macOS / Linux / Windows) | Blender bundled Python (`numpy`) for `retarget_coupled_ik.py` and `validate_motion.py` |
 
 ---
 
-## 2. Candidate AI Video Generation Models (Step 2)
+## 2. AI Video Generation Models (Step 2 — Default Open-Source MiniMax-H3 & Swappable Alternatives)
 
-BYOMocap is generator-agnostic: pick any `720p+` I2V / FLF2V model (such as **MiniMax-H3 / Hailuo**, **Wan 2.1 / Wan 2.2**, **Kling**, **Seedance**, **Veo**, **HunyuanVideo**, or **LTX-Video**). See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for the authoritative candidate model table, prompt contracts, and single-stage I2V vs. two-stage FLF2V recipes.
+BYOMocap ships with a live-verified default configuration using the **open-source 33B [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3)** weights via ComfyUI's native `MiniMaxH3ImageToVideo` node (supporting both I2V and native FLF2V, zero API key required), while remaining fully generator-agnostic for any `720p+` I2V / FLF2V model (`Wan 2.1 / Wan 2.2`, `Kling`, `Seedance`, `Veo`, `HunyuanVideo`, `LTX-Video`, etc.):
+
+| File (`Comfy-Org/MiniMax-H3`) | ComfyUI Folder | Size | Target Hardware |
+|---|---|---|---|
+| `minimax_h3_fl2va_int8_convrot.safetensors` | `ComfyUI/models/diffusion_models/` | `31.7 GB` | 24 GB+ VRAM (`L4`, `RTX 3090/4090`, `A100`) — auto-selected by `run_minimax_h3_video.py` |
+| `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | `ComfyUI/models/text_encoders/` | `25.3 GB` | 24 GB+ VRAM (`CLIPLoader(type="minimax")`) |
+| `minimax_h3_video_vae_fp16.safetensors` | `ComfyUI/models/vae/` | `4.85 GB` | Shared across INT8 & BF16 tiers |
+
+> **24 GB VRAM / 52 GB RAM Note (e.g., Colab L4)**: Because the three weights total `~62 GB`, launch ComfyUI with **`--fast-disk --cache-none`** (handled automatically by `scripts/colab/run_minimax_h3_video.py` and `scripts/colab/run_comfyui_e2e_verify.py`). This keeps DynamicVRAM weights disk-backed in reclaimable OS page cache (`~26 GiB` used RAM during 33B sampling with zero speed penalty) and avoids host-RAM OOM during `VAEDecode` and downstream mocap nodes. See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for prompt contracts and alternative models.
 
 ---
 
@@ -33,7 +41,7 @@ BYOMocap is generator-agnostic: pick any `720p+` I2V / FLF2V model (such as **Mi
 | 5 | **SMPL Neutral J_regressor** | GitHub (`zju3dv/GVHMR`) | `662 KB` | Auto-downloaded by cacher/runner |
 | 6 | **DINOv3 Torch Hub Zip** | GitHub (`facebookresearch/dinov3`) | `13.5 MB` | Auto-cached to avoid cold GitHub fetch on Colab |
 | 7 | **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | `8.9 MB` | CC BY 4.0; used in both ComfyUI (`models/upscale_models/`) and `run_span_sr_1080p.py` |
-| 8 | **WiLoR-mini** | GitHub [`WarmTail/WiLoR-mini`](https://github.com/WarmTail/WiLoR-mini) | `~250 MB` | Auto-downloaded when installing `wilor-mini` |
+| 8 | **WiLoR-mini** | GitHub [`warmshao/WiLoR-mini`](https://github.com/warmshao/WiLoR-mini) | `~250 MB` | Auto-downloaded when installing `wilor-mini` |
 
 ### Local GPU Workstation Quick Path
 On a local CUDA machine, you do **not** need Google Drive or `rclone`:

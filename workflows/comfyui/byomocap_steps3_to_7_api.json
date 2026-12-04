@@ -1,0 +1,97 @@
+{
+  "100": {
+    "class_type": "BYOMocapSpanSR",
+    "inputs": {
+      "video_path": "showcase/videos/input_thrust_1080p.mp4",
+      "out_dir": "outputs/byomocap_comfy/video",
+      "tag": "clip_thrust",
+      "target_width": 1920,
+      "target_height": 1080,
+      "crf": 15,
+      "model_path": "",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "20": {
+    "class_type": "BYOMocapFlowHMR",
+    "inputs": {
+      "video_path": [
+        "100",
+        0
+      ],
+      "tag": "clip_thrust",
+      "also_latest": false,
+      "out_dir": "outputs/byomocap_comfy/flowhmr",
+      "work_dir": "",
+      "smplh_npz": "",
+      "drive_root": "",
+      "rclone_remote": "",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "21": {
+    "class_type": "BYOMocapWiLoRHands",
+    "inputs": {
+      "video_path": [
+        "100",
+        0
+      ],
+      "body_fk_npz": [
+        "20",
+        0
+      ],
+      "tag": "clip_thrust",
+      "out_dir": "outputs/byomocap_comfy/wilor",
+      "det_imgsz_max": 1280,
+      "wrist_roi": "fallback",
+      "config_path": "configs/pipeline.example.yaml",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "22": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "21",
+        1
+      ],
+      "filename_prefix": "clip_thrust_wilor_qc"
+    }
+  },
+  "23": {
+    "class_type": "BYOMocapFuseBodyHands",
+    "inputs": {
+      "flowhmr_fk_npz": [
+        "20",
+        0
+      ],
+      "wilor_npz": [
+        "21",
+        0
+      ],
+      "tag": "clip_thrust",
+      "out_dir": "outputs/byomocap_comfy/fused",
+      "python_exe": ""
+    }
+  },
+  "24": {
+    "class_type": "BYOMocapBlenderCoupledIK",
+    "inputs": {
+      "fullbody_npz": [
+        "23",
+        0
+      ],
+      "rig_profile": "configs/rig_profiles/biped_arp_staff.json",
+      "action_config": "configs/examples/thrust_leap_slam.json",
+      "action_filter": "staff_light_thrust",
+      "tag": "clip_thrust",
+      "out_dir": "outputs/byomocap_comfy/export",
+      "blend_in": "AUTO_TEST_RIG",
+      "blender_exe": "",
+      "render_qc": false
+    }
+  }
+}

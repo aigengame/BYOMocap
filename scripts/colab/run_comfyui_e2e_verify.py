@@ -14,7 +14,7 @@ Executes the complete BYOMocap pipeline inside ONE unified ComfyUI prompt graph:
 Usage (Colab L4 with Drive or rclone cache):
     python3 scripts/colab/run_comfyui_e2e_verify.py \
         --repo-dir /content/BYOMocap \
-        --drive-root /content/drive/MyDrive/colab-3d-pipeline-v2 \
+        --drive-root /content/drive/MyDrive/byomocap \
         --tag e2e_thrust
 """
 from __future__ import annotations
@@ -121,7 +121,7 @@ def ensure_blender(blender_dir: Path, rclone_conf: Path, drive_blender_remote: s
 
     tar_p = Path("/tmp") / BLENDER_TARBALL
     if not tar_p.exists():
-        drive_cand = Path("/content/drive/MyDrive/colab-3d-pipeline/00_infra/blender") / BLENDER_TARBALL
+        drive_cand = Path("/content/drive/MyDrive/byomocap/00_infra/blender") / BLENDER_TARBALL
         if drive_cand.exists():
             shutil.copy2(drive_cand, tar_p)
         elif not rclone_pull(rclone_conf, drive_blender_remote, tar_p):
@@ -203,6 +203,7 @@ def build_full_e2e_graph(
     out_root: Path,
     work_dir: Path,
     drive_root: Path,
+    remote_root: str,
     smplh_npz: str,
     blender_exe: Path,
     blend_in: str,
@@ -234,7 +235,7 @@ def build_full_e2e_graph(
                 "target_width": 1920,
                 "target_height": 1080,
                 "crf": 15,
-                "model_path": "",
+                "model_path": str((Path("/content/ComfyUI/models/upscale_models") / span_model_name).resolve()),
                 "python_exe": "",
                 "free_comfy_vram": True,
             },
@@ -296,33 +297,37 @@ def build_full_e2e_graph(
                 },
             },
             "11": {"class_type": "VAEDecode", "inputs": {"samples": ["10", 0], "vae": ["3", 0]}},
-            # Domain 1 Step 3: Native ComfyUI 1080p SPAN SR + Save MP4
-            "12": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": span_model_name}},
-            "13": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["12", 0], "image": ["11", 0]}},
-            "14": {
-                "class_type": "ImageScale",
-                "inputs": {
-                    "image": ["13", 0],
-                    "upscale_method": "lanczos",
-                    "width": 1920,
-                    "height": 1080,
-                    "crop": "center",
-                },
-            },
-            "15": {
+            # Stream 720p MP4 straight to disk and flush 33B H3 RAM/VRAM before 1080p SPAN SR
+            "12": {
                 "class_type": "BYOMocapSaveVideo",
                 "inputs": {
-                    "images": ["14", 0],
+                    "images": ["11", 0],
                     "output_dir": str((out_root / "video").resolve()),
-                    "filename_prefix": f"{tag}_1080p",
+                    "filename_prefix": f"{tag}_720p",
                     "fps": 24.0,
                     "crf": 15,
+                    "free_comfy_vram": True,
+                },
+            },
+            # Streaming FP16 1080p SPAN SR in isolated subprocess (<200 MB RAM, ~12s on L4)
+            "13": {
+                "class_type": "BYOMocapSpanSR",
+                "inputs": {
+                    "video_path": ["12", 0],
+                    "out_dir": str((out_root / "video").resolve()),
+                    "tag": tag,
+                    "target_width": 1920,
+                    "target_height": 1080,
+                    "crf": 15,
+                    "model_path": str((Path("/content/ComfyUI/models/upscale_models") / span_model_name).resolve()),
+                    "python_exe": "",
+                    "free_comfy_vram": True,
                 },
             },
         })
         if "positive" in all_keys:
             wf["2b"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt_text, "clip": ["2", 0]}}
-        video_1080p_ref = ["15", 0]
+        video_1080p_ref = ["13", 0]
 
     # Domain 2 & 3 (Steps 4-7): FlowHMR -> WiLoR-mini -> Fuse -> Headless Blender Coupled IK -> glTF 2.0
     wf.update({
@@ -336,6 +341,7 @@ def build_full_e2e_graph(
                 "work_dir": str(work_dir.resolve()),
                 "smplh_npz": smplh_npz,
                 "drive_root": str(drive_root),
+                "rclone_remote": remote_root,
                 "python_exe": "",
                 "free_comfy_vram": True,
             },
@@ -393,9 +399,9 @@ def main() -> None:
     ap.add_argument("--blender-dir", default="/content/blender")
     ap.add_argument("--wilor-dir", default="/content/WiLoR-mini")
     ap.add_argument("--work-dir", default="/content")
-    ap.add_argument("--drive-root", default="/content/drive/MyDrive/colab-3d-pipeline-v2")
-    ap.add_argument("--remote-root", default="gdrive:colab-3d-pipeline-v2")
-    ap.add_argument("--blender-remote", default="gdrive:colab-3d-pipeline/00_infra/blender/blender-5.2.1-linux-x64.tar.xz")
+    ap.add_argument("--drive-root", default="/content/drive/MyDrive/my-mocap-assets")
+    ap.add_argument("--remote-root", default="gdrive:my-mocap-assets")
+    ap.add_argument("--blender-remote", default="")
     ap.add_argument("--rclone-conf", default="/content/.rclone.conf")
     ap.add_argument("--smplh-npz", default="")
     ap.add_argument("--blend-in", default="AUTO_TEST_RIG")
@@ -462,6 +468,7 @@ def main() -> None:
             out_root=out_root,
             work_dir=work_dir,
             drive_root=drive_root,
+            remote_root=args.remote_root,
             smplh_npz=args.smplh_npz,
             blender_exe=blender_exe,
             blend_in=args.blend_in,

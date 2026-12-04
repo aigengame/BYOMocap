@@ -34,10 +34,13 @@ class BYOMocapSaveVideo:
             "required": {
                 "images": ("IMAGE",),
                 "output_dir": ("STRING", {"default": "outputs/byomocap_comfy"}),
-                "filename_prefix": ("STRING", {"default": "clip_1080p"}),
+                "filename_prefix": ("STRING", {"default": "clip_720p"}),
                 "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5}),
                 "crf": ("INT", {"default": 15, "min": 0, "max": 35}),
-            }
+            },
+            "optional": {
+                "free_comfy_vram": ("BOOLEAN", {"default": True}),
+            },
         }
 
     RETURN_TYPES = ("STRING", "INT")
@@ -46,7 +49,15 @@ class BYOMocapSaveVideo:
     OUTPUT_NODE = True
     CATEGORY = "BYOMocap/Video"
 
-    def save_video(self, images, output_dir: str, filename_prefix: str, fps: float, crf: int):
+    def save_video(
+        self,
+        images,
+        output_dir: str,
+        filename_prefix: str,
+        fps: float,
+        crf: int,
+        free_comfy_vram: bool = True,
+    ):
         import numpy as np
 
         ffmpeg = shutil.which("ffmpeg")
@@ -90,6 +101,9 @@ class BYOMocapSaveVideo:
         rc = proc.wait()
         if rc != 0 or not out_mp4.exists():
             raise RuntimeError(f"ffmpeg failed (rc={rc}): {err[-1000:]}")
+        del arr, arr_u8
+        if free_comfy_vram:
+            release_comfy_vram()
         print(f"[BYOMocapSaveVideo] Wrote {out_mp4} ({n_frames}f {w}x{h} @ {fps:.2f}fps)", flush=True)
         return (str(out_mp4), int(n_frames))
 
@@ -174,6 +188,7 @@ class BYOMocapFlowHMR:
                 "work_dir": ("STRING", {"default": ""}),
                 "smplh_npz": ("STRING", {"default": ""}),
                 "drive_root": ("STRING", {"default": ""}),
+                "rclone_remote": ("STRING", {"default": ""}),
                 "python_exe": ("STRING", {"default": ""}),
                 "free_comfy_vram": ("BOOLEAN", {"default": True}),
             },
@@ -193,6 +208,7 @@ class BYOMocapFlowHMR:
         work_dir: str = "",
         smplh_npz: str = "",
         drive_root: str = "",
+        rclone_remote: str = "",
         python_exe: str = "",
         free_comfy_vram: bool = True,
     ):
@@ -223,6 +239,8 @@ class BYOMocapFlowHMR:
             cmd.extend(["--smplh-npz", resolve_repo_path(smplh_npz)])
         if drive_root.strip():
             cmd.extend(["--drive-root", resolve_repo_path(drive_root)])
+        if rclone_remote.strip():
+            cmd.extend(["--remote", rclone_remote.strip()])
 
         run_cli(cmd, label="BYOMocapFlowHMR")
 

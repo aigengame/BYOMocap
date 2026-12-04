@@ -12,7 +12,7 @@ Choose any `720p+` I2V / FLF2V model (and whichever ComfyUI integration or deplo
 
 | Candidate Models | Highlights & BYOMocap Fit |
 |---|---|
-| **MiniMax-H3 / Hailuo** *(Showcase benchmark reference)* | High temporal stability on fast two-handed weapon strikes and acrobatic leaps (`24 fps` native) |
+| **MiniMax-H3 (Open-Source 33B — [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3))** *(Default live-verified E2E reference)* | High temporal stability on fast two-handed weapon strikes and acrobatic leaps (`1280×704 @ 24 fps`, `0.5×` slow-motion, native I2V + FLF2V via ComfyUI `MiniMaxH3ImageToVideo`; `INT8_CONVROT` runs on 24 GB VRAM / Colab L4 with `--fast-disk --cache-none`, or via standalone CLI `scripts/colab/run_minimax_h3_video.py`) |
 | **Wan 2.1 / Wan 2.2 (I2V / FLF2V)** | Apache-2.0 open weights with built-in ComfyUI core nodes (note: match `VHS_VideoCombine` frame rate to native model FPS, e.g. `16 fps` for Wan 2.1) |
 | **Kling / Seedance / Veo** | Strong FLF2V transitions for multi-beat airborne actions (`Key-A -> Key-B -> Key-C`) |
 | **HunyuanVideo / LTX-Video** | Lightweight alternatives well suited for grounded strikes, blocks, and idles |
@@ -25,7 +25,7 @@ Choose any `720p+` I2V / FLF2V model (and whichever ComfyUI integration or deplo
 
 - **Single-Stage I2V (Image-to-Video)** — Best for grounded strikes, lunges, blocks, and idles (e.g., **Staff Thrust**):
   - Input: `proxy_actor_v2_35deg_master.png` as `start_image`.
-  - Duration: `3–5 s` at `0.5×` slow motion (keep native generator FPS).
+  - Duration & Resolution: `3–5 s` at `0.5×` slow motion, keeping native generator FPS (e.g., `1280×704 @ 24 fps`, `73 frames = 3.0 s` on MiniMax-H3, where `704 = 22×32` satisfies the VAE's mod-32 stride and `BYOMocapSpanSR` cleanly upscales to `1920×1080`).
 - **Two-Stage FLF2V (First-Last-Frame-to-Video)** — Best for extreme airborne or multi-beat acrobatics (e.g., **Leap Slam**):
   - Generate consistent studio keyframes (Start Stance `Key-A` → Airborne Apex `Key-B` → Grounded Impact `Key-C`) from the same 35° fixed camera.
   - Generate Segment 1 (`Key-A -> Key-B`) and Segment 2 (`Key-B -> Key-C`) at `0.35×–0.5×` slow motion.

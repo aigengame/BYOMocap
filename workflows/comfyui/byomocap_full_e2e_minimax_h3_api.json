@@ -1,0 +1,237 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "minimax_h3_fl2va_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "type": "minimax",
+      "device": "default"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+    }
+  },
+  "4": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "proxy_actor_v2_35deg_master.png"
+    }
+  },
+  "5": {
+    "class_type": "MiniMaxH3ImageToVideo",
+    "inputs": {
+      "prompt": "Realistic motion-capture studio footage, static locked-off tripod camera at true 35-degree oblique angle, wide full-body shot, flat even shadowless studio lighting, seamless light-gray cyclorama background, crisp diagonal light-gray perspective grid floor, filmed in crisp 0.5x slow motion, razor-sharp focus, zero motion blur, zero camera movement, no zoom, no pan, no cuts.\n\nSubject: The exact athletic martial artist in the skin-tight matte dark charcoal compression long-sleeve shirt and leggings with 10 thin bright cyan tracking bands (shoulders, elbows, wrists, knees, ankles), bare hands, holding the completely straight, rigid, unbent 2.1-meter terracotta-brown wooden bo staff with bright orange tape wraps at both ends.\n\nTimeline (Two-Handed Straight Bo-Staff Spear Thrust):\n[0s-0.5s] Rooted firmly in a back-weighted coiled thrust stance on the diagonal floor grid, right hand (front) palm-up cradling the shaft and left hand (rear) palm-down gripping near the rear orange tail.\n[0.5s-1.5s] Explosively driving off the rear left foot, lunging powerfully forward-left into a deep front bow stance while the rear left hand pistons straight forward-left like a spear, sliding the completely rigid straight horizontal wooden staff smoothly through the front palm-up right hand to extend the front orange striking tip far forward-left at chest height. Both bare hands remain clear and unobstructed; the staff stays 100% straight, horizontal, and rigid.\n[1.5s-2.2s] Crisp full-extension spear-thrust hold at peak reach forward-left with both feet planted flat and solid on the floor grid.\n[2.2s-3.0s] Smoothly retracts hips and pulls the rigid horizontal staff straight back along the same line into guard stance.\nCamera: 100% locked static tripod, zero camera shake or zoom, keeping head, both feet, both bare hands, and both bright orange staff tips strictly inside frame at all times.",
+      "width": 1280,
+      "height": 704,
+      "length": 73,
+      "clip": [
+        "2",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "first_frame": [
+        "4",
+        0
+      ]
+    }
+  },
+  "6": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 42
+    }
+  },
+  "7": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "res_multistep"
+    }
+  },
+  "8": {
+    "class_type": "BasicScheduler",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "scheduler": "simple",
+      "steps": 20,
+      "denoise": 1.0
+    }
+  },
+  "9": {
+    "class_type": "BasicGuider",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "conditioning": [
+        "5",
+        0
+      ]
+    }
+  },
+  "10": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "6",
+        0
+      ],
+      "guider": [
+        "9",
+        0
+      ],
+      "sampler": [
+        "7",
+        0
+      ],
+      "sigmas": [
+        "8",
+        0
+      ],
+      "latent_image": [
+        "5",
+        1
+      ]
+    }
+  },
+  "11": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "10",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "12": {
+    "class_type": "BYOMocapSaveVideo",
+    "inputs": {
+      "images": [
+        "11",
+        0
+      ],
+      "output_dir": "outputs/byomocap_comfy/video",
+      "filename_prefix": "e2e_thrust_720p",
+      "fps": 24.0,
+      "crf": 15,
+      "free_comfy_vram": true
+    }
+  },
+  "13": {
+    "class_type": "BYOMocapSpanSR",
+    "inputs": {
+      "video_path": [
+        "12",
+        0
+      ],
+      "out_dir": "outputs/byomocap_comfy/video",
+      "tag": "e2e_thrust",
+      "target_width": 1920,
+      "target_height": 1080,
+      "crf": 15,
+      "model_path": "",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "20": {
+    "class_type": "BYOMocapFlowHMR",
+    "inputs": {
+      "video_path": [
+        "13",
+        0
+      ],
+      "tag": "e2e_thrust",
+      "also_latest": false,
+      "out_dir": "outputs/byomocap_comfy/flowhmr",
+      "work_dir": "",
+      "smplh_npz": "",
+      "drive_root": "",
+      "rclone_remote": "",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "21": {
+    "class_type": "BYOMocapWiLoRHands",
+    "inputs": {
+      "video_path": [
+        "13",
+        0
+      ],
+      "body_fk_npz": [
+        "20",
+        0
+      ],
+      "tag": "e2e_thrust",
+      "out_dir": "outputs/byomocap_comfy/wilor",
+      "det_imgsz_max": 1280,
+      "wrist_roi": "fallback",
+      "config_path": "configs/pipeline.example.yaml",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "22": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "21",
+        1
+      ],
+      "filename_prefix": "e2e_thrust_wilor_qc"
+    }
+  },
+  "23": {
+    "class_type": "BYOMocapFuseBodyHands",
+    "inputs": {
+      "flowhmr_fk_npz": [
+        "20",
+        0
+      ],
+      "wilor_npz": [
+        "21",
+        0
+      ],
+      "tag": "e2e_thrust",
+      "out_dir": "outputs/byomocap_comfy/fused",
+      "python_exe": ""
+    }
+  },
+  "24": {
+    "class_type": "BYOMocapBlenderCoupledIK",
+    "inputs": {
+      "fullbody_npz": [
+        "23",
+        0
+      ],
+      "rig_profile": "configs/rig_profiles/biped_arp_staff.json",
+      "action_config": "configs/examples/thrust_leap_slam.json",
+      "action_filter": "staff_light_thrust",
+      "tag": "e2e_thrust",
+      "out_dir": "outputs/byomocap_comfy/export",
+      "blend_in": "AUTO_TEST_RIG",
+      "blender_exe": "",
+      "render_qc": false
+    }
+  }
+}

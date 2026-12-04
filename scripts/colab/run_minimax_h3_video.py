@@ -158,6 +158,11 @@ def ensure_comfy_server(comfy_dir: Path, port: int, vram_mb: int) -> subprocess.
     cmd = [sys.executable, "main.py", "--listen", "127.0.0.1", "--port", str(port)]
     if vram_mb >= 75000:
         cmd.append("--highvram")
+    else:
+        # On 24 GB VRAM / 52 GB RAM nodes (e.g. Colab L4), keep 33B MiniMax-H3 +
+        # 32B Qwen3VL disk-backed (--fast-disk) and drop intermediate caches (--cache-none)
+        # so host anon-rss never exceeds 52 GiB during VAEDecode / downstream mocap nodes.
+        cmd.extend(["--fast-disk", "--cache-none"])
     print(f"[COMFY] Starting: {' '.join(cmd)}", flush=True)
     log_path = Path(f"/tmp/comfy_h3_{port}.log")
     log_f = open(log_path, "w")

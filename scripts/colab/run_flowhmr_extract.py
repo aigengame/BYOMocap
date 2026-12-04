@@ -253,7 +253,8 @@ def main() -> None:
 
         dinov3_cache = Path.home() / ".cache/torch/hub/main.zip"
         if not dinov3_cache.exists():
-            link_or_copy("01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip", dinov3_cache)
+            if not link_or_copy("01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip", dinov3_cache):
+                rclone_pull("01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip", dinov3_cache)
 
         from huggingface_hub import hf_hub_download, snapshot_download
 

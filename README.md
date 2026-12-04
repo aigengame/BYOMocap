@@ -7,7 +7,7 @@
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![ComfyUI Workflows](https://img.shields.io/badge/ComfyUI-Workflows-7C3AED.svg)](workflows/comfyui/README.md)
+[![ComfyUI Full E2E Nodes](https://img.shields.io/badge/ComfyUI-Full%20E2E%20Nodes-7C3AED.svg)](workflows/comfyui/README.md)
 [![Blender 4.x / 5.x](https://img.shields.io/badge/Blender-4.x%20%2F%205.x-orange.svg)](https://www.blender.org/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![Colab T4 / L4 Ready](https://img.shields.io/badge/Colab-T4%20%2F%20L4%20Ready-yellow.svg)](docs/MODEL_DOWNLOADS.md)
@@ -17,7 +17,7 @@
 ---
 
 > **No mocap suit. No studio. No human actor.**  
-> **BYOMocap** pairs **ComfyUI** video-capture workflows (vision-engineered Mocap Proxy Actor + pluggable slow-motion AI video + 1080p SPAN SR) with headless CLI 3D recovery (`FlowHMR` → `WiLoR-mini`) and cross-platform Blender IK to produce **foot-grounded, sub-4mm weapon-locked, biomechanically validated 60fps game-ready 3D animations**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~3.5 min/clip` on a 16 GB+ **Local CUDA GPU** or **Colab T4/L4**, paired with headless Blender on macOS / Linux / Windows.
+> **BYOMocap** turns a single Proxy Actor reference image into **foot-grounded, sub-4mm weapon-locked, biomechanically validated 60fps game-ready 3D animations (`glTF 2.0`)** in **Dual Mode**: run **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2–3.5 min/clip` on any 16 GB+ **Local CUDA GPU** or **Colab T4/L4**, paired with headless Blender on macOS / Linux / Windows.
 
 ## Showcase: Input AI Video → Game-Ready 3D Output
 
@@ -49,10 +49,12 @@ See [docs/ACTOR_PROXY_SPEC.md](docs/ACTOR_PROXY_SPEC.md) for the complete visual
 ## BYOMocap Pipeline
 
 <p>
-  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Pipeline — ComfyUI (Domain 1) and Headless CLI (Domains 2–3) across Synthetic Video Capture, 3D Recovery and Fusion, and Retarget/Export" width="100%" />
+  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Dual-Mode Pipeline — Full ComfyUI E2E Custom Nodes (Steps 2–7) or Standalone Modular CLI across Synthetic Video Capture, 3D Recovery and Fusion, and Retarget/Export" width="100%" />
 </p>
 
-- **ComfyUI + Headless CLI Orchestration (Extensible via Custom Nodes)**: Out of the box, **ComfyUI** orchestrates **Domain 1 (Synthetic Video Capture & 1080p SR, Steps 2–3)** via [`workflows/comfyui/`](workflows/comfyui/README.md), while **Domains 2–3 (3D Recovery, Fusion & Blender Export, Steps 4–7)** run as decoupled headless CLI scripts over `.mp4` / `.npz` contracts. Because every downstream stage has clean CLI and file boundaries, you can also wrap the **entire pipeline into ComfyUI Custom Nodes** for end-to-end visual orchestration whenever needed.
+- **Dual-Mode Orchestration (Full ComfyUI E2E Pipeline + Standalone Modular CLI)**:
+  - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 6 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpanSR`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`). Live-verified on Colab L4 (`--fast-disk --cache-none`) in one unbroken `13m55s` ComfyUI prompt using open-source 33B [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3) (`INT8_CONVROT`, `1280×704 @ 24 fps`, `0.5×` slow-mo) through decoupled `.glb` export — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
+  - **Mode B — Standalone Modular CLI (Single Source of Truth)**: Every Custom Node is a thin wrapper over the decoupled atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, so you can invoke, script, or re-run any individual step without ComfyUI.
 - **Default 3D Body Recovery (`flowhmr_base` + `--static_camera`)**: Preserves explosive martial poses (airborne tucks, deep bow-stance lunges) with `0.1–1.9 cm` floor drift; matches `--camera pi4` within `< 0.2 cm` on a fixed 35° studio rig while fitting cleanly in 16 GB VRAM.
 - **Smooth flat-ground moves (`--also-latest`)**: For blocks, idles, or grounded transitions, append `--also-latest` to `scripts/colab/run_flowhmr_extract.py` (reusing FlowHMR's cached detection & SAM features in only `~+1.3 s` for `~26%` less full-body jitter) and choose the better fit per move.
 
@@ -89,7 +91,7 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 
 | Dimension | Traditional Real-Actor Capture | Conventional Video-to-FK Workflows | **BYOMocap Approach** |
 |---|---|---|---|
-| **Source Footage & Orchestration** | Requires human performers, cameras, and studio space | Assumes pre-recorded real-world video | **ComfyUI-orchestrated virtual stage**: Proxy Actor v2 + pluggable `0.5×` slow-mo AI video (`MiniMax-H3 / Wan / etc.`) + 1080p SPAN SR |
+| **Source Footage & Orchestration** | Requires human performers, cameras, and studio space | Assumes pre-recorded real-world video | **Dual-Mode ComfyUI E2E & Modular CLI**: Proxy Actor v2 + pluggable `0.5×` slow-mo AI video (default open-source 33B `MiniMax-H3`, swappable for `Wan / etc.`) + streaming 1080p SPAN SR |
 | **Body Recovery** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **`FlowHMR (base_static)`** (`-80%` floor drift, full dynamic range) + optional `--also-latest` (`~+1.3 s`, `~26%` less full-body jitter) |
 | **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** fused via circular-mean world-yaw alignment |
 | **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **biomechanical & action-contract QA (Gate-4)** |
@@ -99,36 +101,63 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 
 ## Quick Start
 
-> **Important — No Model Weights or Character Assets Included**: This repository contains **zero** model weights, body-model `.npz` files, or proprietary character `.blend` meshes. Follow [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) to configure your environments and obtain required upstream assets (`ComfyUI` + your chosen video generator, `AMASS SMPL-H / MANO`, gated Meta `SAM 3D Body`, `FlowHMR`, `YOLO26m`, `2xNomosUni SPAN`, `WiLoR-mini`).
+> **Important — No Model Weights or Character Assets Included**: This repository contains **zero** model weights, body-model `.npz` files, or proprietary character `.blend` meshes. Follow [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) to configure your environments and obtain required upstream assets (`ComfyUI` + open-source `Comfy-Org/MiniMax-H3` or your chosen video generator, `AMASS SMPL-H / MANO`, gated Meta `SAM 3D Body`, `FlowHMR`, `YOLO26m`, `2xNomosUni SPAN`, `WiLoR-mini`).
 
-### Step 1 — Configure Runtime Environments & Prepare Models
-1. **Orchestration & Video Generation (ComfyUI)**: Install [ComfyUI](https://github.com/comfyanonymous/ComfyUI) + [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite), place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/`, and prepare any `720p+` I2V / FLF2V video model of your choice (see [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for the candidate model list).
+### Mode A — Full ComfyUI E2E Pipeline (One-Shot Graph, Steps 2–7)
+
+Run the entire pipeline from Proxy Actor image → decoupled `.glb` inside a single ComfyUI graph:
+
+```bash
+# 1. Install BYOMocap directly as a ComfyUI Custom Node pack (zero extra extensions needed)
+cd /path/to/ComfyUI/custom_nodes
+git clone https://github.com/aigengame/BYOMocap.git
+
+# 2. Copy the canonical Proxy Actor reference into ComfyUI/input/
+cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/input/
+
+# 3. Launch ComfyUI (on 24 GB VRAM / 52 GB RAM GPUs like Colab L4, pass --fast-disk --cache-none)
+cd /path/to/ComfyUI && python3 main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
+```
+
+- **Full Steps 2–7 (Open-Source 33B MiniMax-H3 → glTF 2.0)**: Submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json) (live-verified in `13m55s` on Colab L4; uses `blend_in="AUTO_TEST_RIG"` by default or swap in your own rigged `.blend`).
+- **Steps 3–7 Only (Bring Any Video / Generator)**: Submit [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json) pointing to any `720p+` slow-motion clip (e.g., `showcase/videos/input_thrust_1080p.mp4` or video from Wan / Kling / Seedance / Veo).
+- **Automated Colab L4 E2E Runner**: Run `python3 scripts/colab/run_comfyui_e2e_verify.py --help` for unattended Colab setup, ComfyUI execution, Gate-4 scorecard verification, and tarball bundling. See [`workflows/comfyui/README.md`](workflows/comfyui/README.md) for all 6 node schemas and per-node `python_exe` / `blender_exe` isolation options.
+
+---
+
+### Mode B — Standalone Modular CLI (Step-by-Step, Steps 1–7)
+
+Every ComfyUI Custom Node delegates to the standalone scripts below — run any stage independently:
+
+#### Step 1 — Configure Runtime Environments & Prepare Models
+1. **Video Generation (ComfyUI / MiniMax-H3)**: Install [ComfyUI](https://github.com/comfyanonymous/ComfyUI), place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/`, and download open-source [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3) (`INT8_CONVROT` for 24 GB VRAM) or any other `720p+` I2V / FLF2V model ([docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)).
 2. **Downstream 3D & Blender Environment**: Install **Blender 4.x / 5.x**, `ffmpeg`, and Python 3.10+ (`torch`, `numpy`, `scipy`, `opencv-python-headless`, `Pillow`, `wilor-mini`), and obtain the required 3D vision models (`AMASS SMPL-H / MANO`, `SAM 3D Body`, `FlowHMR`, `YOLO26m`). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) for local GPU and Colab paths.
 3. **If Running on Colab — Cache 3D Vision Models to Google Drive (Optional, One-Time, Zero GPU Quota)**:
 ```bash
 # Colab only (skip if running on a local GPU workstation):
-# Run on a free Colab CPU runtime with Drive mounted or your own rclone.conf + HF_TOKEN
 python3 scripts/colab/cache_models_to_drive.py \
   --drive-root /content/drive/MyDrive/byomocap
 ```
 
-### Step 2 — Generate Slow-Motion Proxy Actor Video (via ComfyUI)
-- **Fast Trial (Zero Video Generation Needed)**: Want to test 3D extraction and Blender IK immediately? Use the pre-upscaled sample [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4) and jump straight to **Step 4**.
-- **Generate Your Own Action**:
-  1. Copy [`showcase/actor_ref/proxy_actor_v2_35deg_master.png`](showcase/actor_ref/proxy_actor_v2_35deg_master.png) (or your own Proxy Actor image) into `ComfyUI/input/`.
-  2. In ComfyUI, wire `LoadImage` into your chosen `720p+` I2V / FLF2V generator (the Showcase clips above were generated with **MiniMax-H3**; see [`workflows/comfyui/README.md`](workflows/comfyui/README.md) for the wiring contract).
-  3. Keep the locked `35°` camera + `0.5×` slow-motion contract (`720p+`, native generator FPS, zero pan/zoom, full body inside frame, rigid prop) → outputs `input_720p_slow.mp4`. See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for single-stage I2V & two-stage FLF2V prompt recipes.
+#### Step 2 — Generate Slow-Motion Proxy Actor Video (`MiniMax-H3` CLI or Any Generator)
+- **Fast Trial (Zero Video Generation Needed)**: Use the pre-upscaled sample [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4) and jump straight to **Step 4**.
+- **Standalone Open-Source 33B MiniMax-H3 CLI** (`1280×704 @ 24 fps`, `0.5×` slow-mo, native I2V + optional `--end-image` FLF2V):
+```bash
+python3 scripts/colab/run_minimax_h3_video.py \
+  --start-image showcase/actor_ref/proxy_actor_v2_35deg_master.png \
+  --out input_720p_slow.mp4 \
+  --width 1280 --height 704 --length 73 --steps 20 --seed 42
+```
+  See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for prompt contracts and alternative generators (`Wan 2.1/2.2`, `Kling`, `Seedance`, `Veo`, `HunyuanVideo`, `LTX-Video`).
 
-### Step 3 — Upscale Generated 720p Slow-Mo Video to 1080p (Zero Finger Hallucination)
-- **Option A — ComfyUI**: Drag [`workflows/comfyui/span_1080p_upscale.json`](workflows/comfyui/span_1080p_upscale.json) into ComfyUI (or chain `ImageUpscaleWithModel` directly onto Step 2) to export `1920x1080` (`CRF 15`, native FPS).
-- **Option B — Headless CLI (Batch)**:
+#### Step 3 — Upscale Generated 720p Slow-Mo Video to 1080p (Zero Finger Hallucination)
 ```bash
 python3 scripts/colab/run_span_sr_1080p.py \
   --video input_720p_slow.mp4 \
   --out clip_1080p.mp4
 ```
 
-### Step 4 — Extract Full-Body 3D Motion via FlowHMR (`base_static` + SMPL-H FK)
+#### Step 4 — Extract Full-Body 3D Motion via FlowHMR (`base_static` + SMPL-H FK)
 ```bash
 # Default (high-dynamic combat / leaps):
 # Local GPU: pass --smplh-npz /path/to/smplh/neutral/model.npz (with HF_TOKEN exported)
@@ -148,7 +177,7 @@ python3 scripts/colab/run_flowhmr_extract.py \
   --smplh-npz /path/to/smplh/neutral/model.npz
 ```
 
-### Step 5 — High-Recall Hand Pose Extraction via WiLoR-mini (`1280 + 3D Wrist ROI`)
+#### Step 5 — High-Recall Hand Pose Extraction via WiLoR-mini (`1280 + 3D Wrist ROI`)
 ```bash
 python3 scripts/local/extract_wilor_hands.py \
   --video clip_1080p.mp4 \
@@ -158,7 +187,7 @@ python3 scripts/local/extract_wilor_hands.py \
   --det-imgsz auto --det-imgsz-max 1280 --wrist-roi fallback
 ```
 
-### Step 6 — Fuse FlowHMR Body + WiLoR Hands (Circular-Mean World-Yaw Alignment)
+#### Step 6 — Fuse FlowHMR Body + WiLoR Hands (Circular-Mean World-Yaw Alignment)
 ```bash
 python3 scripts/local/fuse_body_hands.py \
   --flowhmr-fk my_thrust_flowhmr_base_static_fk.npz \
@@ -166,23 +195,27 @@ python3 scripts/local/fuse_body_hands.py \
   --out-npz my_thrust_fullbody.npz
 ```
 
-### Step 7 — Headless Blender Retargeting with Coupled Weapon-Hand IK, QA & Decoupled glTF 2.0 Export
+#### Step 7 — Headless Blender Retargeting with Coupled Weapon-Hand IK, QA & Decoupled glTF 2.0 Export
 ```bash
-# Uses the built-in showcase config (`configs/examples/thrust_leap_slam.json`).
-# To retarget your own `my_thrust_fullbody.npz` from Step 6, copy that JSON and update its `"npz"` path.
+# Don't have a rigged .blend yet? Generate an MIT-licensed procedural test rig first:
+# blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --out test_rig.blend
+
 blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_arp_staff.json \
   --config configs/examples/thrust_leap_slam.json \
+  --action-filter staff_light_thrust \
+  --npz-override my_thrust_fullbody.npz \
   --blend-out output_animated.blend \
+  --save \
   --export-glb-dir ./exported_glbs
 ```
 
 ---
 
 ## Roadmap
-- [x] **ComfyUI Domain 1 Workflows (Steps 2–3)**: Generator-agnostic video wiring contract + deterministic `2xNomosUni SPAN` 1080p super-resolution reference template ([`workflows/comfyui/`](workflows/comfyui/README.md)).
-- [ ] **End-to-End ComfyUI Custom Node Wrapper (Steps 4–7)**: Isolated-environment nodes wrapping `FlowHMR` + `WiLoR-mini` + fusion + headless Blender IK → `.glb` without polluting ComfyUI's base Python environment.
+- [x] **ComfyUI Domain 1 Workflows (Steps 2–3)**: Generator-agnostic video wiring contract + deterministic `2xNomosUni SPAN` 1080p super-resolution ([`workflows/comfyui/`](workflows/comfyui/README.md)).
+- [x] **End-to-End ComfyUI Custom Node Wrapper (Steps 2–7)**: Dual-mode subprocess-isolated `BYOMocap` Custom Nodes (`comfyui_nodes/`) + live-verified Colab L4 E2E workflows with open-source 33B MiniMax-H3 ([`workflows/comfyui/README.md`](workflows/comfyui/README.md)).
 - [ ] **Expanded Rig Profiles**: Production-tested profiles for Rigify, Unreal Mannequin (UE5), and Unity Humanoid in addition to Auto-Rig Pro and Mixamo.
 
 ---

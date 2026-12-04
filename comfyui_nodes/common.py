@@ -53,18 +53,26 @@ def resolve_blender_exe(blender_exe: str) -> str:
 
 
 def release_comfy_vram() -> None:
-    """Ask ComfyUI (if loaded in this process) to unload cached models and release VRAM.
+    """Ask ComfyUI (if loaded in this process) to unload cached models and release VRAM + host RAM.
 
-    Essential on 16-24 GB GPUs when transitioning from 33B MiniMax-H3 / SPAN SR
-    to FlowHMR + SAM 3D Body or WiLoR-mini subprocesses.
+    Essential on 16-24 GB GPUs (52 GB RAM Colab L4) when transitioning from 33B MiniMax-H3
+    to streaming SPAN SR, FlowHMR + SAM 3D Body, or WiLoR-mini subprocesses.
     """
     try:
         import comfy.model_management as mm  # type: ignore
 
         mm.unload_all_models()
+        if hasattr(mm, "free_pins"):
+            mm.free_pins()
+        if hasattr(mm, "cleanup_models"):
+            mm.cleanup_models()
+        if hasattr(mm, "cleanup_models_gc"):
+            mm.cleanup_models_gc()
         mm.soft_empty_cache()
     except Exception:
         pass
+
+    gc.collect()
 
     try:
         import torch  # type: ignore
@@ -72,6 +80,13 @@ def release_comfy_vram() -> None:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
             torch.cuda.ipc_collect()
+    except Exception:
+        pass
+
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
     except Exception:
         pass
 
