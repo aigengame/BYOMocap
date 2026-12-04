@@ -102,11 +102,12 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 > **Important — No Model Weights or Character Assets Included**: This repository contains **zero** model weights, body-model `.npz` files, or proprietary character `.blend` meshes. Follow [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) to configure your environments and obtain required upstream assets (`ComfyUI` + your chosen video generator, `AMASS SMPL-H / MANO`, gated Meta `SAM 3D Body`, `FlowHMR`, `YOLO26m`, `2xNomosUni SPAN`, `WiLoR-mini`).
 
 ### Step 1 — Configure Runtime Environments & Prepare Models
-1. **Orchestration & Video Generation (ComfyUI)**: Install [ComfyUI](https://github.com/comfyanonymous/ComfyUI) + [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite), place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/`, and plug in any `720p+` I2V / FLF2V video model — via **hosted API nodes** (e.g., **MiniMax-H3 / Hailuo**, **Kling**, **Seedance**, or hosted **Wan** APIs) or **self-hosted open-weight models** on your own local or cloud GPU (e.g., **Wan 2.1 / Wan 2.2**, **HunyuanVideo**). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md).
-2. **Local Retargeting Environment**: Install **Blender 4.x / 5.x** and Python 3.10+ (`numpy`, `scipy`, `wilor-mini`).
-3. **Cache Downstream 3D Vision Models to Google Drive (Optional, One-Time, Zero GPU Quota)**:
+1. **Orchestration & Video Generation (ComfyUI)**: Install [ComfyUI](https://github.com/comfyanonymous/ComfyUI) + [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite), place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/`, and prepare any `720p+` I2V / FLF2V video model of your choice (e.g., **MiniMax-H3 / Hailuo**, **Wan 2.1 / Wan 2.2**, **Kling**, **Seedance**, **HunyuanVideo**). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md).
+2. **Downstream 3D & Blender Environment**: Install **Blender 4.x / 5.x** and Python 3.10+ (`numpy`, `scipy`, `wilor-mini`), and download the required 3D vision models (`AMASS SMPL-H / MANO`, `SAM 3D Body`, `FlowHMR`, `YOLO26m`).
+3. **If Running on Colab — Cache 3D Vision Models to Google Drive (Optional, One-Time, Zero GPU Quota)**:
 ```bash
-# Run on a free Colab CPU runtime (with Drive mounted or your own rclone.conf + HF_TOKEN)
+# Colab only (skip if running on a local GPU workstation):
+# Run on a free Colab CPU runtime with Drive mounted or your own rclone.conf + HF_TOKEN
 python3 scripts/colab/cache_models_to_drive.py \
   --drive-root /content/drive/MyDrive/byomocap
 ```
@@ -115,12 +116,12 @@ python3 scripts/colab/cache_models_to_drive.py \
 - **Fast Trial (Zero Video Generation Needed)**: Want to test 3D extraction and Blender IK immediately? Use the pre-upscaled sample [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4) and jump straight to **Step 4**.
 - **Generate Your Own Action**:
   1. Copy [`showcase/actor_ref/proxy_actor_v2_35deg_master.png`](showcase/actor_ref/proxy_actor_v2_35deg_master.png) (or your own Proxy Actor image) into `ComfyUI/input/`.
-  2. Drag [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) into ComfyUI — run self-hosted **Wan 2.1/2.2** weights on your GPU (local or cloud), or swap the generator subgraph for any hosted API node (**MiniMax-H3 / Hailuo**, **Kling**, **Seedance**, hosted **Wan**, etc.).
+  2. Drag [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) into ComfyUI — use **Wan 2.1 / Wan 2.2** out of the box, or swap the generator subgraph for **MiniMax-H3 / Hailuo**, **Kling**, **Seedance**, or any preferred I2V / FLF2V model.
   3. Keep the locked-camera `0.5×` slow-motion contract (`720p+ @ 24fps`, zero pan/zoom, full body inside frame, rigid prop) → outputs `input_720p_slow.mp4`. See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for single-stage I2V & two-stage FLF2V prompt recipes.
 
 ### Step 3 — Upscale Generated 720p Slow-Mo Video to 1080p (Zero Finger Hallucination)
 - **Option A — ComfyUI (Recommended)**: Drag [`workflows/comfyui/span_1080p_upscale.json`](workflows/comfyui/span_1080p_upscale.json) into ComfyUI (or chain `ImageUpscaleWithModel` directly onto Step 2) to export `1920x1080` (`CRF 15`, native `24 fps`).
-- **Option B — Headless CLI (Colab / Batch)**:
+- **Option B — Headless CLI (Batch)**:
 ```bash
 python3 scripts/colab/run_span_sr_1080p.py \
   --video input_720p_slow.mp4 \
@@ -130,6 +131,7 @@ python3 scripts/colab/run_span_sr_1080p.py \
 ### Step 4 — Extract Full-Body 3D Motion via FlowHMR (`base_static` + SMPL-H FK)
 ```bash
 # Default (high-dynamic combat / leaps):
+# Omit --drive-root or point it to your local model cache if running outside Colab
 python3 scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_thrust \
@@ -182,7 +184,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 
 ## Documentation
 - [Pipeline Architecture & Empirical A/B Findings](docs/ARCHITECTURE.md)
-- [Environment Setup, Model Downloads & Google Drive Caching (Step 1)](docs/MODEL_DOWNLOADS.md)
+- [Environment Setup & Model Downloads (Step 1)](docs/MODEL_DOWNLOADS.md)
 - [AI Slow-Motion Video Generation Guide (Step 2 — ComfyUI)](docs/VIDEO_GEN_GUIDE.md)
 - [ComfyUI Orchestration Workflows](workflows/comfyui/README.md)
 - [Mocap Proxy Actor v2 Visual Specification](docs/ACTOR_PROXY_SPEC.md)

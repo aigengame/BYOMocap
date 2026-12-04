@@ -23,11 +23,12 @@ video_generation:
   actor_reference_dir: "showcase/actor_ref"
   generator: "MiniMax-H3"          # Pluggable via ComfyUI; swap freely among candidate models below
   candidate_generators:
-    - "MiniMax-H3"                 # Hosted API (Showcase benchmark reference)
-    - "Wan2.1-I2V-14B"             # Open-weight (self-hosted on local/cloud GPU or hosted API)
-    - "Wan2.2-I2V"                 # Open-weight (self-hosted on local/cloud GPU or hosted API)
-    - "Kling"                      # Hosted API (FLF2V / I2V)
-    - "Seedance"                   # Hosted API (I2V)
+    - "MiniMax-H3"                 # Showcase benchmark reference
+    - "Wan2.1-I2V-14B"
+    - "Wan2.2-I2V"
+    - "Kling"
+    - "Seedance"
+    - "HunyuanVideo"
   resolution: "1280x704"
   fps: 24
   speed_factor: 0.5                # 0.5x slow-motion doubles effective temporal resolution

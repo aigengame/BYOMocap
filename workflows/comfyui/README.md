@@ -9,7 +9,7 @@
 
 | File | Pipeline Stage | Purpose | Required ComfyUI Nodes / Weights |
 |---|---|---|---|
-| [`proxy_i2v_wan_template.json`](proxy_i2v_wan_template.json) | **Step 2** (AI Video Gen) | Reference I2V workflow template anchored on `proxy_actor_v2_35deg_master.png` with locked-camera `0.5×` slow-motion prompt contract. Uses native ComfyUI Wan I2V nodes out of the box; swap the generator subgraph for **MiniMax-H3 / Hailuo**, **Kling**, **Seedance**, **Wan 2.2**, or any I2V/FLF2V node. | Native ComfyUI + [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) + your chosen video model (or cloud API node) |
+| [`proxy_i2v_wan_template.json`](proxy_i2v_wan_template.json) | **Step 2** (AI Video Gen) | Reference I2V workflow template anchored on `proxy_actor_v2_35deg_master.png` with locked-camera `0.5×` slow-motion prompt contract. Uses native ComfyUI Wan I2V nodes out of the box; swap the generator subgraph for **MiniMax-H3 / Hailuo**, **Kling**, **Seedance**, **Wan 2.2**, or any I2V/FLF2V node. | Native ComfyUI + [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) + your chosen video model node |
 | [`span_1080p_upscale.json`](span_1080p_upscale.json) | **Step 3** (1080p SPAN SR) | Deterministic `2xNomosUni SPAN` super-resolution (`720p -> 1920x1080`, `CRF 15`, native `24 fps`) with zero finger hallucination. Equivalent to `scripts/colab/run_span_sr_1080p.py`. | Native ComfyUI + `ComfyUI-VideoHelperSuite` + `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/` |
 
 ## Setup Checklist

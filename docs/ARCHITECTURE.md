@@ -17,8 +17,8 @@ To avoid coupling pipeline stages to specific hardware or cloud hosts, **BYOMoca
 
 | Topology | GPU Stages (ComfyUI / Video / SPAN / FlowHMR / WiLoR) | Blender IK & glTF Export | Best For |
 |---|---|---|---|
-| **All-Local Workstation** | Local CUDA GPU (`16–24 GB VRAM`, e.g. Wan + SPAN + FlowHMR + WiLoR) | Same machine (Headless Blender) | Fully offline studios, zero cloud transfer |
-| **Cloud / Hybrid** | Google Colab T4/L4 (runs ComfyUI / SPAN / FlowHMR / WiLoR) + optional Cloud Video API (MiniMax-H3 / Kling) | Any local laptop (macOS / Linux / Windows) | Indie devs without a dedicated local CUDA GPU |
+| **All-Local Workstation** | Local CUDA GPU (`16–24 GB VRAM`) | Same machine (Headless Blender) | Offline studios, zero cloud transfer |
+| **Colab / Hybrid** | Google Colab T4/L4 | Any local machine (macOS / Linux / Windows) | Developers without a dedicated local CUDA GPU |
 
 ---
 
@@ -29,7 +29,7 @@ To avoid coupling pipeline stages to specific hardware or cloud hosts, **BYOMoca
    - Eliminates loose cloth occlusion, camera drift, and low-contrast silhouettes before video generation even begins.
 2. **Stage 02 — Pluggable Slow-Motion Generative Video (`720p+ @ 24fps + 0.5x slow`, Domain 1)**
    - Generating combat/athletic strikes at `0.5x` slow-motion doubles effective temporal resolution and suppresses motion blur on fast-moving hands and weapons.
-   - Orchestrated in **ComfyUI** (`workflows/comfyui/proxy_i2v_wan_template.json`, see `docs/VIDEO_GEN_GUIDE.md`) so users can plug in any `720p+` I2V / FLF2V generator — via **hosted API nodes** (**MiniMax-H3 / Hailuo** used in Showcase benchmarks, Kling, Seedance, Veo, or hosted Wan APIs) or **self-hosted open-weight models** running on your own local or cloud GPU (**Wan 2.1 / Wan 2.2**, HunyuanVideo, LTX-Video).
+   - Orchestrated in **ComfyUI** (`workflows/comfyui/proxy_i2v_wan_template.json`, see `docs/VIDEO_GEN_GUIDE.md`) so users can plug in any `720p+` I2V / FLF2V model of their choice (e.g., **MiniMax-H3 / Hailuo** used in Showcase benchmarks, **Wan 2.1 / Wan 2.2**, **Kling**, **Seedance**, **Veo**, **HunyuanVideo**, **LTX-Video**).
 3. **Stage 03 — Zero-Hallucination 1080p Super-Resolution (`2xNomosUni SPAN`, Domain 1)**
    - Diffusion upscalers hallucinate distorted fingers when hands occupy `< 40px`.
    - `2xNomosUni_span_multijpg_ldl.safetensors` (CC BY 4.0) runs natively in ComfyUI (`workflows/comfyui/span_1080p_upscale.json`) or via `spandrel` FP16 CLI (`scripts/colab/run_span_sr_1080p.py`, `~30s/clip` on a T4), restoring razor-sharp finger edges with zero hallucination.

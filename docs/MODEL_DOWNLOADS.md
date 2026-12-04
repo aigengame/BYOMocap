@@ -1,4 +1,4 @@
-# Environment Setup, Model Downloads & Google Drive Caching Guide (Step 1)
+# Environment Setup & Model Downloads Guide (Step 1)
 
 `BYOMocap` distributes **code, ComfyUI workflow templates, configs, and showcase outputs only** — no upstream weights or body models are bundled in Git. Complete this one-time **Step 1** checklist to configure your runtime environments and models.
 
@@ -11,21 +11,21 @@ All GPU stages (`ComfyUI`, `SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeab
 | Capability | Software / Framework | Where It Runs | Key Packages / Extensions |
 |---|---|---|---|
 | **Full-Pipeline Orchestration** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** | Local CUDA GPU or Colab GPU | [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) (`VHS_LoadVideo`, `VHS_VideoCombine`); copy `2xNomosUni_span_multijpg_ldl.safetensors` to `ComfyUI/models/upscale_models/` |
-| **3D Motion Recovery & Fusion** | **Python 3.10+ / PyTorch** (CLI or ComfyUI runner) | Local CUDA GPU or Colab T4/L4 | `FlowHMR`, `wilor-mini`, `spandrel`, `numpy`, `scipy`; optional `rclone` for Google Drive model caching |
+| **3D Motion Recovery & Fusion** | **Python 3.10+ / PyTorch** (CLI or ComfyUI runner) | Local CUDA GPU or Colab T4/L4 | `FlowHMR`, `wilor-mini`, `spandrel`, `numpy`, `scipy` (plus `rclone` if using Colab Drive caching) |
 | **IK Retargeting & glTF Export** | **Blender 4.x / 5.x** (Headless CLI) | Any OS (macOS / Linux / Windows) | Blender bundled Python (`numpy`, `scipy`) for `retarget_coupled_ik.py` and `validate_motion.py` |
 
 ---
 
 ## 2. Candidate AI Video Generation Models (Step 2 — Choose One)
 
-BYOMocap does **not** lock you into a single video generator. Choose any `720p+ @ 24fps` I2V / FLF2V model that runs inside ComfyUI (or exports clean MP4 into `ComfyUI/input/`):
+BYOMocap does **not** lock you into a single video generator or access method. Pick any `720p+ @ 24fps` I2V / FLF2V model that fits your workflow:
 
-| Model / Backend | Access / Hosting Options | Typical Requirements | Notes & BYOMocap Fit |
-|---|---|---|---|
-| **MiniMax-H3 / Hailuo** *(Showcase benchmark reference)* | Hosted API / ComfyUI API node | API credits (no GPU needed) | High temporal stability on fast two-handed weapon strikes and acrobatic leaps |
-| **Wan 2.1 / Wan 2.2 (I2V / FLF2V 14B FP8)** | Self-hosted in ComfyUI (local or cloud GPU via `proxy_i2v_wan_template.json`) **or** Hosted API | 16–24 GB VRAM when self-hosted (FP8 / GGUF), or API credits | Apache-2.0 open weights; chains directly into SPAN 1080p in one ComfyUI graph |
-| **Kling / Seedance / Veo** | Hosted API / ComfyUI API node | API credits | Strong FLF2V support for multi-beat airborne actions (`Key-A -> Key-B -> Key-C`) |
-| **HunyuanVideo / LTX-Video** | Self-hosted in ComfyUI (local or cloud GPU) **or** Hosted API | 12–24 GB VRAM when self-hosted | Open-weight alternatives well suited for grounded strikes, blocks, and idles |
+| Model | Notes & BYOMocap Fit |
+|---|---|
+| **MiniMax-H3 / Hailuo** *(Showcase benchmark reference)* | High temporal stability on fast two-handed weapon strikes and acrobatic leaps |
+| **Wan 2.1 / Wan 2.2 (I2V / FLF2V)** | Apache-2.0 open weights; native ComfyUI reference template included (`workflows/comfyui/proxy_i2v_wan_template.json`) |
+| **Kling / Seedance / Veo** | Strong FLF2V support for multi-beat airborne actions (`Key-A -> Key-B -> Key-C`) |
+| **HunyuanVideo / LTX-Video** | Lightweight alternatives well suited for grounded strikes, blocks, and idles |
 
 See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for ComfyUI wiring, prompt contracts, and single-stage I2V vs. two-stage FLF2V recipes.
 
@@ -46,7 +46,10 @@ See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for ComfyUI wiring, prompt contract
 
 ---
 
-## 4. Recommended Google Drive Cache Layout (Optional, Zero GPU Quota)
+## 4. If Running on Colab — Optional Google Drive Model Cache (Zero GPU Quota)
+
+> **Local GPU users**: Skip this section and store the required models directly on local disk.  
+> **Colab users**: Caching weights once in Google Drive lets future Colab GPU sessions start in seconds without re-downloading multi-GB checkpoints.
 
 Upload `smplh/neutral/model.npz` once to your Google Drive at:
 ```text

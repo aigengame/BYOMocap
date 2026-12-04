@@ -102,10 +102,11 @@ BYOMocap 站在开源 3D 视觉生态之上，聚焦解决独立游戏开发者�
 > **重要声明（不含模型权重与角色资产）**：本仓库不包含任何第三方模型权重、人体模型 `.npz` 或演示角色 `.blend` 网格。请按 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) 配置运行环境并获取所需上游资产（`ComfyUI` 与自选视频生成模型、`AMASS SMPL-H / MANO`、需申请授权的 Meta `SAM 3D Body`、`FlowHMR`、`YOLO26m`、`2xNomosUni SPAN`、`WiLoR-mini`）。
 
 ### 1. 配置运行环境与准备模型（ComfyUI、视频候选模型与 3D 视觉权重）
-1. **编排框架与视频生成模型（ComfyUI）**：安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI) 与 [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并按需接入一款 `720p+` I2V / FLF2V 视频生成模型——既可通过 **托管 API 节点** 调用（如 **MiniMax-H3 / Hailuo**、**Kling**、**Seedance** 或托管版 **Wan** API 等），也可在本地或云端 GPU **自托管开源权重** 直接推理（如 **Wan 2.1 / Wan 2.2**、**HunyuanVideo**）。详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
-2. **本地重定向环境**：安装 **Blender 4.x / 5.x** 与 Python 3.10+（`numpy`、`scipy`、`wilor-mini`）。
-3. **将下游 3D 视觉模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
+1. **编排框架与视频生成模型（ComfyUI）**：安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI) 与 [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并准备任意一款 `720p+` I2V / FLF2V 视频生成模型（如 **MiniMax-H3 / Hailuo**、**Wan 2.1 / Wan 2.2**、**Kling**、**Seedance**、**HunyuanVideo** 等，接入与运行方式由你自行决定）。详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
+2. **下游 3D 与 Blender 环境**：安装 **Blender 4.x / 5.x** 与 Python 3.10+（`numpy`、`scipy`、`wilor-mini`），并获取所需的 3D 视觉与人体模型（`AMASS SMPL-H / MANO`、`SAM 3D Body`、`FlowHMR`、`YOLO26m`）。
+3. **如使用 Colab 部署 — 将下游 3D 视觉模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
 ```bash
+# 仅在使用 Colab 时需要（本地 GPU 部署请直接存放于本地目录并跳过此步）：
 # 在免费 Colab CPU 会话中执行（挂载 Drive 或传入个人 rclone.conf + HF_TOKEN）
 python3 scripts/colab/cache_models_to_drive.py \
   --drive-root /content/drive/MyDrive/byomocap
@@ -115,12 +116,12 @@ python3 scripts/colab/cache_models_to_drive.py \
 - **快速试跑（零视频生成成本）**：若想先体验下游 3D 提取与 Blender IK，可直接使用仓库内置的 1080p 演示输入 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
 - **生成自定义动作**：
   1. 将 [`showcase/actor_ref/proxy_actor_v2_35deg_master.png`](showcase/actor_ref/proxy_actor_v2_35deg_master.png)（或你自己的动捕代理演员参考图）复制到 `ComfyUI/input/`。
-  2. 将 [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) 拖入 ComfyUI——可直接加载自托管的 **Wan 2.1/2.2** 权重（本地或云端 GPU），或将生成子图替换为偏好的托管 API 节点（**MiniMax-H3 / Hailuo**、**Kling**、**Seedance**、托管版 **Wan** 等）。
+  2. 将 [`workflows/comfyui/proxy_i2v_wan_template.json`](workflows/comfyui/proxy_i2v_wan_template.json) 拖入 ComfyUI——默认使用 **Wan 2.1 / Wan 2.2**，也可将生成子图替换为 **MiniMax-H3 / Hailuo**、**Kling**、**Seedance** 或任意偏好的 I2V / FLF2V 模型。
   3. 保持固定 35° 机位 + `0.5×` 慢放契约（`720p+ @ 24fps`、无运镜推拉、全身不出画、刚性道具）→ 输出 `input_720p_slow.mp4`。单段 I2V 与两段式 FLF2V 提示词配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。
 
 ### 3. 720p 慢放视频 1080p 无幻觉超分（`2xNomosUni SPAN`）
 - **方式 A — ComfyUI 编排（推荐）**：将 [`workflows/comfyui/span_1080p_upscale.json`](workflows/comfyui/span_1080p_upscale.json) 拖入 ComfyUI（或直接串联在第 2 步之后），输出 `1920x1080`（`CRF 15`、原生 `24 fps`）。
-- **方式 B — 无头 CLI 批处理（Colab / 脚本）**：
+- **方式 B — 无头 CLI 批处理**：
 ```bash
 python3 scripts/colab/run_span_sr_1080p.py \
   --video input_720p_slow.mp4 \
@@ -130,6 +131,7 @@ python3 scripts/colab/run_span_sr_1080p.py \
 ### 4. FlowHMR（`base_static` + SMPL-H FK）提取全身 3D 动作
 ```bash
 # 默认模式（爆发力武术/腾空动作）：
+# 非 Colab 环境可省略 --drive-root 或指向本地模型缓存目录
 python3 scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_thrust \
@@ -182,7 +184,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 
 ## 详细文档
 - [架构原理与 A/B 实证数据](docs/ARCHITECTURE.md)
-- [环境配置、模型获取与 Google Drive 缓存指南（第 1 步）](docs/MODEL_DOWNLOADS.md)
+- [环境配置与模型获取指南（第 1 步）](docs/MODEL_DOWNLOADS.md)
 - [AI 慢放动作视频生成指南（第 2 步 — ComfyUI 编排）](docs/VIDEO_GEN_GUIDE.md)
 - [ComfyUI 编排工作流说明](workflows/comfyui/README.md)
 - [动捕代理演员 v2 视觉参考规范](docs/ACTOR_PROXY_SPEC.md)
