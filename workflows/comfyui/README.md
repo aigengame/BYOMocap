@@ -1,9 +1,9 @@
 # BYOMocap ComfyUI Workflows
 
-**ComfyUI** is BYOMocap's overarching visual orchestration framework — compute-agnostic across **Local CUDA GPUs (16–24 GB)** and **Google Colab GPUs**.
+Out of the box, **ComfyUI** orchestrates **Domain 1 (Stages 01–03)** across **Local CUDA GPUs (16–24 GB)** or **Google Colab GPUs**, while **Domains 2–3 (Stages 04–06)** execute via decoupled headless CLI scripts over standard `.mp4` and `.npz` contracts.
 
-- **Shipped today (Domain 1 — Stages 01–03)**: Ready-to-import workflows for Proxy Actor reference loading, pluggable slow-motion AI video generation, and deterministic `2xNomosUni SPAN` 1080p super-resolution, outputting the standardized `clip_1080p.mp4` contract.
-- **Downstream integration (Domains 2–3 — Stages 04–06)**: 3D motion recovery (`FlowHMR` + `WiLoR-mini` + `fuse_body_hands.py`) and headless Blender IK export connect cleanly over the `.mp4` and `.npz` contracts (executed via CLI today on either local CUDA or Colab GPU, and designed to plug into the same ComfyUI graph via isolated-environment Custom Nodes on the Roadmap).
+- **Shipped today (Domain 1 — Stages 01–03)**: Ready-to-import workflows for Proxy Actor reference loading, pluggable slow-motion AI video generation, and deterministic `2xNomosUni SPAN` 1080p super-resolution, outputting `clip_1080p.mp4`.
+- **Full-Pipeline Extensibility (Domains 2–3 — Stages 04–06)**: Because `FlowHMR`, `WiLoR-mini`, `fuse_body_hands.py`, and headless Blender `retarget_coupled_ik.py` all run as clean CLI commands with explicit file contracts, you can **wrap the entire pipeline into ComfyUI Custom Nodes** for end-to-end visual orchestration whenever needed (also tracked on the Roadmap).
 
 ## Included Workflows
 

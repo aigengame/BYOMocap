@@ -7,7 +7,7 @@
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![ComfyUI Orchestrated](https://img.shields.io/badge/ComfyUI-Orchestrated-7C3AED.svg)](workflows/comfyui/README.md)
+[![ComfyUI Workflows](https://img.shields.io/badge/ComfyUI-Workflows-7C3AED.svg)](workflows/comfyui/README.md)
 [![Blender 4.x / 5.x](https://img.shields.io/badge/Blender-4.x%20%2F%205.x-orange.svg)](https://www.blender.org/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![Colab T4 / L4 Ready](https://img.shields.io/badge/Colab-T4%20%2F%20L4%20Ready-yellow.svg)](docs/MODEL_DOWNLOADS.md)
@@ -17,7 +17,7 @@
 ---
 
 > **无需动捕服，无需动捕棚，无需真人演员。**  
-> **BYOMocap** 以 **ComfyUI** 为全管线编排集成框架，将专为 3D 视觉估计器设计的合成动捕代理演员（Mocap Proxy Actor）与可插拔慢放 AI 视频生成（支持 `MiniMax-H3`、`Wan 2.1/2.2`、`Kling` 等任意 I2V/FLF2V 模型）衔接，再通过 3D 动作恢复（`FlowHMR` + `WiLoR-mini`）与跨平台无头 Blender IK，端到端产出 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎动画**——算力部署完全解耦，GPU 阶段可自由运行在 **本地 CUDA 显卡（16–24 GB）** 或 **Colab T4/L4（`~3.5 分钟/条`）** + Blender（macOS / Linux / Windows）。
+> **BYOMocap** 将 **ComfyUI** 工作流（专为 3D 视觉估计器设计的合成动捕代理演员 + 可插拔慢放 AI 视频生成 + 1080p SPAN 超分）与无头 CLI 3D 动作恢复（`FlowHMR` + `WiLoR-mini`）及跨平台 Blender IK 结合，端到端产出 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎动画**——算力部署完全解耦，GPU 阶段可自由运行在 **本地 CUDA 显卡（16–24 GB）** 或 **Colab T4/L4（`~3.5 分钟/条`）** + Blender（macOS / Linux / Windows）。
 
 ## 实效展示（Showcase）：AI 输入视频 → 游戏级 3D 动作
 
@@ -49,10 +49,10 @@
 ## 端到端管线（BYOMocap Pipeline）
 
 <p>
-  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Pipeline — ComfyUI 全管线编排、三大功能域与算力无关部署架构" width="100%" />
+  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Pipeline — ComfyUI 与无头 CLI 混合编排、三大功能域与算力无关部署架构" width="100%" />
 </p>
 
-- **ComfyUI 全管线编排**：**ComfyUI** 是贯穿整条管线的可视化编排集成框架（[`workflows/comfyui/`](workflows/comfyui/README.md) 现已提供 Domain 1 即用工作流；Domain 2–3 通过 `.mp4` / `.npz` 标准契约以 CLI 对接，并规划隔离环境自定义节点封装）。
+- **ComfyUI + 无头 CLI 混合编排（可按需扩展为全管线节点编排）**：开箱即用状态下，**ComfyUI** 负责编排 Domain 1（[`workflows/comfyui/`](workflows/comfyui/README.md)，Stage 01–03），Domain 2–3（Stage 04–06）以无头 CLI 通过标准 `.mp4` / `.npz` 契约解耦执行；得益于清晰的 CLI 与文件契约边界，**可以根据需要，完全通过 ComfyUI Custom Nodes 实现端到端全管线编排**。
 - **默认 3D 全身恢复主干（`flowhmr_base` + `--static_camera`）**：保留腾空、低弓步、劈砍等高动态爆发幅度，地面高度漂移低至 `0.1–1.9 cm`；在 35° 固定棚拍机位下与 `--camera pi4` 差异 `< 0.2 cm`，16 GB 显存即可稳定运行。
 - **平地稳态平滑招式（附加 `--also-latest`）**：格挡、起手/收势、待机转换等平地招式可在执行 `scripts/colab/run_flowhmr_extract.py` 时附加 `--also-latest`（复用 FlowHMR 缓存的前序检测与 SAM 特征，仅多花约 `+1.3 s`，全身抖动再降约 `26%`），按动作幅度与顺滑度择优使用。
 

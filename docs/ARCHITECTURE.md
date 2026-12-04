@@ -10,8 +10,9 @@ To avoid coupling pipeline stages to specific hardware or cloud hosts, **BYOMoca
    - **Domain 1 — Synthetic Video Capture (Stages 01–03)**: `Proxy Actor v2` → `Pluggable AI Video Gen` → `1080p SPAN SR` → outputs **`clip_1080p.mp4`** (`1920×1080 @ 24fps`).
    - **Domain 2 — 3D Motion Recovery & Fusion (Stages 04a, 04b, 05)**: `FlowHMR (Body)` + `WiLoR-mini (Hands)` → `Circular-Mean World Fusion` → outputs **`motion_fullbody.npz`** (unified Y-up world skeleton + hand vectors).
    - **Domain 3 — Rig Retargeting, QA & Engine Export (Stage 06)**: `Two-Pass Coupled Weapon-Hand IK` + `Gate-4 Biomechanical QA` → outputs **decoupled `glTF 2.0 (.glb)`** for Godot / Unreal / Unity.
-2. **Orchestration Plane (Full-Pipeline Framework)**:
-   - **ComfyUI** is the overarching visual orchestration framework (alongside headless CLI execution for CI/batch runs). Ready-to-import ComfyUI workflows ship today for Domain 1 (`workflows/comfyui/`), while Domains 2–3 connect cleanly across the `.mp4` / `.npz` contracts and are designed to plug into the same ComfyUI orchestration graph (via CLI runners today and isolated-environment Custom Nodes on the Roadmap).
+2. **Orchestration Plane (ComfyUI + Headless CLI, Extensible via Custom Nodes)**:
+   - Out of the box, **ComfyUI** orchestrates Domain 1 (`workflows/comfyui/`, Stages 01–03), while Domains 2–3 (Stages 04–06) execute via headless CLI scripts over clean `.mp4` / `.npz` file contracts.
+   - Because every downstream stage is CLI-decoupled, users can **wrap the entire pipeline into ComfyUI Custom Nodes** whenever end-to-end visual node-graph orchestration is desired (also tracked on the Roadmap).
 3. **Compute & Deployment Topology (Compute-Agnostic)**:
    - Every GPU stage (`ComfyUI`, `SPAN SR`, `FlowHMR`, `WiLoR-mini`) can run either on a **Local CUDA Workstation (16–24 GB VRAM)** or on **Cloud Colab T4/L4** — users mix and match freely:
 

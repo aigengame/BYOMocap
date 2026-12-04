@@ -7,7 +7,7 @@
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![ComfyUI Orchestrated](https://img.shields.io/badge/ComfyUI-Orchestrated-7C3AED.svg)](workflows/comfyui/README.md)
+[![ComfyUI Workflows](https://img.shields.io/badge/ComfyUI-Workflows-7C3AED.svg)](workflows/comfyui/README.md)
 [![Blender 4.x / 5.x](https://img.shields.io/badge/Blender-4.x%20%2F%205.x-orange.svg)](https://www.blender.org/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![Colab T4 / L4 Ready](https://img.shields.io/badge/Colab-T4%20%2F%20L4%20Ready-yellow.svg)](docs/MODEL_DOWNLOADS.md)
@@ -17,7 +17,7 @@
 ---
 
 > **No mocap suit. No studio. No human actor.**  
-> **BYOMocap** uses **ComfyUI** as its orchestration framework to pair a vision-engineered synthetic Mocap Proxy Actor with pluggable slow-motion AI video generation (`MiniMax-H3`, `Wan 2.1/2.2`, `Kling`, or any I2V/FLF2V model), then runs 3D motion recovery (`FlowHMR` + `WiLoR-mini`) and cross-platform headless Blender IK to deliver **foot-grounded, sub-4mm weapon-locked, biomechanically validated 60fps game-ready 3D animations** — compute-agnostic across **Local CUDA GPUs (16–24 GB)** or **Colab T4/L4 (`~3.5 min/clip`)** + Blender (macOS / Linux / Windows).
+> **BYOMocap** combines **ComfyUI** workflows (vision-engineered Mocap Proxy Actor + pluggable slow-motion AI video generation + 1080p SPAN SR) with headless CLI 3D motion recovery (`FlowHMR` + `WiLoR-mini`) and cross-platform Blender IK to deliver **foot-grounded, sub-4mm weapon-locked, biomechanically validated 60fps game-ready 3D animations** — compute-agnostic across **Local CUDA GPUs (16–24 GB)** or **Colab T4/L4 (`~3.5 min/clip`)** + Blender (macOS / Linux / Windows).
 
 ## Showcase: Input AI Video → Game-Ready 3D Output
 
@@ -52,7 +52,7 @@ See [docs/ACTOR_PROXY_SPEC.md](docs/ACTOR_PROXY_SPEC.md) for the complete visual
   <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Pipeline — ComfyUI Orchestration across Synthetic Video Capture, 3D Motion Recovery and Fusion, and Retarget/Export (Compute-Agnostic)" width="100%" />
 </p>
 
-- **Full-Pipeline ComfyUI Orchestration**: **ComfyUI** serves as the visual orchestration layer across the pipeline ([`workflows/comfyui/`](workflows/comfyui/README.md) ships ready-to-import workflows for Domain 1; Domains 2–3 connect cleanly over `.mp4` / `.npz` contracts via CLI today and pluggable ComfyUI nodes on the Roadmap).
+- **ComfyUI + Headless CLI Orchestration (Extensible via Custom Nodes)**: Out of the box, **ComfyUI** orchestrates Domain 1 ([`workflows/comfyui/`](workflows/comfyui/README.md), Stages 01–03), while Domains 2–3 (Stages 04–06) execute as decoupled headless CLI scripts over clean `.mp4` / `.npz` contracts. Because every downstream stage has clean CLI and file boundaries, you can also wrap the **entire pipeline into ComfyUI Custom Nodes** for end-to-end visual orchestration whenever needed.
 - **Default 3D Body Recovery (`flowhmr_base` + `--static_camera`)**: Preserves explosive martial poses (airborne tucks, deep bow-stance lunges) with `0.1–1.9 cm` floor drift; matches `--camera pi4` within `< 0.2 cm` on a fixed 35° studio rig while fitting cleanly in 16 GB VRAM.
 - **Smooth flat-ground moves (`--also-latest`)**: For blocks, idles, or grounded transitions, append `--also-latest` to `scripts/colab/run_flowhmr_extract.py` (reusing FlowHMR's cached detection & SAM features in only `~+1.3 s` for `~26%` less full-body jitter) and choose the better fit per move.
 

@@ -10,7 +10,7 @@ All GPU stages (`ComfyUI`, `SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeab
 
 | Capability | Software / Framework | Where It Runs | Key Packages / Extensions |
 |---|---|---|---|
-| **Full-Pipeline Orchestration** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** | Local CUDA GPU or Colab GPU | [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) (`VHS_LoadVideo`, `VHS_VideoCombine`); copy `2xNomosUni_span_multijpg_ldl.safetensors` to `ComfyUI/models/upscale_models/` |
+| **Visual Workflow Orchestration (Domain 1; extensible via Custom Nodes)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** | Local CUDA GPU or Colab GPU | [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) (`VHS_LoadVideo`, `VHS_VideoCombine`); copy `2xNomosUni_span_multijpg_ldl.safetensors` to `ComfyUI/models/upscale_models/` |
 | **3D Motion Recovery & Fusion** | **Python 3.10+ / PyTorch** (CLI or ComfyUI runner) | Local CUDA GPU or Colab T4/L4 | `FlowHMR`, `wilor-mini`, `spandrel`, `numpy`, `scipy` (plus `rclone` if using Colab Drive caching) |
 | **IK Retargeting & glTF Export** | **Blender 4.x / 5.x** (Headless CLI) | Any OS (macOS / Linux / Windows) | Blender bundled Python (`numpy`, `scipy`) for `retarget_coupled_ik.py` and `validate_motion.py` |
 
