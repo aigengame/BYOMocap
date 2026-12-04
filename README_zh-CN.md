@@ -17,32 +17,39 @@
 ---
 
 > **无需动捕服，无需动捕棚，无需真人演员。**  
-> **BYOMocap** 将一张动捕代理演员参考图转化为 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎 3D 动作（`glTF 2.0`）**，原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt `13m55s` 实测跑通），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）在 16 GB+ **本地 CUDA 显卡** 或 **Colab T4/L4** 上单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows 无头 Blender 导出。
+> **BYOMocap** 将专为 3D 视觉设计的虚拟动捕演员 **Jet** 转化为可重定向至**任意目标游戏角色**的 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎 3D 动作（`glTF 2.0`）**，原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt `13m55s` 实测跑通），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）在 16 GB+ **本地 CUDA 显卡** 或 **Colab T4/L4** 上单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows 无头 Blender 导出。
 
-## 实效展示（Showcase）：AI 输入视频 → 游戏级 3D 动作
+## 实效展示（Showcase）：认识 `Jet` → 端到端游戏级 3D 动作
 
-以下两个高难度双手持棍武术动作（**弓步直刺 Thrust** 与 **腾空下劈 Leap Slam**）均由 **BYOMocap** 端到端产出：
+### 1. 认识 `Jet` — BYOMocap 虚拟动捕演员（`v2` 视觉工程规范）
+*不是最终游戏美术角色，而是一套面向生成式视频与单目 3D 视觉模型反向工程的 **“软件化动捕服”**。* 与其直接用披风、盔甲或戴手套的最终角色生成视频（会严重破坏单目深度、手部检出率与武器刚性），**BYOMocap** 将标准虚拟武行演员 **Jet** 与目标游戏角色彻底解耦，从源头决定下游动作提取的上限：
 
-### 1. 弓步直刺（Staff Thrust — 低弓步爆发突刺）
+| `Jet` · 35° 主视角标准锚定图 | `Jet` · 三视图参考规范 |
+| :---: | :---: |
+| ![Jet 35 度标准锚定图](showcase/actor_ref/proxy_actor_v2_35deg_master.png) | ![Jet 三视图规范](showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) |
+
+| 视觉工程设计特征 | 下游 3D 视觉与重定向收益 |
+|---|---|
+| **35° 固定斜前机位 + 斜向地面透视网格** | 锁死静态机位几何与地平面参照 → `FlowHMR (--static_camera)` 地面漂移直降 **80%–97%** |
+| **墨黑紧身衣 + 10 处青色关节环 + 银色骨盆带** | 彻底消除宽松衣物遮挡，精准锚定肩/肘/腕/膝/踝与骨盆旋转爆发幅度 |
+| **高辨识裸手（无手套、无袖口遮挡）** | 配合 1080p SPAN + 3D 腕点 ROI → `WiLoR-mini` 召回率最高达 **100%** 并稳定判别掌心正反握 |
+| **双端橙标刚性长棍** | 抑制 AI 视频中的武器弯曲/融化 → 支撑双阶段耦合 IK 实现 **`< 4 mm`** 双手持械锁定 |
+
+完整制作规范与提示词要素详见 [docs/ACTOR_PROXY_SPEC.md](docs/ACTOR_PROXY_SPEC.md)。
+
+正是因为 **Jet** 在源头清除了衣物遮挡、机位漂移与道具形变，下游管线才能直接从 Jet 演出的慢放视频中恢复高保真 3D 动作，并一键重定向到**任意风格**的目标游戏角色：
+
+### 2. `Jet` 实战 — 弓步直刺（Staff Thrust · 低弓步爆发突刺）
 ![弓步直刺同屏对比](showcase/videos/hero_thrust.gif)
 
 - 完整视频：[1080p 输入 AI 视频](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_thrust_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_thrust.mp4)
 - 关键帧 A/B 对比图：[FlowHMR vs. GVHMR（2×6 帧）](showcase/charts/ab_keyframes_thrust.png) · 示例姿态数据：[`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz)
 
-### 2. 腾空下劈（Leap Slam — 空中收腿剪刀跃过顶劈砍）
+### 3. `Jet` 实战 — 腾空下劈（Leap Slam · 空中收腿剪刀跃过顶劈砍）
 ![腾空下劈同屏对比](showcase/videos/hero_leap_slam.gif)
 
 - 完整视频：[1080p 输入 AI 视频](showcase/videos/input_leap_slam_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_leap_slam_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_leap_slam.mp4)
 - 关键帧 A/B 对比图：[FlowHMR vs. GVHMR（2×6 帧）](showcase/charts/ab_keyframes_leap_slam.png) · 示例姿态数据：[`leap_slam_flowhmr_wilor_fullbody.npz`](showcase/data/leap_slam_flowhmr_wilor_fullbody.npz)
-
-### 3. 动捕代理演员 v2 标准参考（Proxy Actor Spec）
-专为最大化下游 HMR 人体姿态估计与 WiLoR 手部检测召回率设计：`35°` 固定斜前机位、斜向地面透视网格、10 处高对比青色关节环、银色骨盆腰带、裸手与橙头刚性长棍：
-
-| 35° 主视角标准锚定图 | 三视图参考规范 |
-| :---: | :---: |
-| ![动捕代理演员 35 度标准照](showcase/actor_ref/proxy_actor_v2_35deg_master.png) | ![动捕代理演员三视图](showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) |
-
-完整制作规范与提示词要素详见 [docs/ACTOR_PROXY_SPEC.md](docs/ACTOR_PROXY_SPEC.md)。
 
 ---
 
@@ -91,7 +98,7 @@ BYOMocap 站在开源 3D 视觉生态之上，聚焦解决独立游戏开发者�
 
 | 维度 | 传统真人动捕方案 | 常规单目视频转 FK 流程 | **BYOMocap 架构方案** |
 |---|---|---|---|
-| **素材来源与编排** | 需要真人演员、机位与拍摄场地 | 依赖已有实拍视频素材 | **双模式 ComfyUI E2E 与模块化 CLI**：动捕代理演员 v2 + 可插拔 `0.5×` 慢放 AI 视频（默认开源 33B `MiniMax-H3`，可换 `Wan` 等）+ 流式 1080p SPAN 超分 |
+| **素材来源与编排** | 需要真人演员、机位与拍摄场地 | 依赖已有实拍视频素材 | **双模式 ComfyUI E2E 与模块化 CLI**：虚拟动捕演员 **Jet**（`v2`）+ 可插拔 `0.5×` 慢放 AI 视频（默认开源 33B `MiniMax-H3`，可换 `Wan` 等）+ 流式 1080p SPAN 超分 |
 | **全身 3D 恢复** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **`FlowHMR (base_static)`**（地面漂移降 `80%`、保留爆发幅度）+ 可选 `--also-latest`（约 `+1.3 s`，全身抖动再降 `26%`） |
 | **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`** + 圆均值世界偏航角对齐融合 |
 | **重定向与质检** | 依赖动画师在 DCC 软件中逐帧手动清理（Mocap Cleanup） | 直接 FK 拷贝易出现滑步、穿模或双手脱械 | **双阶段手械耦合 IK**（解析 2-Bone 臂/腿 + 武器轨迹锁定）+ **自动化生物力学与动作契约质检（Gate-4）** |
@@ -112,7 +119,7 @@ BYOMocap 站在开源 3D 视觉生态之上，聚焦解决独立游戏开发者�
 cd /path/to/ComfyUI/custom_nodes
 git clone https://github.com/aigengame/BYOMocap.git
 
-# 2. 复制标准代理演员参考图到 ComfyUI/input/
+# 2. 复制标准虚拟动捕演员 Jet 的锚定参考图到 ComfyUI/input/
 cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/input/
 
 # 3. 启动 ComfyUI（24 GB 显存 / 52 GB 内存环境如 Colab L4 务必加 --fast-disk --cache-none）
@@ -226,7 +233,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 - [环境配置与模型获取指南（第 1 步）](docs/MODEL_DOWNLOADS.md)
 - [AI 慢放动作视频生成指南（第 2 步 — ComfyUI 编排）](docs/VIDEO_GEN_GUIDE.md)
 - [ComfyUI 编排工作流说明](workflows/comfyui/README.md)
-- [动捕代理演员 v2 视觉参考规范](docs/ACTOR_PROXY_SPEC.md)
+- [Jet — 虚拟动捕演员 v2 视觉参考规范](docs/ACTOR_PROXY_SPEC.md)
 - [双阶段手械耦合 IK 与骨骼绑定配置（Rig Profiles）适配](docs/RETARGET_AND_IK.md)
 - [第三方开源与数据许可声明](THIRD_PARTY_LICENSES.md)
 

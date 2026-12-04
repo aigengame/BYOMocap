@@ -1,8 +1,17 @@
-# Mocap Proxy Actor v2 — Canonical Studio Reference Specification
+# Jet — BYOMocap Canonical Virtual Mocap Actor (`v2` Spec)
 
-Reusable identity & studio reference specification for **BYOMocap** (35° oblique-front studio rig for slow-motion AI video generation, 1080p SPAN super-resolution, FlowHMR + WiLoR-mini 3D recovery, and Two-Pass Coupled IK — see [ARCHITECTURE.md](ARCHITECTURE.md)).
+**Jet** is **BYOMocap**'s canonical vision-engineered virtual mocap performer (analogous to Unreal Engine's Manny/Quinn, Mixamo's Y-Bot, or Unity's Robot Kyle)—a **software-defined mocap suit** designed specifically for slow-motion AI video generation, 1080p SPAN super-resolution, `FlowHMR` + `WiLoR-mini` 3D recovery, and Two-Pass Coupled IK (see [ARCHITECTURE.md](ARCHITECTURE.md)). Because **Jet** is decoupled from your final game character, every captured clip retargets cleanly onto any custom rig profile.
+
+| Visual Engineering Feature | Downstream CV / Retargeting Impact |
+|---|---|
+| **35° Fixed Oblique Rig + Diagonal Floor Grid** | Locks static camera geometry & ground plane → **-80% to -97%** `FlowHMR (--static_camera)` floor drift |
+| **Jet-Black Compression Suit + 10 Cyan Joint Bands + Silver Pelvis Belt** | Eliminates loose cloth occlusion & anchors shoulder/elbow/wrist/knee/ankle & pelvis yaw |
+| **Bare Hands (Zero Gloves or Sleeve Overlap)** | Paired with 1080p SPAN + 3D Wrist ROI → up to **100%** `WiLoR-mini` recall & clean palm polarity |
+| **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed Coupled IK lock |
 
 ## Reference Assets (`showcase/actor_ref/`)
+
+*(Legacy `proxy_actor_v2_*.png` filenames are retained for backward compatibility with existing ComfyUI workflows and CLI scripts.)*
 
 - [`proxy_actor_v2_35deg_master.png`](../showcase/actor_ref/proxy_actor_v2_35deg_master.png): Locked 35° oblique-front studio master anchor with a straight rigid 2.1 m terracotta-brown wooden bo staff (bright orange tape wraps at both ends). Use as the canonical start/identity anchor for FLF2V / I2V motion generation.
 - [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png): Empty-handed 3-view turnaround (front, 35° oblique 3/4, 90° side profile) showing every suit seam, joint band, bare-hand proportion, and footwear profile unobstructed.

@@ -7,7 +7,7 @@ This document explains *why* each component of **BYOMocap** exists and records t
 To avoid coupling pipeline responsibilities to specific hardware or cloud hosts, **BYOMocap** separates three orthogonal dimensions:
 
 1. **Functional Domains (Data-Contract Partition)**:
-   - **Domain 1 — Synthetic Video Capture (Steps 2–3)**: `Proxy Actor v2` → `Pluggable AI Video Gen` → `1080p SPAN SR` → outputs **`clip_1080p.mp4`** (`1920×1080`, native generator FPS).
+   - **Domain 1 — Synthetic Video Capture (Steps 2–3)**: **Jet** (`Proxy Actor v2`) → `Pluggable AI Video Gen` → `1080p SPAN SR` → outputs **`clip_1080p.mp4`** (`1920×1080`, native generator FPS).
    - **Domain 2 — 3D Motion Recovery & Fusion (Steps 4–6)**: `FlowHMR (Body)` → `WiLoR-mini (Hands, 3D-wrist guided)` → `Circular-Mean World Fusion` → outputs **`motion_fullbody_v2.npz`** (unified Y-up world skeleton + hand vectors).
    - **Domain 3 — Rig Retargeting, QA & Engine Export (Step 7)**: `Two-Pass Coupled Weapon-Hand IK` + `Gate-4 Biomechanical QA` → outputs **decoupled `glTF 2.0 (.glb)`** for Godot / Unreal / Unity.
 2. **Orchestration Plane (Dual-Mode: Standalone Modular CLI + Full ComfyUI E2E Pipeline)**:
@@ -25,8 +25,8 @@ To avoid coupling pipeline responsibilities to specific hardware or cloud hosts,
 
 ## 2. Pipeline Component Details
 
-1. **Mocap Proxy Actor v2 (`docs/ACTOR_PROXY_SPEC.md`, Domain 1)**
-   - Generates a vision-estimator-friendly studio actor (35° fixed oblique angle, diagonal floor perspective grid, 10 high-contrast cyan limb bands, silver pelvis belt, bare hands, rigid orange-tip prop).
+1. **Jet — Virtual Mocap Actor v2 (`docs/ACTOR_PROXY_SPEC.md`, Domain 1)**
+   - **Jet** is a vision-engineered virtual mocap performer (35° fixed oblique angle, diagonal floor perspective grid, jet-black compression suit with 10 high-contrast cyan limb bands, silver pelvis belt, bare hands, rigid orange-tip prop).
    - Eliminates loose cloth occlusion, camera drift, and low-contrast silhouettes before video generation even begins.
 2. **Pluggable Slow-Motion Generative Video (`720p+, 0.5x slow`, Domain 1 / Step 2)**
    - Generating combat/athletic strikes at `0.5x` slow-motion doubles effective temporal resolution and suppresses motion blur on fast-moving hands and weapons.

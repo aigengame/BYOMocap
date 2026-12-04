@@ -2,7 +2,7 @@
 
 **BYOMocap** supports **Dual-Mode Orchestration** over a single codebase with zero duplicated CV or IK logic:
 
-1. **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: Clone or symlink this repository directly into `ComfyUI/custom_nodes/BYOMocap` and run the entire pipeline—from Proxy Actor image and open-source 33B **MiniMax-H3** video generation (`1280×704 @ 24 fps`, `0.5×` slow-mo) through 1080p SPAN SR, FlowHMR, WiLoR-mini, world fusion, and headless Blender Coupled IK → decoupled `glTF 2.0 (.glb)`—inside **one single ComfyUI graph**.
+1. **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: Clone or symlink this repository directly into `ComfyUI/custom_nodes/BYOMocap` and run the entire pipeline—from **Jet** (`proxy_actor_v2_35deg_master.png`) and open-source 33B **MiniMax-H3** video generation (`1280×704 @ 24 fps`, `0.5×` slow-mo) through 1080p SPAN SR, FlowHMR, WiLoR-mini, world fusion, and headless Blender Coupled IK → decoupled `glTF 2.0 (.glb)`—inside **one single ComfyUI graph**.
 2. **Mode B — Standalone Modular CLI (Steps 2–7)**: Every BYOMocap ComfyUI Custom Node is a thin subprocess-isolated wrapper around the atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`). You can invoke, compose, or re-run any single stage independently from the terminal.
 
 ---

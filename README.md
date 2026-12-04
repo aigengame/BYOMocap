@@ -17,32 +17,39 @@
 ---
 
 > **No mocap suit. No studio. No human actor.**  
-> **BYOMocap** turns a single Proxy Actor reference image into **foot-grounded, sub-4mm weapon-locked, biomechanically validated 60fps game-ready 3D animations (`glTF 2.0`)** in **Dual Mode**: run **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4` (16 GB+ **Local CUDA GPU** or **Colab T4/L4**), paired with headless Blender on macOS / Linux / Windows.
+> **BYOMocap** turns **Jet**—our vision-engineered virtual mocap actor—into **foot-grounded, sub-4mm weapon-locked, biomechanically validated 60fps game-ready 3D animations (`glTF 2.0`)** for **any** target game character. Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4` (16 GB+ **Local CUDA GPU** or **Colab T4/L4**), paired with headless Blender on macOS / Linux / Windows.
 
-## Showcase: Input AI Video → Game-Ready 3D Output
+## Showcase: Meet `Jet` → End-to-End Game-Ready 3D Output
 
-Two high-difficulty two-handed martial-arts staff motions (**Thrust** & **Leap Slam**) extracted end-to-end with **BYOMocap**:
+### 1. Meet `Jet` — BYOMocap's Vision-Engineered Virtual Mocap Actor (`v2` Spec)
+*A **software-defined mocap suit** engineered for generative video and monocular 3D vision models—not for final rendering.* Rather than feeding armored or loose-clothed characters directly into AI video generators (which degrades 3D depth, hand visibility, and prop rigidity), **BYOMocap** uses **Jet** as a standardized virtual performer decoupled from your final game character:
 
-### 1. Staff Thrust (Low Bow-Stance Lunge)
+| `Jet` · 35° Studio Master Anchor | `Jet` · 3-View Turnaround Reference |
+| :---: | :---: |
+| ![Jet 35deg Master Anchor](showcase/actor_ref/proxy_actor_v2_35deg_master.png) | ![Jet 3-View Turnaround](showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) |
+
+| Visual Engineering Feature | Downstream CV / Retargeting Impact |
+|---|---|
+| **35° Fixed Oblique Rig + Diagonal Floor Grid** | Locks static camera geometry & ground plane → **-80% to -97%** `FlowHMR (--static_camera)` floor drift |
+| **Jet-Black Compression Suit + 10 Cyan Joint Bands + Silver Pelvis Belt** | Eliminates loose cloth occlusion & anchors shoulder/elbow/wrist/knee/ankle & pelvis yaw |
+| **Bare Hands (Zero Gloves or Sleeve Overlap)** | Paired with 1080p SPAN + 3D Wrist ROI → up to **100%** `WiLoR-mini` recall & clean palm polarity |
+| **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed Coupled IK lock |
+
+See [docs/ACTOR_PROXY_SPEC.md](docs/ACTOR_PROXY_SPEC.md) for **Jet**'s full visual tracking specification and prompt guidelines.
+
+Because **Jet** eliminates clothing occlusion, camera drift, and prop warping at the source, downstream models recover clean 3D motion from Jet's slow-motion clips and retarget it onto **any** target game character:
+
+### 2. `Jet` in Action — Staff Thrust (Low Bow-Stance Lunge)
 ![Thrust Side-by-Side Hero](showcase/videos/hero_thrust.gif)
 
 - Videos: [1080p Input AI Video](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_thrust_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_thrust.mp4)
 - Keyframe A/B Sheet: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_thrust.png) · Sample Data: [`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz)
 
-### 2. Leap Slam (Airborne Scissor-Tuck Overhead Cleave)
+### 3. `Jet` in Action — Leap Slam (Airborne Scissor-Tuck Overhead Cleave)
 ![Leap Slam Side-by-Side Hero](showcase/videos/hero_leap_slam.gif)
 
 - Videos: [1080p Input AI Video](showcase/videos/input_leap_slam_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_leap_slam_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_leap_slam.mp4)
 - Keyframe A/B Sheet: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_leap_slam.png) · Sample Data: [`leap_slam_flowhmr_wilor_fullbody.npz`](showcase/data/leap_slam_flowhmr_wilor_fullbody.npz)
-
-### 3. Canonical Mocap Proxy Actor v2 Reference
-Specifically engineered to maximize downstream HMR body estimation and WiLoR hand-detection recall (`35°` oblique fixed camera, diagonal floor perspective grid, 10 high-contrast cyan joint bands, silver pelvis waistband, bare hands, rigid orange-tipped staff):
-
-| 35° Studio Master Anchor | 3-View Turnaround Reference |
-| :---: | :---: |
-| ![Proxy Actor 35deg](showcase/actor_ref/proxy_actor_v2_35deg_master.png) | ![Proxy Actor Turnaround](showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) |
-
-See [docs/ACTOR_PROXY_SPEC.md](docs/ACTOR_PROXY_SPEC.md) for the complete visual spec and generation prompt guidelines.
 
 ---
 
@@ -91,7 +98,7 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 
 | Dimension | Traditional Real-Actor Capture | Conventional Video-to-FK Workflows | **BYOMocap Approach** |
 |---|---|---|---|
-| **Source Footage & Orchestration** | Requires human performers, cameras, and studio space | Assumes pre-recorded real-world video | **Dual-Mode ComfyUI E2E & Modular CLI**: Proxy Actor v2 + pluggable `0.5×` slow-mo AI video (default open-source 33B `MiniMax-H3`, swappable for `Wan / etc.`) + streaming 1080p SPAN SR |
+| **Source Footage & Orchestration** | Requires human performers, cameras, and studio space | Assumes pre-recorded real-world video | **Dual-Mode ComfyUI E2E & Modular CLI**: **Jet** (virtual mocap actor v2) + pluggable `0.5×` slow-mo AI video (default open-source 33B `MiniMax-H3`, swappable for `Wan / etc.`) + streaming 1080p SPAN SR |
 | **Body Recovery** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **`FlowHMR (base_static)`** (`-80%` floor drift, full dynamic range) + optional `--also-latest` (`~+1.3 s`, `~26%` less full-body jitter) |
 | **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** fused via circular-mean world-yaw alignment |
 | **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **biomechanical & action-contract QA (Gate-4)** |
@@ -112,7 +119,7 @@ Run the entire pipeline from Proxy Actor image → decoupled `.glb` inside a sin
 cd /path/to/ComfyUI/custom_nodes
 git clone https://github.com/aigengame/BYOMocap.git
 
-# 2. Copy the canonical Proxy Actor reference into ComfyUI/input/
+# 2. Copy Jet's canonical reference anchor into ComfyUI/input/
 cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/input/
 
 # 3. Launch ComfyUI (on 24 GB VRAM / 52 GB RAM GPUs like Colab L4, pass --fast-disk --cache-none)
@@ -226,7 +233,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 - [Environment Setup & Model Downloads (Step 1)](docs/MODEL_DOWNLOADS.md)
 - [AI Slow-Motion Video Generation Guide (Step 2 — ComfyUI)](docs/VIDEO_GEN_GUIDE.md)
 - [ComfyUI Orchestration Workflows](workflows/comfyui/README.md)
-- [Mocap Proxy Actor v2 Visual Specification](docs/ACTOR_PROXY_SPEC.md)
+- [Jet — Virtual Mocap Actor v2 Visual Specification](docs/ACTOR_PROXY_SPEC.md)
 - [Two-Pass Coupled Weapon-Hand IK & Rig Profiles](docs/RETARGET_AND_IK.md)
 - [Third-Party Licenses & Compliance Notice](THIRD_PARTY_LICENSES.md)
 
