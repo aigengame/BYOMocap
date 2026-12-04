@@ -1,0 +1,252 @@
+"""Unit tests for BYOMocap dual-mode ComfyUI Custom Nodes."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+import comfyui_nodes  # noqa: E402
+from comfyui_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS  # noqa: E402
+from comfyui_nodes.nodes import (  # noqa: E402
+    BYOMocapBlenderCoupledIK,
+    BYOMocapFlowHMR,
+    BYOMocapFuseBodyHands,
+    BYOMocapSaveVideo,
+    BYOMocapSpanSR,
+    BYOMocapWiLoRHands,
+)
+
+
+class TestComfyUINodeRegistry(unittest.TestCase):
+    def test_expected_nodes_registered(self):
+        expected = {
+            "BYOMocapSaveVideo",
+            "BYOMocapSpanSR",
+            "BYOMocapFlowHMR",
+            "BYOMocapWiLoRHands",
+            "BYOMocapFuseBodyHands",
+            "BYOMocapBlenderCoupledIK",
+        }
+        self.assertEqual(set(NODE_CLASS_MAPPINGS.keys()), expected)
+        self.assertEqual(set(NODE_DISPLAY_NAME_MAPPINGS.keys()), expected)
+
+    def test_comfyui_node_schema_attributes(self):
+        for name, cls in NODE_CLASS_MAPPINGS.items():
+            inp = cls.INPUT_TYPES()
+            self.assertIn("required", inp, f"{name} missing required INPUT_TYPES")
+            self.assertTrue(hasattr(cls, "RETURN_TYPES"))
+            self.assertTrue(hasattr(cls, "RETURN_NAMES"))
+            self.assertEqual(len(cls.RETURN_TYPES), len(cls.RETURN_NAMES), name)
+            self.assertTrue(hasattr(cls, cls.FUNCTION), f"{name} missing FUNCTION {cls.FUNCTION}")
+            self.assertTrue(cls.CATEGORY.startswith("BYOMocap/"), name)
+
+
+class TestThinWrapperDelegation(unittest.TestCase):
+    def test_flowhmr_node_releases_vram_and_calls_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            od = Path(td)
+            (od / "demo_flowhmr_meta.json").write_text('{"T": 73}\n')
+            (od / "demo_flowhmr_latest_static_fk.npz").write_bytes(b"")
+            with (
+                mock.patch("comfyui_nodes.nodes.release_comfy_vram") as m_vram,
+                mock.patch("comfyui_nodes.nodes.run_cli", return_value="OK") as m_cli,
+            ):
+                node = BYOMocapFlowHMR()
+                fk, latest, meta = node.run_flowhmr(
+                    video_path="showcase/videos/input_thrust_1080p.mp4",
+                    tag="demo",
+                    also_latest=True,
+                    out_dir=str(od),
+                    smplh_npz="/tmp/model.npz",
+                    python_exe="/custom/python",
+                    free_comfy_vram=True,
+                )
+                m_vram.assert_called_once()
+                cmd = m_cli.call_args[0][0]
+                self.assertEqual(cmd[0], "/custom/python")
+                self.assertTrue(cmd[1].endswith("scripts/colab/run_flowhmr_extract.py"))
+                self.assertIn("--also-latest", cmd)
+                self.assertIn("--smplh-npz", cmd)
+                self.assertTrue(fk.endswith("demo_flowhmr_base_static_fk.npz"))
+                self.assertTrue(latest.endswith("demo_flowhmr_latest_static_fk.npz"))
+                self.assertEqual(json.loads(meta), {"T": 73})
+
+    def test_wilor_node_calls_cli_and_loads_qc_image(self):
+        with tempfile.TemporaryDirectory() as td:
+            od = Path(td)
+            fake_tensor = object()
+            with (
+                mock.patch("comfyui_nodes.nodes.release_comfy_vram") as m_vram,
+                mock.patch("comfyui_nodes.nodes.run_cli", return_value="OK") as m_cli,
+                mock.patch("comfyui_nodes.nodes.load_image_tensor", return_value=fake_tensor) as m_img,
+            ):
+                node = BYOMocapWiLoRHands()
+                npz, img, qc_p = node.run_wilor(
+                    video_path="showcase/videos/input_thrust_1080p.mp4",
+                    body_fk_npz="/tmp/body_fk.npz",
+                    tag="demo",
+                    out_dir=str(od),
+                    det_imgsz_max=1280,
+                    wrist_roi="fallback",
+                )
+                m_vram.assert_called_once()
+                cmd = m_cli.call_args[0][0]
+                self.assertTrue(cmd[1].endswith("scripts/local/extract_wilor_hands.py"))
+                self.assertIn("--out-qc", cmd)
+                self.assertIn("--wrist-roi", cmd)
+                self.assertIs(img, fake_tensor)
+                self.assertTrue(npz.endswith("demo_wilor.npz"))
+                self.assertTrue(qc_p.endswith("demo_wilor_qc.png"))
+                m_img.assert_called_once()
+
+    def test_fuse_node_calls_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch("comfyui_nodes.nodes.run_cli", return_value="FUSED OK\n") as m_cli:
+                node = BYOMocapFuseBodyHands()
+                out_npz, log = node.run_fuse("/tmp/fh.npz", "/tmp/wl.npz", "demo", td)
+                cmd = m_cli.call_args[0][0]
+                self.assertTrue(cmd[1].endswith("scripts/local/fuse_body_hands.py"))
+                self.assertTrue(out_npz.endswith("demo_fullbody.npz"))
+                self.assertEqual(log, "FUSED OK")
+
+    def test_blender_node_auto_rig_and_npz_override(self):
+        with tempfile.TemporaryDirectory() as td:
+            od = Path(td)
+            eval_dir = od / "eval"
+            eval_dir.mkdir(parents=True)
+            # Pre-existing stale scorecard from another action must not pollute results
+            (eval_dir / "demo_stale_action_scorecard.json").write_text('{"stale": true}')
+
+            def _fake_cli(cmd, label=""):
+                if label == "BYOMocapBlenderCoupledIK":
+                    (eval_dir / "demo_staff_light_thrust_scorecard.json").write_text('{"OVERALL_HARD_PASS": true}')
+                return "OK"
+
+            with mock.patch("comfyui_nodes.nodes.run_cli", side_effect=_fake_cli) as m_cli:
+                node = BYOMocapBlenderCoupledIK()
+                m_glb, a_glb, b_out, qa = node.run_retarget(
+                    fullbody_npz="/tmp/demo_fullbody.npz",
+                    rig_profile="configs/rig_profiles/biped_arp_staff.json",
+                    action_config="configs/examples/thrust_leap_slam.json",
+                    action_filter="staff_light_thrust",
+                    tag="demo",
+                    out_dir=str(od),
+                    blend_in="AUTO_TEST_RIG",
+                    blender_exe="/usr/bin/blender",
+                )
+                # Two calls: generate_test_rig.py then retarget_coupled_ik.py
+                self.assertEqual(m_cli.call_count, 2)
+                cmd_gen = m_cli.call_args_list[0][0][0]
+                cmd_ret = m_cli.call_args_list[1][0][0]
+                self.assertTrue(any(x.endswith("generate_test_rig.py") for x in cmd_gen))
+                self.assertTrue(any(x.endswith("retarget_coupled_ik.py") for x in cmd_ret))
+                self.assertIn("--npz-override", cmd_ret)
+                self.assertIn("--action-filter", cmd_ret)
+                self.assertTrue(m_glb.endswith("character_model.glb"))
+                self.assertTrue(a_glb.endswith("character_anims.glb"))
+                self.assertTrue(b_out.endswith("demo_animated.blend"))
+                self.assertEqual(json.loads(qa), {"OVERALL_HARD_PASS": True})
+
+    def test_span_sr_node_calls_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            with (
+                mock.patch("comfyui_nodes.nodes.release_comfy_vram") as m_vram,
+                mock.patch("comfyui_nodes.nodes.run_cli", return_value="OK") as m_cli,
+            ):
+                node = BYOMocapSpanSR()
+                out = node.run_span_sr("/tmp/in.mp4", td, "demo", 1920, 1080, 15)
+                m_vram.assert_called_once()
+                cmd = m_cli.call_args[0][0]
+                self.assertTrue(cmd[1].endswith("scripts/colab/run_span_sr_1080p.py"))
+                self.assertTrue(out[0].endswith("demo_1080p.mp4"))
+
+    def test_save_video_node_crops_even_flushes_vram_and_validates_shape(self):
+        import io
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy not installed in bare stdlib python")
+
+        with tempfile.TemporaryDirectory() as td:
+            out_mp4 = Path(td) / "clip.mp4"
+
+            class _FakeProc:
+                def __init__(self, cmd, **kwargs):
+                    self.cmd = cmd
+                    self.stdin = io.BytesIO()
+                    self.stderr = io.BytesIO(b"")
+
+                def wait(self):
+                    out_mp4.write_bytes(b"fake-mp4")
+                    return 0
+
+            with (
+                mock.patch("comfyui_nodes.nodes.shutil.which", return_value="/usr/bin/ffmpeg"),
+                mock.patch("comfyui_nodes.nodes.subprocess.Popen", side_effect=_FakeProc) as m_pop,
+                mock.patch("comfyui_nodes.nodes.release_comfy_vram") as m_vram,
+            ):
+                node = NODE_CLASS_MAPPINGS["BYOMocapSaveVideo"]()
+                # Odd dimensions (9x11) should be cropped to even (8x10)
+                imgs = np.zeros((3, 9, 11, 3), dtype=np.float32)
+                mp4, nf = node.save_video(imgs, td, "clip", 24.0, 15, free_comfy_vram=True)
+                self.assertEqual(nf, 3)
+                self.assertEqual(Path(mp4), out_mp4.resolve())
+                m_vram.assert_called_once()
+                cmd = m_pop.call_args[0][0]
+                self.assertIn("-loglevel", cmd)
+                self.assertIn("10x8", cmd)
+
+                with self.assertRaises(ValueError):
+                    node.save_video(np.zeros((1, 1, 1, 3), dtype=np.float32), td, "bad", 24.0, 15)
+
+    def test_shipped_api_workflows_match_node_schemas(self):
+        wf_dir = REPO_ROOT / "workflows" / "comfyui"
+        for name in ("byomocap_full_e2e_minimax_h3_api.json", "byomocap_steps3_to_7_api.json"):
+            wf = json.loads((wf_dir / name).read_text())
+            for nid, spec in wf.items():
+                cls_name = spec["class_type"]
+                if cls_name not in NODE_CLASS_MAPPINGS:
+                    continue
+                cls = NODE_CLASS_MAPPINGS[cls_name]
+                it = cls.INPUT_TYPES()
+                req_keys = set(it.get("required", {}).keys())
+                all_keys = req_keys | set(it.get("optional", {}).keys())
+                given_keys = set(spec["inputs"].keys())
+                self.assertTrue(req_keys.issubset(given_keys), f"{name} node {nid} ({cls_name}) missing {req_keys - given_keys}")
+                self.assertTrue(given_keys.issubset(all_keys), f"{name} node {nid} ({cls_name}) unknown {given_keys - all_keys}")
+                # Check outgoing links from any BYOMocap node stay within RETURN_TYPES bounds
+                for val in spec["inputs"].values():
+                    if isinstance(val, list) and len(val) == 2 and val[0] in wf:
+                        src_cls = wf[val[0]]["class_type"]
+                        if src_cls in NODE_CLASS_MAPPINGS:
+                            n_out = len(NODE_CLASS_MAPPINGS[src_cls].RETURN_TYPES)
+                            self.assertLess(val[1], n_out, f"{name} link {val} exceeds outputs of {src_cls}")
+
+    def test_flowhmr_tar_archiving_excludes_self_and_tars(self):
+        import tarfile
+
+        src = (REPO_ROOT / "scripts/colab/run_flowhmr_extract.py").read_text()
+        self.assertIn("p.resolve() != out_tar_resolved", src)
+        self.assertIn('p.suffix != ".tar"', src)
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            (out_dir / "a_base_static.npz").write_bytes(b"npz-payload")
+            (out_dir / "old_export.tar").write_bytes(b"stale-tar")
+            out_tar = out_dir / "b_export.tar"
+            out_tar_resolved = out_tar.resolve()
+            with tarfile.open(out_tar, "w") as tf:
+                for p in sorted(out_dir.rglob("*")):
+                    if p.is_file() and p.resolve() != out_tar_resolved and p.suffix != ".tar":
+                        tf.add(p, arcname=str(p.relative_to(out_dir)))
+            with tarfile.open(out_tar, "r") as tf:
+                self.assertEqual(tf.getnames(), ["a_base_static.npz"])
+
+
+if __name__ == "__main__":
+    unittest.main()

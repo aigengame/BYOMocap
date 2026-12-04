@@ -7,12 +7,12 @@ This document explains *why* each component of **BYOMocap** exists and records t
 To avoid coupling pipeline responsibilities to specific hardware or cloud hosts, **BYOMocap** separates three orthogonal dimensions:
 
 1. **Functional Domains (Data-Contract Partition)**:
-   - **Domain 1 — Synthetic Video Capture (Steps 2–3)**: `Proxy Actor v2` → `Pluggable AI Video Gen` → `1080p SPAN SR` → outputs **`clip_1080p.mp4`** (`1920×1080`, native generator FPS).
+   - **Domain 1 — Synthetic Video Capture (Steps 2–3)**: **Jet** (`Proxy Actor v2`) → `Pluggable AI Video Gen` → `1080p SPAN SR` → outputs **`clip_1080p.mp4`** (`1920×1080`, native generator FPS).
    - **Domain 2 — 3D Motion Recovery & Fusion (Steps 4–6)**: `FlowHMR (Body)` → `WiLoR-mini (Hands, 3D-wrist guided)` → `Circular-Mean World Fusion` → outputs **`motion_fullbody_v2.npz`** (unified Y-up world skeleton + hand vectors).
    - **Domain 3 — Rig Retargeting, QA & Engine Export (Step 7)**: `Two-Pass Coupled Weapon-Hand IK` + `Gate-4 Biomechanical QA` → outputs **decoupled `glTF 2.0 (.glb)`** for Godot / Unreal / Unity.
-2. **Orchestration Plane (ComfyUI + Headless CLI, Extensible via Custom Nodes)**:
-   - Out of the box, **ComfyUI** orchestrates Domain 1 (`workflows/comfyui/`, Steps 2–3), while Domains 2–3 (Steps 4–7) execute via decoupled headless CLI scripts over clean `.mp4` / `.npz` file contracts.
-   - Because every downstream stage is CLI-decoupled, users can **wrap the entire pipeline into ComfyUI Custom Nodes** whenever end-to-end visual node-graph orchestration is desired (also tracked on the Roadmap).
+2. **Orchestration Plane (Dual-Mode: Standalone Modular CLI + Full ComfyUI E2E Pipeline)**:
+   - **Standalone Modular CLI Mode (Single Source of Truth)**: Every step (`run_minimax_h3_video.py`, `run_span_sr_1080p.py`, `run_flowhmr_extract.py`, `extract_wilor_hands.py`, `fuse_body_hands.py`, `retarget_coupled_ik.py`, `generate_test_rig.py`) is an independent, decoupled CLI script communicating strictly through `.mp4` / `.npz` / `.glb` file contracts. Users can invoke or re-run any single stage independently.
+   - **Full ComfyUI E2E Pipeline Mode (Thin Subprocess-Isolated Custom Nodes)**: Root `__init__.py` + `comfyui_nodes/` exposes 6 thin ComfyUI Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpanSR`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`) that delegate directly to the CLI scripts with zero duplicated CV/IK math. Simply `git clone` BYOMocap into `ComfyUI/custom_nodes/BYOMocap` to run Steps 2–7 in a single ComfyUI graph; each node supports optional `python_exe` / `blender_exe` isolation and flushes ComfyUI VRAM/RAM pins (`unload_all_models` + `free_pins` + `cleanup_models_gc` + `malloc_trim(0)`) before handing off to downstream subprocesses.
 3. **Compute & Deployment Topology (Compute-Agnostic)**:
    - Downstream 3D extraction (`SPAN SR + FlowHMR + WiLoR-mini`) runs in **`~3.5 min/clip` on a 16 GB GPU** (Local CUDA or Colab T4/L4). Video generation resource requirements depend on the user's chosen model.
 
@@ -25,15 +25,16 @@ To avoid coupling pipeline responsibilities to specific hardware or cloud hosts,
 
 ## 2. Pipeline Component Details
 
-1. **Mocap Proxy Actor v2 (`docs/ACTOR_PROXY_SPEC.md`, Domain 1)**
-   - Generates a vision-estimator-friendly studio actor (35° fixed oblique angle, diagonal floor perspective grid, 10 high-contrast cyan limb bands, silver pelvis belt, bare hands, rigid orange-tip prop).
+1. **Jet — Virtual Mocap Actor v2 (`docs/JET_SPEC.md`, Domain 1)**
+   - **Jet** is a vision-engineered virtual mocap performer (35° fixed oblique angle, diagonal floor perspective grid, jet-black compression suit with 10 high-contrast cyan limb bands, silver pelvis belt, bare hands, rigid orange-tip prop).
    - Eliminates loose cloth occlusion, camera drift, and low-contrast silhouettes before video generation even begins.
 2. **Pluggable Slow-Motion Generative Video (`720p+, 0.5x slow`, Domain 1 / Step 2)**
    - Generating combat/athletic strikes at `0.5x` slow-motion doubles effective temporal resolution and suppresses motion blur on fast-moving hands and weapons.
-   - Orchestrated in **ComfyUI** (see `workflows/comfyui/README.md` and `docs/VIDEO_GEN_GUIDE.md`) so users can plug in any `720p+` I2V / FLF2V model of their choice (e.g., **MiniMax-H3 / Hailuo** used in Showcase benchmarks, **Wan 2.1 / Wan 2.2**, **Kling**, **Seedance**, **Veo**, **HunyuanVideo**, **LTX-Video**).
+   - Orchestrated in **ComfyUI** (see `workflows/comfyui/README.md` and `docs/VIDEO_GEN_GUIDE.md`) or standalone via `scripts/colab/run_minimax_h3_video.py`. The live-verified E2E reference uses the open-source 33B **`Comfy-Org/MiniMax-H3`** (`INT8_CONVROT`, `1280×704 @ 24 fps`, `73f = 3.0 s` slow-mo via native `MiniMaxH3ImageToVideo`), while remaining pluggable for **Wan 2.1 / Wan 2.2**, **Kling**, **Seedance**, **Veo**, **HunyuanVideo**, or **LTX-Video**.
+   - **24 GB VRAM / 52 GiB RAM Engineering Note (Colab L4)**: Because `MiniMax-H3 (31.7 GiB) + Qwen3VL (25.3 GiB) + VideoVAE (4.85 GiB)` (`~61.8 GiB` on disk) exceeds 52 GiB host RAM when staged in anonymous RAM, launching ComfyUI with `--fast-disk --cache-none` keeps weights disk-backed in reclaimable Linux page cache (`~26 GiB` used RAM during sampling, zero slowdown at `21 s/it`). Immediately after `VAEDecode`, `BYOMocapSaveVideo` streams the 720p MP4 to disk and releases ComfyUI's VRAM and host RAM pins before handing off to the isolated `BYOMocapSpanSR` subprocess (`~14 s`, `< 200 MB` RAM).
 3. **Zero-Hallucination 1080p Super-Resolution (`2xNomosUni SPAN`, Domain 1 / Step 3)**
    - Diffusion upscalers hallucinate distorted fingers when hands occupy `< 40px`.
-   - `2xNomosUni_span_multijpg_ldl.safetensors` (CC BY 4.0) runs in ComfyUI (`workflows/comfyui/span_1080p_upscale.json`) or via `spandrel` FP16 CLI (`scripts/colab/run_span_sr_1080p.py`, `~30s/clip` on a T4), restoring razor-sharp finger edges with zero hallucination.
+   - `2xNomosUni_span_multijpg_ldl.safetensors` (CC BY 4.0) runs via `BYOMocapSpanSR` (ComfyUI streaming FP16 subprocess node, `~14 s/clip` on L4, `< 200 MB` RAM), `workflows/comfyui/span_1080p_upscale.json`, or standalone CLI (`scripts/colab/run_span_sr_1080p.py`, `~30 s/clip` on T4), restoring razor-sharp finger edges with zero hallucination.
 4. **Full-Body 3D Recovery (`FlowHMR base_static [+ optional --also-latest]`, Domain 2 / Step 4)**
    - **Static camera (`--static_camera`) vs `pi4`**: On a fixed 35° studio rig, trajectory delta between `--static_camera` and `--camera pi4` is `< 0.2 cm`. `--static_camera` skips Pi4 SLAM, saving VRAM and fitting cleanly on 16 GB GPUs (`--sam_chunk_size 16`) and 24 GB GPUs (`--sam_chunk_size 32`).
    - **`flowhmr_base` vs `flowhmr_latest` vs `GVHMR`**:

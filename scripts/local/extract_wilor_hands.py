@@ -348,9 +348,10 @@ def main() -> None:
             cfg[k] = v
 
     gv = dict(np.load(args.gvhmr_npz))
-    joints_3d = gv["joints_3d"]  # (T_gv, 24, 3)
+    joints_3d = np.asarray(gv["joints_3d"], dtype=np.float32)  # (T_gv, 24+, 3)
 
     cap = cv2.VideoCapture(args.video)
+    vid_fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
     frames_bgr = []
     while True:
         ok, fr = cap.read()
@@ -358,8 +359,53 @@ def main() -> None:
             break
         frames_bgr.append(fr)
     cap.release()
-    T = min(len(frames_bgr), len(joints_3d))
+    T = len(frames_bgr)
+    assert T > 0, f"No frames decoded from {args.video}"
     H, W = frames_bgr[0].shape[:2]
+
+    # Resample body prior arrays to exact video frame count T if FlowHMR/GVHMR fps differed
+    if len(joints_3d) == 0:
+        raise ValueError(f"Empty joints_3d in {args.gvhmr_npz}")
+    if len(joints_3d) != T:
+        t_src = len(joints_3d)
+        xs = np.linspace(0.0, max(t_src - 1.0, 0.0), T)
+        x0 = np.floor(xs).astype(np.int64)
+        x1 = np.minimum(x0 + 1, t_src - 1)
+        alpha = (xs - x0).astype(np.float32)
+
+        def _unwrap_aa(aa: np.ndarray) -> np.ndarray:
+            out = aa.astype(np.float64).copy()
+            for ti in range(1, len(out)):
+                v0, v1 = out[ti - 1], out[ti]
+                n1 = float(np.linalg.norm(v1))
+                if n1 < 1e-8:
+                    continue
+                if np.linalg.norm(v1 - v0) > 2.5:
+                    axis = v1 / n1
+                    cands = [v1, (n1 - 2.0 * np.pi) * axis, (n1 + 2.0 * np.pi) * axis]
+                    out[ti] = min(cands, key=lambda c: float(np.linalg.norm(c - v0)))
+            return out.astype(np.float32)
+
+        def _lin_resamp(arr: np.ndarray, is_axis_angle: bool = False) -> np.ndarray:
+            a = arr.astype(np.float32)
+            if is_axis_angle and t_src > 1 and a.shape[-1] % 3 == 0:
+                orig_shape = a.shape
+                aa = a.reshape(t_src, -1, 3)
+                for ji in range(aa.shape[1]):
+                    aa[:, ji] = _unwrap_aa(aa[:, ji])
+                a = aa.reshape(orig_shape)
+            flat = a.reshape(t_src, -1)
+            out = flat[x0] * (1.0 - alpha[:, None]) + flat[x1] * alpha[:, None]
+            return out.reshape((T,) + arr.shape[1:])
+
+        print(f"[RESAMPLE] Aligning body prior {t_src}f -> video {T}f ({vid_fps:.2f}fps)", flush=True)
+        joints_3d = _lin_resamp(joints_3d)
+        gv["joints_3d"] = joints_3d
+        aa_keys = {"global_orient", "body_pose", "poses", "hand_pose_l", "hand_pose_r"}
+        for key in ("global_orient", "body_pose", "transl", "trans", "poses", "betas", "hand_pose_l", "hand_pose_r"):
+            if key in gv and np.asarray(gv[key]).ndim >= 1 and len(gv[key]) == t_src:
+                gv[key] = _lin_resamp(np.asarray(gv[key]), is_axis_angle=(key in aa_keys))
+    gv["fps"] = np.array([vid_fps], dtype=np.float32)
 
     det_imgsz = resolve_det_imgsz(
         W, H,

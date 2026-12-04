@@ -1,0 +1,513 @@
+"""ComfyUI Custom Nodes wrapping BYOMocap's standalone CLI scripts.
+
+Architecture:
+  - Thin subprocess wrappers around `scripts/colab/*.py` and `scripts/local/*.py`
+    (zero duplicated CV/IK logic — CLI remains the single source of truth).
+  - Automatic `release_comfy_vram()` before GPU-heavy extraction stages so a single
+    24 GB L4 (or 16 GB GPU) can run 33B MiniMax-H3 -> SPAN -> FlowHMR -> WiLoR -> Blender.
+  - Optional `python_exe` / `blender_exe` inputs allow isolated virtual environments.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+from .common import (
+    REPO_ROOT,
+    load_image_tensor,
+    release_comfy_vram,
+    resolve_blender_exe,
+    resolve_python_exe,
+    resolve_repo_path,
+    run_cli,
+)
+
+
+class BYOMocapSaveVideo:
+    """Encode a ComfyUI IMAGE batch (e.g. from VAEDecode before BYOMocapSpanSR) to H.264 MP4 and flush ComfyUI RAM/VRAM."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "output_dir": ("STRING", {"default": "outputs/byomocap_comfy"}),
+                "filename_prefix": ("STRING", {"default": "clip_720p"}),
+                "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5}),
+                "crf": ("INT", {"default": 15, "min": 0, "max": 35}),
+            },
+            "optional": {
+                "free_comfy_vram": ("BOOLEAN", {"default": True}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "INT")
+    RETURN_NAMES = ("video_path", "frame_count")
+    FUNCTION = "save_video"
+    OUTPUT_NODE = True
+    CATEGORY = "BYOMocap/Video"
+
+    def save_video(
+        self,
+        images,
+        output_dir: str,
+        filename_prefix: str,
+        fps: float,
+        crf: int,
+        free_comfy_vram: bool = True,
+    ):
+        import numpy as np
+
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("ffmpeg is required in PATH to encode MP4")
+
+        out_dir = Path(output_dir).expanduser()
+        if not out_dir.is_absolute():
+            out_dir = REPO_ROOT / out_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_mp4 = (out_dir / f"{filename_prefix}.mp4").resolve()
+
+        arr = images.detach().cpu().numpy() if hasattr(images, "detach") else np.asarray(images)
+        if arr.ndim == 3:
+            arr = arr[None, ...]
+        arr_u8 = np.clip(np.round(arr * 255.0), 0, 255).astype(np.uint8)
+        n_frames, h, w = arr_u8.shape[:3]
+        # Ensure even dimensions for yuv420p
+        if w % 2 != 0:
+            arr_u8 = arr_u8[:, :, : w - 1, :]
+            w -= 1
+        if h % 2 != 0:
+            arr_u8 = arr_u8[:, : h - 1, :, :]
+            h -= 1
+        if n_frames <= 0 or w < 2 or h < 2:
+            raise ValueError(f"Invalid video tensor shape after even-dimension crop: ({n_frames}, {h}, {w})")
+
+        cmd = [
+            ffmpeg, "-y", "-loglevel", "error",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+            "-r", f"{float(fps):.6f}", "-i", "-",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-crf", str(int(crf)), "-movflags", "+faststart",
+            str(out_mp4),
+        ]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert proc.stdin is not None
+        try:
+            for i in range(n_frames):
+                proc.stdin.write(arr_u8[i, :, :, :3].tobytes())
+        except BrokenPipeError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        err = proc.stderr.read().decode(errors="replace") if proc.stderr else ""
+        rc = proc.wait()
+        if rc != 0 or not out_mp4.exists():
+            raise RuntimeError(f"ffmpeg failed (rc={rc}): {err[-1000:]}")
+        del arr, arr_u8
+        if free_comfy_vram:
+            release_comfy_vram()
+        print(f"[BYOMocapSaveVideo] Wrote {out_mp4} ({n_frames}f {w}x{h} @ {fps:.2f}fps)", flush=True)
+        return (str(out_mp4), int(n_frames))
+
+
+class BYOMocapSpanSR:
+    """Step 3 (CLI-parity): Zero-hallucination 1080p 2xNomosUni SPAN super-resolution on an MP4 path."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video_path": ("STRING", {"default": ""}),
+                "out_dir": ("STRING", {"default": "outputs/byomocap_comfy"}),
+                "tag": ("STRING", {"default": "clip"}),
+                "target_width": ("INT", {"default": 1920, "min": 256, "max": 3840}),
+                "target_height": ("INT", {"default": 1080, "min": 256, "max": 2160}),
+                "crf": ("INT", {"default": 15, "min": 0, "max": 35}),
+            },
+            "optional": {
+                "model_path": ("STRING", {"default": ""}),
+                "python_exe": ("STRING", {"default": ""}),
+                "free_comfy_vram": ("BOOLEAN", {"default": True}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("video_1080p_path",)
+    FUNCTION = "run_span_sr"
+    CATEGORY = "BYOMocap/Video"
+
+    def run_span_sr(
+        self,
+        video_path: str,
+        out_dir: str,
+        tag: str,
+        target_width: int,
+        target_height: int,
+        crf: int,
+        model_path: str = "",
+        python_exe: str = "",
+        free_comfy_vram: bool = True,
+    ):
+        if free_comfy_vram:
+            release_comfy_vram()
+        vid = resolve_repo_path(video_path)
+        od = Path(out_dir).expanduser()
+        if not od.is_absolute():
+            od = REPO_ROOT / od
+        od.mkdir(parents=True, exist_ok=True)
+        out_mp4 = (od / f"{tag}_1080p.mp4").resolve()
+
+        script = str(REPO_ROOT / "scripts/colab/run_span_sr_1080p.py")
+        cmd = [
+            resolve_python_exe(python_exe),
+            script,
+            "--video", vid,
+            "--out", str(out_mp4),
+            "--target-width", str(int(target_width)),
+            "--target-height", str(int(target_height)),
+            "--crf", str(int(crf)),
+        ]
+        if model_path.strip():
+            cmd.extend(["--model", resolve_repo_path(model_path)])
+        else:
+            comfy_span = REPO_ROOT.parent.parent / "models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors"
+            if comfy_span.exists():
+                cmd.extend(["--model", str(comfy_span.resolve())])
+
+        run_cli(cmd, label="BYOMocapSpanSR")
+        return (str(out_mp4),)
+
+
+class BYOMocapFlowHMR:
+    """Step 4: Full-body 3D motion recovery via FlowHMR (base_static + optional --also-latest)."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video_path": ("STRING", {"default": ""}),
+                "tag": ("STRING", {"default": "clip"}),
+                "also_latest": ("BOOLEAN", {"default": False}),
+                "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/flowhmr"}),
+            },
+            "optional": {
+                "work_dir": ("STRING", {"default": ""}),
+                "smplh_npz": ("STRING", {"default": ""}),
+                "drive_root": ("STRING", {"default": ""}),
+                "rclone_remote": ("STRING", {"default": ""}),
+                "python_exe": ("STRING", {"default": ""}),
+                "free_comfy_vram": ("BOOLEAN", {"default": True}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "STRING")
+    RETURN_NAMES = ("flowhmr_fk_npz", "flowhmr_latest_fk_npz", "meta_json")
+    FUNCTION = "run_flowhmr"
+    CATEGORY = "BYOMocap/3D Recovery"
+
+    def run_flowhmr(
+        self,
+        video_path: str,
+        tag: str,
+        also_latest: bool,
+        out_dir: str,
+        work_dir: str = "",
+        smplh_npz: str = "",
+        drive_root: str = "",
+        rclone_remote: str = "",
+        python_exe: str = "",
+        free_comfy_vram: bool = True,
+    ):
+        if free_comfy_vram:
+            release_comfy_vram()
+
+        vid = resolve_repo_path(video_path)
+        od = Path(out_dir).expanduser()
+        if not od.is_absolute():
+            od = REPO_ROOT / od
+        od.mkdir(parents=True, exist_ok=True)
+        out_tar = (od / f"{tag}_flowhmr_export.tar").resolve()
+
+        script = str(REPO_ROOT / "scripts/colab/run_flowhmr_extract.py")
+        cmd = [
+            resolve_python_exe(python_exe),
+            script,
+            "--video", vid,
+            "--tag", tag,
+            "--out-dir", str(od.resolve()),
+            "--out-tar", str(out_tar),
+        ]
+        if also_latest:
+            cmd.append("--also-latest")
+        if work_dir.strip():
+            cmd.extend(["--work-dir", resolve_repo_path(work_dir)])
+        if smplh_npz.strip():
+            cmd.extend(["--smplh-npz", resolve_repo_path(smplh_npz)])
+        if drive_root.strip():
+            cmd.extend(["--drive-root", resolve_repo_path(drive_root)])
+        if rclone_remote.strip():
+            cmd.extend(["--remote", rclone_remote.strip()])
+
+        run_cli(cmd, label="BYOMocapFlowHMR")
+
+        base_fk = (od / f"{tag}_flowhmr_base_static_fk.npz").resolve()
+        latest_fk = (od / f"{tag}_flowhmr_latest_static_fk.npz").resolve()
+        meta_path = (od / f"{tag}_flowhmr_meta.json").resolve()
+        meta_text = meta_path.read_text() if meta_path.exists() else "{}"
+        return (
+            str(base_fk),
+            str(latest_fk) if (also_latest and latest_fk.exists()) else "",
+            meta_text,
+        )
+
+
+class BYOMocapWiLoRHands:
+    """Step 5: High-recall hand pose extraction via WiLoR-mini (1280 + 3D Wrist ROI)."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video_path": ("STRING", {"default": ""}),
+                "body_fk_npz": ("STRING", {"default": ""}),
+                "tag": ("STRING", {"default": "clip"}),
+                "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/wilor"}),
+                "det_imgsz_max": ("INT", {"default": 1280, "min": 640, "max": 1920}),
+                "wrist_roi": (["fallback", "always", "off"], {"default": "fallback"}),
+            },
+            "optional": {
+                "config_path": ("STRING", {"default": "configs/pipeline.example.yaml"}),
+                "python_exe": ("STRING", {"default": ""}),
+                "free_comfy_vram": ("BOOLEAN", {"default": True}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "IMAGE", "STRING")
+    RETURN_NAMES = ("wilor_npz", "qc_image", "qc_path")
+    FUNCTION = "run_wilor"
+    CATEGORY = "BYOMocap/3D Recovery"
+
+    def run_wilor(
+        self,
+        video_path: str,
+        body_fk_npz: str,
+        tag: str,
+        out_dir: str,
+        det_imgsz_max: int,
+        wrist_roi: str,
+        config_path: str = "configs/pipeline.example.yaml",
+        python_exe: str = "",
+        free_comfy_vram: bool = True,
+    ):
+        if free_comfy_vram:
+            release_comfy_vram()
+
+        vid = resolve_repo_path(video_path)
+        fk = resolve_repo_path(body_fk_npz)
+        od = Path(out_dir).expanduser()
+        if not od.is_absolute():
+            od = REPO_ROOT / od
+        od.mkdir(parents=True, exist_ok=True)
+        out_npz = (od / f"{tag}_wilor.npz").resolve()
+        out_qc = (od / f"{tag}_wilor_qc.png").resolve()
+
+        script = str(REPO_ROOT / "scripts/local/extract_wilor_hands.py")
+        cmd = [
+            resolve_python_exe(python_exe),
+            script,
+            "--video", vid,
+            "--gvhmr-npz", fk,
+            "--out-npz", str(out_npz),
+            "--out-qc", str(out_qc),
+            "--det-imgsz", "auto",
+            "--det-imgsz-max", str(int(det_imgsz_max)),
+            "--wrist-roi", wrist_roi,
+        ]
+        if config_path.strip():
+            cmd.extend(["--config", resolve_repo_path(config_path)])
+
+        run_cli(cmd, label="BYOMocapWiLoRHands")
+        qc_tensor = load_image_tensor(out_qc)
+        return (str(out_npz), qc_tensor, str(out_qc))
+
+
+class BYOMocapFuseBodyHands:
+    """Step 6: Fuse FlowHMR body + WiLoR hands via circular-mean world-yaw alignment."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "flowhmr_fk_npz": ("STRING", {"default": ""}),
+                "wilor_npz": ("STRING", {"default": ""}),
+                "tag": ("STRING", {"default": "clip"}),
+                "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/fused"}),
+            },
+            "optional": {
+                "python_exe": ("STRING", {"default": ""}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING")
+    RETURN_NAMES = ("fullbody_npz", "fusion_log")
+    FUNCTION = "run_fuse"
+    CATEGORY = "BYOMocap/3D Recovery"
+
+    def run_fuse(
+        self,
+        flowhmr_fk_npz: str,
+        wilor_npz: str,
+        tag: str,
+        out_dir: str,
+        python_exe: str = "",
+    ):
+        fk = resolve_repo_path(flowhmr_fk_npz)
+        wl = resolve_repo_path(wilor_npz)
+        od = Path(out_dir).expanduser()
+        if not od.is_absolute():
+            od = REPO_ROOT / od
+        od.mkdir(parents=True, exist_ok=True)
+        out_npz = (od / f"{tag}_fullbody.npz").resolve()
+
+        script = str(REPO_ROOT / "scripts/local/fuse_body_hands.py")
+        cmd = [
+            resolve_python_exe(python_exe),
+            script,
+            "--flowhmr-fk", fk,
+            "--wilor-fullbody", wl,
+            "--out-npz", str(out_npz),
+        ]
+        log_txt = run_cli(cmd, label="BYOMocapFuseBodyHands")
+        return (str(out_npz), log_txt.strip())
+
+
+class BYOMocapBlenderCoupledIK:
+    """Step 7: Headless Blender coupled weapon-hand IK, Gate-4 QA, and decoupled glTF 2.0 export."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "fullbody_npz": ("STRING", {"default": ""}),
+                "rig_profile": ("STRING", {"default": "configs/rig_profiles/biped_arp_staff.json"}),
+                "action_config": ("STRING", {"default": "configs/examples/thrust_leap_slam.json"}),
+                "action_filter": ("STRING", {"default": "staff_light_thrust"}),
+                "tag": ("STRING", {"default": "clip"}),
+                "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/export"}),
+            },
+            "optional": {
+                "blend_in": ("STRING", {"default": "AUTO_TEST_RIG"}),
+                "blender_exe": ("STRING", {"default": ""}),
+                "render_qc": ("BOOLEAN", {"default": False}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING")
+    RETURN_NAMES = ("model_glb_path", "anims_glb_path", "blend_out_path", "qa_scorecard_json")
+    FUNCTION = "run_retarget"
+    OUTPUT_NODE = True
+    CATEGORY = "BYOMocap/Retarget & Export"
+
+    def run_retarget(
+        self,
+        fullbody_npz: str,
+        rig_profile: str,
+        action_config: str,
+        action_filter: str,
+        tag: str,
+        out_dir: str,
+        blend_in: str = "AUTO_TEST_RIG",
+        blender_exe: str = "",
+        render_qc: bool = False,
+    ):
+        blender = resolve_blender_exe(blender_exe)
+        od = Path(out_dir).expanduser()
+        if not od.is_absolute():
+            od = REPO_ROOT / od
+        od.mkdir(parents=True, exist_ok=True)
+
+        glb_dir = (od / "glbs").resolve()
+        eval_dir = (od / "eval").resolve()
+        blend_out = (od / f"{tag}_animated.blend").resolve()
+
+        raw_blend_in = (blend_in or "").strip()
+        if not raw_blend_in or raw_blend_in.upper() == "AUTO_TEST_RIG":
+            auto_rig = (od / "byomocap_auto_test_rig.blend").resolve()
+            if not auto_rig.exists():
+                gen_script = str(REPO_ROOT / "scripts/local/generate_test_rig.py")
+                run_cli(
+                    [blender, "-b", "--python-exit-code", "1", "--python", gen_script, "--", "--out", str(auto_rig)],
+                    label="BYOMocapAutoRig",
+                )
+            resolved_blend_in = str(auto_rig)
+        else:
+            resolved_blend_in = resolve_repo_path(raw_blend_in)
+
+        retarget_script = str(REPO_ROOT / "scripts/local/retarget_coupled_ik.py")
+        cmd = [
+            blender, "-b", "--python-exit-code", "1",
+            "--python", retarget_script, "--",
+            "--blend-in", resolved_blend_in,
+            "--rig-profile", resolve_repo_path(rig_profile),
+            "--config", resolve_repo_path(action_config),
+            "--npz-override", resolve_repo_path(fullbody_npz),
+            "--blend-out", str(blend_out),
+            "--export-glb-dir", str(glb_dir),
+            "--eval-dir", str(eval_dir),
+            "--tag", tag,
+        ]
+        if action_filter.strip():
+            af = action_filter.strip()
+            cmd.extend(["--action-filter", af])
+            for old_sc in eval_dir.glob(f"{tag}_{af}_scorecard.json"):
+                old_sc.unlink(missing_ok=True)
+        else:
+            for old_sc in eval_dir.glob(f"{tag}_*_scorecard.json"):
+                old_sc.unlink(missing_ok=True)
+        if render_qc:
+            cmd.append("--render")
+
+        run_cli(cmd, label="BYOMocapBlenderCoupledIK")
+
+        model_glb = (glb_dir / "character_model.glb").resolve()
+        anims_glb = (glb_dir / "character_anims.glb").resolve()
+
+        sc_pattern = f"{tag}_{action_filter.strip()}_scorecard.json" if action_filter.strip() else f"{tag}_*_scorecard.json"
+        scorecards = sorted(eval_dir.glob(sc_pattern))
+        qa_payload: dict | list = {}
+        if len(scorecards) == 1:
+            qa_payload = json.loads(scorecards[0].read_text())
+        elif scorecards:
+            qa_payload = [json.loads(p.read_text()) for p in scorecards]
+        return (
+            str(model_glb),
+            str(anims_glb),
+            str(blend_out),
+            json.dumps(qa_payload, indent=2),
+        )
+
+
+NODE_CLASS_MAPPINGS = {
+    "BYOMocapSaveVideo": BYOMocapSaveVideo,
+    "BYOMocapSpanSR": BYOMocapSpanSR,
+    "BYOMocapFlowHMR": BYOMocapFlowHMR,
+    "BYOMocapWiLoRHands": BYOMocapWiLoRHands,
+    "BYOMocapFuseBodyHands": BYOMocapFuseBodyHands,
+    "BYOMocapBlenderCoupledIK": BYOMocapBlenderCoupledIK,
+}
+
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "BYOMocapSaveVideo": "BYOMocap · Save Video (MP4)",
+    "BYOMocapSpanSR": "BYOMocap · 1080p SPAN SR (CLI)",
+    "BYOMocapFlowHMR": "BYOMocap · FlowHMR Body 3D",
+    "BYOMocapWiLoRHands": "BYOMocap · WiLoR-mini Hands 3D",
+    "BYOMocapFuseBodyHands": "BYOMocap · Fuse Body + Hands",
+    "BYOMocapBlenderCoupledIK": "BYOMocap · Blender Coupled IK & glTF",
+}
