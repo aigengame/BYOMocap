@@ -1,10 +1,35 @@
-# Upstream Model Downloads & Google Drive Caching Guide
+# Environment Setup, Model Downloads & Google Drive Caching Guide (Step 1)
 
-`BYOMocap` distributes **code, configs, and showcase outputs only** — no upstream weights or body models are bundled in Git. Follow the checklist below once, and optionally cache everything in Google Drive so future Colab GPU runs start in seconds with zero HuggingFace downloads.
+`BYOMocap` distributes **code, ComfyUI workflow templates, configs, and showcase outputs only** — no upstream weights or body models are bundled in Git. Complete this one-time **Step 1** checklist to configure your runtime environments and models.
 
 ---
 
-## 1. Required Upstream Assets
+## 1. Runtime & Orchestration Environments
+
+| Layer | Runtime | Role in BYOMocap | Key Packages / Extensions |
+|---|---|---|---|
+| **Orchestration & Generation (Stage 1–3)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** (local or cloud) | Pipeline orchestration framework for Proxy Actor reference loading, pluggable AI slow-motion video generation, and `2xNomosUni SPAN` 1080p super-resolution | [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) (`VHS_LoadVideo`, `VHS_VideoCombine`); copy `2xNomosUni_span_multijpg_ldl.safetensors` to `ComfyUI/models/upscale_models/` |
+| **3D Motion Extraction (Stage 4a–4b)** | **Google Colab T4/L4** (or local CUDA GPU) + Python 3.10+ | Runs `FlowHMR (base_static / --also-latest)`, `WiLoR-mini`, and optional CLI `run_span_sr_1080p.py` | PyTorch, `spandrel`, `wilor-mini`, `rclone` (optional for headless Drive caching) |
+| **IK Retargeting & Export (Stage 5–6)** | **Blender 4.x / 5.x** (macOS / Linux / Windows) | Headless `fuse_body_hands.py`, `retarget_coupled_ik.py`, `validate_motion.py`, and decoupled `glTF 2.0 (.glb)` export | Blender bundled Python (`numpy`, `scipy`) |
+
+---
+
+## 2. Candidate AI Video Generation Models (Step 2 — Choose One)
+
+BYOMocap does **not** lock you into a single video generator. Choose any `720p+ @ 24fps` I2V / FLF2V model that runs inside ComfyUI (or exports clean MP4 into `ComfyUI/input/`):
+
+| Model / Backend | Deployment | Typical VRAM / Access | Notes & BYOMocap Fit |
+|---|---|---|---|
+| **MiniMax-H3 / Hailuo** *(Showcase benchmark reference)* | Cloud API / ComfyUI API node | Cloud credits (no local GPU) | High temporal stability on fast two-handed weapon strikes and acrobatic leaps |
+| **Wan 2.1 / Wan 2.2 (I2V / FLF2V 14B FP8)** | Local ComfyUI native (`workflows/comfyui/proxy_i2v_wan_template.json`) | 16–24 GB VRAM (FP8 / GGUF) | Apache-2.0 open weights; zero per-clip cost; chains directly into SPAN 1080p in one graph |
+| **Kling / Seedance / Veo** | Cloud API / ComfyUI API node | Cloud credits | Strong FLF2V support for multi-beat airborne actions (`Key-A -> Key-B -> Key-C`) |
+| **HunyuanVideo / LTX-Video** | Local ComfyUI | 12–24 GB VRAM | Lightweight local alternatives for grounded strikes, blocks, and idles |
+
+See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for ComfyUI wiring, prompt contracts, and single-stage I2V vs. two-stage FLF2V recipes.
+
+---
+
+## 3. Required Downstream 3D Vision & Body Models
 
 | # | Model / Asset | Source | Size | Access / Notes |
 |---|---|---|---|---|
@@ -14,12 +39,12 @@
 | 4 | **YOLO26m Detector** (`yolo26m.pt`) | HuggingFace [`Ultralytics/YOLO26`](https://huggingface.co/Ultralytics/YOLO26) | `44.3 MB` | Auto-downloaded by cacher/runner |
 | 5 | **SMPL Neutral J_regressor** | GitHub (`zju3dv/GVHMR`) | `662 KB` | Auto-downloaded by cacher/runner |
 | 6 | **DINOv3 Torch Hub Zip** | GitHub (`facebookresearch/dinov3`) | `13.5 MB` | Auto-cached to avoid cold GitHub fetch on Colab |
-| 7 | **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | `8.9 MB` | CC BY 4.0; auto-downloaded by `run_span_sr_1080p.py` |
+| 7 | **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | `8.9 MB` | CC BY 4.0; used in both ComfyUI (`models/upscale_models/`) and `run_span_sr_1080p.py` |
 | 8 | **WiLoR-mini** | GitHub [`WarmTail/WiLoR-mini`](https://github.com/WarmTail/WiLoR-mini) | `~250 MB` | Auto-downloaded when installing `wilor-mini` |
 
 ---
 
-## 2. Recommended Google Drive Cache Layout
+## 4. Recommended Google Drive Cache Layout (Optional, Zero GPU Quota)
 
 Upload `smplh/neutral/model.npz` once to your Google Drive at:
 ```text
@@ -64,6 +89,6 @@ drive.flush_and_unmount()
 
 ---
 
-## 3. Security Hygiene
-- **Never** commit `.hf_token`, `rclone.conf`, `client_secret_*.json`, or SMPL-H/MANO files to Git (`.gitignore` already excludes all of them).
+## 5. Security Hygiene
+- **Never** commit `.hf_token`, `rclone.conf`, `client_secret_*.json`, API keys, or SMPL-H/MANO files to Git (`.gitignore` already excludes all of them).
 - Both `cache_models_to_drive.py` and `run_flowhmr_extract.py` automatically delete `/content/.hf_token` and `/content/.rclone.conf` once model loading finishes.

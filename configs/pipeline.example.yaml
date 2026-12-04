@@ -13,9 +13,21 @@ drive_cache:
     dinov3_hub_zip: "01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip"
     span_sr_model: "01_models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors"
 
+orchestrator:
+  framework: "comfyui"
+  workflows:
+    video_gen_template: "workflows/comfyui/proxy_i2v_wan_template.json"
+    span_sr_1080p: "workflows/comfyui/span_1080p_upscale.json"
+
 video_generation:
   actor_reference_dir: "showcase/actor_ref"
-  generator: "MiniMax-H3"          # Any 720p+ FLF2V / I2V generator can be substituted
+  generator: "MiniMax-H3"          # Pluggable via ComfyUI; swap freely among candidate models below
+  candidate_generators:
+    - "MiniMax-H3"                 # Cloud API (Showcase benchmark reference)
+    - "Wan2.1-I2V-14B"             # Local ComfyUI open-weights
+    - "Wan2.2-I2V"                 # Local ComfyUI open-weights
+    - "Kling"                      # Cloud API (FLF2V / I2V)
+    - "Seedance"                   # Cloud API (I2V)
   resolution: "1280x704"
   fps: 24
   speed_factor: 0.5                # 0.5x slow-motion doubles effective temporal resolution
