@@ -17,7 +17,7 @@
 ---
 
 > **无需动捕服，无需动捕棚，无需真人演员。**  
-> **BYOMocap** 将一张动捕代理演员参考图转化为 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎 3D 动作（`glTF 2.0`）**，原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt `13m55s` 实测跑通），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）在 16 GB+ **本地 CUDA 显卡** 或 **Colab T4/L4** 上单条仅需约 `2–3.5 分钟`，配合 macOS / Linux / Windows 无头 Blender 导出。
+> **BYOMocap** 将一张动捕代理演员参考图转化为 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎 3D 动作（`glTF 2.0`）**，原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt `13m55s` 实测跑通），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）在 16 GB+ **本地 CUDA 显卡** 或 **Colab T4/L4** 上单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows 无头 Blender 导出。
 
 ## 实效展示（Showcase）：AI 输入视频 → 游戏级 3D 动作
 
@@ -95,7 +95,7 @@ BYOMocap 站在开源 3D 视觉生态之上，聚焦解决独立游戏开发者�
 | **全身 3D 恢复** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **`FlowHMR (base_static)`**（地面漂移降 `80%`、保留爆发幅度）+ 可选 `--also-latest`（约 `+1.3 s`，全身抖动再降 `26%`） |
 | **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`** + 圆均值世界偏航角对齐融合 |
 | **重定向与质检** | 依赖动画师在 DCC 软件中逐帧手动清理（Mocap Cleanup） | 直接 FK 拷贝易出现滑步、穿模或双手脱械 | **双阶段手械耦合 IK**（解析 2-Bone 臂/腿 + 武器轨迹锁定）+ **自动化生物力学与动作契约质检（Gate-4）** |
-| **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **算力无关、低门槛**：下游 3D 提取在任意 16 GB+ 显存 GPU（本地/云端）单条约 `3.5 分钟` + 跨平台无头 Blender → 网格/动画解耦 glTF 2.0 |
+| **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **算力无关、低门槛**：下游 3D 提取在任意 16 GB+ 显存 GPU（本地/云端）单条约 `2 分钟 (L4) / 3.5 分钟 (T4)` + 跨平台无头 Blender → 网格/动画解耦 glTF 2.0 |
 
 ---
 
@@ -119,9 +119,9 @@ cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/
 cd /path/to/ComfyUI && python3 main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
 ```
 
-- **全链路第 2–7 步（开源 33B MiniMax-H3 → glTF 2.0）**：提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json)（Colab L4 单次 Prompt `13m55s` 实测通过；默认支持 `blend_in="AUTO_TEST_RIG"` 零角色试跑，也可直接替换为你自己的绑定角色 `.blend`）。
-- **下游第 3–7 步（接入任意视频模型/素材）**：提交 [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json)，在节点 `100` 接入任意 `720p+` 慢放视频（如 `showcase/videos/input_thrust_1080p.mp4` 或 Wan / Kling / Seedance / Veo 产出）。
-- **Colab L4 自动化端到端校验脚本**：运行 `python3 scripts/colab/run_comfyui_e2e_verify.py --help` 可一键完成环境配置、`--fast-disk --cache-none` 启动、提交全图、Gate-4 质检与产物打包。6 个自定义节点的完整参数与独立 `python_exe` / `blender_exe` 隔离说明见 [`workflows/comfyui/README.md`](workflows/comfyui/README.md)。
+- **全链路第 2–7 步（开源 33B MiniMax-H3 → glTF 2.0）**：提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json)（Colab L4 单次 Prompt `13m55s` 实测通过；默认 `blend_in="AUTO_TEST_RIG"` 使用内置 MIT 极简程序化冒烟骨架验证 `G1` 玩法契约、`G3` 双手持械锁定与解耦 `.glb` 导出，正式生产请替换为已标定的角色 `.blend` 以校验完整 `G2` 生物力学阈值）。
+- **下游第 3–7 步（接入任意视频模型/素材）**：提交 [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json)，在节点 `100` 接入任意 `720p+` 慢放视频（如 Wan / Kling / Seedance / Veo 产出；若素材已是 1080p，也可直接连入 `BYOMocapFlowHMR` 跳过超分）。
+- **Colab L4 自动化端到端校验脚本**：使用 `scripts/colab/run_comfyui_e2e_verify.py`（参数见 `python3 scripts/colab/run_comfyui_e2e_verify.py --help`）可一键完成环境配置、`--fast-disk --cache-none` 启动、提交全图、Gate-4 评分输出与产物打包。6 个自定义节点的完整参数与独立 `python_exe` / `blender_exe` 隔离说明见 [`workflows/comfyui/README.md`](workflows/comfyui/README.md)。
 
 ---
 
@@ -145,7 +145,8 @@ python3 scripts/colab/cache_models_to_drive.py \
 ```bash
 python3 scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/actor_ref/proxy_actor_v2_35deg_master.png \
-  --out input_720p_slow.mp4 \
+  --prompt "Locked static 35-degree oblique studio camera, 0.5x slow-motion martial arts straight two-handed staff thrust, full body inside frame, zero motion blur." \
+  --out-mp4 input_720p_slow.mp4 \
   --width 1280 --height 704 --length 73 --steps 20 --seed 42
 ```
   提示词契约与其它候选视频模型（`Wan 2.1/2.2`、`Kling`、`Seedance`、`Veo`、`HunyuanVideo`、`LTX-Video`）详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。

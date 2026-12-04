@@ -328,9 +328,10 @@ def main() -> None:
     (out_dir / f"{args.tag}_flowhmr_meta.json").write_text(json.dumps(all_meta, indent=2) + "\n")
 
     out_tar.parent.mkdir(parents=True, exist_ok=True)
+    out_tar_resolved = out_tar.resolve()
     with tarfile.open(out_tar, "w") as tf:
         for p in sorted(out_dir.rglob("*")):
-            if p.is_file():
+            if p.is_file() and p.resolve() != out_tar_resolved and p.suffix != ".tar":
                 tf.add(p, arcname=str(p.relative_to(out_dir)))
     print(f"[ARCHIVE] Packed {out_tar} ({out_tar.stat().st_size/1e6:.2f} MB)", flush=True)
     print(f"FLOWHMR_EXTRACT_DONE=OK in {time.time() - t0:.1f}s", flush=True)

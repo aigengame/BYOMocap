@@ -22,11 +22,11 @@ BYOMocap ships with a live-verified default configuration using the **open-sourc
 
 | File (`Comfy-Org/MiniMax-H3`) | ComfyUI Folder | Size | Target Hardware |
 |---|---|---|---|
-| `minimax_h3_fl2va_int8_convrot.safetensors` | `ComfyUI/models/diffusion_models/` | `31.7 GB` | 24 GB+ VRAM (`L4`, `RTX 3090/4090`, `A100`) — auto-selected by `run_minimax_h3_video.py` |
-| `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | `ComfyUI/models/text_encoders/` | `25.3 GB` | 24 GB+ VRAM (`CLIPLoader(type="minimax")`) |
-| `minimax_h3_video_vae_fp16.safetensors` | `ComfyUI/models/vae/` | `4.85 GB` | Shared across INT8 & BF16 tiers |
+| `minimax_h3_fl2va_int8_convrot.safetensors` | `ComfyUI/models/diffusion_models/` | `31.7 GiB` | 24 GB+ VRAM (`L4`, `RTX 3090/4090`, `A100`) — auto-selected by `run_minimax_h3_video.py` |
+| `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | `ComfyUI/models/text_encoders/` | `25.3 GiB` | 24 GB+ VRAM (`CLIPLoader(type="minimax")`) |
+| `minimax_h3_video_vae_fp16.safetensors` | `ComfyUI/models/vae/` | `4.85 GiB` | Shared across INT8 & BF16 tiers |
 
-> **24 GB VRAM / 52 GB RAM Note (e.g., Colab L4)**: Because the three weights total `~62 GB`, launch ComfyUI with **`--fast-disk --cache-none`** (handled automatically by `scripts/colab/run_minimax_h3_video.py` and `scripts/colab/run_comfyui_e2e_verify.py`). This keeps DynamicVRAM weights disk-backed in reclaimable OS page cache (`~26 GiB` used RAM during 33B sampling with zero speed penalty) and avoids host-RAM OOM during `VAEDecode` and downstream mocap nodes. See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for prompt contracts and alternative models.
+> **24 GB VRAM / 52 GiB RAM Note (e.g., Colab L4)**: Because the three weights total `~61.8 GiB`, launch ComfyUI with **`--fast-disk --cache-none`** (handled automatically by `scripts/colab/run_minimax_h3_video.py` and `scripts/colab/run_comfyui_e2e_verify.py`). This keeps DynamicVRAM weights disk-backed in reclaimable OS page cache (`~26 GiB` used RAM during 33B sampling with zero speed penalty) and avoids host-RAM OOM during `VAEDecode` and downstream mocap nodes. See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for prompt contracts and alternative models.
 
 ---
 

@@ -17,7 +17,7 @@
 ---
 
 > **No mocap suit. No studio. No human actor.**  
-> **BYOMocap** turns a single Proxy Actor reference image into **foot-grounded, sub-4mm weapon-locked, biomechanically validated 60fps game-ready 3D animations (`glTF 2.0`)** in **Dual Mode**: run **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2–3.5 min/clip` on any 16 GB+ **Local CUDA GPU** or **Colab T4/L4**, paired with headless Blender on macOS / Linux / Windows.
+> **BYOMocap** turns a single Proxy Actor reference image into **foot-grounded, sub-4mm weapon-locked, biomechanically validated 60fps game-ready 3D animations (`glTF 2.0`)** in **Dual Mode**: run **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4` (16 GB+ **Local CUDA GPU** or **Colab T4/L4**), paired with headless Blender on macOS / Linux / Windows.
 
 ## Showcase: Input AI Video → Game-Ready 3D Output
 
@@ -95,7 +95,7 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 | **Body Recovery** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **`FlowHMR (base_static)`** (`-80%` floor drift, full dynamic range) + optional `--also-latest` (`~+1.3 s`, `~26%` less full-body jitter) |
 | **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** fused via circular-mean world-yaw alignment |
 | **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **biomechanical & action-contract QA (Gate-4)** |
-| **Runtime & Cost** | Specialized studio hardware | Often tied to a fixed local GPU or single-OS app | **Compute-agnostic & low-cost**: downstream 3D extraction runs in `~3.5 min/clip` on any 16 GB+ GPU (local or cloud) + cross-platform headless Blender → decoupled glTF 2.0 |
+| **Runtime & Cost** | Specialized studio hardware | Often tied to a fixed local GPU or single-OS app | **Compute-agnostic & low-cost**: downstream 3D extraction runs in `~2 min (L4) / ~3.5 min (T4)` on any 16 GB+ GPU (local or cloud) + cross-platform headless Blender → decoupled glTF 2.0 |
 
 ---
 
@@ -119,9 +119,9 @@ cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/
 cd /path/to/ComfyUI && python3 main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
 ```
 
-- **Full Steps 2–7 (Open-Source 33B MiniMax-H3 → glTF 2.0)**: Submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json) (live-verified in `13m55s` on Colab L4; uses `blend_in="AUTO_TEST_RIG"` by default or swap in your own rigged `.blend`).
-- **Steps 3–7 Only (Bring Any Video / Generator)**: Submit [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json) pointing to any `720p+` slow-motion clip (e.g., `showcase/videos/input_thrust_1080p.mp4` or video from Wan / Kling / Seedance / Veo).
-- **Automated Colab L4 E2E Runner**: Run `python3 scripts/colab/run_comfyui_e2e_verify.py --help` for unattended Colab setup, ComfyUI execution, Gate-4 scorecard verification, and tarball bundling. See [`workflows/comfyui/README.md`](workflows/comfyui/README.md) for all 6 node schemas and per-node `python_exe` / `blender_exe` isolation options.
+- **Full Steps 2–7 (Open-Source 33B MiniMax-H3 → glTF 2.0)**: Submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json) (live-verified in `13m55s` on Colab L4; defaults to `blend_in="AUTO_TEST_RIG"`—a minimal MIT procedural smoke-test rig verifying `G1` gameplay contract, `G3` weapon lock, and decoupled `.glb` export—swap in your calibrated production character `.blend` for full `G2` biomechanics validation).
+- **Steps 3–7 Only (Bring Any Video / Generator)**: Submit [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json) pointing to any `720p+` slow-motion clip (e.g., video from Wan / Kling / Seedance / Veo, or wire already-1080p clips directly into `BYOMocapFlowHMR`).
+- **Automated Colab L4 E2E Runner**: Use `scripts/colab/run_comfyui_e2e_verify.py` (see `python3 scripts/colab/run_comfyui_e2e_verify.py --help` for CLI options) for unattended Colab setup, ComfyUI execution, Gate-4 scorecard output, and tarball bundling. See [`workflows/comfyui/README.md`](workflows/comfyui/README.md) for all 6 node schemas and per-node `python_exe` / `blender_exe` isolation options.
 
 ---
 
@@ -145,7 +145,8 @@ python3 scripts/colab/cache_models_to_drive.py \
 ```bash
 python3 scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/actor_ref/proxy_actor_v2_35deg_master.png \
-  --out input_720p_slow.mp4 \
+  --prompt "Locked static 35-degree oblique studio camera, 0.5x slow-motion martial arts straight two-handed staff thrust, full body inside frame, zero motion blur." \
+  --out-mp4 input_720p_slow.mp4 \
   --width 1280 --height 704 --length 73 --steps 20 --seed 42
 ```
   See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for prompt contracts and alternative generators (`Wan 2.1/2.2`, `Kling`, `Seedance`, `Veo`, `HunyuanVideo`, `LTX-Video`).

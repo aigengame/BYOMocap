@@ -17,8 +17,8 @@ git clone https://github.com/aigengame/BYOMocap.git
 # (or symlink an existing checkout: ln -s /path/to/BYOMocap /path/to/ComfyUI/custom_nodes/BYOMocap)
 ```
 
-> **24 GB VRAM / 52 GB RAM GPUs (e.g., Colab L4, RTX 3090/4090 with 32–64 GB RAM)**:
-> When running the full open-source 33B `Comfy-Org/MiniMax-H3` (`INT8_CONVROT`) + 32B `Qwen3VL` + `VideoVAE` (~62 GB total weights) in the same ComfyUI process as downstream 3D mocap nodes, launch ComfyUI with:
+> **24 GB VRAM / 52 GiB RAM GPUs (e.g., Colab L4, RTX 3090/4090 with 32–64 GiB RAM)**:
+> When running the full open-source 33B `Comfy-Org/MiniMax-H3` (`INT8_CONVROT`) + 32B `Qwen3VL` + `VideoVAE` (`~61.8 GiB` total weights) in the same ComfyUI process as downstream 3D mocap nodes, launch ComfyUI with:
 > ```bash
 > python3 main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
 > ```
@@ -33,9 +33,9 @@ git clone https://github.com/aigengame/BYOMocap.git
 | `BYOMocapSaveVideo` | `BYOMocap/Video` | Step 2→3 Bridge | Streaming `ffmpeg` (`libx264`, `yuv420p`) + ComfyUI VRAM/RAM flush | `video_path` (`STRING`), `frame_count` (`INT`) |
 | `BYOMocapSpanSR` | `BYOMocap/Video` | Step 3 (1080p SR) | `scripts/colab/run_span_sr_1080p.py` (streaming FP16, `< 200 MB` RAM) | `video_1080p_path` (`STRING`) |
 | `BYOMocapFlowHMR` | `BYOMocap/3D Recovery` | Step 4 (Body 3D) | `scripts/colab/run_flowhmr_extract.py` (`--static_camera`, optional `--also-latest`) | `flowhmr_fk_npz`, `flowhmr_latest_fk_npz`, `meta_json` |
-| `BYOMocapWiLoRHands` | `BYOMocap/3D Recovery` | Step 5 (Hands 3D) | `scripts/local/extract_wilor_hands.py` (`1280 + 3D Wrist ROI`) | `wilor_npz` (`STRING`), `qc_preview` (`IMAGE` for native `SaveImage`) |
-| `BYOMocapFuseBodyHands` | `BYOMocap/3D Recovery` | Step 6 (Fusion) | `scripts/local/fuse_body_hands.py` (circular-mean world-yaw alignment) | `fullbody_npz` (`STRING`) |
-| `BYOMocapBlenderCoupledIK` | `BYOMocap/Export` | Step 7 (IK & glTF) | `scripts/local/retarget_coupled_ik.py` (+ `generate_test_rig.py` if `blend_in="AUTO_TEST_RIG"`) | `character_model_glb`, `character_anims_glb`, `animated_blend`, `scorecard_json` |
+| `BYOMocapWiLoRHands` | `BYOMocap/3D Recovery` | Step 5 (Hands 3D) | `scripts/local/extract_wilor_hands.py` (`1280 + 3D Wrist ROI`) | `wilor_npz` (`STRING`), `qc_image` (`IMAGE` for native `SaveImage`), `qc_path` (`STRING`) |
+| `BYOMocapFuseBodyHands` | `BYOMocap/3D Recovery` | Step 6 (Fusion) | `scripts/local/fuse_body_hands.py` (circular-mean world-yaw alignment) | `fullbody_npz` (`STRING`), `fusion_log` (`STRING`) |
+| `BYOMocapBlenderCoupledIK` | `BYOMocap/Retarget & Export` | Step 7 (IK & glTF) | `scripts/local/retarget_coupled_ik.py` (+ `generate_test_rig.py` if `blend_in="AUTO_TEST_RIG"`) | `model_glb_path`, `anims_glb_path`, `blend_out_path`, `qa_scorecard_json` |
 
 - **Environment Isolation**: Every subprocess node accepts an optional `python_exe` (or `blender_exe`) override so FlowHMR, WiLoR-mini, and Blender can run in dedicated virtualenvs/containers without polluting ComfyUI's base Python environment.
 
@@ -45,8 +45,8 @@ git clone https://github.com/aigengame/BYOMocap.git
 
 | File | Scope | Verification Status | Notes |
 |---|---|---|---|
-| [`byomocap_full_e2e_minimax_h3_api.json`](byomocap_full_e2e_minimax_h3_api.json) | **Full Steps 2–7 E2E** (`LoadImage` → 33B `MiniMaxH3ImageToVideo` → `VAEDecode` → `BYOMocapSaveVideo` → `BYOMocapSpanSR` → `BYOMocapFlowHMR` → `BYOMocapWiLoRHands` + `SaveImage` → `BYOMocapFuseBodyHands` → `BYOMocapBlenderCoupledIK`) | **Live-verified on Colab L4** (single unbroken prompt: `13m55s` total; `MiniMax-H3` 20 steps `7m00s` + `SPAN` `14.1s` + `FlowHMR` `67.6s` + `WiLoR` + `Fuse` + `Blender 5.2.1` → decoupled `.glb`) | ComfyUI API prompt format (`POST /prompt`). Set `smplh_npz` (local) or `drive_root` / `rclone_remote` (Colab), and replace `blend_in="AUTO_TEST_RIG"` with your character `.blend` when ready. |
-| [`byomocap_steps3_to_7_api.json`](byomocap_steps3_to_7_api.json) | **Steps 3–7 Downstream E2E** (`BYOMocapSpanSR` → `FlowHMR` → `WiLoR` → `Fuse` → `Blender Coupled IK`) | **Live-verified on Colab L4** (`4m06s` incl. cold FlowHMR pull; `~2m` warm cache) | Generator-agnostic entry point: wire ANY `720p+` slow-motion video (from **Wan 2.1/2.2**, **Kling**, **Seedance**, **Veo**, **HunyuanVideo**, or `showcase/videos/input_thrust_1080p.mp4`) into node `100`. |
+| [`byomocap_full_e2e_minimax_h3_api.json`](byomocap_full_e2e_minimax_h3_api.json) | **Full Steps 2–7 E2E** (`LoadImage` → 33B `MiniMaxH3ImageToVideo` → `VAEDecode` → `BYOMocapSaveVideo` → `BYOMocapSpanSR` → `BYOMocapFlowHMR` → `BYOMocapWiLoRHands` + `SaveImage` → `BYOMocapFuseBodyHands` → `BYOMocapBlenderCoupledIK`) | **Live-verified on Colab L4** (single unbroken prompt: `13m55s` total; `MiniMax-H3` 20 steps `7m00s` + `SPAN` `14.1s` + `FlowHMR` `67.6s` + `WiLoR` + `Fuse` + `Blender 5.2.1` → decoupled `.glb`) | ComfyUI API prompt format (`POST /prompt`). Set `smplh_npz` (local) or `drive_root` / `rclone_remote` (Colab). Defaults to `blend_in="AUTO_TEST_RIG"` (minimal MIT procedural smoke-test rig verifying `G1` gameplay contract, `G3` weapon lock, and `.glb` export; replace `blend_in` with a calibrated production `.blend` for full `G2` biomechanics thresholds). |
+| [`byomocap_steps3_to_7_api.json`](byomocap_steps3_to_7_api.json) | **Steps 3–7 Downstream E2E** (`BYOMocapSpanSR` → `FlowHMR` → `WiLoR` → `Fuse` → `Blender Coupled IK`) | **Live-verified on Colab L4** (`4m06s` incl. cold FlowHMR pull; `~2m` warm cache) | Generator-agnostic entry point: wire ANY `720p+` slow-motion video (from **Wan 2.1/2.2**, **Kling**, **Seedance**, **Veo**, **HunyuanVideo**) into node `100`. *(Note: the bundled demo path `showcase/videos/input_thrust_1080p.mp4` is already 1080p; on 16 GB T4 GPUs, already-1080p inputs can wire directly into node `20` `BYOMocapFlowHMR` to skip redundant 2× SPAN SR.)* |
 | [`span_1080p_upscale.json`](span_1080p_upscale.json) | **Step 3 Only** (Optional UI template) | Reference UI template | Uses native `UpscaleModelLoader` + `ImageUpscaleWithModel` + `VHS_LoadVideo` / `VHS_VideoCombine` (requires [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite); for low host-RAM GPUs, prefer `BYOMocapSpanSR`). |
 
 ---

@@ -26,7 +26,7 @@ from .common import (
 
 
 class BYOMocapSaveVideo:
-    """Encode a ComfyUI IMAGE batch (e.g. from MiniMax-H3 + 2xNomosUni SPAN) to H.264 MP4 and return its path."""
+    """Encode a ComfyUI IMAGE batch (e.g. from VAEDecode before BYOMocapSpanSR) to H.264 MP4 and flush ComfyUI RAM/VRAM."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -82,9 +82,11 @@ class BYOMocapSaveVideo:
         if h % 2 != 0:
             arr_u8 = arr_u8[:, : h - 1, :, :]
             h -= 1
+        if n_frames <= 0 or w < 2 or h < 2:
+            raise ValueError(f"Invalid video tensor shape after even-dimension crop: ({n_frames}, {h}, {w})")
 
         cmd = [
-            ffmpeg, "-y",
+            ffmpeg, "-y", "-loglevel", "error",
             "-f", "rawvideo", "-vcodec", "rawvideo",
             "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
             "-r", f"{float(fps):.6f}", "-i", "-",
@@ -94,9 +96,16 @@ class BYOMocapSaveVideo:
         ]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
         assert proc.stdin is not None
-        for i in range(n_frames):
-            proc.stdin.write(arr_u8[i, :, :, :3].tobytes())
-        proc.stdin.close()
+        try:
+            for i in range(n_frames):
+                proc.stdin.write(arr_u8[i, :, :, :3].tobytes())
+        except BrokenPipeError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
         err = proc.stderr.read().decode(errors="replace") if proc.stderr else ""
         rc = proc.wait()
         if rc != 0 or not out_mp4.exists():
@@ -167,6 +176,10 @@ class BYOMocapSpanSR:
         ]
         if model_path.strip():
             cmd.extend(["--model", resolve_repo_path(model_path)])
+        else:
+            comfy_span = REPO_ROOT.parent.parent / "models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors"
+            if comfy_span.exists():
+                cmd.extend(["--model", str(comfy_span.resolve())])
 
         run_cli(cmd, label="BYOMocapSpanSR")
         return (str(out_mp4),)
@@ -451,7 +464,13 @@ class BYOMocapBlenderCoupledIK:
             "--tag", tag,
         ]
         if action_filter.strip():
-            cmd.extend(["--action-filter", action_filter.strip()])
+            af = action_filter.strip()
+            cmd.extend(["--action-filter", af])
+            for old_sc in eval_dir.glob(f"{tag}_{af}_scorecard.json"):
+                old_sc.unlink(missing_ok=True)
+        else:
+            for old_sc in eval_dir.glob(f"{tag}_*_scorecard.json"):
+                old_sc.unlink(missing_ok=True)
         if render_qc:
             cmd.append("--render")
 
@@ -460,7 +479,8 @@ class BYOMocapBlenderCoupledIK:
         model_glb = (glb_dir / "character_model.glb").resolve()
         anims_glb = (glb_dir / "character_anims.glb").resolve()
 
-        scorecards = sorted(eval_dir.glob(f"{tag}_*_scorecard.json"))
+        sc_pattern = f"{tag}_{action_filter.strip()}_scorecard.json" if action_filter.strip() else f"{tag}_*_scorecard.json"
+        scorecards = sorted(eval_dir.glob(sc_pattern))
         qa_payload: dict | list = {}
         if len(scorecards) == 1:
             qa_payload = json.loads(scorecards[0].read_text())

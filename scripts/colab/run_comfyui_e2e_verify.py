@@ -4,8 +4,8 @@
 Executes the complete BYOMocap pipeline inside ONE unified ComfyUI prompt graph:
   LoadImage (Proxy Actor v2)
     -> Open-Source Full 33B MiniMax-H3 (`MiniMaxH3ImageToVideo`, INT8_CONVROT / BF16)
-    -> 1080p 2xNomosUni SPAN (`UpscaleModelLoader` + `ImageUpscaleWithModel` + `ImageScale`)
-    -> `BYOMocapSaveVideo` (1920x1080 @ 24fps CRF 15 MP4)
+    -> `VAEDecode` -> `BYOMocapSaveVideo` (720p @ 24fps CRF 15 MP4 + flush ComfyUI RAM/VRAM)
+    -> `BYOMocapSpanSR` (streaming FP16 1920x1080 2xNomosUni SPAN SR)
     -> `BYOMocapFlowHMR` (auto-releases ComfyUI VRAM -> `flowhmr_base` + `--static_camera`)
     -> `BYOMocapWiLoRHands` (1280 + 3D Wrist ROI -> NPZ + ComfyUI QC `IMAGE`)
     -> `BYOMocapFuseBodyHands` (circular-mean world-yaw fusion -> `motion_fullbody_v2.npz`)
@@ -106,7 +106,7 @@ def rclone_pull(rclone_conf: Path, remote_path: str, dst: Path) -> bool:
     return res.returncode == 0 and dst.exists()
 
 
-def ensure_blender(blender_dir: Path, rclone_conf: Path, drive_blender_remote: str) -> Path:
+def ensure_blender(blender_dir: Path, drive_root: Path, rclone_conf: Path, drive_blender_remote: str) -> Path:
     exe = blender_dir / "blender"
     if exe.exists():
         return exe
@@ -121,10 +121,12 @@ def ensure_blender(blender_dir: Path, rclone_conf: Path, drive_blender_remote: s
 
     tar_p = Path("/tmp") / BLENDER_TARBALL
     if not tar_p.exists():
-        drive_cand = Path("/content/drive/MyDrive/byomocap/00_infra/blender") / BLENDER_TARBALL
+        drive_cand = drive_root / "00_infra/blender" / BLENDER_TARBALL
         if drive_cand.exists():
             shutil.copy2(drive_cand, tar_p)
-        elif not rclone_pull(rclone_conf, drive_blender_remote, tar_p):
+        elif drive_blender_remote and rclone_pull(rclone_conf, drive_blender_remote, tar_p):
+            pass
+        else:
             run(["aria2c", "-x", "16", "-s", "16", "-d", "/tmp", "-o", BLENDER_TARBALL, BLENDER_URL])
 
     blender_dir.mkdir(parents=True, exist_ok=True)
@@ -152,13 +154,16 @@ def ensure_comfy_and_deps(comfy_dir: Path, repo_dir: Path, wilor_dir: Path) -> N
 
     # Link BYOMocap repository directly into ComfyUI/custom_nodes/BYOMocap
     cn_dst = comfy_dir / "custom_nodes" / "BYOMocap"
-    if cn_dst.is_symlink() or cn_dst.exists():
-        if cn_dst.is_symlink():
-            cn_dst.unlink()
-        else:
-            shutil.rmtree(cn_dst)
-    cn_dst.symlink_to(repo_dir.resolve(), target_is_directory=True)
-    print(f"[CUSTOM_NODE] Linked {cn_dst} -> {repo_dir.resolve()}", flush=True)
+    if cn_dst.resolve() == repo_dir.resolve():
+        print(f"[CUSTOM_NODE] Repo already installed in-place at {cn_dst}", flush=True)
+    else:
+        if cn_dst.is_symlink() or cn_dst.exists():
+            if cn_dst.is_symlink():
+                cn_dst.unlink()
+            else:
+                shutil.rmtree(cn_dst)
+        cn_dst.symlink_to(repo_dir.resolve(), target_is_directory=True)
+        print(f"[CUSTOM_NODE] Linked {cn_dst} -> {repo_dir.resolve()}", flush=True)
 
     # Install WiLoR-mini + FlowHMR shared lightweight deps
     if not wilor_dir.exists():
@@ -191,6 +196,7 @@ def build_full_e2e_graph(
     base_url: str,
     *,
     models: dict[str, str] | None,
+    comfy_dir: Path,
     span_model_name: str,
     start_img_name: str,
     prompt_text: str,
@@ -235,7 +241,7 @@ def build_full_e2e_graph(
                 "target_width": 1920,
                 "target_height": 1080,
                 "crf": 15,
-                "model_path": str((Path("/content/ComfyUI/models/upscale_models") / span_model_name).resolve()),
+                "model_path": str((comfy_dir / "models/upscale_models" / span_model_name).resolve()),
                 "python_exe": "",
                 "free_comfy_vram": True,
             },
@@ -319,13 +325,13 @@ def build_full_e2e_graph(
                     "target_width": 1920,
                     "target_height": 1080,
                     "crf": 15,
-                    "model_path": str((Path("/content/ComfyUI/models/upscale_models") / span_model_name).resolve()),
+                    "model_path": str((comfy_dir / "models/upscale_models" / span_model_name).resolve()),
                     "python_exe": "",
                     "free_comfy_vram": True,
                 },
             },
         })
-        if "positive" in all_keys:
+        if "positive" in h3_inputs:
             wf["2b"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt_text, "clip": ["2", 0]}}
         video_1080p_ref = ["13", 0]
 
@@ -399,8 +405,8 @@ def main() -> None:
     ap.add_argument("--blender-dir", default="/content/blender")
     ap.add_argument("--wilor-dir", default="/content/WiLoR-mini")
     ap.add_argument("--work-dir", default="/content")
-    ap.add_argument("--drive-root", default="/content/drive/MyDrive/my-mocap-assets")
-    ap.add_argument("--remote-root", default="gdrive:my-mocap-assets")
+    ap.add_argument("--drive-root", default="/content/drive/MyDrive/byomocap")
+    ap.add_argument("--remote-root", default="gdrive:byomocap")
     ap.add_argument("--blender-remote", default="")
     ap.add_argument("--rclone-conf", default="/content/.rclone.conf")
     ap.add_argument("--smplh-npz", default="")
@@ -435,7 +441,7 @@ def main() -> None:
     sys.path.insert(0, str(repo_dir / "scripts/colab"))
     import run_minimax_h3_video as h3_mod
 
-    blender_exe = ensure_blender(blender_dir, rclone_conf, args.blender_remote)
+    blender_exe = ensure_blender(blender_dir, drive_root, rclone_conf, args.blender_remote)
     ensure_comfy_and_deps(comfy_dir, repo_dir, wilor_dir)
     span_name = ensure_span_model(comfy_dir, drive_root, rclone_conf, args.remote_root)
 
@@ -456,6 +462,7 @@ def main() -> None:
         wf = build_full_e2e_graph(
             base_url,
             models=models,
+            comfy_dir=comfy_dir,
             span_model_name=span_name,
             start_img_name=start_img.name,
             prompt_text=args.prompt,
@@ -521,8 +528,15 @@ def main() -> None:
             assert p.exists() and p.stat().st_size > 0, f"Missing or empty E2E artifact: {p}"
             summary["files"][str(p.relative_to(out_root))] = p.stat().st_size
         scorecards = sorted((out_root / "export" / "eval").glob(f"{args.tag}_*_scorecard.json"))
-        if scorecards:
-            summary["scorecard"] = json.loads(scorecards[0].read_text())
+        assert scorecards, f"Missing Gate-4 scorecard under {out_root / 'export' / 'eval'}"
+        sc = json.loads(scorecards[0].read_text())
+        summary["scorecard"] = sc
+        print(
+            f"[GATE-4] action={sc.get('action')} G1={sc.get('G1_gameplay_contract', {}).get('pass')} "
+            f"G2={sc.get('G2_biomechanics', {}).get('pass')} G3={sc.get('G3_weapon_lock', {}).get('pass')} "
+            f"OVERALL={sc.get('OVERALL_HARD_PASS')} (blend_in={args.blend_in})",
+            flush=True,
+        )
         (out_root / f"{args.tag}_e2e_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         print("[E2E SUMMARY]", json.dumps(summary, indent=2), flush=True)
 

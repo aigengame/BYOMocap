@@ -79,8 +79,10 @@ def fetch_model(rel_path: str, dst_dir: Path, cache_root: Path | None = None) ->
     fname = os.path.basename(rel_path)
     out = dst_dir / fname
     if out.exists() and out.stat().st_size > 100_000_000:
-        print(f"[CACHE] {out.name} ({out.stat().st_size / (1024**3):.2f} GB)", flush=True)
+        print(f"[CACHE] {out.name} ({out.stat().st_size / (1024**3):.2f} GiB)", flush=True)
         return out
+    if out.is_symlink() or out.exists():
+        out.unlink()
     if cache_root is not None:
         for cand in (cache_root / rel_path, cache_root / "01_models" / rel_path, cache_root / fname):
             if cand.exists() and cand.stat().st_size > 100_000_000:
@@ -92,14 +94,32 @@ def fetch_model(rel_path: str, dst_dir: Path, cache_root: Path | None = None) ->
     if shutil.which("aria2c"):
         run([
             "aria2c", "-x", "16", "-s", "16", "-k", "8M",
+            "--allow-overwrite=true", "--auto-file-renaming=false",
             "--file-allocation=none", "--console-log-level=warn", "--summary-interval=15",
             "-d", str(dst_dir), "-o", fname, url,
         ])
     else:
         run(["curl", "-fL", "--retry", "3", "-o", str(out), url])
     assert out.exists() and out.stat().st_size > 100_000_000, f"Download failed: {out}"
-    print(f"[DL OK] {out.name} ({out.stat().st_size / (1024**3):.2f} GB)", flush=True)
+    print(f"[DL OK] {out.name} ({out.stat().st_size / (1024**3):.2f} GiB)", flush=True)
     return out
+
+
+def _detect_host_ram_mb() -> int:
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        for line in meminfo.read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) // 1024
+    try:
+        import psutil  # type: ignore
+        return int(psutil.virtual_memory().total // (1024 * 1024))
+    except Exception:
+        pass
+    try:
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // (1024 * 1024))
+    except Exception:
+        return 32768
 
 
 def select_h3_models(comfy_dir: Path, cache_root: Path | None = None) -> tuple[dict[str, str], int]:
@@ -109,17 +129,9 @@ def select_h3_models(comfy_dir: Path, cache_root: Path | None = None) -> tuple[d
             text=True,
         ).strip().splitlines()[0].strip()
     )
-    ram_mb = int(
-        subprocess.check_output("free -m | awk '/^Mem:/{print $2}'", shell=True, text=True).strip()
-    )
-    disk_gb = int(
-        subprocess.check_output(
-            f"df -BG {comfy_dir.parent} | awk 'NR==2{{gsub(/G/,\"\",$4); print $4}}'",
-            shell=True,
-            text=True,
-        ).strip()
-    )
-    print(f"[HW] VRAM={vram_mb} MiB, RAM={ram_mb} MiB, DiskFree={disk_gb} GB", flush=True)
+    ram_mb = _detect_host_ram_mb()
+    disk_gb = int(shutil.disk_usage(comfy_dir.parent).free // (1024**3))
+    print(f"[HW] VRAM={vram_mb} MiB, RAM={ram_mb} MiB, DiskFree={disk_gb} GiB", flush=True)
     if vram_mb < 20000:
         raise RuntimeError(
             f"Full 33B MiniMax-H3 requires >= 24 GB VRAM (L4/A100/H100/G4); detected {vram_mb} MiB."
@@ -165,9 +177,11 @@ def ensure_comfy_server(comfy_dir: Path, port: int, vram_mb: int) -> subprocess.
         cmd.extend(["--fast-disk", "--cache-none"])
     print(f"[COMFY] Starting: {' '.join(cmd)}", flush=True)
     log_path = Path(f"/tmp/comfy_h3_{port}.log")
-    log_f = open(log_path, "w")
-    proc = subprocess.Popen(cmd, cwd=str(comfy_dir), stdout=log_f, stderr=subprocess.STDOUT)
+    with open(log_path, "w") as log_f:
+        proc = subprocess.Popen(cmd, cwd=str(comfy_dir), stdout=log_f, stderr=subprocess.STDOUT)
     for i in range(90):
+        if proc.poll() is not None:
+            break
         try:
             http_json(f"{base_url}/system_stats", timeout=5)
             print(f"[COMFY] Ready after {i + 1}s", flush=True)
@@ -231,6 +245,11 @@ def build_h3_prompt_graph(
                 h3_inputs[cand] = ["4b", 0]
                 bound_end = True
                 break
+        if not bound_end:
+            raise RuntimeError(
+                f"--end-image was specified, but ComfyUI node {h3_cls} does not expose a last-frame input "
+                f"(available keys: {sorted(all_keys)})"
+            )
 
     use_byo_save = "BYOMocapSaveVideo" in info_all
     wf: dict = {
@@ -270,13 +289,13 @@ def build_h3_prompt_graph(
         wf["12"] = {"class_type": "SaveImage", "inputs": {"images": ["11", 0], "filename_prefix": filename_prefix}}
     if bound_end:
         wf["4b"] = {"class_type": "LoadImage", "inputs": {"image": end_img_name}}
-    if "positive" in all_keys:
+    if "positive" in h3_inputs:
         wf["2b"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt_text, "clip": ["2", 0]}}
     outs = [str(o).upper() for o in spec.get("output", [])]
     if "CONDITIONING" in outs and "LATENT" in outs:
         wf["9"]["inputs"]["conditioning"] = ["5", outs.index("CONDITIONING")]
         wf["10"]["inputs"]["latent_image"] = ["5", outs.index("LATENT")]
-    return wf
+    return wf, use_byo_save
 
 
 def main() -> None:
@@ -318,7 +337,7 @@ def main() -> None:
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        wf = build_h3_prompt_graph(
+        wf, use_byo_save = build_h3_prompt_graph(
             base_url,
             models,
             args.prompt,
@@ -341,7 +360,7 @@ def main() -> None:
                 st = hist[pid].get("status", {})
                 if st.get("status_str") == "error":
                     raise RuntimeError(f"ComfyUI MiniMax-H3 error: {json.dumps(st, indent=2)}")
-                if not out_mp4.exists():
+                if not use_byo_save:
                     # Fallback if SaveImage was used instead of BYOMocapSaveVideo
                     imgs = []
                     for out in hist[pid].get("outputs", {}).values():

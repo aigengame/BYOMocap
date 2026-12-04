@@ -99,10 +99,10 @@ def build_rig_and_meshes() -> bpy.types.Object:
     ctrl_map = {}
     for bname, h, t, par in core_specs:
         par_b = ctrl_map[par] if par else None
-        # For fingers & hands, set roll so local +X is flexion hinge (matching set_hand_pose_preset)
+        # Fingers extend along +X (.L) / -X (.R); roll=0.0 aligns local +X with
+        # world -Y (.L) / +Y (.R), so negative local-X flexion curls fingers
+        # downward toward -Z (palm-down in T-pose, matching ik_core.HAND_PRESETS).
         roll = 0.0
-        if any(bname.startswith(f"{fn}.") for fn in ("thumb", "index", "middle", "ring", "pinky")):
-            roll = math.pi / 2.0 if bname.endswith(".L") else -math.pi / 2.0
         ctrl_map[bname] = _add_bone(eb, f"CTRL-{bname}", h, t, parent=par_b, deform=False, roll=roll)
 
     # Weapon rail & grip anchors under CTRL-root
@@ -194,7 +194,7 @@ def build_rig_and_meshes() -> bpy.types.Object:
     mod = body_obj.modifiers.new("Armature", "ARMATURE")
     mod.object = arm
 
-    # Build 2.14m rigid bo staff mesh skinned to DEF-weapon (aligned along +Y from y=-1.07 to +1.07)
+    # Build 2.14m rigid bo staff mesh skinned to DEF-weapon_root (aligned along +Y from y=-1.07 to +1.07)
     bpy.ops.mesh.primitive_cylinder_add(
         vertices=16,
         radius=0.019,
