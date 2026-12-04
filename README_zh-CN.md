@@ -19,11 +19,14 @@
 ---
 
 > **无需动捕服，无需动捕棚，无需真人演员——用 Jet 打造属于你自己的动捕棚（Build Your Own Mocap）。**  
-> 告别千篇一律的现成动作包与高成本棚拍：用**你自选**的 AI 视频模型（`MiniMax-H3`、`Wan` 等）与算力（本地 CUDA 或 Colab）“执导”虚拟动捕演员 **Jet**，将提取出的高精度 3D 动作直接重定向至**你自己的游戏角色**（`glTF 2.0`）——稳健贴地、`< 4 mm` 双手持械锁定、60fps 开箱即用。原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt `13m55s` 实测跑通），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows 无头 Blender 导出。
+
+告别千篇一律的现成动作包与高成本棚拍：用**你自选**的 AI 视频模型（`MiniMax-H3`、`Wan` 等）与算力（本地 CUDA 或 Colab）“执导”虚拟动捕演员 **Jet**，将提取出的高精度 3D 动作直接重定向至**你自己的游戏角色**（`glTF 2.0`）——稳健贴地、`< 4 mm` 双手持械锁定、60fps 开箱即用。
+
+原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt `13m55s` 实测跑通），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows 无头 Blender 导出。
 
 ## 实效展示（Showcase）：认识 `Jet` → 端到端游戏级 3D 动作
 
-### 1. 认识 `Jet` — BYOMocap 虚拟动捕演员（`v2` 视觉工程规范）
+### 1. `Jet` — BYOMocap 虚拟动捕演员（`v2` 视觉工程规范）
 *不是最终游戏美术角色，而是一套面向生成式视频与单目 3D 视觉模型反向工程的 **“软件化动捕服”**。* 与其直接用披风、盔甲或戴手套的最终角色生成视频（会严重破坏单目深度、手部检出率与武器刚性），**BYOMocap** 将标准虚拟武行演员 **Jet** 与目标游戏角色彻底解耦，从源头决定下游动作提取的上限：
 
 | `Jet` · 35° 主视角标准锚定图 | `Jet` · 三视图参考规范 |

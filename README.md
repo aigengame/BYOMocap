@@ -19,11 +19,14 @@
 ---
 
 > **No mocap suit. No studio. No human actor — build *Your Own Mocap* with Jet.**  
-> Stop buying canned animation packs or renting studios: direct **Jet** (our vision-engineered virtual mocap performer) using **your own** choice of AI video model (`MiniMax-H3`, `Wan`, etc.) and compute (`Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready. Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4`, paired with headless Blender on macOS / Linux / Windows.
+
+Stop buying canned animation packs or renting studios: direct **Jet** (our vision-engineered virtual mocap performer) using **your own** choice of AI video model (`MiniMax-H3`, `Wan`, etc.) and compute (`Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready. 
+
+Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4`, paired with headless Blender on macOS / Linux / Windows.
 
 ## Showcase: Meet `Jet` → End-to-End Game-Ready 3D Output
 
-### 1. Meet `Jet` — BYOMocap's Vision-Engineered Virtual Mocap Actor (`v2` Spec)
+### 1. `Jet` — BYOMocap's Vision-Engineered Virtual Mocap Actor (`v2` Spec)
 *A **software-defined mocap suit** engineered for generative video and monocular 3D vision models—not for final rendering.* Rather than feeding armored or loose-clothed characters directly into AI video generators (which degrades 3D depth, hand visibility, and prop rigidity), **BYOMocap** uses **Jet** as a standardized virtual performer decoupled from your final game character:
 
 | `Jet` · 35° Studio Master Anchor | `Jet` · 3-View Turnaround Reference |
