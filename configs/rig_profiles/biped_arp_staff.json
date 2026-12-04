@@ -1,0 +1,61 @@
+{
+  "name": "biped_arp_staff",
+  "description": "Reference 64-bone Auto-Rig Pro / CTRL+DEF humanoid rig with two-handed staff rail (`CTRL-weapon`, `MCH-grip.L/R`). Customize `armature_name`, `mesh_prefix`, and bone names to match your character.",
+  "armature_name": "Character_Rig",
+  "weapon_mesh_name": "Weapon_Staff",
+  "character_mesh_prefix": "Character_",
+  "footwear_meshes": {
+    "L": "",
+    "R": ""
+  },
+  "weapon_spec": {
+    "length_m": 2.14,
+    "grip_radius_m": 0.019,
+    "grip_l_rest_offset_y": 0.28,
+    "ctrl_weapon_bone": "CTRL-weapon",
+    "mch_grip_r_bone": "MCH-grip.R",
+    "mch_grip_l_bone": "MCH-grip.L"
+  },
+  "smpl_to_ctrl": {
+    "0":  "CTRL-hips",
+    "3":  "CTRL-spine.001",
+    "6":  "CTRL-spine.002",
+    "9":  "CTRL-spine.003",
+    "12": "CTRL-neck",
+    "15": "CTRL-head",
+    "1":  "CTRL-thigh.L",
+    "4":  "CTRL-shin.L",
+    "7":  "CTRL-foot.L",
+    "10": "CTRL-toe.L",
+    "2":  "CTRL-thigh.R",
+    "5":  "CTRL-shin.R",
+    "8":  "CTRL-foot.R",
+    "11": "CTRL-toe.R",
+    "16": "CTRL-upper_arm.L",
+    "18": "CTRL-forearm.L",
+    "20": "CTRL-hand.L",
+    "17": "CTRL-upper_arm.R",
+    "19": "CTRL-forearm.R",
+    "21": "CTRL-hand.R"
+  },
+  "def_bones": {
+    "hips": "DEF-hips",
+    "chest": "DEF-spine.002",
+    "upper_arm.L": "DEF-upper_arm.L",
+    "forearm.L": "DEF-forearm.L",
+    "hand.L": "DEF-hand.L",
+    "upper_arm.R": "DEF-upper_arm.R",
+    "forearm.R": "DEF-forearm.R",
+    "hand.R": "DEF-hand.R",
+    "thigh.L": "DEF-thigh.L",
+    "shin.L": "DEF-shin.L",
+    "foot.L": "DEF-foot.L",
+    "thigh.R": "DEF-thigh.R",
+    "shin.R": "DEF-shin.R",
+    "foot.R": "DEF-foot.R"
+  },
+  "ctrl_prefixes": {
+    "finger_ctrl": "CTRL-",
+    "finger_def": "DEF-"
+  }
+}

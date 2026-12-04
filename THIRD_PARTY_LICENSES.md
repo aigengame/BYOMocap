@@ -1,0 +1,20 @@
+# Third-Party Models, Datasets, and Licenses
+
+`BYOMocap` source code, configuration templates, documentation, and synthetic mocap proxy specifications in this repository are licensed under the **MIT License** (`LICENSE`).
+
+**No third-party model weights, proprietary body models, or commercial character meshes are distributed in this repository.** Users must obtain upstream weights independently and comply with each upstream project's license terms:
+
+| Component | Upstream Project / Source | License / Usage Notes |
+|---|---|---|
+| **FlowHMR** | [`flowhmr/flowhmr`](https://github.com/flowhmr/flowhmr) / HuggingFace `fafsaf1/flowhmr-0.46B` | Upstream project license — check before commercial deployment |
+| **SAM 3D Body (DINOv3)** | Meta [`facebook/sam-3d-body-dinov3`](https://huggingface.co/facebook/sam-3d-body-dinov3) | Gated Meta license — requires explicit HuggingFace access approval |
+| **AMASS Extended SMPL-H / MANO** | Max Planck Institute (`https://mano.is.tue.mpg.de/`) | Non-commercial research license by default; commercial use requires a license from MPI / Meshcapade |
+| **WiLoR-mini** | [`WarmTail/WiLoR-mini`](https://github.com/WarmTail/WiLoR-mini) | Upstream MIT / research weights (depends on MANO hand model) |
+| **YOLO26m** | Ultralytics [`Ultralytics/YOLO26`](https://huggingface.co/Ultralytics/YOLO26) | AGPL-3.0 / Ultralytics Enterprise license |
+| **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | CC BY 4.0 (attribution required) |
+| **MiniMax-H3** | MiniMax Video Generation (`720p@24fps`) | Governed by model/provider terms (can be swapped for any 720p+ FLF2V/I2V generator) |
+| **Blender** | Blender Foundation (`Blender 5.x` / `4.x`) | GPL-3.0 (executed externally via CLI; standalone Python scripts in this repo remain MIT) |
+
+## Showcase Media Notice
+- `showcase/actor_ref/` and `showcase/videos/input_*.mp4` are synthetic mocap proxy actor references and generated studio-style videos produced to verify and demonstrate this pipeline.
+- `showcase/videos/blender_*.mp4`, `showcase/videos/hero_*.gif`, and `showcase/charts/ab_keyframes_*.png` demonstrate retargeting output on a demo martial-arts character rig. The character mesh and `.blend` project file are not redistributed in this repository.

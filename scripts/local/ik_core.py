@@ -1,0 +1,839 @@
+"""BYOMocap Core Math, Rest Alignment, Closed-Loop 2-Bone Arm/Leg IK & Decoupled glTF Export.
+
+Rig-agnostic Blender helper library consumed by `retarget_coupled_ik.py` and `validate_motion.py`.
+Bone names and weapon specs are read from a JSON rig profile (`configs/rig_profiles/*.json`).
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import numpy as np
+import bpy
+from mathutils import Euler, Matrix, Quaternion, Vector
+
+# SMPL 22-joint parent indices: 0=Pelvis, 1..21 correspond to body_pose[0..20]
+SMPL_PARENTS = [-1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 12, 13, 14, 16, 17, 18, 19]
+
+# Proper rotation SMPL Y-up (+Y up, +Z facing, +X left) -> Blender Z-up (+Z up, -Y facing, +X left), det = +1
+R_GV2BL = Matrix((
+    (1.0,  0.0,  0.0),
+    (0.0,  0.0, -1.0),
+    (0.0,  1.0,  0.0),
+))
+R_GV2BL_T = R_GV2BL.transposed()
+
+DEFAULT_BODY_MAP = [
+    (0,  "CTRL-hips"),
+    (3,  "CTRL-spine.001"),
+    (6,  "CTRL-spine.002"),
+    (9,  "CTRL-spine.003"),
+    (12, "CTRL-neck"),
+    (15, "CTRL-head"),
+    (1,  "CTRL-thigh.L"),
+    (4,  "CTRL-shin.L"),
+    (7,  "CTRL-foot.L"),
+    (10, "CTRL-toe.L"),
+    (2,  "CTRL-thigh.R"),
+    (5,  "CTRL-shin.R"),
+    (8,  "CTRL-foot.R"),
+    (11, "CTRL-toe.R"),
+    (16, "CTRL-upper_arm.L"),
+    (18, "CTRL-forearm.L"),
+    (20, "CTRL-hand.L"),
+    (17, "CTRL-upper_arm.R"),
+    (19, "CTRL-forearm.R"),
+    (21, "CTRL-hand.R"),
+]
+
+BODY_MAP = list(DEFAULT_BODY_MAP)
+STAFF_GRIP_RADIUS = 0.019  # Default Ø 3.8cm grip cylinder (overridden by rig profile)
+
+HAND_PRESETS = {
+    "Grip_Tight": {
+        "index":  (-66.0, -84.0, -56.0, +3.0),
+        "middle": (-68.0, -86.0, -58.0,  0.0),
+        "ring":   (-70.0, -88.0, -60.0, -2.0),
+        "pinky":  (-72.0, -88.0, -62.0, -4.0),
+        "thumb":  (-34.0, -32.0, +26.0, -40.0, -32.0),
+    },
+    "Grip_Slide": {
+        "index":  (-48.0, -62.0, -40.0, +3.0),
+        "middle": (-50.0, -64.0, -42.0,  0.0),
+        "ring":   (-52.0, -66.0, -44.0, -2.0),
+        "pinky":  (-54.0, -66.0, -46.0, -4.0),
+        "thumb":  (-24.0, -22.0, +18.0, -26.0, -18.0),
+    },
+    "Grip_ThumbSupport": {
+        "index":  (-60.0, -76.0, -50.0, +2.0),
+        "middle": (-64.0, -80.0, -54.0,  0.0),
+        "ring":   (-66.0, -82.0, -56.0, -2.0),
+        "pinky":  (-68.0, -84.0, -58.0, -4.0),
+        "thumb":  (-16.0, -14.0, +12.0, -12.0,  -6.0),
+    },
+    "Grip_Open": {
+        "index":  (-16.0, -20.0, -12.0, +3.0),
+        "middle": (-20.0, -24.0, -14.0,  0.0),
+        "ring":   (-24.0, -28.0, -16.0, -2.0),
+        "pinky":  (-28.0, -32.0, -18.0, -4.0),
+        "thumb":  (-10.0, -12.0,  +8.0, -14.0, -10.0),
+    },
+}
+
+
+def load_rig_profile(path: str | None) -> dict:
+    if path and os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            prof = json.load(f)
+    else:
+        prof = {
+            "armature_name": "",
+            "weapon_mesh_name": "",
+            "character_mesh_prefix": "",
+            "footwear_meshes": {"L": "", "R": ""},
+            "weapon_spec": {
+                "length_m": 2.14,
+                "grip_radius_m": 0.019,
+                "grip_l_rest_offset_y": 0.28,
+                "ctrl_weapon_bone": "CTRL-weapon",
+                "mch_grip_r_bone": "MCH-grip.R",
+                "mch_grip_l_bone": "MCH-grip.L",
+            },
+            "smpl_to_ctrl": {str(k): v for k, v in DEFAULT_BODY_MAP},
+        }
+    global BODY_MAP, STAFF_GRIP_RADIUS
+    if "smpl_to_ctrl" in prof:
+        BODY_MAP = [(int(k), v) for k, v in prof["smpl_to_ctrl"].items()]
+    STAFF_GRIP_RADIUS = float(prof.get("weapon_spec", {}).get("grip_radius_m", 0.019))
+    return prof
+
+
+def resolve_armature(profile: dict):
+    name = profile.get("armature_name")
+    if name and name in bpy.data.objects and bpy.data.objects[name].type == "ARMATURE":
+        return bpy.data.objects[name]
+    arms = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+    if not arms:
+        raise RuntimeError("No ARMATURE object found in current .blend file")
+    return arms[0]
+
+
+def axis_angle_to_mat3(aa) -> Matrix:
+    v = Vector((float(aa[0]), float(aa[1]), float(aa[2])))
+    ang = v.length
+    if ang < 1e-8:
+        return Matrix.Identity(3)
+    return Quaternion(v / ang, ang).to_matrix()
+
+
+def gaussian_smooth_1d(arr: np.ndarray, sigma: float = 1.2) -> np.ndarray:
+    if sigma <= 0.05 or len(arr) < 5:
+        return arr.copy()
+    rad = max(2, int(math.ceil(3.0 * sigma)))
+    x = np.arange(-rad, rad + 1, dtype=np.float64)
+    k = np.exp(-0.5 * (x / sigma) ** 2)
+    k /= k.sum()
+    pad_spec = [(rad, rad)] + [(0, 0)] * (arr.ndim - 1)
+    padded = np.pad(arr, pad_spec, mode="edge")
+    out = np.zeros_like(arr, dtype=np.float64)
+    for i, w in enumerate(k):
+        out += w * padded[i : i + len(arr)]
+    return out
+
+
+def build_smpl_global_rots_bl(global_orient_t, body_pose_t, R_yaw: Matrix) -> list[Matrix]:
+    R_smpl = [None] * 22
+    R_smpl[0] = axis_angle_to_mat3(global_orient_t)
+    for j in range(1, 22):
+        R_smpl[j] = R_smpl[SMPL_PARENTS[j]] @ axis_angle_to_mat3(body_pose_t[j - 1])
+    R_conv = R_yaw @ R_GV2BL
+    return [R_conv @ R @ R_GV2BL_T for R in R_smpl]
+
+
+def compute_rest_alignment(arm, body_map=None) -> dict:
+    """Compute exact rest-pose matrices mapping canonical SMPL T-pose to any A-pose/T-pose rig."""
+    mw = arm.matrix_world
+    R_mw = mw.to_3x3()
+    bmap = body_map or BODY_MAP
+    smpl_t_by_idx = {
+        0:  Vector((0.0,  0.0,  1.0)), 3:  Vector((0.0,  0.0,  1.0)),
+        6:  Vector((0.0,  0.0,  1.0)), 9:  Vector((0.0,  0.0,  1.0)),
+        12: Vector((0.0,  0.0,  1.0)), 15: Vector((0.0,  0.0,  1.0)),
+        1:  Vector((0.0,  0.0, -1.0)), 4:  Vector((0.0,  0.0, -1.0)),
+        7:  Vector((0.0, -1.0,  0.0)), 10: Vector((0.0, -1.0,  0.0)),
+        2:  Vector((0.0,  0.0, -1.0)), 5:  Vector((0.0,  0.0, -1.0)),
+        8:  Vector((0.0, -1.0,  0.0)), 11: Vector((0.0, -1.0,  0.0)),
+        16: Vector((+1.0, 0.0,  0.0)), 18: Vector((+1.0, 0.0,  0.0)), 20: Vector((+1.0, 0.0,  0.0)),
+        17: Vector((-1.0, 0.0,  0.0)), 19: Vector((-1.0, 0.0,  0.0)), 21: Vector((-1.0, 0.0,  0.0)),
+    }
+    arm_indices = {16, 17, 18, 19, 20, 21}
+    M_align = {}
+    for sj, bn in bmap:
+        if bn not in arm.data.bones:
+            continue
+        b = arm.data.bones[bn]
+        R_rest = (mw @ b.matrix_local).to_3x3()
+        t_dir = smpl_t_by_idx.get(sj)
+        if sj in arm_indices and t_dir is not None:
+            ws_dir = (R_mw @ (b.tail_local - b.head_local)).normalized()
+            R_t_to_ws = t_dir.rotation_difference(ws_dir).to_matrix()
+            M_align[bn] = R_t_to_ws.transposed() @ R_rest
+        else:
+            M_align[bn] = R_rest
+    return M_align
+
+
+def reset_all_ctrl_bones(arm):
+    if arm.animation_data:
+        arm.animation_data.action = None
+        arm.animation_data.use_nla = False
+    for pb in arm.pose.bones:
+        pb.location = (0.0, 0.0, 0.0)
+        pb.scale = (1.0, 1.0, 1.0)
+        pb.rotation_mode = 'XYZ'
+        pb.rotation_euler = (0.0, 0.0, 0.0)
+    bpy.context.view_layer.update()
+
+
+def set_pose_bone_world_rot(arm, pb, desired_rot_world_3x3):
+    bpy.context.view_layer.update()
+    bone = pb.bone
+    if pb.parent is not None:
+        parent_w = arm.matrix_world @ pb.parent.matrix
+        rest_rel = bone.parent.matrix_local.inverted() @ bone.matrix_local
+        basis_w = (parent_w @ rest_rel).to_3x3()
+    else:
+        basis_w = (arm.matrix_world @ bone.matrix_local).to_3x3()
+    local_rot = basis_w.inverted() @ desired_rot_world_3x3
+    pb.rotation_mode = 'XYZ'
+    pb.rotation_euler = local_rot.to_euler('XYZ', pb.rotation_euler)
+
+
+def set_pose_bone_world_transform(arm, pb, world_pos, world_rot_3x3):
+    bpy.context.view_layer.update()
+    bone = pb.bone
+    if pb.parent is not None:
+        parent_w = arm.matrix_world @ pb.parent.matrix
+        rest_rel = bone.parent.matrix_local.inverted() @ bone.matrix_local
+        basis_m = parent_w @ rest_rel
+    else:
+        basis_m = arm.matrix_world @ bone.matrix_local
+    target_m = world_rot_3x3.to_4x4()
+    target_m.translation = world_pos
+    local_m = basis_m.inverted() @ target_m
+    pb.location = local_m.to_translation()
+    pb.rotation_mode = 'XYZ'
+    pb.rotation_euler = local_m.to_3x3().to_euler('XYZ', pb.rotation_euler)
+
+
+def set_hand_pose_preset(arm, side, preset_a, preset_b=None, blend=0.0):
+    sgn = +1.0 if side == "R" else -1.0
+    pa = HAND_PRESETS[preset_a]
+    pb_dict = HAND_PRESETS[preset_b] if preset_b is not None else pa
+    t = float(max(0.0, min(1.0, blend)))
+
+    for fname in ("index", "middle", "ring", "pinky"):
+        a = pa[fname]
+        b = pb_dict[fname]
+        mx = a[0] * (1 - t) + b[0] * t
+        px = a[1] * (1 - t) + b[1] * t
+        dx = a[2] * (1 - t) + b[2] * t
+        sz = a[3] * (1 - t) + b[3] * t
+        for seg, ex, ez in (("01", mx, sz * sgn), ("02", px, 0.0), ("03", dx, 0.0)):
+            pbn = arm.pose.bones.get(f"CTRL-{fname}.{seg}.{side}")
+            if pbn:
+                pbn.rotation_mode = 'XYZ'
+                pbn.rotation_euler = (math.radians(ex), 0.0, math.radians(ez))
+
+    ta = pa["thumb"]
+    tb = pb_dict["thumb"]
+    t1x = ta[0] * (1 - t) + tb[0] * t
+    t1y = ta[1] * (1 - t) + tb[1] * t
+    t1z = ta[2] * (1 - t) + tb[2] * t
+    t2x = ta[3] * (1 - t) + tb[3] * t
+    t3x = ta[4] * (1 - t) + tb[4] * t
+    for seg, eul in (("01", (t1x, t1y * sgn, t1z * sgn)), ("02", (t2x, 0.0, 0.0)), ("03", (t3x, 0.0, 0.0))):
+        pbn = arm.pose.bones.get(f"CTRL-thumb.{seg}.{side}")
+        if pbn:
+            pbn.rotation_mode = 'XYZ'
+            pbn.rotation_euler = tuple(math.radians(v) for v in eul)
+
+
+def measure_curled_grip_data(arm, side="R"):
+    reset_all_ctrl_bones(arm)
+    mw = arm.matrix_world
+    R_fa_rest = (mw @ arm.data.bones[f"DEF-forearm.{side}"].matrix_local).to_3x3()
+    R_h_rest = (mw @ arm.data.bones[f"DEF-hand.{side}"].matrix_local).to_3x3()
+    R_hand_to_forearm_rest = R_fa_rest.transposed() @ R_h_rest
+
+    set_hand_pose_preset(arm, side, "Grip_Tight")
+    bpy.context.view_layer.update()
+
+    pb_h = arm.pose.bones[f"DEF-hand.{side}"]
+    hm_inv = (mw @ pb_h.matrix).inverted()
+
+    finger_centers = {}
+    for fname in ("index", "middle", "ring", "pinky"):
+        b1 = arm.pose.bones[f"DEF-{fname}.01.{side}"]
+        b2 = arm.pose.bones[f"DEF-{fname}.02.{side}"]
+        b3 = arm.pose.bones[f"DEF-{fname}.03.{side}"]
+        p_mcp = hm_inv @ (mw @ b1.head)
+        p_pip = hm_inv @ (mw @ b1.tail)
+        p_dip = hm_inv @ (mw @ b2.tail)
+        p_tip = hm_inv @ (mw @ b3.tail)
+        finger_centers[fname] = p_mcp * 0.22 + p_pip * 0.28 + p_dip * 0.28 + p_tip * 0.22
+
+    grip_ctr_loc = (
+        finger_centers["index"] * 0.22
+        + finger_centers["middle"] * 0.30
+        + finger_centers["ring"] * 0.28
+        + finger_centers["pinky"] * 0.20
+    )
+    raw_ax = (finger_centers["index"] - finger_centers["pinky"]).normalized()
+    staff_ax_loc = (raw_ax + Vector((0.0, 0.34, 0.0))).normalized()
+
+    m_mcp = hm_inv @ (mw @ arm.pose.bones[f"DEF-middle.01.{side}"].head)
+    m_pip = hm_inv @ (mw @ arm.pose.bones[f"DEF-middle.01.{side}"].tail)
+    palm_raw = m_pip - m_mcp
+    palm_n_loc = (palm_raw - staff_ax_loc * palm_raw.dot(staff_ax_loc)).normalized()
+
+    rel_mcp = grip_ctr_loc - m_mcp
+    rel_perp = rel_mcp - staff_ax_loc * rel_mcp.dot(staff_ax_loc)
+    cur_r = rel_perp.length
+    min_r = STAFF_GRIP_RADIUS + 0.0025
+    if cur_r > 1e-4 and cur_r < min_r:
+        grip_ctr_loc = grip_ctr_loc + rel_perp.normalized() * (min_r - cur_r)
+
+    i_mcp = hm_inv @ (mw @ arm.pose.bones[f"DEF-index.01.{side}"].head)
+    p_mcp = hm_inv @ (mw @ arm.pose.bones[f"DEF-pinky.01.{side}"].head)
+    true_palm_n_loc = (m_mcp.normalized()).cross((i_mcp - p_mcp).normalized()).normalized()
+    if true_palm_n_loc.dot(grip_ctr_loc - m_mcp) < 0.0:
+        true_palm_n_loc = -true_palm_n_loc
+
+    reset_all_ctrl_bones(arm)
+    return {
+        "grip_ctr_loc": grip_ctr_loc,
+        "staff_ax_loc": staff_ax_loc,
+        "palm_n_loc": palm_n_loc,
+        "true_palm_n_loc": true_palm_n_loc,
+        "R_hand_to_forearm_rest": R_hand_to_forearm_rest,
+    }
+
+
+def measure_rest_sole_offsets(arm, footwear_meshes: dict | None = None) -> dict:
+    """Measure exact ankle-to-sole vertical offset at rest pose (profile mesh or auto-fallback)."""
+    reset_all_ctrl_bones(arm)
+    mw = arm.matrix_world
+    deps = bpy.context.evaluated_depsgraph_get()
+    fm = footwear_meshes or {}
+    info = {}
+    for side in ("L", "R"):
+        ankle_z = (mw @ arm.pose.bones[f"DEF-foot.{side}"].head).z
+        mesh_name = fm.get(side, "")
+        min_z = None
+        if mesh_name and mesh_name in bpy.data.objects:
+            obj = bpy.data.objects[mesh_name]
+            ev = obj.evaluated_get(deps)
+            me = ev.to_mesh()
+            if me.vertices:
+                min_z = min((ev.matrix_world @ v.co).z for v in me.vertices)
+            ev.to_mesh_clear()
+        if min_z is None:
+            # Generic fallback: lowest vertex across all armature-bound meshes near floor
+            zs = []
+            for o in bpy.data.objects:
+                if o.type == "MESH" and any(m.type == "ARMATURE" and m.object == arm for m in o.modifiers):
+                    ev = o.evaluated_get(deps)
+                    me = ev.to_mesh()
+                    if me.vertices:
+                        zs.append(min((ev.matrix_world @ v.co).z for v in me.vertices))
+                    ev.to_mesh_clear()
+            min_z = min(zs) if zs else 0.0
+        info[side] = max(0.02, ankle_z - min_z)
+        print(f"[SOLE .{side}] rest ankle_z={ankle_z:.4f}m, sole_min_z={min_z:.4f}m -> offset={info[side]:.4f}m", flush=True)
+    return info
+
+
+def decompose_forearm_hand_angles(R_forearm_w, R_hand_w, R_hand_to_forearm_rest):
+    R_neutral = R_forearm_w @ R_hand_to_forearm_rest
+    R_rel = R_neutral.transposed() @ R_hand_w
+    q = R_rel.to_quaternion()
+    q_tw = Quaternion((q.w, 0.0, q.y, 0.0))
+    if q_tw.magnitude > 1e-6:
+        q_tw.normalize()
+    else:
+        q_tw = Quaternion((1.0, 0.0, 0.0, 0.0))
+    q_sw = q @ q_tw.conjugated()
+    tw_deg = math.degrees(2.0 * math.acos(max(-1.0, min(1.0, abs(q_tw.w)))))
+    sw_deg = math.degrees(2.0 * math.acos(max(-1.0, min(1.0, abs(q_sw.w)))))
+    return sw_deg, tw_deg
+
+
+def build_explicit_grip_hand_rot(staff_dir_w, grip_sign, palm_dir_w, grip_data):
+    s_tgt = (staff_dir_w * grip_sign).normalized()
+    p_tgt = palm_dir_w - s_tgt * palm_dir_w.dot(s_tgt)
+    if p_tgt.length < 1e-4:
+        p_tgt = Vector((0.0, 1.0, 0.0)) - s_tgt * s_tgt.y
+    p_tgt.normalize()
+
+    pl = grip_data["palm_n_loc"]
+    sl = grip_data["staff_ax_loc"]
+    xl = pl.cross(sl).normalized()
+    pl = sl.cross(xl).normalized()
+    R_local_ref = Matrix((xl, pl, sl)).transposed()
+
+    xw = p_tgt.cross(s_tgt).normalized()
+    p_tgt = s_tgt.cross(xw).normalized()
+    R_world_ref = Matrix((xw, p_tgt, s_tgt)).transposed()
+    return R_world_ref @ R_local_ref.transposed()
+
+
+def build_v2_arm_frames(S, E, W, fallback_out):
+    u_dir = (E - S).normalized()
+    f_dir = (W - E).normalized()
+    elbow_out = E - S.lerp(W, 0.5)
+    if elbow_out.length < 1e-4:
+        elbow_out = fallback_out
+    elbow_out = elbow_out.normalized()
+
+    z_u = elbow_out - u_dir * elbow_out.dot(u_dir)
+    if z_u.length < 1e-4:
+        z_u = fallback_out - u_dir * fallback_out.dot(u_dir)
+    z_u.normalize()
+    x_u = u_dir.cross(z_u).normalized()
+    z_u = x_u.cross(u_dir).normalized()
+    R_u_w = Matrix((x_u, u_dir, z_u)).transposed()
+
+    z_f = x_u.cross(f_dir)
+    if z_f.length < 1e-4:
+        z_f = elbow_out - f_dir * elbow_out.dot(f_dir)
+    z_f.normalize()
+    if z_f.dot(elbow_out) < 0.0:
+        z_f = -z_f
+    x_f = f_dir.cross(z_f).normalized()
+    z_f = x_f.cross(f_dir).normalized()
+    R_f_w = Matrix((x_f, f_dir, z_f)).transposed()
+    return R_u_w, R_f_w
+
+
+def solve_arm_on_staff_closed_loop(
+    arm, side, grip_target_w, staff_dir_w, grip_data, elbow_pole_hint,
+    grip_sign=+1.0, pref_palm_w=None, prev_palm_w=None, prev_pole_w=None,
+    max_swivel_deg=32, lock_palm=False, iters=3, palm_weight=4.0,
+    tw_free_deg=95.0, elbow_cont_weight=0.14,
+):
+    pb_u = arm.pose.bones[f"CTRL-upper_arm.{side}"]
+    pb_f = arm.pose.bones[f"CTRL-forearm.{side}"]
+    pb_h = arm.pose.bones[f"CTRL-hand.{side}"]
+    def_u = arm.pose.bones[f"DEF-upper_arm.{side}"]
+
+    mw = arm.matrix_world
+    L1 = (mw @ arm.data.bones[f"DEF-upper_arm.{side}"].tail_local - mw @ arm.data.bones[f"DEF-upper_arm.{side}"].head_local).length
+    L2 = (mw @ arm.data.bones[f"DEF-forearm.{side}"].tail_local - mw @ arm.data.bones[f"DEF-forearm.{side}"].head_local).length
+    max_reach = (L1 + L2) * 0.985
+    min_reach = abs(L1 - L2) + 0.055
+
+    s_ax = staff_dir_w.normalized()
+    ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+    u_perp = (ref - s_ax * ref.dot(s_ax)).normalized()
+    v_perp = s_ax.cross(u_perp).normalized()
+    pole_v = elbow_pole_hint.normalized()
+    prev_palm_n = prev_palm_w.normalized() if prev_palm_w is not None and prev_palm_w.length > 1e-4 else None
+    prev_pole_n = prev_pole_w.normalized() if prev_pole_w is not None and prev_pole_w.length > 1e-4 else None
+
+    best_palm = pref_palm_w.normalized() if pref_palm_w is not None else u_perp
+    best_pole = pole_v
+    wb_out, tw_out = 0.0, 0.0
+
+    for it in range(iters):
+        bpy.context.view_layer.update()
+        S = mw @ def_u.head
+        C_chest = mw @ arm.pose.bones["DEF-spine.002"].head
+
+        def eval_cand(palm_c, sw_list):
+            R_h_w = build_explicit_grip_hand_rot(s_ax, float(grip_sign), palm_c, grip_data)
+            W_exact = grip_target_w - (R_h_w @ grip_data["grip_ctr_loc"])
+            to_w = W_exact - S
+            dist = to_w.length
+            d_c = max(min_reach, min(max_reach, dist))
+            dir_sw = to_w.normalized() if dist > 1e-5 else Vector((0.0, -1.0, 0.0))
+            W_c = S + dir_sw * d_c
+
+            cos_a = max(-1.0, min(1.0, (L1 * L1 + d_c * d_c - L2 * L2) / (2.0 * L1 * d_c)))
+            sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+            base_p = pole_v - dir_sw * pole_v.dot(dir_sw)
+            if base_p.length < 1e-4:
+                base_p = Vector((-1.0 if side == "R" else +1.0, +0.4, -0.6))
+                base_p = base_p - dir_sw * base_p.dot(dir_sw)
+            base_p.normalize()
+
+            if pref_palm_w is not None:
+                live_palm_w = (R_h_w @ grip_data.get("true_palm_n_loc", grip_data["palm_n_loc"])).normalized()
+                pref_pen = (1.0 - live_palm_w.dot(pref_palm_w.normalized())) * float(palm_weight)
+            else:
+                pref_pen = 0.0
+            if prev_palm_n is not None:
+                dpalm_deg = math.degrees(math.acos(max(-1.0, min(1.0, palm_c.dot(prev_palm_n)))))
+                prev_pen = (dpalm_deg * dpalm_deg) * 0.08
+            else:
+                prev_pen = 0.0
+            reach_pen = max(0.0, dist - max_reach) * 2500.0
+
+            best_loc = None
+            for sw_deg in sw_list:
+                pp = (Quaternion(dir_sw, math.radians(sw_deg)) @ base_p).normalized()
+                E = S + dir_sw * (L1 * cos_a) + pp * (L1 * sin_a)
+                R_u_w, R_f_w = build_v2_arm_frames(S, E, W_c, pp)
+                wb_deg, tw_deg = decompose_forearm_hand_angles(R_f_w, R_h_w, grip_data["R_hand_to_forearm_rest"])
+
+                torso_pen = 0.0
+                for pt_chk, min_r in ((E, 0.24), (E.lerp(W_c, 0.5), 0.23)):
+                    if 0.72 <= pt_chk.z <= 1.48:
+                        r_xy = math.hypot(pt_chk.x - C_chest.x, pt_chk.y - C_chest.y)
+                        if r_xy < min_r:
+                            torso_pen += (min_r - r_xy) * 2400.0
+
+                if prev_pole_n is not None:
+                    dpole_deg = math.degrees(math.acos(max(-1.0, min(1.0, pp.dot(prev_pole_n)))))
+                    pole_cont_pen = (dpole_deg * dpole_deg) * float(elbow_cont_weight)
+                else:
+                    pole_cont_pen = 0.0
+
+                tw_pen = tw_deg * 0.06 + max(0.0, tw_deg - float(tw_free_deg)) * 6.0
+                cost = wb_deg * 5.0 + tw_pen + reach_pen + abs(sw_deg) * 0.20 + torso_pen + pref_pen + prev_pen + pole_cont_pen
+                if best_loc is None or cost < best_loc[0]:
+                    best_loc = (cost, palm_c, pp, R_u_w, R_f_w, R_h_w, wb_deg, tw_deg)
+            return best_loc
+
+        if lock_palm and pref_palm_w is not None:
+            best = eval_cand(pref_palm_w.normalized(), list(range(-max_swivel_deg, max_swivel_deg + 1, 2)))
+        elif it == 0:
+            best = None
+            sw_c = list(range(-max_swivel_deg, max_swivel_deg + 1, 6))
+            cand_phis = [k * (2.0 * math.pi / 24.0) for k in range(24)]
+            if prev_palm_n is not None:
+                p_proj = prev_palm_n - s_ax * prev_palm_n.dot(s_ax)
+                if p_proj.length > 1e-4:
+                    p_proj.normalize()
+                    cand_phis.append(math.atan2(p_proj.dot(v_perp), p_proj.dot(u_perp)))
+            best_phi = 0.0
+            for phi in cand_phis:
+                pc = (u_perp * math.cos(phi) + v_perp * math.sin(phi)).normalized()
+                c = eval_cand(pc, sw_c)
+                if best is None or c[0] < best[0]:
+                    best = c
+                    best_phi = phi
+            sw_f = list(range(-max_swivel_deg, max_swivel_deg + 1, 2))
+            for dd in range(-14, 15, 2):
+                phi = best_phi + math.radians(dd)
+                pc = (u_perp * math.cos(phi) + v_perp * math.sin(phi)).normalized()
+                c = eval_cand(pc, sw_f)
+                if c[0] < best[0]:
+                    best = c
+            best_palm = best[1]
+        else:
+            best = eval_cand(best_palm, list(range(-max_swivel_deg, max_swivel_deg + 1, 2)))
+
+        _, best_palm, best_pole, R_u_w, R_f_w, R_h_w, wb_out, tw_out = best
+        set_pose_bone_world_rot(arm, pb_u, R_u_w)
+        set_pose_bone_world_rot(arm, pb_f, R_f_w)
+        set_pose_bone_world_rot(arm, pb_h, R_h_w)
+
+    bpy.context.view_layer.update()
+    return best_palm, best_pole, wb_out, tw_out
+
+
+def solve_relaxed_free_arm_ik(arm, side, wrist_target_w, grip_data, elbow_pole_hint, forearm_roll_deg=0.0):
+    pb_u = arm.pose.bones[f"CTRL-upper_arm.{side}"]
+    pb_f = arm.pose.bones[f"CTRL-forearm.{side}"]
+    pb_h = arm.pose.bones[f"CTRL-hand.{side}"]
+    def_u = arm.pose.bones[f"DEF-upper_arm.{side}"]
+    mw = arm.matrix_world
+    L1 = (mw @ arm.data.bones[f"DEF-upper_arm.{side}"].tail_local - mw @ arm.data.bones[f"DEF-upper_arm.{side}"].head_local).length
+    L2 = (mw @ arm.data.bones[f"DEF-forearm.{side}"].tail_local - mw @ arm.data.bones[f"DEF-forearm.{side}"].head_local).length
+
+    for _ in range(3):
+        bpy.context.view_layer.update()
+        S = mw @ def_u.head
+        to_w = wrist_target_w - S
+        dist = to_w.length
+        d_c = max(abs(L1 - L2) + 0.055, min((L1 + L2) * 0.985, dist))
+        dir_sw = to_w.normalized() if dist > 1e-5 else Vector((0.0, -1.0, 0.0))
+        W_c = S + dir_sw * d_c
+        cos_a = max(-1.0, min(1.0, (L1 * L1 + d_c * d_c - L2 * L2) / (2.0 * L1 * d_c)))
+        sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+        bp = elbow_pole_hint - dir_sw * elbow_pole_hint.dot(dir_sw)
+        if bp.length < 1e-4:
+            bp = Vector((+1.0 if side == "L" else -1.0, +0.4, -0.6))
+            bp = bp - dir_sw * bp.dot(dir_sw)
+        bp.normalize()
+        E = S + dir_sw * (L1 * cos_a) + bp * (L1 * sin_a)
+        R_u_w, R_f_w = build_v2_arm_frames(S, E, W_c, bp)
+        R_roll = Euler((0.0, math.radians(forearm_roll_deg), 0.0), 'XYZ').to_matrix()
+        R_h_w = R_f_w @ grip_data["R_hand_to_forearm_rest"] @ R_roll
+        set_pose_bone_world_rot(arm, pb_u, R_u_w)
+        set_pose_bone_world_rot(arm, pb_f, R_f_w)
+        set_pose_bone_world_rot(arm, pb_h, R_h_w)
+    bpy.context.view_layer.update()
+
+
+def place_weapon_and_solve_hands(
+    arm, r_grip_world, staff_dir_w, s_R, s_L, grip_r, grip_l, pole_r, pole_l,
+    two_handed=True, pref_r_palm=None, pref_l_palm=None, prev_palms=None,
+    r_grip_sign=+1.0, l_grip_sign=+1.0, lock_r_palm=False, lock_l_palm=False,
+    l_free_wrist=None, max_swivel_deg=32, palm_weight=4.0, tw_free_deg=95.0, l_reach_ratio=0.89,
+):
+    mw = arm.matrix_world
+    s_ax = staff_dir_w.normalized()
+    up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < 0.92 else Vector((1.0, 0.0, 0.0))
+    x_st = s_ax.cross(up_ref).normalized()
+    z_st = x_st.cross(s_ax).normalized()
+    R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
+
+    C_staff = r_grip_world - s_ax * float(s_R)
+    pb_w = arm.pose.bones["CTRL-weapon"]
+    set_pose_bone_world_transform(arm, pb_w, C_staff, R_staff_w)
+
+    pb_gr = arm.pose.bones["MCH-grip.R"]
+    pb_gl = arm.pose.bones["MCH-grip.L"]
+    pb_gr.location = Vector((0.0, float(s_R), 0.0))
+    pb_gl.location = Vector((0.0, float(s_L) - 0.28, 0.0))
+    bpy.context.view_layer.update()
+
+    prev_r = prev_palms.get("R") if prev_palms is not None else None
+    prev_rp = prev_palms.get("R_pole") if prev_palms is not None else None
+    palm_r, pole_r_out, _, _ = solve_arm_on_staff_closed_loop(
+        arm, "R", r_grip_world, s_ax, grip_r, pole_r,
+        grip_sign=r_grip_sign, pref_palm_w=pref_r_palm, prev_palm_w=prev_r, prev_pole_w=prev_rp,
+        lock_palm=lock_r_palm, max_swivel_deg=max_swivel_deg,
+        palm_weight=palm_weight, tw_free_deg=tw_free_deg,
+    )
+
+    live_r_grip = (mw @ arm.pose.bones["DEF-hand.R"].matrix) @ grip_r["grip_ctr_loc"]
+    C_staff_live = live_r_grip - s_ax * float(s_R)
+    set_pose_bone_world_transform(arm, pb_w, C_staff_live, R_staff_w)
+    bpy.context.view_layer.update()
+
+    if prev_palms is not None:
+        prev_palms["R"] = palm_r
+        prev_palms["R_pole"] = pole_r_out
+
+    if two_handed:
+        S_l = mw @ arm.pose.bones["DEF-upper_arm.L"].head
+        L1_l = (mw @ arm.data.bones["DEF-upper_arm.L"].tail_local - mw @ arm.data.bones["DEF-upper_arm.L"].head_local).length
+        L2_l = (mw @ arm.data.bones["DEF-forearm.L"].tail_local - mw @ arm.data.bones["DEF-forearm.L"].head_local).length
+        R_safe = (L1_l + L2_l) * float(l_reach_ratio)
+        s_sep = float(s_L - s_R)
+        l_tgt = live_r_grip + s_ax * s_sep
+        if (l_tgt - S_l).length > R_safe:
+            sgn_sep = 1.0 if s_sep >= 0.0 else -1.0
+            abs_sep = abs(s_sep)
+            best_sep = sgn_sep * 0.14
+            best_d = 999.0
+            for k in range(25):
+                sc = abs_sep * (1.0 - k / 24.0)
+                if sc < 0.12:
+                    break
+                dc = ((live_r_grip + s_ax * (sgn_sep * sc)) - S_l).length
+                if dc <= R_safe:
+                    best_sep = sgn_sep * sc
+                    break
+                if dc < best_d:
+                    best_d = dc
+                    best_sep = sgn_sep * sc
+            s_sep = best_sep
+            l_tgt = live_r_grip + s_ax * s_sep
+            pb_gl.location = Vector((0.0, float(s_R + s_sep) - 0.28, 0.0))
+            bpy.context.view_layer.update()
+
+        prev_l = prev_palms.get("L") if prev_palms is not None else None
+        prev_lp = prev_palms.get("L_pole") if prev_palms is not None else None
+        palm_l, pole_l_out, _, _ = solve_arm_on_staff_closed_loop(
+            arm, "L", l_tgt, s_ax, grip_l, pole_l,
+            grip_sign=l_grip_sign, pref_palm_w=pref_l_palm, prev_palm_w=prev_l, prev_pole_w=prev_lp,
+            lock_palm=lock_l_palm, max_swivel_deg=max_swivel_deg,
+            palm_weight=palm_weight, tw_free_deg=tw_free_deg,
+        )
+        if prev_palms is not None:
+            prev_palms["L"] = palm_l
+            prev_palms["L_pole"] = pole_l_out
+    elif l_free_wrist is not None:
+        solve_relaxed_free_arm_ik(arm, "L", l_free_wrist, grip_l, pole_l, forearm_roll_deg=0.0)
+
+
+def ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002):
+    mw = arm.matrix_world
+    bpy.context.view_layer.update()
+
+    leg_info = {}
+    max_drop = 0.0
+    for side in ("L", "R"):
+        H = (mw @ arm.pose.bones[f"DEF-thigh.{side}"].head).copy()
+        K = (mw @ arm.pose.bones[f"DEF-shin.{side}"].head).copy()
+        A = (mw @ arm.pose.bones[f"DEF-foot.{side}"].head).copy()
+        f_tail = (mw @ arm.pose.bones[f"DEF-foot.{side}"].tail).copy()
+        fwd_xy = Vector((f_tail.x - A.x, f_tail.y - A.y, 0.0))
+        fwd_xy = fwd_xy.normalized() if fwd_xy.length > 1e-4 else Vector((0.0, -1.0, 0.0))
+
+        L1 = (mw @ arm.data.bones[f"DEF-thigh.{side}"].tail_local - mw @ arm.data.bones[f"DEF-thigh.{side}"].head_local).length
+        L2 = (mw @ arm.data.bones[f"DEF-shin.{side}"].tail_local - mw @ arm.data.bones[f"DEF-shin.{side}"].head_local).length
+        max_r = (L1 + L2) * 0.978
+
+        A_tgt = Vector((A.x, A.y, sole_offsets[side] + floor_z))
+        pole = K - H.lerp(A, 0.5)
+        if pole.length < 0.03:
+            pole = fwd_xy
+        pole = pole.normalized()
+
+        d_xy = math.hypot(A_tgt.x - H.x, A_tgt.y - H.y)
+        if d_xy < max_r - 0.02:
+            max_dz = math.sqrt(max(0.0, max_r * max_r - d_xy * d_xy))
+            cur_dz = H.z - A_tgt.z
+            if cur_dz > max_dz:
+                max_drop = max(max_drop, cur_dz - max_dz)
+        else:
+            scale_xy = (max_r * 0.94) / max(d_xy, 1e-5)
+            A_tgt.x = H.x + (A_tgt.x - H.x) * scale_xy
+            A_tgt.y = H.y + (A_tgt.y - H.y) * scale_xy
+            max_dz = math.sqrt(max(0.0, max_r * max_r - ((max_r * 0.94) ** 2)))
+            cur_dz = H.z - A_tgt.z
+            if cur_dz > max_dz:
+                max_drop = max(max_drop, cur_dz - max_dz)
+
+        leg_info[side] = (A_tgt, pole, fwd_xy, L1, L2, max_r)
+
+    if max_drop > 1e-4:
+        pb_h = arm.pose.bones["CTRL-hips"]
+        cur_hp = (mw @ pb_h.head).copy()
+        cur_hR = (mw @ pb_h.matrix).to_3x3()
+        set_pose_bone_world_transform(arm, pb_h, cur_hp - Vector((0.0, 0.0, max_drop)), cur_hR)
+        bpy.context.view_layer.update()
+
+    for side in ("L", "R"):
+        A_tgt, pole, fwd_xy, L1, L2, max_r = leg_info[side]
+        H = (mw @ arm.pose.bones[f"DEF-thigh.{side}"].head).copy()
+        to_a = A_tgt - H
+        dist = to_a.length
+        d_c = max(abs(L1 - L2) + 0.04, min(max_r, dist))
+        dir_ha = to_a.normalized() if dist > 1e-5 else Vector((0.0, 0.0, -1.0))
+
+        cos_a = max(-1.0, min(1.0, (L1 * L1 + d_c * d_c - L2 * L2) / (2.0 * L1 * d_c)))
+        sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+        p_perp = pole - dir_ha * pole.dot(dir_ha)
+        if p_perp.length < 1e-4:
+            p_perp = fwd_xy - dir_ha * fwd_xy.dot(dir_ha)
+        p_perp.normalize()
+
+        K_ik = H + dir_ha * (L1 * cos_a) + p_perp * (L1 * sin_a)
+        A_ik = H + dir_ha * d_c
+        thigh_dir = (K_ik - H).normalized()
+        shin_dir = (A_ik - K_ik).normalized()
+
+        z_t = p_perp - thigh_dir * p_perp.dot(thigh_dir)
+        z_t.normalize()
+        x_t = thigh_dir.cross(z_t).normalized()
+        z_t = x_t.cross(thigh_dir).normalized()
+        R_thigh = Matrix((x_t, thigh_dir, z_t)).transposed()
+
+        z_s = x_t.cross(shin_dir)
+        z_s = z_s.normalized() if z_s.length > 1e-4 else z_t
+        if z_s.dot(p_perp) < 0.0:
+            z_s = -z_s
+        x_s = shin_dir.cross(z_s).normalized()
+        z_s = x_s.cross(shin_dir).normalized()
+        R_shin = Matrix((x_s, shin_dir, z_s)).transposed()
+
+        set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-thigh.{side}"], R_thigh)
+        set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-shin.{side}"], R_shin)
+        arm.pose.bones[f"CTRL-toe.{side}"].rotation_euler = (0.0, 0.0, 0.0)
+        rest_b = arm.data.bones[f"DEF-foot.{side}"]
+        rd = rest_b.tail_local - rest_b.head_local
+        rest_pitch = math.atan2(rd.z, math.hypot(rd.x, rd.y))
+        y_des = (fwd_xy * math.cos(rest_pitch) + Vector((0.0, 0.0, math.sin(rest_pitch)))).normalized()
+        z_des = Vector((0.0, 0.0, 1.0))
+        x_des = y_des.cross(z_des).normalized()
+        z_des = x_des.cross(y_des).normalized()
+        set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-foot.{side}"], Matrix((x_des, y_des, z_des)).transposed())
+    bpy.context.view_layer.update()
+    return max_drop
+
+
+def keyframe_ctrl_bones(arm, ctrl_names, frame, prev_eul):
+    for bn in ctrl_names:
+        pb = arm.pose.bones.get(bn)
+        if pb is None:
+            continue
+        pb.rotation_mode = 'XYZ'
+        if bn in prev_eul:
+            pb.rotation_euler.make_compatible(prev_eul[bn])
+        prev_eul[bn] = pb.rotation_euler.copy()
+        pb.keyframe_insert(data_path="location", frame=frame)
+        pb.keyframe_insert(data_path="rotation_euler", frame=frame)
+
+
+def push_all_actions_to_nla(arm, action_order):
+    if not arm.animation_data:
+        arm.animation_data_create()
+    arm.animation_data.action = None
+    for trk in list(arm.animation_data.nla_tracks):
+        arm.animation_data.nla_tracks.remove(trk)
+    for aname in action_order:
+        act = bpy.data.actions.get(aname)
+        if act is None:
+            continue
+        trk = arm.animation_data.nla_tracks.new()
+        trk.name = aname
+        f0 = int(round(act.frame_range[0]))
+        st = trk.strips.new(aname, f0, act)
+        st.name = aname
+        trk.mute = True
+    arm.animation_data.use_nla = True
+    print(f"[NLA] Pushed {len(arm.animation_data.nla_tracks)} actions to NLA tracks!", flush=True)
+
+
+def export_decoupled_gltf_files(arm, out_dir: str, profile: dict | None = None):
+    """Export decoupled game-engine glTF 2.0 files (`character_model.glb` + `character_anims.glb`)."""
+    os.makedirs(out_dir, exist_ok=True)
+    model_glb = os.path.join(out_dir, "character_model.glb")
+    anims_glb = os.path.join(out_dir, "character_anims.glb")
+    prof = profile or {}
+    prefix = prof.get("character_mesh_prefix", "")
+    weapon_name = prof.get("weapon_mesh_name", "")
+
+    reset_all_ctrl_bones(arm)
+    arm.animation_data.use_nla = False
+    bpy.context.view_layer.update()
+
+    char_meshes = [
+        o for o in bpy.data.objects
+        if o.type == "MESH"
+        and o.name != weapon_name
+        and (not prefix or o.name.startswith(prefix))
+    ]
+    bpy.ops.object.select_all(action='DESELECT')
+    arm.select_set(True)
+    for m in char_meshes:
+        m.hide_viewport = False
+        m.hide_render = False
+        m.select_set(True)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.export_scene.gltf(
+        filepath=model_glb, export_format='GLB', use_selection=True, export_yup=True,
+        export_apply=False, export_texcoords=True, export_normals=True, export_tangents=True,
+        export_materials='EXPORT', export_skins=True, export_all_influences=False,
+        export_def_bones=True, export_animations=False,
+    )
+    print(f"[EXPORT] Model: {model_glb} ({os.path.getsize(model_glb)/1e6:.2f} MB)", flush=True)
+
+    arm.animation_data.use_nla = True
+    bpy.ops.object.select_all(action='DESELECT')
+    arm.select_set(True)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.export_scene.gltf(
+        filepath=anims_glb, export_format='GLB', use_selection=True, export_yup=True,
+        export_apply=False, export_skins=True, export_def_bones=True, export_animations=True,
+        export_animation_mode='NLA_TRACKS', export_bake_animation=True, export_force_sampling=True,
+        export_frame_step=1, export_reset_pose_bones=True, export_optimize_animation_size=False,
+        export_optimize_animation_keep_anim_armature=True,
+    )
+    print(f"[EXPORT] Anims: {anims_glb} ({os.path.getsize(anims_glb)/1e6:.2f} MB)", flush=True)

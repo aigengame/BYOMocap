@@ -1,0 +1,57 @@
+{
+  "name": "biped_mixamo_template",
+  "description": "Starter skeleton mapping profile for standard Adobe Mixamo humanoid rigs (`mixamorig:*`). Add optional weapon rail bones (`Weapon_Root`, `Grip_R`, `Grip_L`) if using two-handed weapon modes.",
+  "armature_name": "Armature",
+  "weapon_mesh_name": "",
+  "character_mesh_prefix": "",
+  "footwear_meshes": {
+    "L": "",
+    "R": ""
+  },
+  "weapon_spec": {
+    "length_m": 2.0,
+    "grip_radius_m": 0.019,
+    "grip_l_rest_offset_y": 0.28,
+    "ctrl_weapon_bone": "CTRL-weapon",
+    "mch_grip_r_bone": "MCH-grip.R",
+    "mch_grip_l_bone": "MCH-grip.L"
+  },
+  "smpl_to_ctrl": {
+    "0":  "mixamorig:Hips",
+    "3":  "mixamorig:Spine",
+    "6":  "mixamorig:Spine1",
+    "9":  "mixamorig:Spine2",
+    "12": "mixamorig:Neck",
+    "15": "mixamorig:Head",
+    "1":  "mixamorig:LeftUpLeg",
+    "4":  "mixamorig:LeftLeg",
+    "7":  "mixamorig:LeftFoot",
+    "10": "mixamorig:LeftToeBase",
+    "2":  "mixamorig:RightUpLeg",
+    "5":  "mixamorig:RightLeg",
+    "8":  "mixamorig:RightFoot",
+    "11": "mixamorig:RightToeBase",
+    "16": "mixamorig:LeftArm",
+    "18": "mixamorig:LeftForeArm",
+    "20": "mixamorig:LeftHand",
+    "17": "mixamorig:RightArm",
+    "19": "mixamorig:RightForeArm",
+    "21": "mixamorig:RightHand"
+  },
+  "def_bones": {
+    "hips": "mixamorig:Hips",
+    "chest": "mixamorig:Spine1",
+    "upper_arm.L": "mixamorig:LeftArm",
+    "forearm.L": "mixamorig:LeftForeArm",
+    "hand.L": "mixamorig:LeftHand",
+    "upper_arm.R": "mixamorig:RightArm",
+    "forearm.R": "mixamorig:RightForeArm",
+    "hand.R": "mixamorig:RightHand",
+    "thigh.L": "mixamorig:LeftUpLeg",
+    "shin.L": "mixamorig:LeftLeg",
+    "foot.L": "mixamorig:LeftFoot",
+    "thigh.R": "mixamorig:RightUpLeg",
+    "shin.R": "mixamorig:RightLeg",
+    "foot.R": "mixamorig:RightFoot"
+  }
+}

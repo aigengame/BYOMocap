@@ -1,0 +1,54 @@
+# OS & Python
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv*/
+venv/
+
+# Local model weights, body models & credentials (NEVER commit!)
+.local_cache/
+models/
+weights/
+checkpoints/
+ckpts/
+body_models/
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+*.onnx
+*.pkl
+*.tar
+*.tar.xz
+*.zip
+.env
+.env.*
+*rclone*.conf
+*hf_token*
+*client_secret*.json
+*service_account*.json
+*credentials*.json
+*token*.json
+*cookies*.txt
+*.pem
+*.key
+*.p12
+
+# Local customized configs & stray proprietary body-model files
+configs/pipeline.yaml
+*smplh*.npz
+*SMPLH*.npz
+*mano*.npz
+*MANO*.npz
+smplh_part_*
+
+# Blender backups & temporary outputs
+*.blend
+*.blend1
+*.blend2
+exported_glbs/
+work/
+tmp/
+outputs/

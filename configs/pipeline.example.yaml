@@ -1,0 +1,63 @@
+# BYOMocap Pipeline Configuration Template
+# Copy to `configs/pipeline.yaml` and customize paths for your workspace / Google Drive.
+
+drive_cache:
+  mount_root: "/content/drive/MyDrive/byomocap"
+  rclone_remote: "gdrive:byomocap"
+  paths:
+    smplh_neutral: "body_models/smplh/neutral/model.npz"
+    j_regressor: "01_models/flowhmr/assets/body_models/smpl_neutral_J_regressor.pt"
+    yolo26m: "01_models/flowhmr/ckpts/yolo26m/yolo26m.pt"
+    sam3d_body_dir: "01_models/flowhmr/ckpts/sam-3d-body-dinov3"
+    checkpoints_dir: "01_models/flowhmr/checkpoints"
+    dinov3_hub_zip: "01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip"
+    span_sr_model: "01_models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors"
+
+video_generation:
+  actor_reference_dir: "showcase/actor_ref"
+  generator: "MiniMax-H3"          # Any 720p+ FLF2V / I2V generator can be substituted
+  resolution: "1280x704"
+  fps: 24
+  speed_factor: 0.5                # 0.5x slow-motion doubles effective temporal resolution
+
+super_resolution:
+  model: "2xNomosUni_span_multijpg_ldl.safetensors"
+  target_resolution: "1920x1080"
+  crf: 15
+
+body_mocap:
+  engine: "FlowHMR"
+  default_checkpoint: "flowhmr_base"
+  camera_mode: "static_camera"
+  # For flat-ground smooth moves (blocks, idles, transitions), pass `--also-latest`
+  # (+~1.3s reusing SAM features, ~-26% body jitter) and pick the best trade-off.
+  optional_smooth_checkpoint: "flowhmr_latest"
+
+wilor_hands:
+  # Empirically capped at 1280 (YOLO-hand sweet spot; 1920 triggers foot false-positives)
+  det_imgsz: "auto"
+  det_imgsz_min: 640
+  det_imgsz_max: 1280
+  det_imgsz_scale: 1.0
+  det_conf: 0.22
+  valid_conf: 0.20
+  pnp_conf_min: 0.35
+  pnp_err_ratio: 0.020             # Resolution-normalized RANSAC reprojection threshold
+  wrist_roi: "fallback"            # "off" | "fallback" | "always"
+  roi_trigger_conf: 0.35
+  roi_size_ratio: 0.24
+  roi_min_px: 256
+  roi_max_px: 480
+  roi_det_conf: 0.15
+  roi_allow_handedness_override: true
+  roi_direct_vit_fallback: false
+
+retarget:
+  rig_profile: "configs/rig_profiles/biped_arp_staff.json"
+  fps: 60
+  gltf_export:
+    export_def_bones_only: true
+    always_sample_animations: true
+    sampling_rate: 1
+    reset_pose_bones_between_actions: true
+    optimize_animation_size: false

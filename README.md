@@ -1,0 +1,170 @@
+# BYOMocap — Bring Your Own Mocap
+
+**Zero-Actor Generative Video to Game-Ready 3D Motion Pipeline**
+
+<p>
+  <img src="assets/byomocap-hero.svg" alt="BYOMocap — Zero-Actor Generative Video to Game-Ready 3D Motion Pipeline" width="460" />
+</p>
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Blender 4.x / 5.x](https://img.shields.io/badge/Blender-4.x%20%2F%205.x-orange.svg)](https://www.blender.org/)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
+[![Colab T4 / L4 Ready](https://img.shields.io/badge/Colab-T4%20%2F%20L4%20Ready-yellow.svg)](docs/MODEL_DOWNLOADS.md)
+
+**English** | [简体中文](README_zh-CN.md)
+
+---
+
+> **No mocap suit. No studio. No human actor.**  
+> **BYOMocap** pairs a vision-engineered synthetic Mocap Proxy Actor with slow-motion AI video generation to produce **foot-grounded, sub-4mm weapon-locked, biomechanically validated 60fps game-ready 3D animations** — running on a single Colab T4 (`~3.5 min/clip`) + cross-platform headless Blender (macOS / Linux / Windows).
+
+## Showcase: Input AI Video → Game-Ready 3D Output
+
+Two high-difficulty two-handed martial-arts staff motions (**Thrust** & **Leap Slam**) extracted end-to-end with **BYOMocap**:
+
+### 1. Staff Thrust (Low Bow-Stance Lunge)
+![Thrust Side-by-Side Hero](showcase/videos/hero_thrust.gif)
+
+- Videos: [1080p Input AI Video](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_thrust_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_thrust.mp4)
+- Keyframe A/B Sheet: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_thrust.png) · Sample Data: [`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz)
+
+### 2. Leap Slam (Airborne Scissor-Tuck Overhead Cleave)
+![Leap Slam Side-by-Side Hero](showcase/videos/hero_leap_slam.gif)
+
+- Videos: [1080p Input AI Video](showcase/videos/input_leap_slam_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_leap_slam_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_leap_slam.mp4)
+- Keyframe A/B Sheet: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_leap_slam.png) · Sample Data: [`leap_slam_flowhmr_wilor_fullbody.npz`](showcase/data/leap_slam_flowhmr_wilor_fullbody.npz)
+
+### 3. Canonical Mocap Proxy Actor v2 Reference
+Specifically engineered to maximize downstream HMR body estimation and WiLoR hand-detection recall (`35°` oblique fixed camera, diagonal floor perspective grid, 10 high-contrast cyan joint bands, silver pelvis waistband, bare hands, rigid orange-tipped staff):
+
+| 35° Studio Master Anchor | 3-View Turnaround Reference |
+| :---: | :---: |
+| ![Proxy Actor 35deg](showcase/actor_ref/proxy_actor_v2_35deg_master.png) | ![Proxy Actor Turnaround](showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) |
+
+See [docs/ACTOR_PROXY_SPEC.md](docs/ACTOR_PROXY_SPEC.md) for the complete visual spec and generation prompt guidelines.
+
+---
+
+## BYOMocap Pipeline
+
+<p>
+  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Pipeline — Zero-Actor Generative Video to Game-Ready 3D Motion" width="100%" />
+</p>
+
+- **Default (`flowhmr_base` + `--static_camera`)**: Preserves explosive martial poses (airborne tucks, deep bow-stance lunges) with `0.1–1.9 cm` floor drift; matches `--camera pi4` within `< 0.2 cm` on a fixed 35° studio rig while running comfortably on a 16 GB Colab T4.
+- **Smooth flat-ground moves (`--also-latest`)**: For blocks, idles, or grounded transitions, append `--also-latest` to `scripts/colab/run_flowhmr_extract.py` (reusing FlowHMR's cached detection & SAM features in only `~+1.3 s` for `~26%` less full-body jitter) and choose the better fit per move.
+
+---
+
+## Pose Telemetry & Quantitative Benchmarks (FlowHMR + WiLoR vs. GVHMR + WiLoR)
+
+| Metric (Same 1080p Input Video) | GVHMR (`-s`) + WiLoR | **BYOMocap (`FlowHMR base_static` + WiLoR)** | Gain |
+|---|---:|---:|---|
+| **Thrust** — Raw SMPL Floor Drift (min ankle Y span) | `9.72 cm` | **`1.91 cm`** | **-80% floor drift** |
+| **Thrust** — Planted Foot Skating (P95) | `1.04 cm/f` | **`0.52 cm/f`** | **-50% foot skating** |
+| **Thrust** — Pelvis Forward Lunge / Staff Tip Reach | `18.5 cm` / `2.04 m` | **`28.7 cm` / `2.21 m`** | **+55% lunge drive, +17 cm reach** |
+| **Thrust** — Body / Staff Peak Synchronization | `f26` vs `f18` (8f lag) | **`f19` vs `f20` (in sync)** | **Synced strike impact** |
+| **Thrust** — Body / Wrist Acceleration Jitter RMS | `9.44 / 17.11 mm` | **`7.73 / 14.66 mm`** | **-18% / -14% jitter** |
+| **Thrust** — Weapon Grip Lock Error (R / L) | `0.00 / 0.83 cm` | **`0.00 / 0.39 cm`** | **< 4 mm two-handed lock** |
+| **Leap Slam** — Landing Floor Drift (start vs. end) | `4.39 cm` | **`0.13 cm`** | **-97% landing drift** |
+| **Leap Slam** — Peak Overhead Reach Above Head | `+31.0 cm` | **`+38.1 cm`** | **Full overhead airborne reach** |
+
+> **Hand Detection Recall (`544p` baseline vs. `1080p SPAN + det_imgsz<=1280 + 3D Wrist ROI`)**: WiLoR-mini right-hand recall jumps from `52.1% → 100.0%` (`+47.9 pp`) on Thrust and dual-hand recall from `11.8% → 78.5%` (`+66.7 pp`) on Leap Slam with zero finger hallucination.
+
+| Extracted 3D World Pose (FlowHMR + WiLoR, Pre-IK) — Thrust | Extracted 3D World Pose (FlowHMR + WiLoR, Pre-IK) — Leap Slam |
+| :---: | :---: |
+| ![Thrust 3D World Pose](showcase/charts/pose3d_skeleton_thrust.png) | ![Leap Slam 3D World Pose](showcase/charts/pose3d_skeleton_leap_slam.png) |
+
+| Thrust Pose Telemetry (FlowHMR vs. GVHMR) | Leap Slam Pose Telemetry (FlowHMR vs. GVHMR) |
+| :---: | :---: |
+| ![Thrust Telemetry](showcase/charts/telemetry_thrust_ab.png) | ![Leap Slam Telemetry](showcase/charts/telemetry_leap_slam_ab.png) |
+
+---
+
+## Why BYOMocap?
+
+BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end **zero-actor, game-production workflow** tailored for indie developers and technical artists:
+
+| Dimension | Traditional Real-Actor Capture | Conventional Video-to-FK Workflows | **BYOMocap Approach** |
+|---|---|---|---|
+| **Source Footage** | Requires human performers, cameras, and studio space | Assumes pre-recorded real-world video | **Zero-actor virtual stage**: vision-engineered Proxy Actor v2 + `0.5×` slow-mo AI video + 1080p SPAN SR |
+| **Body Recovery** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **`FlowHMR (base_static)`** (`-80%` floor drift, full dynamic range) + optional `--also-latest` (`~+1.3 s`, `~26%` less full-body jitter) |
+| **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** fused via circular-mean world-yaw alignment |
+| **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **biomechanical & action-contract QA (Gate-4)** |
+| **Runtime & Cost** | Specialized studio hardware | Often tied to high-end local GPUs or single-OS apps | **Colab T4/L4 (`~3.5 min/clip`)** + cross-platform headless Blender (macOS / Linux / Windows) → decoupled glTF 2.0 |
+
+---
+
+## Quick Start
+
+> **Important — No Model Weights or Character Assets Included**: This repository contains **zero** model weights, body-model `.npz` files, or proprietary character `.blend` meshes. Follow [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) to obtain required upstream assets (`AMASS SMPL-H / MANO`, gated Meta `SAM 3D Body`, `FlowHMR`, `YOLO26m`, `2xNomosUni SPAN`, `WiLoR-mini`) and optionally cache them once in your Google Drive.
+
+### Step 1 — Cache Upstream Models to Google Drive (Optional, One-Time, Zero GPU Quota)
+```bash
+# Run on a free Colab CPU runtime (with Drive mounted or your own rclone.conf + HF_TOKEN)
+python3 scripts/colab/cache_models_to_drive.py \
+  --drive-root /content/drive/MyDrive/byomocap
+```
+
+### Step 2 — Upscale Generated 720p Slow-Mo Video to 1080p (Zero Finger Hallucination)
+```bash
+python3 scripts/colab/run_span_sr_1080p.py \
+  --video input_720p_slow.mp4 \
+  --out clip_1080p.mp4
+```
+
+### Step 3 — Extract Full-Body 3D Motion via FlowHMR (`base_static` + SMPL-H FK)
+```bash
+# Default (high-dynamic combat / leaps):
+python3 scripts/colab/run_flowhmr_extract.py \
+  --video clip_1080p.mp4 \
+  --tag my_thrust \
+  --drive-root /content/drive/MyDrive/byomocap
+
+# Smooth flat-ground moves (also exports flowhmr_latest in ~+1.3s for comparison):
+python3 scripts/colab/run_flowhmr_extract.py \
+  --video clip_1080p.mp4 \
+  --tag my_block \
+  --also-latest \
+  --drive-root /content/drive/MyDrive/byomocap
+```
+
+### Step 4 — High-Recall Hand Pose Extraction via WiLoR-mini (`1280 + 3D Wrist ROI`)
+```bash
+python3 scripts/local/extract_wilor_hands.py \
+  --video clip_1080p.mp4 \
+  --gvhmr-npz my_thrust_flowhmr_base_static_fk.npz \
+  --out-npz my_thrust_wilor.npz \
+  --out-qc my_thrust_wilor_qc.png \
+  --det-imgsz auto --det-imgsz-max 1280 --wrist-roi fallback
+```
+
+### Step 5 — Fuse FlowHMR Body + WiLoR Hands (Circular-Mean World-Yaw Alignment)
+```bash
+python3 scripts/local/fuse_body_hands.py \
+  --flowhmr-fk my_thrust_flowhmr_base_static_fk.npz \
+  --wilor-fullbody my_thrust_wilor.npz \
+  --out-npz my_thrust_fullbody.npz
+```
+
+### Step 6 — Headless Blender Retargeting with Coupled Weapon-Hand IK, QA & Decoupled glTF 2.0 Export
+```bash
+blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
+  --blend-in path/to/your_rigged_character.blend \
+  --rig-profile configs/rig_profiles/biped_arp_staff.json \
+  --config configs/examples/thrust_leap_slam.json \
+  --blend-out output_animated.blend \
+  --export-glb-dir ./exported_glbs
+```
+
+---
+
+## Documentation
+- [Pipeline Architecture & Empirical A/B Findings](docs/ARCHITECTURE.md)
+- [Mocap Proxy Actor v2 Visual Specification](docs/ACTOR_PROXY_SPEC.md)
+- [Upstream Model Downloads & Google Drive Caching](docs/MODEL_DOWNLOADS.md)
+- [Two-Pass Coupled Weapon-Hand IK & Rig Profiles](docs/RETARGET_AND_IK.md)
+- [Third-Party Licenses & Compliance Notice](THIRD_PARTY_LICENSES.md)
+
+## License
+Released under the [MIT License](LICENSE). All upstream models and body models remain subject to their respective licenses — see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

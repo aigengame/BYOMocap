@@ -1,0 +1,20 @@
+{
+  "thrust": {
+    "frames_24fps": 73,
+    "gvhmr_floor_drift_cm": 9.72,
+    "flowhmr_floor_drift_cm": 1.91,
+    "gvhmr_body_jitter_rms_mm": 9.44,
+    "flowhmr_body_jitter_rms_mm": 7.73,
+    "wilor_det_rate_L_pct": 98.6,
+    "wilor_det_rate_R_pct": 100.0
+  },
+  "leap_slam": {
+    "frames_24fps": 93,
+    "gvhmr_floor_drift_cm": 4.39,
+    "flowhmr_floor_drift_cm": 0.13,
+    "gvhmr_body_jitter_rms_mm": 9.06,
+    "flowhmr_body_jitter_rms_mm": 9.96,
+    "wilor_det_rate_L_pct": 78.5,
+    "wilor_det_rate_R_pct": 78.5
+  }
+}

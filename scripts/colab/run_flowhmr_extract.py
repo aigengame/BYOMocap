@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Colab GPU Runner: FlowHMR (`flowhmr_base` + `--static_camera`, optional `--also-latest`) + SMPL-H FK.
+
+Part of the BYOMocap pipeline:
+  Proxy Actor v2 -> Video Gen (720p@24fps+0.5x slow) -> 1080p SPAN SR
+  -> FlowHMR (`flowhmr_base` + `--static_camera`, optionally `--also-latest`) + WiLoR-mini
+  -> Body-Hand Fusion -> Coupled Weapon-Hand IK
+
+Model resolution order (zero-download when cached in Drive):
+  1. Mounted Google Drive (`--drive-root`)
+  2. `rclone` remote (`--remote`, if `--rclone-conf` exists)
+  3. HuggingFace / GitHub fallback (uses `HF_TOKEN` or `--hf-token-file`)
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+REPO = Path("/content/FlowHMR")
+
+
+def run(cmd: list[str], *, cwd: Path | None = None, env: dict | None = None, check: bool = True) -> None:
+    print(f"$ {' '.join(cmd)}", flush=True)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+    rc = proc.wait()
+    if rc != 0 and check:
+        raise subprocess.CalledProcessError(rc, cmd)
+
+
+def export_smplh_fk(raw_npz: Path, smplh_npz: Path, out_fk_npz: Path) -> dict:
+    import numpy as np
+
+    d = dict(np.load(raw_npz, allow_pickle=True))
+    poses = np.asarray(d["poses"], dtype=np.float32)
+    if poses.ndim == 2 and poses.shape[1] == 156:
+        poses = poses.reshape(-1, 52, 3)
+    elif poses.ndim == 2 and poses.shape[1] == 66:
+        pad = np.zeros((poses.shape[0], 52, 3), dtype=np.float32)
+        pad[:, :22, :] = poses.reshape(-1, 22, 3)
+        poses = pad
+    trans = np.asarray(d["trans"], dtype=np.float32)
+    betas = np.asarray(d["betas"], dtype=np.float32)
+    if betas.ndim == 1:
+        betas = betas[None, :]
+    T = len(poses)
+
+    bm = np.load(smplh_npz, allow_pickle=True)
+    v_template = np.asarray(bm["v_template"], dtype=np.float32)
+    shapedirs = np.asarray(bm["shapedirs"], dtype=np.float32)
+    J_reg = np.asarray(bm["J_regressor"], dtype=np.float32)
+    parents = np.asarray(bm["kintree_table"][0], dtype=np.int64)
+    parents[0] = -1
+
+    n_b = min(betas.shape[-1], shapedirs.shape[-1])
+    v_shaped = v_template + np.einsum("vcb,b->vc", shapedirs[:, :, :n_b], betas[0, :n_b])
+    J_rest = J_reg @ v_shaped
+
+    def rodrigues(aa: np.ndarray) -> np.ndarray:
+        ang = np.linalg.norm(aa, axis=-1, keepdims=True)
+        axis = np.divide(aa, np.maximum(ang, 1e-8))
+        x, y, z = axis[..., 0], axis[..., 1], axis[..., 2]
+        c = np.cos(ang[..., 0])
+        s = np.sin(ang[..., 0])
+        C = 1.0 - c
+        R = np.empty(aa.shape[:-1] + (3, 3), dtype=np.float32)
+        R[..., 0, 0] = c + x * x * C
+        R[..., 0, 1] = x * y * C - z * s
+        R[..., 0, 2] = x * z * C + y * s
+        R[..., 1, 0] = y * x * C + z * s
+        R[..., 1, 1] = c + y * y * C
+        R[..., 1, 2] = y * z * C - x * s
+        R[..., 2, 0] = z * x * C - y * s
+        R[..., 2, 1] = z * y * C + x * s
+        R[..., 2, 2] = c + z * z * C
+        return R
+
+    R_local = rodrigues(poses)
+    n_j = min(R_local.shape[1], J_rest.shape[0])
+    R_glob = np.zeros((T, n_j, 3, 3), dtype=np.float32)
+    J_glob = np.zeros((T, n_j, 3), dtype=np.float32)
+    R_glob[:, 0] = R_local[:, 0]
+    J_glob[:, 0] = J_rest[0][None, :] + trans
+    for j in range(1, n_j):
+        p = int(parents[j])
+        rel = J_rest[j] - J_rest[p]
+        R_glob[:, j] = np.matmul(R_glob[:, p], R_local[:, j])
+        J_glob[:, j] = J_glob[:, p] + np.einsum("tij,j->ti", R_glob[:, p], rel)
+
+    fps_val = float(np.asarray(d.get("mocap_framerate", 30.0)).ravel()[0])
+    np.savez_compressed(
+        out_fk_npz,
+        poses=poses,
+        trans=trans,
+        betas=betas,
+        joints_3d=J_glob,
+        global_orient=poses[:, 0, :],
+        body_pose=poses[:, 1:22, :],
+        hand_pose_l=poses[:, 22:37, :],
+        hand_pose_r=poses[:, 37:52, :],
+        mocap_framerate=np.asarray(fps_val, dtype=np.float32),
+        fps=np.array([fps_val], dtype=np.float32),
+    )
+    ank_y = np.minimum(J_glob[:, 7, 1], J_glob[:, 8, 1])
+    pel_xz = J_glob[:, 0, [0, 2]]
+    lunge_m = float(np.linalg.norm(pel_xz - pel_xz[0], axis=-1).max())
+    acc_body = np.diff(J_glob[:, :22, :], n=2, axis=0)
+    body_jitter_mm = float(np.sqrt(np.mean(np.sum(acc_body ** 2, axis=-1))) * 1000.0)
+    meta = {
+        "T": int(T),
+        "fps": float(np.asarray(d.get("mocap_framerate", 30.0)).ravel()[0]),
+        "floor_drift_cm": round(abs(float(np.median(ank_y[-8:]) - np.median(ank_y[:8]))) * 100.0, 2),
+        "floor_span_cm": round(float(ank_y.max() - ank_y.min()) * 100.0, 2),
+        "pelvis_lunge_span_m": round(lunge_m, 4),
+        "body_jitter_mm": round(body_jitter_mm, 2),
+    }
+    print(f"[FK-OK] {out_fk_npz.name}: {json.dumps(meta)}", flush=True)
+    return meta
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Run FlowHMR (base_static [+ optional latest]) + SMPL-H FK")
+    ap.add_argument("--video", required=True)
+    ap.add_argument("--tag", default="clip")
+    ap.add_argument("--also-latest", action="store_true", help="Also run flowhmr_latest (+~1.3s, -26% jitter for smooth flat-ground moves)")
+    ap.add_argument("--drive-root", default=os.environ.get("BYOMOCAP_DRIVE_ROOT", "/content/drive/MyDrive/byomocap"))
+    ap.add_argument("--remote", default=os.environ.get("BYOMOCAP_RCLONE_REMOTE", "gdrive:byomocap"))
+    ap.add_argument("--rclone-conf", default="/content/.rclone.conf")
+    ap.add_argument("--hf-token-file", default="/content/.hf_token")
+    ap.add_argument("--out-dir", default="/content/flowhmr_exports")
+    ap.add_argument("--out-tar", default="/content/flowhmr_export.tar")
+    args = ap.parse_args()
+
+    t0 = time.time()
+    video = Path(args.video)
+    drive_root = Path(args.drive_root)
+    rclone_conf = Path(args.rclone_conf)
+    token_file = Path(args.hf_token_file)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    assert video.exists(), f"Missing video: {video}"
+
+    def rclone_pull(rel_path: str, dst: Path, is_dir: bool = False) -> bool:
+        if not rclone_conf.exists():
+            return False
+        if not shutil.which("rclone"):
+            run(["bash", "-c", "curl -fsSL https://rclone.org/install.sh | bash"])
+        if is_dir:
+            dst.mkdir(parents=True, exist_ok=True)
+            res = subprocess.run(["rclone", "--config", str(rclone_conf), "copy", f"{args.remote}/{rel_path}", str(dst), "--transfers=4"], check=False)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            res = subprocess.run(["rclone", "--config", str(rclone_conf), "copyto", f"{args.remote}/{rel_path}", str(dst)], check=False)
+        return res.returncode == 0 and dst.exists()
+
+    def link_or_copy(rel_path: str, dst: Path, is_dir: bool = False) -> bool:
+        src = drive_root / rel_path
+        if not src.exists():
+            return False
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists() or dst.is_symlink():
+            return True
+        if is_dir:
+            dst.symlink_to(src, target_is_directory=True)
+            print(f"[DRIVE-LINK] {dst} -> {src}", flush=True)
+        else:
+            shutil.copy2(src, dst)
+            print(f"[DRIVE-COPY] {src} -> {dst}", flush=True)
+        return True
+
+    # Reassemble SMPL-H if uploaded as chunks
+    parts = sorted(glob.glob("/content/smplh_part_*"))
+    smplh_raw = Path("/content/smplh_neutral.npz")
+    if parts and not smplh_raw.exists():
+        with smplh_raw.open("wb") as wf:
+            for p in parts:
+                wf.write(Path(p).read_bytes())
+                Path(p).unlink()
+        print(f"[REASSEMBLE] {smplh_raw} ({smplh_raw.stat().st_size/1e6:.2f} MB)", flush=True)
+
+    run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader"])
+    hf_token = token_file.read_text().strip() if token_file.exists() else os.environ.get("HF_TOKEN", "")
+    env = os.environ.copy()
+
+    variants = ["flowhmr_base", "flowhmr_latest"] if args.also_latest else ["flowhmr_base"]
+    try:
+        if not REPO.exists():
+            run(["git", "clone", "--depth", "1", "https://github.com/flowhmr/flowhmr.git", str(REPO)])
+        run(["git", "submodule", "update", "--init", "--recursive", "--", "third_party/sam-3d-body"], cwd=REPO)
+
+        marker = Path("/content/.flowhmr_deps_ok")
+        if not marker.exists():
+            pkgs = [
+                "accelerate", "torchdiffeq==0.2.5", "transforms3d==0.4.2",
+                "einops", "opencv-python-headless", "matplotlib", "PyYAML", "omegaconf",
+                "tqdm", "joblib", "imageio", "imageio-ffmpeg", "safetensors",
+                "ultralytics==8.4.216", "supervision>=0.25,<0.31",
+                "loguru", "psutil", "tabulate", "pycocotools", "thop",
+                "roma", "yacs", "timm", "braceexpand", "pillow", "termcolor",
+                "pytorch-lightning>=2.0", "huggingface_hub>=1.31.0,<3.0",
+            ]
+            run([sys.executable, "-m", "pip", "install", "-q", *pkgs])
+            marker.write_text("ok")
+
+        smplh_dst = REPO / "assets/body_models/smplh/neutral/model.npz"
+        smplh_dst.parent.mkdir(parents=True, exist_ok=True)
+        if not smplh_dst.exists():
+            if not link_or_copy("body_models/smplh/neutral/model.npz", smplh_dst):
+                if smplh_raw.exists():
+                    shutil.copy2(smplh_raw, smplh_dst)
+                elif not rclone_pull("body_models/smplh/neutral/model.npz", smplh_dst):
+                    raise FileNotFoundError("Missing SMPL-H neutral/model.npz; see docs/MODEL_DOWNLOADS.md")
+
+        jreg_dst = REPO / "assets/body_models/smpl_neutral_J_regressor.pt"
+        if not jreg_dst.exists():
+            if not link_or_copy("01_models/flowhmr/assets/body_models/smpl_neutral_J_regressor.pt", jreg_dst):
+                if not rclone_pull("01_models/flowhmr/assets/body_models/smpl_neutral_J_regressor.pt", jreg_dst):
+                    run([
+                        "curl", "-sSL",
+                        "https://raw.githubusercontent.com/zju3dv/GVHMR/main/hmr4d/utils/body_model/smpl_neutral_J_regressor.pt",
+                        "-o", str(jreg_dst),
+                    ])
+
+        dinov3_cache = Path("/root/.cache/torch/hub/main.zip")
+        if not dinov3_cache.exists():
+            link_or_copy("01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip", dinov3_cache)
+
+        from huggingface_hub import hf_hub_download, snapshot_download
+
+        yolo_dst = REPO / "ckpts/yolo26m/yolo26m.pt"
+        if not yolo_dst.exists():
+            if not link_or_copy("01_models/flowhmr/ckpts/yolo26m/yolo26m.pt", yolo_dst):
+                if not rclone_pull("01_models/flowhmr/ckpts/yolo26m/yolo26m.pt", yolo_dst):
+                    yolo_dst.parent.mkdir(parents=True, exist_ok=True)
+                    hf_hub_download("Ultralytics/YOLO26", "yolo26m.pt", local_dir=str(yolo_dst.parent), token=hf_token)
+
+        sam_dir = REPO / "ckpts/sam-3d-body-dinov3"
+        if not (sam_dir / "model.ckpt").exists():
+            if not link_or_copy("01_models/flowhmr/ckpts/sam-3d-body-dinov3", sam_dir, is_dir=True):
+                if not rclone_pull("01_models/flowhmr/ckpts/sam-3d-body-dinov3", sam_dir, is_dir=True):
+                    snapshot_download("facebook/sam-3d-body-dinov3", local_dir=str(sam_dir), token=hf_token)
+
+        cfg_dst = REPO / "checkpoints/config.json"
+        if not cfg_dst.exists():
+            if not link_or_copy("01_models/flowhmr/checkpoints/config.json", cfg_dst):
+                rclone_pull("01_models/flowhmr/checkpoints/config.json", cfg_dst)
+
+        for var in variants:
+            ck_dst = REPO / f"checkpoints/{var}/{var}.ckpt"
+            if not ck_dst.exists():
+                if not link_or_copy(f"01_models/flowhmr/checkpoints/{var}", REPO / f"checkpoints/{var}", is_dir=True):
+                    if not rclone_pull(f"01_models/flowhmr/checkpoints/{var}", REPO / f"checkpoints/{var}", is_dir=True):
+                        snapshot_download(
+                            "fafsaf1/flowhmr-0.46B",
+                            allow_patterns=[f"{var}/*", "config.json"],
+                            local_dir=str(REPO / "checkpoints"),
+                            token=hf_token,
+                        )
+    finally:
+        token_file.unlink(missing_ok=True)
+        rclone_conf.unlink(missing_ok=True)
+        env.pop("HF_TOKEN", None)
+        env.pop("HUGGING_FACE_HUB_TOKEN", None)
+
+    vram_mb = int(subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"], text=True
+    ).splitlines()[0].strip())
+    chunk_sz = "32" if vram_mb >= 20000 else "16"
+
+    all_meta: dict = {"tag": args.tag, "vram_mb": vram_mb, "sam_chunk_size": int(chunk_sz), "variants": {}}
+    out_raw_dir = REPO / "output" / video.stem
+
+    for idx, var in enumerate(variants):
+        tr = time.time()
+        cmd = [
+            sys.executable, "run_v2m_demo_generation.py", str(video),
+            "--ckpt", f"checkpoints/{var}/{var}.ckpt",
+            "--static_camera", "--sam_chunk_size", chunk_sz,
+        ]
+        if idx == 0:
+            cmd.append("--overwrite")
+        run(cmd, cwd=REPO, env=env)
+
+        cand_npz = out_raw_dir / f"{var}.npz"
+        assert cand_npz.exists(), f"Missing {cand_npz}"
+        short = "base" if var == "flowhmr_base" else "latest"
+        dst_raw = out_dir / f"{args.tag}_flowhmr_{short}_static.npz"
+        dst_fk = out_dir / f"{args.tag}_flowhmr_{short}_static_fk.npz"
+        shutil.copy2(cand_npz, dst_raw)
+        m = export_smplh_fk(dst_raw, smplh_dst, dst_fk)
+        m["elapsed_s"] = round(time.time() - tr, 2)
+        all_meta["variants"][f"{short}_static"] = m
+
+    (out_dir / f"{args.tag}_flowhmr_meta.json").write_text(json.dumps(all_meta, indent=2) + "\n")
+
+    out_tar = Path(args.out_tar)
+    with tarfile.open(out_tar, "w") as tf:
+        for p in sorted(out_dir.rglob("*")):
+            if p.is_file():
+                tf.add(p, arcname=str(p.relative_to(out_dir)))
+    print(f"[ARCHIVE] Packed {out_tar} ({out_tar.stat().st_size/1e6:.2f} MB)", flush=True)
+    print(f"FLOWHMR_EXTRACT_DONE=OK in {time.time() - t0:.1f}s", flush=True)
+
+
+if __name__ == "__main__":
+    main()
