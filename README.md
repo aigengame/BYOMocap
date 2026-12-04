@@ -1,9 +1,9 @@
-# BYOMocap — Bring Your Own Mocap
+# BYOMocap — Build Your Own Mocap
 
-**Zero-Actor Generative Video to Game-Ready 3D Motion Pipeline**
+**Virtual-Actor Mocap Pipeline: From Generative Video to Game-Ready 3D Motion**
 
 <p>
-  <img src="assets/byomocap-hero.svg" alt="BYOMocap — Zero-Actor Generative Video to Game-Ready 3D Motion Pipeline" width="460" />
+  <img src="assets/byomocap-hero.svg" alt="BYOMocap — Build Your Own Mocap: Virtual-Actor Generative Video to Game-Ready 3D Motion Pipeline" width="460" />
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -16,8 +16,8 @@
 
 ---
 
-> **No mocap suit. No studio. No human actor.**  
-> **BYOMocap** turns **Jet**—our vision-engineered virtual mocap actor—into **foot-grounded, sub-4mm weapon-locked, biomechanically validated 60fps game-ready 3D animations (`glTF 2.0`)** for **any** target game character. Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4` (16 GB+ **Local CUDA GPU** or **Colab T4/L4**), paired with headless Blender on macOS / Linux / Windows.
+> **No mocap suit. No studio. No human actor — build *Your Own Mocap* with Jet.**  
+> Stop buying canned animation packs or renting studios: direct **Jet** (our vision-engineered virtual mocap performer) using **your own** choice of AI video model (`MiniMax-H3`, `Wan`, etc.) and compute (`Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready. Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4`, paired with headless Blender on macOS / Linux / Windows.
 
 ## Showcase: Meet `Jet` → End-to-End Game-Ready 3D Output
 
@@ -94,7 +94,7 @@ Because **Jet** eliminates clothing occlusion, camera drift, and prop warping at
 
 ## Why BYOMocap?
 
-BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end **zero-actor, game-production workflow** tailored for indie developers and technical artists:
+BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end **virtual-actor, studio-free game-production workflow** tailored for indie developers and technical artists—**Your Own Mocap** built from three decoupled pillars (**Your Own Virtual Performer `Jet`** × **Your Own Generative Model & Compute** × **Your Own Character Rig**):
 
 | Dimension | Traditional Real-Actor Capture | Conventional Video-to-FK Workflows | **BYOMocap Approach** |
 |---|---|---|---|

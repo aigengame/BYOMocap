@@ -1,9 +1,9 @@
-# BYOMocap — Bring Your Own Mocap
+# BYOMocap — Build Your Own Mocap
 
-**零演员、零动捕棚的生成式视频 → 游戏级 3D 动作生产管线**
+**虚拟演员驱动的生成式视频 → 游戏级 3D 动作生产管线**
 
 <p>
-  <img src="assets/byomocap-hero.svg" alt="BYOMocap — 零演员生成式视频到游戏级 3D 动作管线" width="460" />
+  <img src="assets/byomocap-hero.svg" alt="BYOMocap — Build Your Own Mocap：虚拟演员驱动的生成式视频到游戏级 3D 动作管线" width="460" />
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -16,8 +16,8 @@
 
 ---
 
-> **无需动捕服，无需动捕棚，无需真人演员。**  
-> **BYOMocap** 将专为 3D 视觉设计的虚拟动捕演员 **Jet** 转化为可重定向至**任意目标游戏角色**的 **稳健贴地、`< 4 mm` 双手持械锁定、通过生物力学质检的 60fps 游戏引擎 3D 动作（`glTF 2.0`）**，原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt `13m55s` 实测跑通），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）在 16 GB+ **本地 CUDA 显卡** 或 **Colab T4/L4** 上单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows 无头 Blender 导出。
+> **无需动捕服，无需动捕棚，无需真人演员——用 Jet 打造属于你自己的动捕棚（Build Your Own Mocap）。**  
+> 告别千篇一律的现成动作包与高成本棚拍：用**你自选**的 AI 视频模型（`MiniMax-H3`、`Wan` 等）与算力（本地 CUDA 或 Colab）“执导”虚拟动捕演员 **Jet**，将提取出的高精度 3D 动作直接重定向至**你自己的游戏角色**（`glTF 2.0`）——稳健贴地、`< 4 mm` 双手持械锁定、60fps 开箱即用。原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt `13m55s` 实测跑通），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows 无头 Blender 导出。
 
 ## 实效展示（Showcase）：认识 `Jet` → 端到端游戏级 3D 动作
 
@@ -94,7 +94,7 @@
 
 ## 为什么选择 BYOMocap？
 
-BYOMocap 站在开源 3D 视觉生态之上，聚焦解决独立游戏开发者与技术美术面临的 **“零真人演员、可直接进引擎”** 的端到端动作生产需求：
+BYOMocap 站在开源 3D 视觉生态之上，以三大正交支柱（**专属虚拟动捕演员 `Jet`** × **自选生成式视频模型与算力** × **自有角色骨骼与引擎**）为独立游戏开发者与技术美术打造 **“零真人演员、无棚拍、可直接进引擎”** 的专属动捕产线（Your Own Mocap）：
 
 | 维度 | 传统真人动捕方案 | 常规单目视频转 FK 流程 | **BYOMocap 架构方案** |
 |---|---|---|---|
