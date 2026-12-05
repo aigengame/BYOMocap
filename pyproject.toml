@@ -27,6 +27,7 @@ dependencies = [
 gpu = [
     "accelerate>=1.0.0",
     "braceexpand>=0.1.7",
+    "dill>=0.3.8",
     "einops>=0.8.0",
     "huggingface-hub>=1.31.0,<3.0",
     "joblib>=1.4.0",
