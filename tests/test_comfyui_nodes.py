@@ -485,6 +485,39 @@ class TestThinWrapperDelegation(unittest.TestCase):
         self.assertIn('for key in ("f_start", "f_end", "t_start", "t_end"):', src)
         self.assertIn("c.pop(key, None)", src)
 
+    def test_minimax_h3_ensure_comfy_server_uses_comfy_python(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "run_minimax_h3_video", REPO_ROOT / "scripts/colab/run_minimax_h3_video.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        fake_proc = mock.Mock()
+        fake_proc.poll.return_value = None
+        calls = {"n": 0}
+
+        def _fake_http(_url, timeout=3):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("not running yet")
+            return {"system": "ok"}
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(mod, "http_json", side_effect=_fake_http),
+            mock.patch.object(mod.subprocess, "Popen", return_value=fake_proc) as m_pop,
+            mock.patch.object(mod.time, "sleep"),
+        ):
+            proc = mod.ensure_comfy_server(Path(td), 8188, 24000, comfy_python="/opt/comfy-venv/bin/python")
+            self.assertIs(proc, fake_proc)
+            cmd = m_pop.call_args[0][0]
+            self.assertEqual(cmd[0], "/opt/comfy-venv/bin/python")
+            self.assertIn("--fast-disk", cmd)
+            self.assertIn("--cache-none", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -159,7 +159,9 @@ def select_h3_models(comfy_dir: Path, cache_root: Path | None = None) -> tuple[d
     return {"diff": diff_p.name, "te": te_p.name, "vae": vae_p.name, "tier": tier}, vram_mb
 
 
-def ensure_comfy_server(comfy_dir: Path, port: int, vram_mb: int) -> subprocess.Popen | None:
+def ensure_comfy_server(
+    comfy_dir: Path, port: int, vram_mb: int, comfy_python: str = ""
+) -> subprocess.Popen | None:
     base_url = f"http://127.0.0.1:{port}"
     try:
         http_json(f"{base_url}/system_stats", timeout=3)
@@ -167,7 +169,8 @@ def ensure_comfy_server(comfy_dir: Path, port: int, vram_mb: int) -> subprocess.
         return None
     except Exception:
         pass
-    cmd = [sys.executable, "main.py", "--listen", "127.0.0.1", "--port", str(port)]
+    py_exe = comfy_python.strip() or sys.executable
+    cmd = [py_exe, "main.py", "--listen", "127.0.0.1", "--port", str(port)]
     if vram_mb >= 75000:
         cmd.append("--highvram")
     else:
@@ -310,6 +313,7 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=20)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--comfy-dir", default=default_comfy_dir())
+    ap.add_argument("--comfy-python", default="", help="Optional Python executable inside ComfyUI's own venv when auto-starting ComfyUI")
     ap.add_argument("--model-cache-dir", default="", help="Optional local or Google Drive directory containing cached MiniMax-H3 weights")
     ap.add_argument("--port", type=int, default=8188)
     ap.add_argument("--timeout", type=int, default=1800)
@@ -331,7 +335,7 @@ def main() -> None:
 
     cache_root = Path(args.model_cache_dir).resolve() if args.model_cache_dir else None
     models, vram_mb = select_h3_models(comfy_dir, cache_root)
-    proc = ensure_comfy_server(comfy_dir, args.port, vram_mb)
+    proc = ensure_comfy_server(comfy_dir, args.port, vram_mb, args.comfy_python)
     base_url = f"http://127.0.0.1:{args.port}"
     out_mp4 = Path(args.out_mp4).resolve()
     out_mp4.parent.mkdir(parents=True, exist_ok=True)

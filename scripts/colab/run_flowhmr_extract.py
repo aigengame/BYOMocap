@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import importlib.util
 import json
 import os
 import shutil
@@ -220,16 +221,29 @@ def main() -> None:
 
         marker = work_dir / ".flowhmr_deps_ok"
         if not marker.exists():
-            pkgs = [
-                "accelerate", "torchdiffeq==0.2.5", "transforms3d==0.4.2",
-                "einops", "opencv-python-headless", "matplotlib", "PyYAML", "omegaconf",
-                "tqdm", "joblib", "imageio", "imageio-ffmpeg", "safetensors",
-                "ultralytics==8.4.216", "supervision>=0.25,<0.31",
-                "loguru", "psutil", "tabulate", "pycocotools", "thop",
-                "roma", "yacs", "timm", "braceexpand", "pillow", "termcolor",
-                "pytorch-lightning>=2.0", "huggingface_hub>=1.31.0,<3.0",
-            ]
-            run([sys.executable, "-m", "pip", "install", "-q", *pkgs])
+            required_mods = (
+                "accelerate", "torchdiffeq", "transforms3d", "einops", "cv2", "matplotlib",
+                "yaml", "omegaconf", "tqdm", "joblib", "imageio", "safetensors", "ultralytics",
+                "supervision", "loguru", "psutil", "tabulate", "pycocotools", "thop", "roma",
+                "yacs", "timm", "braceexpand", "PIL", "termcolor", "pytorch_lightning",
+                "huggingface_hub",
+            )
+            missing = [m for m in required_mods if importlib.util.find_spec(m) is None]
+            if missing:
+                pkgs = [
+                    "accelerate", "torchdiffeq==0.2.5", "transforms3d==0.4.2",
+                    "einops", "opencv-python-headless", "matplotlib", "PyYAML", "omegaconf",
+                    "tqdm", "joblib", "imageio", "imageio-ffmpeg", "safetensors",
+                    "ultralytics==8.4.216", "supervision>=0.25,<0.31",
+                    "loguru", "psutil", "tabulate", "pycocotools", "thop",
+                    "roma", "yacs", "timm", "braceexpand", "pillow", "termcolor",
+                    "pytorch-lightning>=2.0", "huggingface_hub>=1.31.0,<3.0",
+                ]
+                uv_bin = shutil.which("uv")
+                if uv_bin:
+                    run([uv_bin, "pip", "install", "--python", sys.executable, "-q", *pkgs])
+                else:
+                    run([sys.executable, "-m", "pip", "install", "-q", *pkgs])
             marker.write_text("ok")
 
         smplh_dst = repo / "assets/body_models/smplh/neutral/model.npz"

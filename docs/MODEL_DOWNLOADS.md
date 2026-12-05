@@ -11,28 +11,30 @@ Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably o
 | Capability | Software / Framework | Where It Runs | Key Packages / Extensions |
 |---|---|---|---|
 | **Full ComfyUI E2E Pipeline (Steps 2–7)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** + built-in **BYOMocap Custom Nodes** | Local CUDA GPU or Colab L4/A100 | `git clone` BYOMocap directly into `ComfyUI/custom_nodes/BYOMocap` (zero external ComfyUI extensions required; on 24 GB VRAM / 52 GB RAM GPUs such as Colab L4, launch ComfyUI with `--fast-disk --cache-none`) |
-| **Standalone Modular CLI (Steps 2–6)** | **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA GPU or Colab T4/L4 | Core declared in `pyproject.toml` and locked in `uv.lock` (`numpy`, `scipy`, `pillow`, `pyyaml`, `imageio`, `imageio-ffmpeg`); on-demand `--extra vision` + `--torch-backend=auto` + `wilor-mini` for local GPU Steps 3 & 5 |
+| **Standalone Modular CLI (Steps 2–6)** | **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA GPU or Colab T4/L4 (identical setup) | Core declared in `pyproject.toml` and locked in `uv.lock` (`numpy`, `scipy`, `pillow`, `pyyaml`, `imageio`, `imageio-ffmpeg`); on-demand `--extra gpu` + `--torch-backend=auto` + `wilor-mini` covers Steps 3 (SPAN), 4 (FlowHMR), and 5 (WiLoR) |
 | **IK Retargeting & glTF Export (Domain 3)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
 
-### Python Environment Setup with `uv` (Standalone CLI & Dev)
+### Python Environment Setup with `uv` (Identical on Local GPU & Colab)
 
-BYOMocap uses **`pyproject.toml` + `uv.lock` (`[tool.uv] package = false`)** to keep local environments reproducible without interfering with `ComfyUI/custom_nodes/BYOMocap` discovery or host GPU runtimes:
+BYOMocap uses **`pyproject.toml` + `uv.lock` (`[tool.uv] package = false`)** so Local GPU and Colab run the exact same setup and commands (the only difference on Colab is mounting Google Drive for optional model caching):
 
 ```bash
-# 1. Core cross-platform environment (local splicing, fusion, CLI orchestration, tests & lint)
+# 0. Install uv (if not already installed)
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# 1. Core cross-platform environment (splicing, fusion, CLI orchestration, tests & lint)
 uv sync
 
-# 2. Local GPU workstation only (Steps 3 SPAN SR & 5 WiLoR-mini; skip on CPU-only or ComfyUI/Colab hosts)
-uv sync --extra vision --no-install-package torch --no-install-package torchvision
+# 2. On-demand GPU stack for Steps 3 (SPAN SR), 4 (FlowHMR), and 5 (WiLoR-mini)
+uv sync --extra gpu --no-install-package torch --no-install-package torchvision
 uv pip install --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
 uv pip install --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 
-# After adding torch/wilor-mini into .venv, run scripts with --no-sync (or re-sync with --extra vision --inexact)
+# After adding torch/wilor-mini into .venv, invoke CLI scripts with --no-sync (or re-sync with --extra gpu --inexact)
 uv run --no-sync python scripts/local/splice_video_segments.py --help
 ```
 
-- **Step 4 (`FlowHMR`)** runs in its own isolated upstream environment (`run_flowhmr_extract.py` / `BYOMocapFlowHMR(python_exe=...)`) due to gated Meta `SAM 3D Body` and custom CUDA dependencies.
-- **Mode A (`ComfyUI / Colab`)** reuses ComfyUI's or Colab's host PyTorch environment; `BYOMocap` custom nodes default to `sys.executable` unless `python_exe` is explicitly set.
+- **Mode A (`ComfyUI` Host)** runs inside ComfyUI's own Python venv (`/path/to/comfyui-venv/bin/python`); `BYOMocap` custom nodes default to `sys.executable` unless `python_exe` is explicitly set (and Step 2 `run_minimax_h3_video.py` accepts `--comfy-python` to auto-start ComfyUI inside that venv).
 
 ---
 
@@ -109,7 +111,7 @@ from google.colab import drive
 drive.mount('/content/drive')
 
 # Set HF_TOKEN via Colab Secrets or upload ephemeral /content/.hf_token (deleted automatically after caching)
-!python3 scripts/colab/cache_models_to_drive.py --drive-root /content/drive/MyDrive/byomocap
+!uv run --no-sync python scripts/colab/cache_models_to_drive.py --drive-root /content/drive/MyDrive/byomocap
 drive.flush_and_unmount()
 ```
 
