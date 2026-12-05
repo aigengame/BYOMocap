@@ -1,0 +1,23 @@
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    name: Manage Release PR & GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Google release-please
+        uses: googleapis/release-please-action@v4
+        with:
+          # Configure optional secret RELEASE_PLEASE_TOKEN (Fine-grained PAT / GitHub App token
+          # with contents:write + pull-requests:write) so Release PRs automatically trigger CI
+          # checks on branch-protected `main`. Falls back cleanly to GITHUB_TOKEN when unset.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
