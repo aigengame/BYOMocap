@@ -22,9 +22,9 @@
 
 告别千篇一律的现成动作包与高成本棚拍：用**你自选**的 AI 视频模型（`MiniMax-H3`、`Wan` 等）与算力（本地 CUDA 或 Colab）“执导” **Jet**，将提取出的高精度 3D 动作直接重定向至**你自己的游戏角色**（`glTF 2.0`）——稳健贴地、`< 4 mm` 双手持械锁定、60fps 开箱即用。
 
-原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt `13m55s` 实测跑通），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows 无头 Blender 导出。
+原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt 实测跑通单段 I2V `13m55s` 与两段式 FLF2V + 拼接 `26m01s`），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows 无头 Blender 导出。
 
-## 实效展示（Showcase）：认识 `Jet` → 端到端游戏级 3D 动作
+## 实效展示（Showcase）：`Jet` → 关键帧锚定视频生成 → 游戏级 3D 动作
 
 ### 1. `Jet` — BYOMocap 虚拟动捕演员（`v2` 视觉工程规范）
 *不是最终游戏美术角色，而是一套面向生成式视频与单目 3D 视觉模型反向工程的 **“软件化动捕服”**。* 与其直接用披风、盔甲或戴手套的最终角色生成视频（会严重破坏单目深度、手部检出率与武器刚性），**BYOMocap** 将标准虚拟武行演员 **Jet** 与目标游戏角色彻底解耦，从源头决定下游动作提取的上限：
@@ -42,15 +42,40 @@
 
 完整制作规范与提示词要素详见 [docs/JET_SPEC.md](docs/JET_SPEC.md)。
 
-正是因为 **Jet** 在源头清除了衣物遮挡、机位漂移与道具形变，下游管线才能直接从 Jet 演出的慢放视频中恢复高保真 3D 动作，并一键重定向到**任意风格**的目标游戏角色：
+### 2. 执导 `Jet` — 基于关键帧锚定的慢放动作视频生成
+下游 3D 动作提取的精度高度依赖源视频质量。我们首先基于 `Jet` 在严格一致的 35° 固定机位与斜向地面网格上，通过 ImageGen 设计并产出**关键帧锚点**；随后在锁定机位提示词与配置约束下（**`720p+`、原生 `24 fps`、`0.5×` 慢放**）交由视频模型（如开源 33B **MiniMax-H3**）生成原始动作视频，再经确定性 `1080p` SPAN 超分进入 3D 提取。对于平地连贯招式采用**单段 I2V**，对于复杂腾空/多节拍招式采用**分段 FLF2V 生成后再帧精确拼接**（第二段 `drop_seam_frames=1` 去重边界帧）：
 
-### 2. `Jet` 实战 — 弓步直刺（Staff Thrust · 低弓步爆发突刺）
+- **范式 A — 单段 I2V（`Staff Thrust` 弓步直刺）**：仅需 1 张 ImageGen 起始锚点图 + 分段时间轴提示词（`[0–0.5s]` 蓄势 → `[0.5–1.5s]` 低弓步直刺 → `[1.5–2.2s]` 峰值定格 → `[2.2–3.0s]` 收势），既保证爆发轨迹精准，又不锁死自然收势。
+
+| ImageGen 起始锚点图（`I2V` 输入） | 生成的 `0.5×` 慢放核心节拍（`720p @ 24 fps → 1080p SPAN`） |
+| :---: | :---: |
+| ![弓步直刺起始锚点图](showcase/keyframes/thrust_start_anchor.png) | ![弓步直刺 I2V 核心节拍](showcase/keyframes/thrust_i2v_key_beats.png) |
+
+- **范式 B — 两段式 FLF2V + 无缝拼接（`Leap Slam` 腾空下劈）**：3 张棚拍完全一致的 ImageGen 关键帧分别锚定两段慢放视频（**第一段**：`Key-A → Key-B` 起跳至空中最高点，**第二段**：`Key-B → Key-C` 过顶下劈至落地定格），以 `Key-B` 为共享边界帧实现零跳变无缝拼接。
+
+| `Key-A` · 下蹲起跳（S1 首帧） | `Key-B` · 腾空剪刀跃最高点（S1 尾帧 / S2 首帧） | `Key-C` · 落地重劈（S2 尾帧） |
+| :---: | :---: | :---: |
+| ![腾空下劈 Key-A 起跳](showcase/keyframes/leap_slam_key_a_launch.png) | ![腾空下劈 Key-B 空中最高点](showcase/keyframes/leap_slam_key_b_apex.png) | ![腾空下劈 Key-C 落地重劈](showcase/keyframes/leap_slam_key_c_impact.png) |
+
+<details>
+<summary><strong>展开查看 16 帧无缝拼接质检条（93f 示例素材：S1 → f55 S2 SEAM → S2）</strong></summary>
+
+![腾空下劈 16 帧无缝拼接条](showcase/keyframes/leap_slam_spliced_16f_strip.png)
+
+</details>
+
+完整提示词契约、负向提示词与两段式 FLF2V 拼接配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。
+
+### 3. `Jet` In Action — 端到端 3D 动作提取与游戏角色重定向
+正是因为 **Jet** 与关键帧锚定的 `0.5×` 慢放拍摄在源头清除了衣物遮挡、机位漂移与道具形变，下游 `FlowHMR` + `WiLoR-mini` + 手械耦合 IK 才能稳定恢复高保真 3D 动作，并一键重定向到**任意风格**的目标游戏角色：
+
+#### 3.1 弓步直刺（Staff Thrust · 低弓步爆发突刺）
 ![弓步直刺同屏对比](showcase/videos/hero_thrust.gif)
 
 - 完整视频：[1080p 输入 AI 视频](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_thrust_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_thrust.mp4)
 - 关键帧 A/B 对比图：[FlowHMR vs. GVHMR（2×6 帧）](showcase/charts/ab_keyframes_thrust.png) · 示例姿态数据：[`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz)
 
-### 3. `Jet` 实战 — 腾空下劈（Leap Slam · 空中收腿剪刀跃过顶劈砍）
+#### 3.2 腾空下劈（Leap Slam · 空中收腿剪刀跃过顶劈砍）
 ![腾空下劈同屏对比](showcase/videos/hero_leap_slam.gif)
 
 - 完整视频：[1080p 输入 AI 视频](showcase/videos/input_leap_slam_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_leap_slam_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_leap_slam.mp4)
@@ -65,7 +90,7 @@
 </p>
 
 - **双模式编排架构（Full ComfyUI E2E 全管线 + 独立模块化 CLI）**：
-  - **模式 A — Full ComfyUI E2E 全管线（第 2–7 步）**：将本仓库直接克隆/软链至 `ComfyUI/custom_nodes/BYOMocap`，即可启用 6 个内置子进程隔离自定义节点（`BYOMocapSaveVideo`、`BYOMocapSpanSR`、`BYOMocapFlowHMR`、`BYOMocapWiLoRHands`、`BYOMocapFuseBodyHands`、`BYOMocapBlenderCoupledIK`），**零额外第三方 ComfyUI 插件依赖**。已在 Colab L4（`--fast-disk --cache-none`）上实测单次不断点 Prompt `13m55s` 跑通开源 33B [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3)（`INT8_CONVROT`，`1280×704 @ 24 fps`，`0.5×` 慢放）至解耦 `.glb` 导出全链路（[`workflows/comfyui/`](workflows/comfyui/README.md)）。
+  - **模式 A — Full ComfyUI E2E 全管线（第 2–7 步）**：将本仓库直接克隆/软链至 `ComfyUI/custom_nodes/BYOMocap`，即可启用 7 个内置子进程隔离自定义节点（`BYOMocapSaveVideo`、`BYOMocapSpliceVideos`、`BYOMocapSpanSR`、`BYOMocapFlowHMR`、`BYOMocapWiLoRHands`、`BYOMocapFuseBodyHands`、`BYOMocapBlenderCoupledIK`），**零额外第三方 ComfyUI 插件依赖**。已在 Colab L4（`--fast-disk --cache-none`）上实测跑通**范式 A 单段 I2V（`13m55s` 图执行）**与**范式 B 两段式 FLF2V + 无缝拼接（`26m01s` 图执行）**全链路，均以开源 33B [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3)（`INT8_CONVROT`，`1280×704 @ 24 fps`，`0.5×` 慢放）直出解耦 `.glb`（[`workflows/comfyui/`](workflows/comfyui/README.md)）。
   - **模式 B — 独立模块化 CLI（单一事实源）**：所有 ComfyUI 自定义节点均为薄封装，底层直接调用解耦的原子 CLI 脚本（`scripts/colab/*.py`、`scripts/local/*.py`），通过标准 `.mp4` / `.npz` / `.glb` 契约衔接，脱离 ComfyUI 亦可按需单独调用或灵活组合。
 - **默认 3D 全身恢复主干（`flowhmr_base` + `--static_camera`）**：保留腾空、低弓步、劈砍等高动态爆发幅度，地面高度漂移低至 `0.1–1.9 cm`；在 35° 固定棚拍机位下与 `--camera pi4` 差异 `< 0.2 cm`，16 GB 显存即可稳定运行。
 - **平地稳态平滑招式（附加 `--also-latest`）**：格挡、起手/收势、待机转换等平地招式可在执行 `scripts/colab/run_flowhmr_extract.py` 时附加 `--also-latest`（复用 FlowHMR 缓存的前序检测与 SAM 特征，仅多花约 `+1.3 s`，全身抖动再降约 `26%`），按动作幅度与顺滑度择优使用。
@@ -131,9 +156,10 @@ cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/
 cd /path/to/ComfyUI && python3 main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
 ```
 
-- **全链路第 2–7 步（开源 33B MiniMax-H3 → glTF 2.0）**：提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json)（Colab L4 单次 Prompt `13m55s` 实测通过；默认 `blend_in="AUTO_TEST_RIG"` 使用内置 MIT 极简程序化冒烟骨架验证 `G1` 玩法契约、`G3` 双手持械锁定与解耦 `.glb` 导出，正式生产请替换为已标定的角色 `.blend` 以校验完整 `G2` 生物力学阈值）。
+- **范式 A — 单段 I2V（第 2–7 步，如弓步直刺）**：提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json)（Colab L4 单次 Prompt `13m55s` 实测通过；默认 `blend_in="AUTO_TEST_RIG"` 使用内置 MIT 极简程序化冒烟骨架，正式生产替换为已标定的角色 `.blend` 以完成完整 `G2` 生物力学校验）。
+- **范式 B — 两段式 FLF2V + 无缝拼接（第 2–7 步，如腾空下劈）**：复制 `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` 到 `ComfyUI/input/`，提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json)（Colab L4 单次 Prompt 图执行 `26m01s` 实测通过：`MiniMax-H3` `length=57/41` 解码产出 `73f + 56f − 1f/seam = 128f` 经 `BYOMocapSpliceVideos` 无缝拼接，地面漂移 `1.03 cm`，在 `blend_in="AUTO_TEST_RIG"` 上 `G3_weapon_lock PASS` `0.00/0.00 cm`——正式生产替换为已标定角色 `.blend` 完成 `G2` 生物力学校验；`G1` 当前因 `validate_motion.py` 尚未配置竖劈契约而回退至横扫契约 `staff_heavy_sweep`）。
 - **下游第 3–7 步（接入任意视频模型/素材）**：提交 [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json)，在节点 `100` 接入任意 `720p+` 慢放视频（如 Wan / Kling / Seedance / Veo 产出；若素材已是 1080p，也可直接连入 `BYOMocapFlowHMR` 跳过超分）。
-- **Colab L4 自动化端到端校验脚本**：使用 `scripts/colab/run_comfyui_e2e_verify.py`（参数见 `python3 scripts/colab/run_comfyui_e2e_verify.py --help`）可一键完成环境配置、`--fast-disk --cache-none` 启动、提交全图、Gate-4 评分输出与产物打包。6 个自定义节点的完整参数与独立 `python_exe` / `blender_exe` 隔离说明见 [`workflows/comfyui/README.md`](workflows/comfyui/README.md)。
+- **Colab L4 自动化端到端校验脚本**：使用 `scripts/colab/run_comfyui_e2e_verify.py`（支持 `--mode single_i2v` 与 `--mode flf2v_2stage`，参数见 `--help`）可一键完成环境配置、`--fast-disk --cache-none` 启动、提交全图、Gate-4 评分输出与产物打包。7 个自定义节点的完整参数与独立 `python_exe` / `blender_exe` 隔离说明见 [`workflows/comfyui/README.md`](workflows/comfyui/README.md)。
 
 ---
 
@@ -153,13 +179,29 @@ python3 scripts/colab/cache_models_to_drive.py \
 
 #### 2. AI 慢放动作视频生成（独立 MiniMax-H3 CLI 或其它任意视频模型）
 - **快速试跑（零视频生成成本）**：若想先体验下游 3D 提取与 Blender IK，可直接使用内置 1080p 示例 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
-- **独立运行开源 33B MiniMax-H3 CLI**（`1280×704 @ 24 fps`，`0.5×` 慢放，支持单图 I2V 与 `--end-image` 首尾帧 FLF2V）：
+- **范式 A — 单段 I2V（独立 MiniMax-H3 CLI）**（`1280×704 @ 24 fps`，`0.5×` 慢放）：
 ```bash
 python3 scripts/colab/run_minimax_h3_video.py \
-  --start-image showcase/actor_ref/proxy_actor_v2_35deg_master.png \
+  --start-image showcase/keyframes/thrust_start_anchor.png \
   --prompt "Locked static 35-degree oblique studio camera, 0.5x slow-motion martial arts straight two-handed staff thrust, full body inside frame, zero motion blur." \
   --out-mp4 input_720p_slow.mp4 \
   --width 1280 --height 704 --length 73 --steps 20 --seed 42
+```
+- **范式 B — 两段式 FLF2V + 帧精确去重无缝拼接（腾空下劈）**：
+```bash
+# 第一段（Key-A -> Key-B）与第二段（Key-B -> Key-C）
+python3 scripts/colab/run_minimax_h3_video.py \
+  --start-image showcase/keyframes/leap_slam_key_a_launch.png \
+  --end-image showcase/keyframes/leap_slam_key_b_apex.png \
+  --prompt "<第一段起跳至腾空最高点提示词>" --out-mp4 seg1.mp4 --length 57 --seed 42
+python3 scripts/colab/run_minimax_h3_video.py \
+  --start-image showcase/keyframes/leap_slam_key_b_apex.png \
+  --end-image showcase/keyframes/leap_slam_key_c_impact.png \
+  --prompt "<第二段最高点下劈至落地提示词>" --out-mp4 seg2.mp4 --length 41 --seed 43
+
+# 帧精确无缝拼接（自动去掉第二段首帧重复的 Key-B）
+python3 scripts/local/splice_video_segments.py \
+  --videos seg1.mp4 seg2.mp4 --out input_720p_slow.mp4 --drop-seam-frames 1
 ```
   提示词契约与其它候选视频模型（`Wan 2.1/2.2`、`Kling`、`Seedance`、`Veo`、`HunyuanVideo`、`LTX-Video`）详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。
 

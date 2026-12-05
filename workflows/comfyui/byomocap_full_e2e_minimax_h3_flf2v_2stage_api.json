@@ -1,0 +1,388 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "minimax_h3_fl2va_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "type": "minimax",
+      "device": "default"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+    }
+  },
+  "4a": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "leap_slam_key_a_launch.png"
+    }
+  },
+  "4b": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "leap_slam_key_b_apex.png"
+    }
+  },
+  "4c": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "leap_slam_key_c_impact.png"
+    }
+  },
+  "5a": {
+    "class_type": "MiniMaxH3ImageToVideo",
+    "inputs": {
+      "prompt": "Realistic motion-capture studio footage, static locked-off tripod camera at true 35-degree oblique angle, wide full-body shot, flat even shadowless studio lighting, seamless light-gray cyclorama background, crisp diagonal light-gray perspective grid floor, filmed in crisp 0.4x slow motion, razor-sharp focus, zero motion blur, zero camera movement, no zoom, no pan, no cuts.\n\nSubject: The exact athletic martial artist in the skin-tight matte dark charcoal compression shirt and leggings with cyan joint tracking bands, bare hands, gripping the completely straight rigid 2.1-meter terracotta-brown wooden bo staff with bright orange tape wraps at both ends.\n\nStage 1 (Launch to Airborne Apex): From the crouched ready stance, the martial artist explodes powerfully upward off both feet into an athletic mid-air scissor-tuck leap while raising the completely straight rigid wooden staff high overhead with both bare hands firmly locked on the shaft, reaching the exact peak airborne tuck pose in the end frame. Keep full body and both orange staff tips strictly inside frame.",
+      "width": 1280,
+      "height": 704,
+      "length": 57,
+      "clip": [
+        "2",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "first_frame": [
+        "4a",
+        0
+      ],
+      "last_frame": [
+        "4b",
+        0
+      ]
+    }
+  },
+  "6a": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 42
+    }
+  },
+  "7a": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "res_multistep"
+    }
+  },
+  "8a": {
+    "class_type": "BasicScheduler",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "scheduler": "simple",
+      "steps": 20,
+      "denoise": 1.0
+    }
+  },
+  "9a": {
+    "class_type": "BasicGuider",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "conditioning": [
+        "5a",
+        0
+      ]
+    }
+  },
+  "10a": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "6a",
+        0
+      ],
+      "guider": [
+        "9a",
+        0
+      ],
+      "sampler": [
+        "7a",
+        0
+      ],
+      "sigmas": [
+        "8a",
+        0
+      ],
+      "latent_image": [
+        "5a",
+        1
+      ]
+    }
+  },
+  "11a": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "10a",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "12a": {
+    "class_type": "BYOMocapSaveVideo",
+    "inputs": {
+      "images": [
+        "11a",
+        0
+      ],
+      "output_dir": "outputs/byomocap_comfy/video",
+      "filename_prefix": "e2e_leap_slam_s1_720p",
+      "fps": 24.0,
+      "crf": 15,
+      "free_comfy_vram": true
+    }
+  },
+  "5b": {
+    "class_type": "MiniMaxH3ImageToVideo",
+    "inputs": {
+      "prompt": "Realistic motion-capture studio footage, static locked-off tripod camera at true 35-degree oblique angle, wide full-body shot, flat even shadowless studio lighting, seamless light-gray cyclorama background, crisp diagonal light-gray perspective grid floor, filmed in crisp 0.4x slow motion, razor-sharp focus, zero motion blur, zero camera movement, no zoom, no pan, no cuts.\n\nSubject: The exact athletic martial artist in the skin-tight matte dark charcoal compression shirt and leggings with cyan joint tracking bands, bare hands, gripping the completely straight rigid 2.1-meter terracotta-brown wooden bo staff with bright orange tape wraps at both ends.\n\nStage 2 (Airborne Apex to Grounded Cleave Impact): From the peak airborne scissor-tuck pose with the rigid wooden staff raised high overhead, the martial artist drives explosively downward, landing solidly into a deep grounded forward lunge while slamming the completely straight rigid staff down onto the floor grid into the exact impact pose in the end frame. Both bare hands remain firmly locked on the shaft; full body and both orange staff tips stay strictly inside frame.",
+      "width": 1280,
+      "height": 704,
+      "length": 41,
+      "clip": [
+        "2",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "first_frame": [
+        "4b",
+        0
+      ],
+      "last_frame": [
+        "4c",
+        0
+      ]
+    }
+  },
+  "6b": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 43
+    }
+  },
+  "7b": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "res_multistep"
+    }
+  },
+  "8b": {
+    "class_type": "BasicScheduler",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "scheduler": "simple",
+      "steps": 20,
+      "denoise": 1.0
+    }
+  },
+  "9b": {
+    "class_type": "BasicGuider",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "conditioning": [
+        "5b",
+        0
+      ]
+    }
+  },
+  "10b": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "6b",
+        0
+      ],
+      "guider": [
+        "9b",
+        0
+      ],
+      "sampler": [
+        "7b",
+        0
+      ],
+      "sigmas": [
+        "8b",
+        0
+      ],
+      "latent_image": [
+        "5b",
+        1
+      ]
+    }
+  },
+  "11b": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "10b",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "12b": {
+    "class_type": "BYOMocapSaveVideo",
+    "inputs": {
+      "images": [
+        "11b",
+        0
+      ],
+      "output_dir": "outputs/byomocap_comfy/video",
+      "filename_prefix": "e2e_leap_slam_s2_720p",
+      "fps": 24.0,
+      "crf": 15,
+      "free_comfy_vram": true
+    }
+  },
+  "12s": {
+    "class_type": "BYOMocapSpliceVideos",
+    "inputs": {
+      "video_1": [
+        "12a",
+        0
+      ],
+      "video_2": [
+        "12b",
+        0
+      ],
+      "out_dir": "outputs/byomocap_comfy/video",
+      "tag": "e2e_leap_slam",
+      "drop_seam_frames": 1,
+      "crf": 15,
+      "video_3": "",
+      "video_4": "",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "13": {
+    "class_type": "BYOMocapSpanSR",
+    "inputs": {
+      "video_path": [
+        "12s",
+        0
+      ],
+      "out_dir": "outputs/byomocap_comfy/video",
+      "tag": "e2e_leap_slam",
+      "target_width": 1920,
+      "target_height": 1080,
+      "crf": 15,
+      "model_path": "",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "20": {
+    "class_type": "BYOMocapFlowHMR",
+    "inputs": {
+      "video_path": [
+        "13",
+        0
+      ],
+      "tag": "e2e_leap_slam",
+      "also_latest": false,
+      "out_dir": "outputs/byomocap_comfy/flowhmr",
+      "work_dir": "",
+      "smplh_npz": "",
+      "drive_root": "",
+      "rclone_remote": "",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "21": {
+    "class_type": "BYOMocapWiLoRHands",
+    "inputs": {
+      "video_path": [
+        "13",
+        0
+      ],
+      "body_fk_npz": [
+        "20",
+        0
+      ],
+      "tag": "e2e_leap_slam",
+      "out_dir": "outputs/byomocap_comfy/wilor",
+      "det_imgsz_max": 1280,
+      "wrist_roi": "fallback",
+      "config_path": "configs/pipeline.example.yaml",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "22": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "21",
+        1
+      ],
+      "filename_prefix": "e2e_leap_slam_wilor_qc"
+    }
+  },
+  "23": {
+    "class_type": "BYOMocapFuseBodyHands",
+    "inputs": {
+      "flowhmr_fk_npz": [
+        "20",
+        0
+      ],
+      "wilor_npz": [
+        "21",
+        0
+      ],
+      "tag": "e2e_leap_slam",
+      "out_dir": "outputs/byomocap_comfy/fused",
+      "python_exe": ""
+    }
+  },
+  "24": {
+    "class_type": "BYOMocapBlenderCoupledIK",
+    "inputs": {
+      "fullbody_npz": [
+        "23",
+        0
+      ],
+      "rig_profile": "configs/rig_profiles/biped_arp_staff.json",
+      "action_config": "configs/examples/thrust_leap_slam.json",
+      "action_filter": "staff_skill_leap_slam",
+      "tag": "e2e_leap_slam",
+      "out_dir": "outputs/byomocap_comfy/export",
+      "blend_in": "AUTO_TEST_RIG",
+      "blender_exe": "",
+      "render_qc": false
+    }
+  }
+}

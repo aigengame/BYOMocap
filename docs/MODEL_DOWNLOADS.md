@@ -57,14 +57,18 @@ On a local CUDA machine, you do **not** need Google Drive or `rclone`:
 
 Upload `smplh/neutral/model.npz` once to your Google Drive at:
 ```text
-<MyDrive>/byomocap/body_models/smplh/neutral/model.npz
+<MyDrive>/byomocap/01_models/body_models/smplh/neutral/model.npz
 ```
 
 Then run `scripts/colab/cache_models_to_drive.py` on a **free Colab CPU runtime** (zero GPU quota!) to populate:
 ```text
 <MyDrive>/byomocap/
-├── body_models/smplh/neutral/model.npz
+├── 00_infra/
+│   └── blender/
+│       └── blender-5.2.1-linux-x64.tar.xz   # optional cached headless Blender
 └── 01_models/
+    ├── body_models/
+    │   └── smplh/neutral/model.npz
     ├── upscale_models/
     │   └── 2xNomosUni_span_multijpg_ldl.safetensors
     └── flowhmr/

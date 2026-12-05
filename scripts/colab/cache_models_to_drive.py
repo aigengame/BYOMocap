@@ -11,7 +11,7 @@ Supports two automatic transfer modes:
 
 Prerequisites:
   - Pre-upload AMASS Extended SMPL-H (`neutral/model.npz`) from https://mano.is.tue.mpg.de/
-    to `<drive_root>/body_models/smplh/neutral/model.npz`.
+    to `<drive_root>/01_models/body_models/smplh/neutral/model.npz`.
   - Have HuggingFace access approved for `facebook/sam-3d-body-dinov3` and set `HF_TOKEN`
     (or pass `--hf-token-file`).
 """
@@ -112,9 +112,14 @@ def main() -> None:
 
     manifest: list[dict] = []
     try:
-        # 1. Verify pre-uploaded AMASS Extended SMPL-H neutral model
-        smplh_rel = "body_models/smplh/neutral/model.npz"
+        # 1. Verify pre-uploaded AMASS Extended SMPL-H neutral model (canonical under 01_models/, with legacy fallback)
+        smplh_rel = "01_models/body_models/smplh/neutral/model.npz"
         smplh_sz = drive_file_size(smplh_rel)
+        if smplh_sz <= 80_000_000:
+            legacy_sz = drive_file_size("body_models/smplh/neutral/model.npz")
+            if legacy_sz > 80_000_000:
+                smplh_rel = "body_models/smplh/neutral/model.npz"
+                smplh_sz = legacy_sz
         if smplh_sz > 80_000_000:
             print(f"[OK-EXISTING] {smplh_rel} ({smplh_sz/1e6:.2f} MB)", flush=True)
             manifest.append({"path": smplh_rel, "size_mb": round(smplh_sz / 1e6, 2), "status": "cached"})

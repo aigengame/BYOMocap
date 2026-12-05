@@ -24,12 +24,12 @@ Choose any `720p+` I2V / FLF2V model (and whichever ComfyUI integration or deplo
 ## 2. Single-Stage I2V vs. Two-Stage FLF2V
 
 - **Single-Stage I2V (Image-to-Video)** — Best for grounded strikes, lunges, blocks, and idles (e.g., **Staff Thrust**):
-  - Input: `proxy_actor_v2_35deg_master.png` as `start_image`.
-  - Duration & Resolution: `3–5 s` at `0.5×` slow motion, keeping native generator FPS (e.g., `1280×704 @ 24 fps`, `73 frames = 3.0 s` on MiniMax-H3, where `704 = 22×32` satisfies the VAE's mod-32 stride and `BYOMocapSpanSR` cleanly upscales to `1920×1080`).
+  - Input: `proxy_actor_v2_35deg_master.png` or an action-specific ImageGen start anchor (e.g. [`showcase/keyframes/thrust_start_anchor.png`](../showcase/keyframes/thrust_start_anchor.png)) as `first_frame` / `start_image`.
+  - Duration & Resolution: `3–5 s` at `0.5×` slow motion, keeping native generator FPS (e.g., `1280×704 @ 24 fps`, `73 frames = 3.0 s` on MiniMax-H3, where `704 = 22×32` satisfies the VAE's mod-32 stride and `BYOMocapSpanSR` cleanly upscales to `1920×1080`; see [`showcase/keyframes/thrust_i2v_key_beats.png`](../showcase/keyframes/thrust_i2v_key_beats.png)).
 - **Two-Stage FLF2V (First-Last-Frame-to-Video)** — Best for extreme airborne or multi-beat acrobatics (e.g., **Leap Slam**):
-  - Generate consistent studio keyframes (Start Stance `Key-A` → Airborne Apex `Key-B` → Grounded Impact `Key-C`) from the same 35° fixed camera.
+  - Generate consistent studio keyframes from the exact same 35° fixed camera: Start Launch [`Key-A`](../showcase/keyframes/leap_slam_key_a_launch.png) → Airborne Apex [`Key-B`](../showcase/keyframes/leap_slam_key_b_apex.png) → Grounded Impact [`Key-C`](../showcase/keyframes/leap_slam_key_c_impact.png).
   - Generate Segment 1 (`Key-A -> Key-B`) and Segment 2 (`Key-B -> Key-C`) at `0.35×–0.5×` slow motion.
-  - Concatenate frame-accurately in ComfyUI using **`ImageBatch`** while dropping the duplicated `Key-B` boundary frame from Segment 2 (e.g., `skip_first_frames=1` in `VHS_LoadVideo` or `ImageFromBatch`) before Step 3 (`SPAN 1080p`).
+  - Splice segments frame-accurately while dropping the duplicated `Key-B` boundary frame (`--drop-seam-frames 1`) using **`scripts/local/splice_video_segments.py`** (Standalone CLI) or **`BYOMocapSpliceVideos`** (ComfyUI Full E2E node) before Step 3 (`SPAN 1080p`). See [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](../workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json) and the verified 16-frame strip in [`showcase/keyframes/leap_slam_spliced_16f_strip.png`](../showcase/keyframes/leap_slam_spliced_16f_strip.png).
 
 ---
 
@@ -45,7 +45,7 @@ Always enforce **four invariants** in your prompt so downstream `FlowHMR (--stat
 ### Example A — Grounded Strike (`Staff Thrust`, Single-Stage I2V)
 ```text
 Locked static 35-degree oblique studio camera, zero camera pan, zero zoom, fixed diagonal floor perspective grid.
-Smooth 0.5x slow-motion martial arts capture: starting from a ready stance, the proxy actor drops smoothly into a deep low bow stance and drives a straight two-handed forward staff thrust toward the front-right, holding full extension briefly before recovering.
+Smooth 0.5x slow-motion martial arts capture: starting from a ready stance, the proxy actor drops smoothly into a deep low bow stance and drives a straight two-handed forward staff thrust toward the forward-left, holding full extension briefly before recovering.
 Both bare hands stay clearly visible and firmly locked on the rigid straight wooden staff, feet planted cleanly on the floor grid, full body inside frame, sharp lighting, zero motion blur.
 ```
 

@@ -117,6 +117,79 @@ class BYOMocapSaveVideo:
         return (str(out_mp4), int(n_frames))
 
 
+class BYOMocapSpliceVideos:
+    """Pattern B bridge: Frame-accurately splice 2–4 FLF2V video segments with seam deduplication."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video_1": ("STRING", {"default": ""}),
+                "video_2": ("STRING", {"default": ""}),
+                "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/video"}),
+                "tag": ("STRING", {"default": "clip_spliced"}),
+                "drop_seam_frames": ("INT", {"default": 1, "min": 0, "max": 16}),
+                "crf": ("INT", {"default": 15, "min": 0, "max": 35}),
+            },
+            "optional": {
+                "video_3": ("STRING", {"default": ""}),
+                "video_4": ("STRING", {"default": ""}),
+                "python_exe": ("STRING", {"default": ""}),
+                "free_comfy_vram": ("BOOLEAN", {"default": True}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "INT", "STRING")
+    RETURN_NAMES = ("spliced_video_path", "total_frames", "splice_meta_json")
+    FUNCTION = "splice_videos"
+    OUTPUT_NODE = True
+    CATEGORY = "BYOMocap/Video"
+
+    def splice_videos(
+        self,
+        video_1: str,
+        video_2: str,
+        out_dir: str,
+        tag: str,
+        drop_seam_frames: int,
+        crf: int,
+        video_3: str = "",
+        video_4: str = "",
+        python_exe: str = "",
+        free_comfy_vram: bool = True,
+    ):
+        if free_comfy_vram:
+            release_comfy_vram()
+
+        segs = [resolve_repo_path(v) for v in (video_1, video_2, video_3, video_4) if v and v.strip()]
+        if len(segs) < 2:
+            raise ValueError("BYOMocapSpliceVideos requires at least video_1 and video_2.")
+
+        od = Path(out_dir).expanduser()
+        if not od.is_absolute():
+            od = REPO_ROOT / od
+        od.mkdir(parents=True, exist_ok=True)
+        out_mp4 = (od / f"{tag}_720p_spliced.mp4").resolve()
+        meta_path = (od / f"{tag}_splice_meta.json").resolve()
+
+        script = str(REPO_ROOT / "scripts/local/splice_video_segments.py")
+        cmd = [
+            resolve_python_exe(python_exe),
+            script,
+            "--videos", *segs,
+            "--out", str(out_mp4),
+            "--drop-seam-frames", str(int(drop_seam_frames)),
+            "--crf", str(int(crf)),
+            "--out-meta", str(meta_path),
+        ]
+        run_cli(cmd, label="BYOMocapSpliceVideos")
+
+        meta_text = meta_path.read_text() if meta_path.exists() else "{}"
+        meta_obj = json.loads(meta_text) if meta_text.strip() else {}
+        total_frames = int(meta_obj.get("actual_frames", 0))
+        return (str(out_mp4), total_frames, meta_text)
+
+
 class BYOMocapSpanSR:
     """Step 3 (CLI-parity): Zero-hallucination 1080p 2xNomosUni SPAN super-resolution on an MP4 path."""
 
@@ -496,6 +569,7 @@ class BYOMocapBlenderCoupledIK:
 
 NODE_CLASS_MAPPINGS = {
     "BYOMocapSaveVideo": BYOMocapSaveVideo,
+    "BYOMocapSpliceVideos": BYOMocapSpliceVideos,
     "BYOMocapSpanSR": BYOMocapSpanSR,
     "BYOMocapFlowHMR": BYOMocapFlowHMR,
     "BYOMocapWiLoRHands": BYOMocapWiLoRHands,
@@ -505,6 +579,7 @@ NODE_CLASS_MAPPINGS = {
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "BYOMocapSaveVideo": "BYOMocap · Save Video (MP4)",
+    "BYOMocapSpliceVideos": "BYOMocap · Splice Video Segments (FLF2V)",
     "BYOMocapSpanSR": "BYOMocap · 1080p SPAN SR (CLI)",
     "BYOMocapFlowHMR": "BYOMocap · FlowHMR Body 3D",
     "BYOMocapWiLoRHands": "BYOMocap · WiLoR-mini Hands 3D",

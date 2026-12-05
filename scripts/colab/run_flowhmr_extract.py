@@ -237,9 +237,13 @@ def main() -> None:
         if not smplh_dst.exists():
             if smplh_raw.exists():
                 shutil.copy2(smplh_raw, smplh_dst)
-            elif not link_or_copy("body_models/smplh/neutral/model.npz", smplh_dst):
-                if not rclone_pull("body_models/smplh/neutral/model.npz", smplh_dst):
-                    raise FileNotFoundError("Missing SMPL-H neutral/model.npz; pass --smplh-npz or see docs/MODEL_DOWNLOADS.md")
+            elif not (
+                link_or_copy("01_models/body_models/smplh/neutral/model.npz", smplh_dst)
+                or link_or_copy("body_models/smplh/neutral/model.npz", smplh_dst)
+                or rclone_pull("01_models/body_models/smplh/neutral/model.npz", smplh_dst)
+                or rclone_pull("body_models/smplh/neutral/model.npz", smplh_dst)
+            ):
+                raise FileNotFoundError("Missing SMPL-H neutral/model.npz; pass --smplh-npz or see docs/MODEL_DOWNLOADS.md")
 
         jreg_dst = repo / "assets/body_models/smpl_neutral_J_regressor.pt"
         if not jreg_dst.exists():
