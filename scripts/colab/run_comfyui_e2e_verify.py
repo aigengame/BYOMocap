@@ -55,6 +55,35 @@ DEFAULT_THRUST_PROMPT = (
     "Camera: 100% locked static tripod, zero camera shake or zoom, keeping head, both feet, both bare hands, and both bright orange staff tips strictly inside frame at all times."
 )
 
+DEFAULT_LEAP_S1_PROMPT = (
+    "Realistic motion-capture studio footage, static locked-off tripod camera at true 35-degree oblique angle, "
+    "wide full-body shot, flat even shadowless studio lighting, seamless light-gray cyclorama background, "
+    "crisp diagonal light-gray perspective grid floor, filmed in crisp 0.4x slow motion, razor-sharp focus, "
+    "zero motion blur, zero camera movement, no zoom, no pan, no cuts.\n\n"
+    "Subject: The exact athletic martial artist in the skin-tight matte dark charcoal compression shirt and leggings "
+    "with cyan joint tracking bands, bare hands, gripping the completely straight rigid 2.1-meter terracotta-brown "
+    "wooden bo staff with bright orange tape wraps at both ends.\n\n"
+    "Stage 1 (Launch to Airborne Apex): From the crouched ready stance, the martial artist explodes powerfully "
+    "upward off both feet into an athletic mid-air scissor-tuck leap while raising the completely straight rigid "
+    "wooden staff high overhead with both bare hands firmly locked on the shaft, reaching the exact peak airborne "
+    "tuck pose in the end frame. Keep full body and both orange staff tips strictly inside frame."
+)
+
+DEFAULT_LEAP_S2_PROMPT = (
+    "Realistic motion-capture studio footage, static locked-off tripod camera at true 35-degree oblique angle, "
+    "wide full-body shot, flat even shadowless studio lighting, seamless light-gray cyclorama background, "
+    "crisp diagonal light-gray perspective grid floor, filmed in crisp 0.4x slow motion, razor-sharp focus, "
+    "zero motion blur, zero camera movement, no zoom, no pan, no cuts.\n\n"
+    "Subject: The exact athletic martial artist in the skin-tight matte dark charcoal compression shirt and leggings "
+    "with cyan joint tracking bands, bare hands, gripping the completely straight rigid 2.1-meter terracotta-brown "
+    "wooden bo staff with bright orange tape wraps at both ends.\n\n"
+    "Stage 2 (Airborne Apex to Grounded Cleave Impact): From the peak airborne scissor-tuck pose with the rigid "
+    "wooden staff raised high overhead, the martial artist drives explosively downward, landing solidly into a deep "
+    "grounded forward lunge while slamming the completely straight rigid staff down onto the floor grid into the "
+    "exact impact pose in the end frame. Both bare hands remain firmly locked on the shaft; full body and both "
+    "orange staff tips stay strictly inside frame."
+)
+
 
 def run(cmd: list[str], *, cwd: Path | None = None, check: bool = True) -> None:
     print(f"$ {' '.join(cmd)}", flush=True)
@@ -195,6 +224,7 @@ def ensure_span_model(comfy_dir: Path, drive_root: Path, rclone_conf: Path, remo
 def build_full_e2e_graph(
     base_url: str,
     *,
+    mode: str,
     models: dict[str, str] | None,
     comfy_dir: Path,
     span_model_name: str,
@@ -215,10 +245,16 @@ def build_full_e2e_graph(
     blend_in: str,
     action_filter: str,
     skip_h3_video: str,
+    key_b_name: str = "",
+    key_c_name: str = "",
+    prompt_s2: str = "",
+    length_s2: int = 41,
+    seed_s2: int = 43,
 ) -> dict:
     info_all = http_json(f"{base_url}/object_info")
     required_byo = [
         "BYOMocapSaveVideo",
+        "BYOMocapSpliceVideos",
         "BYOMocapSpanSR",
         "BYOMocapFlowHMR",
         "BYOMocapWiLoRHands",
@@ -227,7 +263,7 @@ def build_full_e2e_graph(
     ]
     missing = [n for n in required_byo if n not in info_all]
     assert not missing, f"BYOMocap custom nodes failed to register in ComfyUI: {missing}"
-    print(f"[COMFY] Verified all 6 BYOMocap custom nodes registered!", flush=True)
+    print(f"[COMFY] Verified all {len(required_byo)} BYOMocap custom nodes registered!", flush=True)
 
     wf: dict = {}
     if skip_h3_video:
@@ -261,78 +297,182 @@ def build_full_e2e_graph(
         all_keys = set(spec["input"].get("required", {}).keys()) | set(spec["input"].get("optional", {}).keys())
         print(f"[COMFY] Using open-source {h3_cls} (keys={sorted(all_keys)})", flush=True)
 
-        h3_inputs: dict = {}
-        if "prompt" in all_keys:
-            h3_inputs["prompt"] = prompt_text
-        elif "positive" in all_keys:
-            h3_inputs["positive"] = ["2b", 0]
-        for k, v in (("width", width), ("height", height), ("length", length), ("batch_size", 1)):
-            if k in all_keys:
-                h3_inputs[k] = v
-        if "clip" in all_keys:
-            h3_inputs["clip"] = ["2", 0]
-        if "vae" in all_keys:
-            h3_inputs["vae"] = ["3", 0]
-        for cand in ("start_image", "first_frame", "first_image", "image", "ref_image"):
-            if cand in all_keys:
-                h3_inputs[cand] = ["4", 0]
-                break
-
         outs = [str(o).upper() for o in spec.get("output", [])]
         cond_idx = outs.index("CONDITIONING") if "CONDITIONING" in outs else 0
         lat_idx = outs.index("LATENT") if "LATENT" in outs else 1
+
+        def _make_h3_inputs(p_txt: str, pos_node_id: str, seg_len: int, first_node_id: str, last_node_id: str | None) -> dict:
+            inp: dict = {}
+            if "prompt" in all_keys:
+                inp["prompt"] = p_txt
+            elif "positive" in all_keys:
+                inp["positive"] = [pos_node_id, 0]
+            for k, v in (("width", width), ("height", height), ("length", seg_len), ("batch_size", 1)):
+                if k in all_keys:
+                    inp[k] = v
+            if "clip" in all_keys:
+                inp["clip"] = ["2", 0]
+            if "vae" in all_keys:
+                inp["vae"] = ["3", 0]
+            for cand in ("start_image", "first_frame", "first_image", "image", "ref_image"):
+                if cand in all_keys:
+                    inp[cand] = [first_node_id, 0]
+                    break
+            if last_node_id is not None:
+                bound = False
+                for cand in ("end_image", "last_frame", "last_image", "end_frame"):
+                    if cand in all_keys:
+                        inp[cand] = [last_node_id, 0]
+                        bound = True
+                        break
+                if not bound:
+                    raise RuntimeError(f"Mode flf2v_2stage requires last_frame input on {h3_cls} (keys={sorted(all_keys)})")
+            return inp
 
         wf.update({
             "1": {"class_type": "UNETLoader", "inputs": {"unet_name": models["diff"], "weight_dtype": "default"}},
             "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": models["te"], "type": clip_type, "device": "default"}},
             "3": {"class_type": "VAELoader", "inputs": {"vae_name": models["vae"]}},
-            "4": {"class_type": "LoadImage", "inputs": {"image": start_img_name}},
-            "5": {"class_type": h3_cls, "inputs": h3_inputs},
-            "6": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
-            "7": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "res_multistep"}},
-            "8": {"class_type": "BasicScheduler", "inputs": {"model": ["1", 0], "scheduler": "simple", "steps": steps, "denoise": 1.0}},
-            "9": {"class_type": "BasicGuider", "inputs": {"model": ["1", 0], "conditioning": ["5", cond_idx]}},
-            "10": {
-                "class_type": "SamplerCustomAdvanced",
-                "inputs": {
-                    "noise": ["6", 0],
-                    "guider": ["9", 0],
-                    "sampler": ["7", 0],
-                    "sigmas": ["8", 0],
-                    "latent_image": ["5", lat_idx],
-                },
-            },
-            "11": {"class_type": "VAEDecode", "inputs": {"samples": ["10", 0], "vae": ["3", 0]}},
-            # Stream 720p MP4 straight to disk and flush 33B H3 RAM/VRAM before 1080p SPAN SR
-            "12": {
-                "class_type": "BYOMocapSaveVideo",
-                "inputs": {
-                    "images": ["11", 0],
-                    "output_dir": str((out_root / "video").resolve()),
-                    "filename_prefix": f"{tag}_720p",
-                    "fps": 24.0,
-                    "crf": 15,
-                    "free_comfy_vram": True,
-                },
-            },
-            # Streaming FP16 1080p SPAN SR in isolated subprocess (<200 MB RAM, ~12s on L4)
-            "13": {
-                "class_type": "BYOMocapSpanSR",
-                "inputs": {
-                    "video_path": ["12", 0],
-                    "out_dir": str((out_root / "video").resolve()),
-                    "tag": tag,
-                    "target_width": 1920,
-                    "target_height": 1080,
-                    "crf": 15,
-                    "model_path": str((comfy_dir / "models/upscale_models" / span_model_name).resolve()),
-                    "python_exe": "",
-                    "free_comfy_vram": True,
-                },
-            },
         })
-        if "positive" in h3_inputs:
-            wf["2b"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt_text, "clip": ["2", 0]}}
+
+        if mode == "flf2v_2stage":
+            assert key_b_name and key_c_name, "flf2v_2stage requires key_b_name and key_c_name"
+            h3_in_a = _make_h3_inputs(prompt_text, "2ba", length, "4a", "4b")
+            h3_in_b = _make_h3_inputs(prompt_s2 or DEFAULT_LEAP_S2_PROMPT, "2bb", length_s2, "4b", "4c")
+            wf.update({
+                "4a": {"class_type": "LoadImage", "inputs": {"image": start_img_name}},
+                "4b": {"class_type": "LoadImage", "inputs": {"image": key_b_name}},
+                "4c": {"class_type": "LoadImage", "inputs": {"image": key_c_name}},
+                # Stage 1: Key-A -> Key-B
+                "5a": {"class_type": h3_cls, "inputs": h3_in_a},
+                "6a": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
+                "7a": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "res_multistep"}},
+                "8a": {"class_type": "BasicScheduler", "inputs": {"model": ["1", 0], "scheduler": "simple", "steps": steps, "denoise": 1.0}},
+                "9a": {"class_type": "BasicGuider", "inputs": {"model": ["1", 0], "conditioning": ["5a", cond_idx]}},
+                "10a": {
+                    "class_type": "SamplerCustomAdvanced",
+                    "inputs": {
+                        "noise": ["6a", 0], "guider": ["9a", 0], "sampler": ["7a", 0],
+                        "sigmas": ["8a", 0], "latent_image": ["5a", lat_idx],
+                    },
+                },
+                "11a": {"class_type": "VAEDecode", "inputs": {"samples": ["10a", 0], "vae": ["3", 0]}},
+                "12a": {
+                    "class_type": "BYOMocapSaveVideo",
+                    "inputs": {
+                        "images": ["11a", 0],
+                        "output_dir": str((out_root / "video").resolve()),
+                        "filename_prefix": f"{tag}_s1_720p",
+                        "fps": 24.0,
+                        "crf": 15,
+                        "free_comfy_vram": True,
+                    },
+                },
+                # Stage 2: Key-B -> Key-C
+                "5b": {"class_type": h3_cls, "inputs": h3_in_b},
+                "6b": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed_s2}},
+                "7b": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "res_multistep"}},
+                "8b": {"class_type": "BasicScheduler", "inputs": {"model": ["1", 0], "scheduler": "simple", "steps": steps, "denoise": 1.0}},
+                "9b": {"class_type": "BasicGuider", "inputs": {"model": ["1", 0], "conditioning": ["5b", cond_idx]}},
+                "10b": {
+                    "class_type": "SamplerCustomAdvanced",
+                    "inputs": {
+                        "noise": ["6b", 0], "guider": ["9b", 0], "sampler": ["7b", 0],
+                        "sigmas": ["8b", 0], "latent_image": ["5b", lat_idx],
+                    },
+                },
+                "11b": {"class_type": "VAEDecode", "inputs": {"samples": ["10b", 0], "vae": ["3", 0]}},
+                "12b": {
+                    "class_type": "BYOMocapSaveVideo",
+                    "inputs": {
+                        "images": ["11b", 0],
+                        "output_dir": str((out_root / "video").resolve()),
+                        "filename_prefix": f"{tag}_s2_720p",
+                        "fps": 24.0,
+                        "crf": 15,
+                        "free_comfy_vram": True,
+                    },
+                },
+                # Frame-accurate seam-deduplicated splice (drop 1st frame of S2)
+                "12s": {
+                    "class_type": "BYOMocapSpliceVideos",
+                    "inputs": {
+                        "video_1": ["12a", 0],
+                        "video_2": ["12b", 0],
+                        "out_dir": str((out_root / "video").resolve()),
+                        "tag": tag,
+                        "drop_seam_frames": 1,
+                        "crf": 15,
+                        "video_3": "",
+                        "video_4": "",
+                        "python_exe": "",
+                        "free_comfy_vram": True,
+                    },
+                },
+                "13": {
+                    "class_type": "BYOMocapSpanSR",
+                    "inputs": {
+                        "video_path": ["12s", 0],
+                        "out_dir": str((out_root / "video").resolve()),
+                        "tag": tag,
+                        "target_width": 1920,
+                        "target_height": 1080,
+                        "crf": 15,
+                        "model_path": str((comfy_dir / "models/upscale_models" / span_model_name).resolve()),
+                        "python_exe": "",
+                        "free_comfy_vram": True,
+                    },
+                },
+            })
+            if "positive" in h3_in_a:
+                wf["2ba"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt_text, "clip": ["2", 0]}}
+            if "positive" in h3_in_b:
+                wf["2bb"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt_s2 or DEFAULT_LEAP_S2_PROMPT, "clip": ["2", 0]}}
+        else:
+            h3_inputs = _make_h3_inputs(prompt_text, "2b", length, "4", None)
+            wf.update({
+                "4": {"class_type": "LoadImage", "inputs": {"image": start_img_name}},
+                "5": {"class_type": h3_cls, "inputs": h3_inputs},
+                "6": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
+                "7": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "res_multistep"}},
+                "8": {"class_type": "BasicScheduler", "inputs": {"model": ["1", 0], "scheduler": "simple", "steps": steps, "denoise": 1.0}},
+                "9": {"class_type": "BasicGuider", "inputs": {"model": ["1", 0], "conditioning": ["5", cond_idx]}},
+                "10": {
+                    "class_type": "SamplerCustomAdvanced",
+                    "inputs": {
+                        "noise": ["6", 0], "guider": ["9", 0], "sampler": ["7", 0],
+                        "sigmas": ["8", 0], "latent_image": ["5", lat_idx],
+                    },
+                },
+                "11": {"class_type": "VAEDecode", "inputs": {"samples": ["10", 0], "vae": ["3", 0]}},
+                "12": {
+                    "class_type": "BYOMocapSaveVideo",
+                    "inputs": {
+                        "images": ["11", 0],
+                        "output_dir": str((out_root / "video").resolve()),
+                        "filename_prefix": f"{tag}_720p",
+                        "fps": 24.0,
+                        "crf": 15,
+                        "free_comfy_vram": True,
+                    },
+                },
+                "13": {
+                    "class_type": "BYOMocapSpanSR",
+                    "inputs": {
+                        "video_path": ["12", 0],
+                        "out_dir": str((out_root / "video").resolve()),
+                        "tag": tag,
+                        "target_width": 1920,
+                        "target_height": 1080,
+                        "crf": 15,
+                        "model_path": str((comfy_dir / "models/upscale_models" / span_model_name).resolve()),
+                        "python_exe": "",
+                        "free_comfy_vram": True,
+                    },
+                },
+            })
+            if "positive" in h3_inputs:
+                wf["2b"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt_text, "clip": ["2", 0]}}
         video_1080p_ref = ["13", 0]
 
     # Domain 2 & 3 (Steps 4-7): FlowHMR -> WiLoR-mini -> Fuse -> Headless Blender Coupled IK -> glTF 2.0
@@ -411,14 +551,20 @@ def main() -> None:
     ap.add_argument("--rclone-conf", default="/content/.rclone.conf")
     ap.add_argument("--smplh-npz", default="")
     ap.add_argument("--blend-in", default="AUTO_TEST_RIG")
+    ap.add_argument("--mode", choices=("single_i2v", "flf2v_2stage"), default="single_i2v", help="Pattern A (single_i2v) or Pattern B (flf2v_2stage + splice)")
     ap.add_argument("--action-filter", default="staff_light_thrust")
-    ap.add_argument("--start-image", default="")
-    ap.add_argument("--prompt", default=DEFAULT_THRUST_PROMPT)
+    ap.add_argument("--start-image", default="", help="Start anchor PNG (Key-A in flf2v_2stage)")
+    ap.add_argument("--key-b", default="", help="Shared midpoint anchor PNG for flf2v_2stage (S1 end / S2 start)")
+    ap.add_argument("--key-c", default="", help="End anchor PNG for flf2v_2stage (S2 end)")
+    ap.add_argument("--prompt", default="")
+    ap.add_argument("--prompt-s2", default="")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=704)
     ap.add_argument("--length", type=int, default=73)
+    ap.add_argument("--length-s2", type=int, default=41)
     ap.add_argument("--steps", type=int, default=20)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--seed-s2", type=int, default=43)
     ap.add_argument("--tag", default="e2e_thrust")
     ap.add_argument("--out-root", default="/content/byomocap_e2e_out")
     ap.add_argument("--bundle-tar", default="/content/byomocap_e2e_bundle.tar")
@@ -445,11 +591,25 @@ def main() -> None:
     ensure_comfy_and_deps(comfy_dir, repo_dir, wilor_dir)
     span_name = ensure_span_model(comfy_dir, drive_root, rclone_conf, args.remote_root)
 
-    start_img = Path(args.start_image).resolve() if args.start_image else (repo_dir / "showcase/actor_ref/proxy_actor_v2_35deg_master.png")
-    assert start_img.exists(), f"Missing start image: {start_img}"
     in_dir = comfy_dir / "input"
     in_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(start_img, in_dir / start_img.name)
+    if args.mode == "flf2v_2stage":
+        start_img = Path(args.start_image).resolve() if args.start_image else (repo_dir / "showcase/keyframes/leap_slam_key_a_launch.png")
+        key_b_img = Path(args.key_b).resolve() if args.key_b else (repo_dir / "showcase/keyframes/leap_slam_key_b_apex.png")
+        key_c_img = Path(args.key_c).resolve() if args.key_c else (repo_dir / "showcase/keyframes/leap_slam_key_c_impact.png")
+        for p in (start_img, key_b_img, key_c_img):
+            assert p.exists(), f"Missing flf2v_2stage keyframe: {p}"
+            shutil.copy2(p, in_dir / p.name)
+        prompt_s1 = args.prompt or DEFAULT_LEAP_S1_PROMPT
+        prompt_s2 = args.prompt_s2 or DEFAULT_LEAP_S2_PROMPT
+        key_b_name, key_c_name = key_b_img.name, key_c_img.name
+    else:
+        start_img = Path(args.start_image).resolve() if args.start_image else (repo_dir / "showcase/actor_ref/proxy_actor_v2_35deg_master.png")
+        assert start_img.exists(), f"Missing start image: {start_img}"
+        shutil.copy2(start_img, in_dir / start_img.name)
+        prompt_s1 = args.prompt or DEFAULT_THRUST_PROMPT
+        prompt_s2 = ""
+        key_b_name, key_c_name = "", ""
 
     models = None
     vram_mb = 24000
@@ -461,11 +621,12 @@ def main() -> None:
     try:
         wf = build_full_e2e_graph(
             base_url,
+            mode=args.mode,
             models=models,
             comfy_dir=comfy_dir,
             span_model_name=span_name,
             start_img_name=start_img.name,
-            prompt_text=args.prompt,
+            prompt_text=prompt_s1,
             width=args.width,
             height=args.height,
             length=args.length,
@@ -481,6 +642,11 @@ def main() -> None:
             blend_in=args.blend_in,
             action_filter=args.action_filter,
             skip_h3_video=args.skip_h3_video,
+            key_b_name=key_b_name,
+            key_c_name=key_c_name,
+            prompt_s2=prompt_s2,
+            length_s2=args.length_s2,
+            seed_s2=args.seed_s2,
         )
         (out_root / f"{args.tag}_verified_api_prompt.json").write_text(json.dumps(wf, indent=2) + "\n")
 
@@ -523,7 +689,12 @@ def main() -> None:
             out_root / "export" / "glbs" / "character_anims.glb",
             out_root / "export" / f"{args.tag}_animated.blend",
         ]
-        summary = {"elapsed_total_s": round(time.time() - t0, 1), "elapsed_graph_s": round(time.time() - t_run, 1), "files": {}}
+        if args.mode == "flf2v_2stage" and not args.skip_h3_video:
+            expected_files.insert(0, out_root / "video" / f"{args.tag}_720p_spliced.mp4")
+            expected_files.insert(1, out_root / "video" / f"{args.tag}_splice_meta.json")
+        summary = {"mode": args.mode, "elapsed_total_s": round(time.time() - t0, 1), "elapsed_graph_s": round(time.time() - t_run, 1), "files": {}}
+        if args.mode == "flf2v_2stage" and (out_root / "video" / f"{args.tag}_splice_meta.json").exists():
+            summary["splice"] = json.loads((out_root / "video" / f"{args.tag}_splice_meta.json").read_text())
         for p in expected_files:
             assert p.exists() and p.stat().st_size > 0, f"Missing or empty E2E artifact: {p}"
             summary["files"][str(p.relative_to(out_root))] = p.stat().st_size

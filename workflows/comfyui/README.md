@@ -31,6 +31,7 @@ git clone https://github.com/aigengame/BYOMocap.git
 | Node (`class_type`) | Category | Step | Underlying Atomic CLI | Key Outputs |
 |---|---|---|---|---|
 | `BYOMocapSaveVideo` | `BYOMocap/Video` | Step 2→3 Bridge | Streaming `ffmpeg` (`libx264`, `yuv420p`) + ComfyUI VRAM/RAM flush | `video_path` (`STRING`), `frame_count` (`INT`) |
+| `BYOMocapSpliceVideos` | `BYOMocap/Video` | Step 2 Pattern B Splice | `scripts/local/splice_video_segments.py` (frame-accurate `ffmpeg` seam dedup) | `spliced_video_path` (`STRING`), `total_frames` (`INT`), `splice_meta_json` (`STRING`) |
 | `BYOMocapSpanSR` | `BYOMocap/Video` | Step 3 (1080p SR) | `scripts/colab/run_span_sr_1080p.py` (streaming FP16, `< 200 MB` RAM) | `video_1080p_path` (`STRING`) |
 | `BYOMocapFlowHMR` | `BYOMocap/3D Recovery` | Step 4 (Body 3D) | `scripts/colab/run_flowhmr_extract.py` (`--static_camera`, optional `--also-latest`) | `flowhmr_fk_npz`, `flowhmr_latest_fk_npz`, `meta_json` |
 | `BYOMocapWiLoRHands` | `BYOMocap/3D Recovery` | Step 5 (Hands 3D) | `scripts/local/extract_wilor_hands.py` (`1280 + 3D Wrist ROI`) | `wilor_npz` (`STRING`), `qc_image` (`IMAGE` for native `SaveImage`), `qc_path` (`STRING`) |
@@ -45,23 +46,26 @@ git clone https://github.com/aigengame/BYOMocap.git
 
 | File | Scope | Verification Status | Notes |
 |---|---|---|---|
-| [`byomocap_full_e2e_minimax_h3_api.json`](byomocap_full_e2e_minimax_h3_api.json) | **Full Steps 2–7 E2E** (`LoadImage` → 33B `MiniMaxH3ImageToVideo` → `VAEDecode` → `BYOMocapSaveVideo` → `BYOMocapSpanSR` → `BYOMocapFlowHMR` → `BYOMocapWiLoRHands` + `SaveImage` → `BYOMocapFuseBodyHands` → `BYOMocapBlenderCoupledIK`) | **Live-verified on Colab L4** (single unbroken prompt: `13m55s` total; `MiniMax-H3` 20 steps `7m00s` + `SPAN` `14.1s` + `FlowHMR` `67.6s` + `WiLoR` + `Fuse` + `Blender 5.2.1` → decoupled `.glb`) | ComfyUI API prompt format (`POST /prompt`). Set `smplh_npz` (local) or `drive_root` / `rclone_remote` (Colab). Defaults to `blend_in="AUTO_TEST_RIG"` (minimal MIT procedural smoke-test rig verifying `G1` gameplay contract, `G3` weapon lock, and `.glb` export; replace `blend_in` with a calibrated production `.blend` for full `G2` biomechanics thresholds). |
+| [`byomocap_full_e2e_minimax_h3_api.json`](byomocap_full_e2e_minimax_h3_api.json) | **Pattern A · Full Steps 2–7 E2E (Single-Stage I2V)** (`LoadImage` → 33B `MiniMaxH3ImageToVideo` → `VAEDecode` → `BYOMocapSaveVideo` → `BYOMocapSpanSR` → `BYOMocapFlowHMR` → `BYOMocapWiLoRHands` + `SaveImage` → `BYOMocapFuseBodyHands` → `BYOMocapBlenderCoupledIK`) | **Live-verified on Colab L4** (single unbroken prompt: `13m55s` total; `MiniMax-H3` 20 steps `7m00s` + `SPAN` `14.1s` + `FlowHMR` `67.6s` + `WiLoR` + `Fuse` + `Blender 5.2.1` → decoupled `.glb`) | Best for grounded continuous strikes (e.g. **Staff Thrust**). ComfyUI API prompt format (`POST /prompt`). Set `smplh_npz` (local) or `drive_root` / `rclone_remote` (Colab). Defaults to `blend_in="AUTO_TEST_RIG"` (minimal MIT procedural smoke-test rig; replace with a calibrated production `.blend` for full `G2` biomechanics thresholds). |
+| [`byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json) | **Pattern B · Full Steps 2–7 E2E (Two-Stage FLF2V + Seamless Splice)** (`Key-A + Key-B → S1 FLF2V → SaveVideo (flush)` & `Key-B + Key-C → S2 FLF2V → SaveVideo (flush)` → `BYOMocapSpliceVideos (drop_seam_frames=1)` → `BYOMocapSpanSR` → `FlowHMR` → `WiLoR` + `SaveImage` → `Fuse` → `Blender Coupled IK`) | **Live-verified on Colab L4** (single unbroken prompt: `25m56s` total; S1 `73f` + S2 `56f` − `1f/seam` = `128f` spliced zero-OOM + `FlowHMR` `85.8s`, `1.03 cm` floor drift, `2.81 mm` jitter + `WiLoR` + `Blender 5.2.1` `G2/G3 PASS` → decoupled `.glb`) | Best for extreme airborne or multi-beat actions (e.g. **Leap Slam**). Copy `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` into `ComfyUI/input/`. Supports 2–4 segments natively in `BYOMocapSpliceVideos` (or chain multiple splice nodes for N segments). |
 | [`byomocap_steps3_to_7_api.json`](byomocap_steps3_to_7_api.json) | **Steps 3–7 Downstream E2E** (`BYOMocapSpanSR` → `FlowHMR` → `WiLoR` → `Fuse` → `Blender Coupled IK`) | **Live-verified on Colab L4** (`4m06s` incl. cold FlowHMR pull; `~2m` warm cache) | Generator-agnostic entry point: wire ANY `720p+` slow-motion video (from **Wan 2.1/2.2**, **Kling**, **Seedance**, **Veo**, **HunyuanVideo**) into node `100`. *(Note: the bundled demo path `showcase/videos/input_thrust_1080p.mp4` is already 1080p; on 16 GB T4 GPUs, already-1080p inputs can wire directly into node `20` `BYOMocapFlowHMR` to skip redundant 2× SPAN SR.)* |
 | [`span_1080p_upscale.json`](span_1080p_upscale.json) | **Step 3 Only** (Optional UI template) | Reference UI template | Uses native `UpscaleModelLoader` + `ImageUpscaleWithModel` + `VHS_LoadVideo` / `VHS_VideoCombine` (requires [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite); for low host-RAM GPUs, prefer `BYOMocapSpanSR`). |
 
 ---
 
-## 4. Using Other Video Generators (Generator-Agnostic Wiring Contract)
+## 4. Choosing Pattern A vs. Pattern B & Swapping Video Generators
 
-To swap **MiniMax-H3** for another `720p+` I2V / FLF2V model (`Wan 2.1 / Wan 2.2`, `Kling`, `Seedance`, `Veo`, `HunyuanVideo`, `LTX-Video`), replace nodes `1`–`11` in `byomocap_full_e2e_minimax_h3_api.json` while keeping the same handoff into `BYOMocapSaveVideo` (node `12`):
+Select the workflow topology that fits your motion's complexity—both share the exact same downstream 3D nodes:
+
+- **Pattern A (Single-Stage I2V — `byomocap_full_e2e_minimax_h3_api.json`)**: 1 start anchor (`first_frame`) → `BYOMocapSaveVideo` → `BYOMocapSpanSR` → Steps 4–7.
+- **Pattern B (Multi-Stage FLF2V + Splice — `byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`)**: Each stage runs `first_frame` + `last_frame` → `BYOMocapSaveVideo (free_comfy_vram=True)` (flushing 33B weights between stages so host RAM stays safely below 52 GiB instead of stacking uncompressed FP32 tensors in `ImageBatch`) → `BYOMocapSpliceVideos (drop_seam_frames=1)` → `BYOMocapSpanSR` → Steps 4–7.
+
+To swap **MiniMax-H3** for another `720p+` I2V / FLF2V model (`Wan 2.1 / Wan 2.2`, `Kling`, `Seedance`, `Veo`, `HunyuanVideo`, `LTX-Video`), replace the generator subgraph while keeping the same handoff into `BYOMocapSaveVideo` (and `BYOMocapSpliceVideos` for Pattern B):
 
 ```text
-LoadImage (showcase/actor_ref/proxy_actor_v2_35deg_master.png)
-  └──▶ [Any 720p+ I2V / FLF2V Generator Subgraph: MiniMax-H3, Wan, Kling, Seedance, etc.]
-         + Locked-Camera 0.5× Slow-Motion Prompt (see docs/VIDEO_GEN_GUIDE.md)
-  └──▶ BYOMocapSaveVideo (native generator FPS, CRF 15, free_comfy_vram=True)
-  └──▶ BYOMocapSpanSR → BYOMocapFlowHMR → BYOMocapWiLoRHands → BYOMocapFuseBodyHands → BYOMocapBlenderCoupledIK
+Pattern A: LoadImage (Start) ──▶ [I2V Generator] ──▶ BYOMocapSaveVideo ────────────────────────────┐
+Pattern B: Key-A/B/C ──▶ [FLF2V S1 & S2] ──▶ BYOMocapSaveVideo (S1/S2) ──▶ BYOMocapSpliceVideos ──┴─▶ BYOMocapSpanSR → FlowHMR → WiLoR → Fuse → Blender IK
 ```
 
 - Always keep the generator's **native framerate** (e.g., `24 fps` for MiniMax-H3, `16 fps` for Wan 2.1) — never apply 60 fps pixel-space optical-flow interpolation before Steps 4–5.
-- For automated Colab L4 end-to-end verification (including model download, server startup with `--fast-disk --cache-none`, prompt submission, and bundle archiving), see [`scripts/colab/run_comfyui_e2e_verify.py`](../../scripts/colab/run_comfyui_e2e_verify.py).
+- For automated Colab L4 end-to-end verification of **both** patterns (`--mode single_i2v` or `--mode flf2v_2stage`), see [`scripts/colab/run_comfyui_e2e_verify.py`](../../scripts/colab/run_comfyui_e2e_verify.py).

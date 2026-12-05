@@ -19,6 +19,7 @@ from comfyui_nodes.nodes import (  # noqa: E402
     BYOMocapFuseBodyHands,
     BYOMocapSaveVideo,
     BYOMocapSpanSR,
+    BYOMocapSpliceVideos,
     BYOMocapWiLoRHands,
 )
 
@@ -27,6 +28,7 @@ class TestComfyUINodeRegistry(unittest.TestCase):
     def test_expected_nodes_registered(self):
         expected = {
             "BYOMocapSaveVideo",
+            "BYOMocapSpliceVideos",
             "BYOMocapSpanSR",
             "BYOMocapFlowHMR",
             "BYOMocapWiLoRHands",
@@ -207,7 +209,11 @@ class TestThinWrapperDelegation(unittest.TestCase):
 
     def test_shipped_api_workflows_match_node_schemas(self):
         wf_dir = REPO_ROOT / "workflows" / "comfyui"
-        for name in ("byomocap_full_e2e_minimax_h3_api.json", "byomocap_steps3_to_7_api.json"):
+        for name in (
+            "byomocap_full_e2e_minimax_h3_api.json",
+            "byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json",
+            "byomocap_steps3_to_7_api.json",
+        ):
             wf = json.loads((wf_dir / name).read_text())
             for nid, spec in wf.items():
                 cls_name = spec["class_type"]
@@ -246,6 +252,76 @@ class TestThinWrapperDelegation(unittest.TestCase):
                         tf.add(p, arcname=str(p.relative_to(out_dir)))
             with tarfile.open(out_tar, "r") as tf:
                 self.assertEqual(tf.getnames(), ["a_base_static.npz"])
+
+    def test_splice_videos_node_delegates_to_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            od = Path(td)
+
+            def _fake_cli(cmd, label=""):
+                meta_idx = cmd.index("--out-meta") + 1
+                Path(cmd[meta_idx]).write_text('{"actual_frames": 97, "seam_frame_indices": [57]}\n')
+                return "OK"
+
+            with (
+                mock.patch("comfyui_nodes.nodes.release_comfy_vram") as m_vram,
+                mock.patch("comfyui_nodes.nodes.run_cli", side_effect=_fake_cli) as m_cli,
+            ):
+                node = BYOMocapSpliceVideos()
+                out_mp4, n_frames, meta_json = node.splice_videos(
+                    "/tmp/s1.mp4", "/tmp/s2.mp4", str(od), "leap", 1, 15, video_3="/tmp/s3.mp4"
+                )
+                m_vram.assert_called_once()
+                cmd = m_cli.call_args[0][0]
+                self.assertTrue(cmd[1].endswith("scripts/local/splice_video_segments.py"))
+                self.assertTrue(any(x.endswith("s3.mp4") for x in cmd))
+                self.assertIn("--drop-seam-frames", cmd)
+                self.assertTrue(out_mp4.endswith("leap_720p_spliced.mp4"))
+                self.assertEqual(n_frames, 97)
+                self.assertEqual(json.loads(meta_json)["seam_frame_indices"], [57])
+
+    def test_splice_video_segments_real_ffmpeg_frame_accuracy(self):
+        import importlib.util
+        try:
+            import numpy as np
+            import imageio.v3 as iio
+        except ImportError:
+            self.skipTest("numpy/imageio not installed in bare python")
+
+        spec = importlib.util.spec_from_file_location(
+            "splice_video_segments", REPO_ROOT / "scripts/local/splice_video_segments.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        try:
+            mod.resolve_ffmpeg_binaries()
+        except RuntimeError:
+            self.skipTest("ffmpeg unavailable")
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            # S1: 10 frames (last frame color = 100); S2: 8 frames (first frame duplicate = 100, rest = 200)
+            s1_frames = np.full((10, 64, 64, 3), 50, dtype=np.uint8)
+            s1_frames[-1] = 100
+            s2_frames = np.full((8, 64, 64, 3), 200, dtype=np.uint8)
+            s2_frames[0] = 100
+            s1 = td_p / "s1.mp4"
+            s2 = td_p / "s2.mp4"
+            out = td_p / "spliced.mp4"
+            iio.imwrite(str(s1), s1_frames, fps=24)
+            iio.imwrite(str(s2), s2_frames, fps=24)
+
+            meta = mod.splice_videos([s1, s2], out, drop_seam_frames=1, crf=15)
+            self.assertEqual(meta["input_frames"], [10, 8])
+            self.assertEqual(meta["expected_frames"], 17)
+            self.assertEqual(meta["actual_frames"], 17)
+            self.assertEqual(meta["seam_frame_indices"], [10])
+            decoded = list(iio.imiter(str(out)))
+            self.assertEqual(len(decoded), 17)
+            # Frame 9 is seam boundary (~100); frame 10 must jump immediately to S2 (~200), NOT duplicate ~100!
+            self.assertLess(abs(float(decoded[9].mean()) - 100.0), 15.0)
+            self.assertLess(abs(float(decoded[10].mean()) - 200.0), 15.0)
 
 
 if __name__ == "__main__":

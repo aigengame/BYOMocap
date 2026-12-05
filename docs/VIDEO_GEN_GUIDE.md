@@ -29,7 +29,7 @@ Choose any `720p+` I2V / FLF2V model (and whichever ComfyUI integration or deplo
 - **Two-Stage FLF2V (First-Last-Frame-to-Video)** — Best for extreme airborne or multi-beat acrobatics (e.g., **Leap Slam**):
   - Generate consistent studio keyframes from the exact same 35° fixed camera: Start Launch [`Key-A`](../showcase/keyframes/leap_slam_key_a_launch.png) → Airborne Apex [`Key-B`](../showcase/keyframes/leap_slam_key_b_apex.png) → Grounded Impact [`Key-C`](../showcase/keyframes/leap_slam_key_c_impact.png).
   - Generate Segment 1 (`Key-A -> Key-B`) and Segment 2 (`Key-B -> Key-C`) at `0.35×–0.5×` slow motion.
-  - Concatenate frame-accurately in ComfyUI using **`ImageBatch`** while dropping the duplicated `Key-B` boundary frame from Segment 2 (e.g., `skip_first_frames=1` in `VHS_LoadVideo` or `ImageFromBatch`) before Step 3 (`SPAN 1080p`); see the verified 16-frame seamless splice result in [`showcase/keyframes/leap_slam_spliced_16f_strip.png`](../showcase/keyframes/leap_slam_spliced_16f_strip.png).
+  - Concatenate frame-accurately while dropping the duplicated `Key-B` boundary frame from Segment 2 (`--drop-seam-frames 1`) using **`scripts/local/splice_video_segments.py`** (Standalone CLI) or **`BYOMocapSpliceVideos`** (ComfyUI Full E2E node; see [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](../workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json)) before Step 3 (`SPAN 1080p`); see the verified 16-frame seamless splice result in [`showcase/keyframes/leap_slam_spliced_16f_strip.png`](../showcase/keyframes/leap_slam_spliced_16f_strip.png).
 
 ---
 
