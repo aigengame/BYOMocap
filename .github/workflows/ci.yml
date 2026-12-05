@@ -3,6 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    types: [opened, edited, synchronize, reopened]
   push:
     branches: [main]
   workflow_dispatch:
@@ -17,6 +18,7 @@ permissions:
 jobs:
   lint-and-hygiene:
     name: Lint & Repo Hygiene
+    if: github.event_name != 'pull_request' || github.event.action != 'edited'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,24 +29,25 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Install Python & sync Core + dev dependencies
+      - name: Install Python & sync locked Core + dev dependencies
         run: |
           uv python install
-          uv sync --frozen --group dev
+          uv sync --locked --group dev
 
       - name: Run Ruff lint
-        run: uv run ruff check .
+        run: uv run --no-sync ruff check .
 
-      - name: Run static, link, PNG chunk, sanitization & version checks
-        run: uv run python scripts/ci/check_repo_hygiene.py
+      - name: Run static, link, PNG chunk, sanitization & version SSOT checks
+        run: uv run --no-sync python scripts/ci/check_repo_hygiene.py
 
   unit-and-ffmpeg-tests:
     name: Unit & FFmpeg Tests (Py ${{ matrix.python-version }})
+    if: github.event_name != 'pull_request' || github.event.action != 'edited'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
 
@@ -58,15 +61,25 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Sync Core + dev dependencies (zero GPU / zero model weights)
-        run: uv sync --frozen --group dev
+      - name: Sync locked Core + dev dependencies (zero GPU / zero model weights)
+        run: uv sync --locked --group dev
 
       - name: Run unit & real ffmpeg splice frame-accuracy tests
-        run: uv run pytest -v
+        run: uv run --no-sync pytest -v
 
-      - name: Verify ComfyUI Custom Node discovery requires zero third-party deps
+      - name: Verify ComfyUI root __init__.py discovery requires zero third-party deps
         run: |
-          python3 -c "import comfyui_nodes; assert len(comfyui_nodes.NODE_CLASS_MAPPINGS) == 7, comfyui_nodes.NODE_CLASS_MAPPINGS"
+          PY="$(uv python find ${{ matrix.python-version }})"
+          "$PY" -I -c "
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location('BYOMocap', '__init__.py', submodule_search_locations=['.'])
+          mod = importlib.util.module_from_spec(spec)
+          sys.modules['BYOMocap'] = mod
+          spec.loader.exec_module(mod)
+          assert len(mod.NODE_CLASS_MAPPINGS) == 7, mod.NODE_CLASS_MAPPINGS
+          assert mod.__version__ and mod.__version__ != '0.0.0+unknown', mod.__version__
+          print('ComfyUI root discovery OK:', mod.__version__, len(mod.NODE_CLASS_MAPPINGS))
+          "
 
   pr-title:
     name: Semantic PR Title

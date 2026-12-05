@@ -12,8 +12,8 @@
 [![Release](https://img.shields.io/github/v/release/aigengame/BYOMocap)](https://github.com/aigengame/BYOMocap/releases)
 [![CI](https://github.com/aigengame/BYOMocap/actions/workflows/ci.yml/badge.svg)](https://github.com/aigengame/BYOMocap/actions/workflows/ci.yml)
 [![ComfyUI Full E2E Nodes](https://img.shields.io/badge/ComfyUI-Full%20E2E%20Nodes-7C3AED.svg)](workflows/comfyui/README.md)
-[![Blender 4.x / 5.x](https://img.shields.io/badge/Blender-4.x%20%2F%205.x-orange.svg)](https://www.blender.org/)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
+[![Blender 5.2 LTS](https://img.shields.io/badge/Blender-5.2%20LTS-orange.svg)](https://www.blender.org/)
+[![Python 3.10–3.12](https://img.shields.io/badge/Python-3.10%E2%80%933.12-blue.svg)](https://www.python.org/)
 [![Colab T4 / L4 Ready](https://img.shields.io/badge/Colab-T4%20%2F%20L4%20Ready-yellow.svg)](docs/MODEL_DOWNLOADS.md)
 
 [English](README.md) | **简体中文**
@@ -167,20 +167,19 @@ cd /path/to/ComfyUI && python3 main.py --listen 127.0.0.1 --port 8188 --fast-dis
 
 ### 模式 B — 独立模块化 CLI（按步灵活组合，第 1–7 步）
 
-上方每个 ComfyUI 自定义节点底层均调用以下原子 CLI 脚本，可脱离 ComfyUI 按需单独运行任意阶段：
+上方每个 ComfyUI 自定义节点底层均调用以下原子 CLI 脚本，可脱离 ComfyUI 按需单独运行任意阶段（本地完成第 1 步 `uv sync` 后用 `uv run --no-sync python`，Colab 直接用 `python3`）：
 
 #### 1. 配置运行环境与准备模型（ComfyUI、视频模型与 3D 视觉权重）
 1. **编排框架与视频生成模型**：安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并下载开源 [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3)（24 GB 显存选 `INT8_CONVROT`）或其它任意 `720p+` I2V / FLF2V 模型（见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)）。
-2. **Python 虚拟环境（`uv`）与 Blender**：安装 [uv](https://docs.astral.sh/uv/)、`ffmpeg` 与 **Blender 4.2 LTS – 5.2 LTS**（已在 `5.2.1 LTS` 实测；第 7 步运行在 Blender 自带嵌入式 Python `bpy` 中），随后同步锁定的 Python 依赖：
+2. **Python 虚拟环境（`uv`）与 Blender**：安装 [uv](https://docs.astral.sh/uv/)、`ffmpeg` 与 **Blender 5.2 LTS**（已在 `5.2.1 LTS` 实测；第 7 步运行在 Blender 自带嵌入式 Python `bpy` 中），随后同步锁定的 Python 依赖：
 ```bash
 # 核心跨平台 CLI 与单测环境（零 GPU / 零 torch；按 .python-version 自动使用 Python 3.12）
 uv sync
 
 # 按需安装本地 GPU 视觉依赖（用于第 3 步 SPAN 超分与第 5 步 WiLoR 手部提取）
-uv sync --extra vision
+uv sync --extra vision --no-install-package torch --no-install-package torchvision
 uv pip install --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
 uv pip install --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
-# 提示：安装完 torch/wilor-mini 后，日常执行脚本建议用 `uv run --no-sync python ...` 以保留已装 GPU 包
 ```
    并获取所需的 3D 视觉与人体模型（`AMASS SMPL-H / MANO`、`SAM 3D Body`、`FlowHMR`、`YOLO26m`）。本地 GPU 与 Colab 路径详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
 3. **如使用 Colab 部署 — 将下游 3D 视觉模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
@@ -191,10 +190,10 @@ python3 scripts/colab/cache_models_to_drive.py \
 ```
 
 #### 2. AI 慢放动作视频生成（独立 MiniMax-H3 CLI 或其它任意视频模型）
-- **快速试跑（零视频生成成本）**：若想先体验下游 3D 提取与 Blender IK，可直接使用内置 1080p 示例 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
-- **范式 A — 单段 I2V（独立 MiniMax-H3 CLI）**（`1280×704 @ 24 fps`，`0.5×` 慢放）：
+- **快速试跑（零视频生成成本）**：完成第 1 步 `uv sync` 后，可直接使用内置 1080p 示例 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
+- **范式 A — 单段 I2V（独立 MiniMax-H3 CLI）**（`1280×704 @ 24 fps`，`0.5×` 慢放；在 ComfyUI 的 Python 环境中运行，或当 ComfyUI 已在 `:8188` 监听时可用 `uv run --no-sync python`）：
 ```bash
-uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
+python3 scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/thrust_start_anchor.png \
   --prompt "Locked static 35-degree oblique studio camera, 0.5x slow-motion martial arts straight two-handed staff thrust, full body inside frame, zero motion blur." \
   --out-mp4 input_720p_slow.mp4 \
@@ -202,12 +201,12 @@ uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
 ```
 - **范式 B — 两段式 FLF2V + 帧精确去重无缝拼接（腾空下劈）**：
 ```bash
-# 第一段（Key-A -> Key-B）与第二段（Key-B -> Key-C）
-uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
+# 第一段（Key-A -> Key-B）与第二段（Key-B -> Key-C），在 ComfyUI 的 Python 环境中运行
+python3 scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/leap_slam_key_a_launch.png \
   --end-image showcase/keyframes/leap_slam_key_b_apex.png \
   --prompt "<第一段起跳至腾空最高点提示词>" --out-mp4 seg1.mp4 --length 57 --seed 42
-uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
+python3 scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/leap_slam_key_b_apex.png \
   --end-image showcase/keyframes/leap_slam_key_c_impact.png \
   --prompt "<第二段最高点下劈至落地提示词>" --out-mp4 seg2.mp4 --length 41 --seed 43
@@ -220,6 +219,7 @@ uv run --no-sync python scripts/local/splice_video_segments.py \
 
 #### 3. 720p 慢放视频 1080p 无幻觉超分（`2xNomosUni SPAN`）
 ```bash
+# 本地 GPU 需先完成第 1 步可选 `--extra vision` + torch 安装（Colab 直接用 `python3`）
 uv run --no-sync python scripts/colab/run_span_sr_1080p.py \
   --video input_720p_slow.mp4 \
   --out clip_1080p.mp4
@@ -227,17 +227,16 @@ uv run --no-sync python scripts/colab/run_span_sr_1080p.py \
 
 #### 4. FlowHMR（`base_static` + SMPL-H FK）提取全身 3D 动作
 ```bash
-# 默认模式（爆发力武术/腾空动作）：
-# 本地 GPU：传入 --smplh-npz /path/to/smplh/neutral/model.npz（并导出 HF_TOKEN）
-# Colab：改用 `python3` 并传入 --drive-root /content/drive/MyDrive/byomocap
-uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
+# 本地 GPU 在 FlowHMR 独立上游 Python 环境中运行（并导出 HF_TOKEN），
+# Colab 直接用 `python3` 并改为传入 --drive-root /content/drive/MyDrive/byomocap：
+python3 scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_thrust \
   --out-dir . \
   --smplh-npz /path/to/smplh/neutral/model.npz
 
 # 平地稳态平滑招式（同时导出 flowhmr_latest，额外耗时约 +1.3 s 以便择优）：
-uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
+python3 scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_block \
   --also-latest \

@@ -12,8 +12,8 @@
 [![Release](https://img.shields.io/github/v/release/aigengame/BYOMocap)](https://github.com/aigengame/BYOMocap/releases)
 [![CI](https://github.com/aigengame/BYOMocap/actions/workflows/ci.yml/badge.svg)](https://github.com/aigengame/BYOMocap/actions/workflows/ci.yml)
 [![ComfyUI Full E2E Nodes](https://img.shields.io/badge/ComfyUI-Full%20E2E%20Nodes-7C3AED.svg)](workflows/comfyui/README.md)
-[![Blender 4.x / 5.x](https://img.shields.io/badge/Blender-4.x%20%2F%205.x-orange.svg)](https://www.blender.org/)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
+[![Blender 5.2 LTS](https://img.shields.io/badge/Blender-5.2%20LTS-orange.svg)](https://www.blender.org/)
+[![Python 3.10–3.12](https://img.shields.io/badge/Python-3.10%E2%80%933.12-blue.svg)](https://www.python.org/)
 [![Colab T4 / L4 Ready](https://img.shields.io/badge/Colab-T4%20%2F%20L4%20Ready-yellow.svg)](docs/MODEL_DOWNLOADS.md)
 
 **English** | [简体中文](README_zh-CN.md)
@@ -167,22 +167,21 @@ cd /path/to/ComfyUI && python3 main.py --listen 127.0.0.1 --port 8188 --fast-dis
 
 ### Mode B — Standalone Modular CLI (Step-by-Step, Steps 1–7)
 
-Every ComfyUI Custom Node delegates to the standalone scripts below — run any stage independently:
+Every ComfyUI Custom Node delegates to the standalone scripts below — run any stage independently (use `uv run --no-sync python` locally after Step 1 `uv sync`, or `python3` on Colab):
 
 #### Step 1 — Configure Runtime Environments & Prepare Models
 1. **Video Generation (ComfyUI / MiniMax-H3)**: Install [ComfyUI](https://github.com/comfyanonymous/ComfyUI), place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/`, and download open-source [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3) (`INT8_CONVROT` for 24 GB VRAM) or any other `720p+` I2V / FLF2V model ([docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)).
-2. **Python Environment (`uv`) & Blender**: Install [uv](https://docs.astral.sh/uv/), `ffmpeg`, and **Blender 4.2 LTS – 5.2 LTS** (verified on `5.2.1 LTS`; Step 7 runs inside Blender's bundled Python `bpy`), then sync locked Python dependencies:
+2. **Python Environment (`uv`) & Blender**: Install [uv](https://docs.astral.sh/uv/), `ffmpeg`, and **Blender 5.2 LTS** (verified on `5.2.1 LTS`; Step 7 runs inside Blender's bundled Python `bpy`). Sync the locked Python environment:
 ```bash
 # Core cross-platform CLI + tests (zero GPU / zero torch; Python 3.12 via .python-version)
 uv sync
 
 # Optional: add local GPU vision stack for Step 3 (SPAN SR) & Step 5 (WiLoR-mini)
-uv sync --extra vision
+uv sync --extra vision --no-install-package torch --no-install-package torchvision
 uv pip install --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
 uv pip install --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
-# Tip: after adding torch/wilor-mini, invoke scripts via `uv run --no-sync python ...`
 ```
-   Obtain the required 3D vision models (`AMASS SMPL-H / MANO`, `SAM 3D Body`, `FlowHMR`, `YOLO26m`). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) for local GPU and Colab paths.
+   Obtain the required 3D vision and body models (`AMASS SMPL-H / MANO`, `SAM 3D Body`, `FlowHMR`, `YOLO26m`). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) for local GPU and Colab paths.
 3. **If Running on Colab — Cache 3D Vision Models to Google Drive (Optional, One-Time, Zero GPU Quota)**:
 ```bash
 # Colab only (skip if running on a local GPU workstation):
@@ -191,10 +190,10 @@ python3 scripts/colab/cache_models_to_drive.py \
 ```
 
 #### Step 2 — Generate Slow-Motion Proxy Actor Video (`MiniMax-H3` CLI or Any Generator)
-- **Fast Trial (Zero Video Generation Needed)**: Use the pre-upscaled sample [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4) and jump straight to **Step 4**.
-- **Pattern A — Single-Stage I2V (`MiniMax-H3` CLI)** (`1280×704 @ 24 fps`, `0.5×` slow-mo):
+- **Fast Trial (Zero Video Generation Needed)**: After Step 1 `uv sync`, use the pre-upscaled sample [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4) and jump straight to **Step 4**.
+- **Pattern A — Single-Stage I2V (`MiniMax-H3` CLI)** (`1280×704 @ 24 fps`, `0.5×` slow-mo; run in ComfyUI's Python env, or with `uv run --no-sync python` if ComfyUI is already listening on `:8188`):
 ```bash
-uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
+python3 scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/thrust_start_anchor.png \
   --prompt "Locked static 35-degree oblique studio camera, 0.5x slow-motion martial arts straight two-handed staff thrust, full body inside frame, zero motion blur." \
   --out-mp4 input_720p_slow.mp4 \
@@ -202,12 +201,12 @@ uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
 ```
 - **Pattern B — Two-Stage FLF2V + Frame-Accurate Seam-Deduplicated Splice (`Leap Slam`)**:
 ```bash
-# Stage 1 (Key-A -> Key-B) & Stage 2 (Key-B -> Key-C)
-uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
+# Stage 1 (Key-A -> Key-B) & Stage 2 (Key-B -> Key-C) via ComfyUI's Python env
+python3 scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/leap_slam_key_a_launch.png \
   --end-image showcase/keyframes/leap_slam_key_b_apex.png \
   --prompt "<Stage 1 launch-to-apex prompt>" --out-mp4 seg1.mp4 --length 57 --seed 42
-uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
+python3 scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/leap_slam_key_b_apex.png \
   --end-image showcase/keyframes/leap_slam_key_c_impact.png \
   --prompt "<Stage 2 apex-to-impact prompt>" --out-mp4 seg2.mp4 --length 41 --seed 43
@@ -220,6 +219,7 @@ uv run --no-sync python scripts/local/splice_video_segments.py \
 
 #### Step 3 — Upscale Generated 720p Slow-Mo Video to 1080p (Zero Finger Hallucination)
 ```bash
+# Requires Step 1 optional `--extra vision` + torch setup on local GPU (or `python3` on Colab)
 uv run --no-sync python scripts/colab/run_span_sr_1080p.py \
   --video input_720p_slow.mp4 \
   --out clip_1080p.mp4
@@ -227,17 +227,16 @@ uv run --no-sync python scripts/colab/run_span_sr_1080p.py \
 
 #### Step 4 — Extract Full-Body 3D Motion via FlowHMR (`base_static` + SMPL-H FK)
 ```bash
-# Default (high-dynamic combat / leaps):
-# Local GPU: pass --smplh-npz /path/to/smplh/neutral/model.npz (with HF_TOKEN exported)
-# Colab: use `python3` and pass --drive-root /content/drive/MyDrive/byomocap instead
-uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
+# Run in FlowHMR's isolated upstream Python env on local GPU (with HF_TOKEN exported),
+# or on Colab passing --drive-root /content/drive/MyDrive/byomocap:
+python3 scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_thrust \
   --out-dir . \
   --smplh-npz /path/to/smplh/neutral/model.npz
 
 # Smooth flat-ground moves (also exports flowhmr_latest in ~+1.3s for comparison):
-uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
+python3 scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_block \
   --also-latest \

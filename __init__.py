@@ -3,9 +3,9 @@
 Cloning this repository directly into `ComfyUI/custom_nodes/BYOMocap` exposes all
 BYOMocap nodes automatically while keeping standalone CLI scripts unaffected.
 """
-if __package__:
+try:
     from .comfyui_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS, __version__
-else:
+except ImportError:
     from comfyui_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS, __version__
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "__version__"]

@@ -36,6 +36,32 @@ class TestComfyUINodeRegistry(unittest.TestCase):
         self.assertEqual(set(NODE_CLASS_MAPPINGS.keys()), expected)
         self.assertEqual(set(NODE_DISPLAY_NAME_MAPPINGS.keys()), expected)
 
+    def test_root_init_comfyui_and_direct_discovery(self):
+        import importlib.util
+
+        init_path = REPO_ROOT / "__init__.py"
+        # 1. ComfyUI package discovery (`ComfyUI/custom_nodes/BYOMocap`)
+        pkg_spec = importlib.util.spec_from_file_location(
+            "BYOMocap_test_pkg", init_path, submodule_search_locations=[str(REPO_ROOT)]
+        )
+        assert pkg_spec and pkg_spec.loader
+        pkg_mod = importlib.util.module_from_spec(pkg_spec)
+        sys.modules["BYOMocap_test_pkg"] = pkg_mod
+        try:
+            pkg_spec.loader.exec_module(pkg_mod)
+            self.assertEqual(len(pkg_mod.NODE_CLASS_MAPPINGS), 7)
+            self.assertTrue(pkg_mod.__version__ and pkg_mod.__version__ != "0.0.0+unknown")
+        finally:
+            sys.modules.pop("BYOMocap_test_pkg", None)
+
+        # 2. Direct module import (no parent package)
+        direct_spec = importlib.util.spec_from_file_location("byomocap_root_direct", init_path)
+        assert direct_spec and direct_spec.loader
+        direct_mod = importlib.util.module_from_spec(direct_spec)
+        direct_spec.loader.exec_module(direct_mod)
+        self.assertEqual(len(direct_mod.NODE_CLASS_MAPPINGS), 7)
+        self.assertEqual(direct_mod.__version__, pkg_mod.__version__)
+
     def test_comfyui_node_schema_attributes(self):
         for name, cls in NODE_CLASS_MAPPINGS.items():
             inp = cls.INPUT_TYPES()

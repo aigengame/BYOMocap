@@ -797,6 +797,10 @@ def main():
     ap.add_argument("--tag", default="byomocap")
     ap.add_argument("--render", action="store_true")
     args = ap.parse_args(argv)
+    if bpy.app.version < (5, 2, 0):
+        raise RuntimeError(
+            f"BYOMocap requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
+        )
 
     profile = base.load_rig_profile(args.rig_profile or None)
     cfgs = json.loads(open(args.config).read())
@@ -812,10 +816,6 @@ def main():
             for key in ("f_start", "f_end", "t_start", "t_end"):
                 c.pop(key, None)
 
-    if bpy.app.version < (4, 0, 0):
-        raise RuntimeError(
-            f"BYOMocap requires Blender 4.2 LTS - 5.2 LTS (verified on 5.2.1 LTS), got {bpy.app.version_string}."
-        )
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
     scene.render.fps = 60

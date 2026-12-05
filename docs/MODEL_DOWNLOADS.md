@@ -11,8 +11,8 @@ Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably o
 | Capability | Software / Framework | Where It Runs | Key Packages / Extensions |
 |---|---|---|---|
 | **Full ComfyUI E2E Pipeline (Steps 2–7)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** + built-in **BYOMocap Custom Nodes** | Local CUDA GPU or Colab L4/A100 | `git clone` BYOMocap directly into `ComfyUI/custom_nodes/BYOMocap` (zero external ComfyUI extensions required; on 24 GB VRAM / 52 GB RAM GPUs such as Colab L4, launch ComfyUI with `--fast-disk --cache-none`) |
-| **Standalone Modular CLI (Steps 2–6)** | **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA GPU or Colab T4/L4 | Core locked in `pyproject.toml` + `uv.lock` (`numpy`, `scipy`, `pillow`, `pyyaml`, `imageio`, `imageio-ffmpeg`); on-demand `--extra vision` + `--torch-backend=auto` + `wilor-mini` for local GPU Steps 3 & 5 |
-| **IK Retargeting & glTF Export (Domain 3)** | **Blender 4.2 LTS – 5.2 LTS** *(verified on `5.2.1 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
+| **Standalone Modular CLI (Steps 2–6)** | **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA GPU or Colab T4/L4 | Core declared in `pyproject.toml` and locked in `uv.lock` (`numpy`, `scipy`, `pillow`, `pyyaml`, `imageio`, `imageio-ffmpeg`); on-demand `--extra vision` + `--torch-backend=auto` + `wilor-mini` for local GPU Steps 3 & 5 |
+| **IK Retargeting & glTF Export (Domain 3)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
 
 ### Python Environment Setup with `uv` (Standalone CLI & Dev)
 
@@ -23,7 +23,7 @@ BYOMocap uses **`pyproject.toml` + `uv.lock` (`[tool.uv] package = false`)** to 
 uv sync
 
 # 2. Local GPU workstation only (Steps 3 SPAN SR & 5 WiLoR-mini; skip on CPU-only or ComfyUI/Colab hosts)
-uv sync --extra vision
+uv sync --extra vision --no-install-package torch --no-install-package torchvision
 uv pip install --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
 uv pip install --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 

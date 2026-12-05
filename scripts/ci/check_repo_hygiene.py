@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 """Zero-dependency repository hygiene, static integrity, and sanitization gate.
 
-Designed to run identically in local dev (`uv run python scripts/ci/check_repo_hygiene.py`)
-and in GitHub Actions CI (<5s, zero model downloads, zero GPU):
-  1. Python syntax compilation (`py_compile`) across all repository `.py` files
+Designed to run identically in local dev (`uv run --no-sync python scripts/ci/check_repo_hygiene.py`)
+and in GitHub Actions CI (<5s, zero model downloads, zero GPU, zero disk writes):
+  1. In-memory Python syntax compilation (`compile`) across all repository `.py` files
   2. JSON syntax validation across workflows, configs, and release manifests
   3. SVG XML well-formedness across `assets/*.svg`
-  4. Relative Markdown link resolution across all `*.md`
-  5. PNG chunk hygiene across `showcase/**/*.png` (forbids embedded prompts/EXIF/PII)
+  4. Relative Markdown link & `<img src>` resolution across all `*.md` (ignoring fenced code blocks)
+  5. PNG chunk hygiene & bounds validation across `showcase/**/*.png` (forbids embedded prompts/EXIF/PII)
   6. Data sanitization & deprecated-parameter keyword guard
-  7. Version parity across `pyproject.toml`, `.release-please-manifest.json`, and `comfyui_nodes/__init__.py`
+  7. Version SSOT check across `pyproject.toml`, `comfyui_nodes.__version__`, `uv.lock`, and manifest (when released)
 """
 from __future__ import annotations
 
 import json
-import py_compile
 import re
 import struct
 import sys
@@ -24,7 +23,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 FORBIDDEN_PNG_CHUNKS = {"tEXt", "zTXt", "iTXt", "eXIf", "tIME"}
-EXCLUDED_DIRS = {".git", ".venv", "__pycache__", "outputs", "work", "tmp"}
+EXCLUDED_DIRS = {".git", ".pytest_cache", ".ruff_cache", "__pycache__", "outputs", "venv", "work", "tmp"}
 
 # Patterns that must never appear in committed public OSS source/docs/configs.
 SANITIZATION_PATTERNS: list[tuple[str, str]] = [
@@ -39,25 +38,29 @@ SANITIZATION_PATTERNS: list[tuple[str, str]] = [
 ]
 
 
+def _is_excluded(rel_parts: tuple[str, ...]) -> bool:
+    return any(part in EXCLUDED_DIRS or part.startswith(".venv") for part in rel_parts)
+
+
 def iter_repo_files(pattern: str) -> list[Path]:
     out: list[Path] = []
     for p in sorted(REPO_ROOT.rglob(pattern)):
-        if any(part in EXCLUDED_DIRS for part in p.relative_to(REPO_ROOT).parts):
+        if _is_excluded(p.relative_to(REPO_ROOT).parts):
             continue
         if p.is_file():
             out.append(p)
     return out
 
 
-def check_py_compile() -> list[str]:
+def check_py_syntax() -> list[str]:
     errors: list[str] = []
     py_files = iter_repo_files("*.py")
     for p in py_files:
         try:
-            py_compile.compile(str(p), doraise=True)
-        except py_compile.PyCompileError as exc:
-            errors.append(f"py_compile failed for {p.relative_to(REPO_ROOT)}: {exc}")
-    print(f"[hygiene] py_compile: {len(py_files)} files checked")
+            compile(p.read_text(encoding="utf-8"), str(p), "exec")
+        except SyntaxError as exc:
+            errors.append(f"syntax error in {p.relative_to(REPO_ROOT)}: {exc}")
+    print(f"[hygiene] py syntax: {len(py_files)} files checked")
     return errors
 
 
@@ -81,20 +84,26 @@ def check_json_and_svg() -> list[str]:
     return errors
 
 
+def _strip_fenced_code(text: str) -> str:
+    return re.sub(r"```[\s\S]*?```", "", text)
+
+
 def check_markdown_links() -> list[str]:
     errors: list[str] = []
     link_re = re.compile(r"!?\[[^\]]*\]\(([^)#\s]+)")
+    img_src_re = re.compile(r'<img\b[^>]*\bsrc=["\']([^"\'#\s]+)["\']')
     md_files = iter_repo_files("*.md")
     for md in md_files:
-        text = md.read_text(encoding="utf-8")
-        for m in link_re.finditer(text):
-            target = m.group(1).strip()
-            if target.startswith(("http://", "https://", "mailto:", "#")):
+        text = _strip_fenced_code(md.read_text(encoding="utf-8"))
+        targets = [m.group(1).strip() for m in link_re.finditer(text)]
+        targets.extend(m.group(1).strip() for m in img_src_re.finditer(text))
+        for target in targets:
+            if target.startswith(("http://", "https://", "mailto:")):
                 continue
             resolved = (md.parent / target).resolve()
             if not resolved.exists():
                 errors.append(f"broken relative link in {md.relative_to(REPO_ROOT)}: {target}")
-    print(f"[hygiene] Markdown links: {len(md_files)} files checked")
+    print(f"[hygiene] Markdown links & <img>: {len(md_files)} files checked")
     return errors
 
 
@@ -111,12 +120,21 @@ def check_png_chunks() -> list[str]:
             continue
         pos = 8
         found_bad: set[str] = set()
-        while pos + 8 <= len(data):
+        truncated = False
+        while pos < len(data):
+            if pos + 12 > len(data):
+                truncated = True
+                break
             length = struct.unpack(">I", data[pos : pos + 4])[0]
+            if pos + 12 + length > len(data):
+                truncated = True
+                break
             ctype = data[pos + 4 : pos + 8].decode("ascii", errors="replace")
             if ctype in FORBIDDEN_PNG_CHUNKS:
                 found_bad.add(ctype)
             pos += 12 + length
+        if truncated:
+            errors.append(f"truncated/corrupt PNG chunk in {png.relative_to(REPO_ROOT)}")
         if found_bad:
             errors.append(
                 f"forbidden PNG metadata chunks {sorted(found_bad)} in {png.relative_to(REPO_ROOT)}"
@@ -145,13 +163,45 @@ def check_sanitization() -> list[str]:
     return errors
 
 
+def _read_toml(path: Path) -> dict | None:
+    try:
+        import tomllib  # Python 3.11+ stdlib
+
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except ImportError:
+        return None
+
+
+def _extract_uv_lock_pkg_version(lock_text: str, pkg_name: str) -> str | None:
+    parsed = _read_toml(REPO_ROOT / "uv.lock")
+    if parsed is not None:
+        for pkg in parsed.get("package", []):
+            if pkg.get("name") == pkg_name:
+                return str(pkg.get("version", ""))
+        return None
+    # Python 3.10 fallback
+    m = re.search(
+        rf'\[\[package\]\]\s+name\s*=\s*"{re.escape(pkg_name)}"\s+version\s*=\s*"([^"]+)"',
+        lock_text,
+    )
+    return m.group(1) if m else None
+
+
 def check_version_parity() -> list[str]:
     errors: list[str] = []
-    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.MULTILINE)
-    if not m_py:
-        return ["missing project version in pyproject.toml"]
-    v_pyproject = m_py.group(1)
+    pyproject_path = REPO_ROOT / "pyproject.toml"
+    parsed_py = _read_toml(pyproject_path)
+    if parsed_py is not None:
+        v_pyproject = str(parsed_py.get("project", {}).get("version", ""))
+    else:
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from comfyui_nodes import _extract_project_version_fallback
+
+        v_pyproject = _extract_project_version_fallback(pyproject_path.read_text(encoding="utf-8"))
+
+    if not v_pyproject or v_pyproject == "0.0.0+unknown":
+        return ["missing [project].version in pyproject.toml"]
 
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
@@ -163,13 +213,29 @@ def check_version_parity() -> list[str]:
             f"version mismatch: pyproject.toml={v_pyproject!r} vs comfyui_nodes.__version__={v_runtime!r}"
         )
 
-    print(f"[hygiene] Version SSOT: {v_pyproject} (runtime={v_runtime})")
+    lock_path = REPO_ROOT / "uv.lock"
+    if lock_path.exists():
+        v_lock = _extract_uv_lock_pkg_version(lock_path.read_text(encoding="utf-8"), "byomocap")
+        if v_lock != v_pyproject:
+            errors.append(
+                f"version mismatch: pyproject.toml={v_pyproject!r} vs uv.lock(byomocap)={v_lock!r}"
+            )
+
+    manifest_path = REPO_ROOT / ".release-please-manifest.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if "." in manifest and manifest["."] != v_pyproject:
+            errors.append(
+                f"version mismatch: pyproject.toml={v_pyproject!r} vs .release-please-manifest.json={manifest['.']!r}"
+            )
+
+    print(f"[hygiene] Version SSOT: {v_pyproject} (runtime={v_runtime}, uv.lock synced)")
     return errors
 
 
 def main() -> int:
     errors: list[str] = []
-    errors.extend(check_py_compile())
+    errors.extend(check_py_syntax())
     errors.extend(check_json_and_svg())
     errors.extend(check_markdown_links())
     errors.extend(check_png_chunks())
