@@ -24,7 +24,7 @@
 
 原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → 无头 `Blender 5.2` 耦合 IK 单次 Prompt `13m55s` 实测跑通），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows 无头 Blender 导出。
 
-## 实效展示（Showcase）：认识 `Jet` → 端到端游戏级 3D 动作
+## 实效展示（Showcase）：`Jet` → 关键帧锚定视频生成 → 游戏级 3D 动作
 
 ### 1. `Jet` — BYOMocap 虚拟动捕演员（`v2` 视觉工程规范）
 *不是最终游戏美术角色，而是一套面向生成式视频与单目 3D 视觉模型反向工程的 **“软件化动捕服”**。* 与其直接用披风、盔甲或戴手套的最终角色生成视频（会严重破坏单目深度、手部检出率与武器刚性），**BYOMocap** 将标准虚拟武行演员 **Jet** 与目标游戏角色彻底解耦，从源头决定下游动作提取的上限：
@@ -42,15 +42,40 @@
 
 完整制作规范与提示词要素详见 [docs/JET_SPEC.md](docs/JET_SPEC.md)。
 
-正是因为 **Jet** 在源头清除了衣物遮挡、机位漂移与道具形变，下游管线才能直接从 Jet 演出的慢放视频中恢复高保真 3D 动作，并一键重定向到**任意风格**的目标游戏角色：
+### 2. 执导 `Jet` — 基于关键帧锚定的慢放动作视频生成
+下游 3D 动作提取的精度高度依赖源视频质量。我们首先基于 `Jet` 在严格一致的 35° 固定机位与斜向地面网格上，通过 ImageGen 设计并产出**关键帧锚点**；随后在锁定机位提示词与配置约束下（**`720p+`、原生 `24 fps`、`0.5×` 慢放**）交由视频模型（如开源 33B **MiniMax-H3**）生成原始动作视频，再经确定性 `1080p` SPAN 超分进入 3D 提取。对于平地连贯招式采用**单段 I2V**，对于复杂腾空/多节拍招式采用**分段 FLF2V 生成后再帧精确拼接**（第二段 `skip_first_frames=1` 去重边界帧）：
 
-### 2. `Jet` 实战 — 弓步直刺（Staff Thrust · 低弓步爆发突刺）
+- **模式 A — 单段 I2V（`Staff Thrust` 弓步直刺）**：仅需 1 张 ImageGen 起始锚点图 + 分段时间轴提示词（`[0–0.5s]` 蓄势 → `[0.5–1.5s]` 低弓步直刺 → `[1.5–2.2s]` 峰值定格 → `[2.2–3.0s]` 收势），既保证爆发轨迹精准，又不锁死自然收势。
+
+| ImageGen 起始锚点图（`I2V` 输入） | 生成的 `0.5×` 慢放核心节拍（`720p @ 24 fps → 1080p SPAN`） |
+| :---: | :---: |
+| ![弓步直刺起始锚点图](showcase/keyframes/thrust_start_anchor.png) | ![弓步直刺 I2V 核心节拍](showcase/keyframes/thrust_i2v_key_beats.png) |
+
+- **模式 B — 两段式 FLF2V + 无缝拼接（`Leap Slam` 腾空下劈）**：3 张棚拍完全一致的 ImageGen 关键帧分别锚定两段慢放视频（**第一段**：`Key-A → Key-B` 起跳至空中最高点，**第二段**：`Key-B → Key-C` 过顶下劈至落地定格），以 `Key-B` 为共享边界帧实现零跳变无缝拼接。
+
+| `Key-A` · 下蹲起跳（S1 首帧） | `Key-B` · 腾空剪刀跃最高点（S1 尾帧 / S2 首帧） | `Key-C` · 落地重劈（S2 尾帧） |
+| :---: | :---: | :---: |
+| ![腾空下劈 Key-A 起跳](showcase/keyframes/leap_slam_key_a_launch.png) | ![腾空下劈 Key-B 空中最高点](showcase/keyframes/leap_slam_key_b_apex.png) | ![腾空下劈 Key-C 落地重劈](showcase/keyframes/leap_slam_key_c_impact.png) |
+
+<details>
+<summary><strong>展开查看 16 帧无缝拼接质检条（Leap Slam：S1 → f55 S2 SEAM → S2）</strong></summary>
+
+![腾空下劈 16 帧无缝拼接条](showcase/keyframes/leap_slam_spliced_16f_strip.png)
+
+</details>
+
+完整提示词契约、负向提示词与两段式 FLF2V 拼接配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。
+
+### 3. `Jet` In Action — 端到端 3D 动作提取与游戏角色重定向
+正是因为 **Jet** 与关键帧锚定的 `0.5×` 慢放拍摄在源头清除了衣物遮挡、机位漂移与道具形变，下游 `FlowHMR` + `WiLoR-mini` + 手械耦合 IK 才能稳定恢复高保真 3D 动作，并一键重定向到**任意风格**的目标游戏角色：
+
+#### 3.1 弓步直刺（Staff Thrust · 低弓步爆发突刺）
 ![弓步直刺同屏对比](showcase/videos/hero_thrust.gif)
 
 - 完整视频：[1080p 输入 AI 视频](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_thrust_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_thrust.mp4)
 - 关键帧 A/B 对比图：[FlowHMR vs. GVHMR（2×6 帧）](showcase/charts/ab_keyframes_thrust.png) · 示例姿态数据：[`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz)
 
-### 3. `Jet` 实战 — 腾空下劈（Leap Slam · 空中收腿剪刀跃过顶劈砍）
+#### 3.2 腾空下劈（Leap Slam · 空中收腿剪刀跃过顶劈砍）
 ![腾空下劈同屏对比](showcase/videos/hero_leap_slam.gif)
 
 - 完整视频：[1080p 输入 AI 视频](showcase/videos/input_leap_slam_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_leap_slam_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_leap_slam.mp4)

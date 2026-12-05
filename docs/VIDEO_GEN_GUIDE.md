@@ -24,12 +24,12 @@ Choose any `720p+` I2V / FLF2V model (and whichever ComfyUI integration or deplo
 ## 2. Single-Stage I2V vs. Two-Stage FLF2V
 
 - **Single-Stage I2V (Image-to-Video)** — Best for grounded strikes, lunges, blocks, and idles (e.g., **Staff Thrust**):
-  - Input: `proxy_actor_v2_35deg_master.png` as `start_image`.
-  - Duration & Resolution: `3–5 s` at `0.5×` slow motion, keeping native generator FPS (e.g., `1280×704 @ 24 fps`, `73 frames = 3.0 s` on MiniMax-H3, where `704 = 22×32` satisfies the VAE's mod-32 stride and `BYOMocapSpanSR` cleanly upscales to `1920×1080`).
+  - Input: `proxy_actor_v2_35deg_master.png` or an action-specific ImageGen start anchor (e.g. [`showcase/keyframes/thrust_start_anchor.png`](../showcase/keyframes/thrust_start_anchor.png)) as `first_frame` / `start_image`.
+  - Duration & Resolution: `3–5 s` at `0.5×` slow motion, keeping native generator FPS (e.g., `1280×704 @ 24 fps`, `73 frames = 3.0 s` on MiniMax-H3, where `704 = 22×32` satisfies the VAE's mod-32 stride and `BYOMocapSpanSR` cleanly upscales to `1920×1080`; see [`showcase/keyframes/thrust_i2v_key_beats.png`](../showcase/keyframes/thrust_i2v_key_beats.png)).
 - **Two-Stage FLF2V (First-Last-Frame-to-Video)** — Best for extreme airborne or multi-beat acrobatics (e.g., **Leap Slam**):
-  - Generate consistent studio keyframes (Start Stance `Key-A` → Airborne Apex `Key-B` → Grounded Impact `Key-C`) from the same 35° fixed camera.
+  - Generate consistent studio keyframes from the exact same 35° fixed camera: Start Launch [`Key-A`](../showcase/keyframes/leap_slam_key_a_launch.png) → Airborne Apex [`Key-B`](../showcase/keyframes/leap_slam_key_b_apex.png) → Grounded Impact [`Key-C`](../showcase/keyframes/leap_slam_key_c_impact.png).
   - Generate Segment 1 (`Key-A -> Key-B`) and Segment 2 (`Key-B -> Key-C`) at `0.35×–0.5×` slow motion.
-  - Concatenate frame-accurately in ComfyUI using **`ImageBatch`** while dropping the duplicated `Key-B` boundary frame from Segment 2 (e.g., `skip_first_frames=1` in `VHS_LoadVideo` or `ImageFromBatch`) before Step 3 (`SPAN 1080p`).
+  - Concatenate frame-accurately in ComfyUI using **`ImageBatch`** while dropping the duplicated `Key-B` boundary frame from Segment 2 (e.g., `skip_first_frames=1` in `VHS_LoadVideo` or `ImageFromBatch`) before Step 3 (`SPAN 1080p`); see the verified 16-frame seamless splice result in [`showcase/keyframes/leap_slam_spliced_16f_strip.png`](../showcase/keyframes/leap_slam_spliced_16f_strip.png).
 
 ---
 

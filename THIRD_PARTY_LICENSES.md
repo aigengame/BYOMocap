@@ -19,5 +19,5 @@
 | **Blender** | Blender Foundation (`Blender 5.x` / `4.x`) | GPL-3.0 (executed externally via CLI; standalone Python scripts in this repo remain MIT) |
 
 ## Showcase Media Notice
-- `showcase/actor_ref/` and `showcase/videos/input_*.mp4` are synthetic mocap proxy actor references and generated studio-style videos produced to verify and demonstrate this pipeline.
+- `showcase/actor_ref/`, `showcase/keyframes/`, and `showcase/videos/input_*.mp4` are synthetic virtual mocap actor (`Jet`) references, keyframe anchors, and generated studio-style videos produced to verify and demonstrate this pipeline.
 - `showcase/videos/blender_*.mp4`, `showcase/videos/hero_*.gif`, and `showcase/charts/ab_keyframes_*.png` demonstrate retargeting output on a demo martial-arts character rig. The character mesh and `.blend` project file are not redistributed in this repository.

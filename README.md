@@ -24,7 +24,7 @@ Stop buying canned animation packs or renting studios: direct **Jet** using **yo
 
 Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4`, paired with headless Blender on macOS / Linux / Windows.
 
-## Showcase: Meet `Jet` → End-to-End Game-Ready 3D Output
+## Showcase: `Jet` → Keyframe-Anchored Video → Game-Ready 3D
 
 ### 1. `Jet` — BYOMocap's Vision-Engineered Virtual Mocap Actor (`v2` Spec)
 *A **software-defined mocap suit** engineered for generative video and monocular 3D vision models—not for final rendering.* Rather than feeding armored or loose-clothed characters directly into AI video generators (which degrades 3D depth, hand visibility, and prop rigidity), **BYOMocap** uses **Jet** as a standardized virtual performer decoupled from your final game character:
@@ -42,15 +42,40 @@ Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-i
 
 See [docs/JET_SPEC.md](docs/JET_SPEC.md) for **Jet**'s full visual tracking specification and prompt guidelines.
 
-Because **Jet** eliminates clothing occlusion, camera drift, and prop warping at the source, downstream models recover clean 3D motion from Jet's slow-motion clips and retarget it onto **any** target game character:
+### 2. Directing `Jet` — Keyframe-Anchored Slow-Motion Video Generation
+High-precision downstream 3D extraction depends on clean source video. We first generate **keyframe anchors** of **Jet** via ImageGen on the exact same locked 35° diagonal floor grid, then direct a video generator (e.g. open-source 33B **MiniMax-H3**) under strict locked-camera prompt and resolution/timing constraints (**`720p+`, native `24 fps`, `0.5×` slow motion**) before deterministic `1080p` SPAN super-resolution. Continuous grounded strikes run as **Single-Stage I2V**, while extreme multi-beat airborne actions split into **Multi-Stage FLF2V** and splice frame-accurately (`skip_first_frames=1` on Segment 2):
 
-### 2. `Jet` in Action — Staff Thrust (Low Bow-Stance Lunge)
+- **Pattern A — Single-Stage I2V (`Staff Thrust`)**: 1 ImageGen start anchor + structured timeline prompt (`[0–0.5s]` coil → `[0.5–1.5s]` bow-stance lunge → `[1.5–2.2s]` peak hold → `[2.2–3.0s]` recoil) produces natural continuous physics without over-constraining recovery.
+
+| ImageGen Start Anchor (`I2V` Input) | Generated `0.5×` Slow-Mo Key Beats (`720p @ 24 fps → 1080p SPAN`) |
+| :---: | :---: |
+| ![Thrust Start Anchor](showcase/keyframes/thrust_start_anchor.png) | ![Thrust I2V Key Beats](showcase/keyframes/thrust_i2v_key_beats.png) |
+
+- **Pattern B — Two-Stage FLF2V + Frame-Accurate Splice (`Leap Slam`)**: 3 studio-consistent ImageGen keyframes anchor two independent slow-motion segments (**Stage 1**: `Key-A → Key-B`, **Stage 2**: `Key-B → Key-C`), sharing `Key-B` as the exact boundary frame for zero-jump splicing.
+
+| `Key-A` · Grounded Launch (S1 Start) | `Key-B` · Airborne Apex (S1 End / S2 Start) | `Key-C` · Grounded Impact (S2 End) |
+| :---: | :---: | :---: |
+| ![Leap Slam Key-A Launch](showcase/keyframes/leap_slam_key_a_launch.png) | ![Leap Slam Key-B Apex](showcase/keyframes/leap_slam_key_b_apex.png) | ![Leap Slam Key-C Impact](showcase/keyframes/leap_slam_key_c_impact.png) |
+
+<details>
+<summary><strong>Inspect 16-Frame Seamless Splice Strip (Leap Slam: S1 → f55 S2 SEAM → S2)</strong></summary>
+
+![Leap Slam 16-Frame Spliced Strip](showcase/keyframes/leap_slam_spliced_16f_strip.png)
+
+</details>
+
+See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for canonical prompt contracts, negative prompts, and two-stage FLF2V splicing recipes.
+
+### 3. `Jet` In Action — End-to-End 3D Motion Extraction & Retargeting
+Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clothing occlusion, camera drift, and prop warping at the source, downstream `FlowHMR` + `WiLoR-mini` + Coupled IK recover clean 3D motion and retarget it onto **any** target game character:
+
+#### 3.1 Staff Thrust (Low Bow-Stance Lunge)
 ![Thrust Side-by-Side Hero](showcase/videos/hero_thrust.gif)
 
 - Videos: [1080p Input AI Video](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_thrust_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_thrust.mp4)
 - Keyframe A/B Sheet: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_thrust.png) · Sample Data: [`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz)
 
-### 3. `Jet` in Action — Leap Slam (Airborne Scissor-Tuck Overhead Cleave)
+#### 3.2 Leap Slam (Airborne Scissor-Tuck Overhead Cleave)
 ![Leap Slam Side-by-Side Hero](showcase/videos/hero_leap_slam.gif)
 
 - Videos: [1080p Input AI Video](showcase/videos/input_leap_slam_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_leap_slam_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_leap_slam.mp4)
