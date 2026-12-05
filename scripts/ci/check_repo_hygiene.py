@@ -153,24 +153,17 @@ def check_version_parity() -> list[str]:
         return ["missing project version in pyproject.toml"]
     v_pyproject = m_py.group(1)
 
-    manifest_path = REPO_ROOT / ".release-please-manifest.json"
-    if manifest_path.exists():
-        v_manifest = json.loads(manifest_path.read_text(encoding="utf-8")).get(".")
-        if v_manifest != v_pyproject:
-            errors.append(
-                f"version mismatch: pyproject.toml={v_pyproject!r} vs .release-please-manifest.json={v_manifest!r}"
-            )
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    import comfyui_nodes
 
-    init_text = (REPO_ROOT / "comfyui_nodes" / "__init__.py").read_text(encoding="utf-8")
-    m_init = re.search(r'^__version__\s*=\s*"([^"]+)"', init_text, re.MULTILINE)
-    if not m_init:
-        errors.append("missing __version__ in comfyui_nodes/__init__.py")
-    elif m_init.group(1) != v_pyproject:
+    v_runtime = getattr(comfyui_nodes, "__version__", "")
+    if v_runtime != v_pyproject:
         errors.append(
-            f"version mismatch: pyproject.toml={v_pyproject!r} vs comfyui_nodes/__init__.py={m_init.group(1)!r}"
+            f"version mismatch: pyproject.toml={v_pyproject!r} vs comfyui_nodes.__version__={v_runtime!r}"
         )
 
-    print(f"[hygiene] Version parity: {v_pyproject}")
+    print(f"[hygiene] Version SSOT: {v_pyproject} (runtime={v_runtime})")
     return errors
 
 

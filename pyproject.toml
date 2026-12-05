@@ -1,6 +1,6 @@
 [project]
 name = "byomocap"
-version = "0.1.0"
+version = "0.5.0"
 description = "Build Your Own Mocap — virtual-actor AI video to 3D full-body/hand recovery, coupled weapon-hand IK, and game-ready glTF 2.0."
 readme = "README.md"
 license = { file = "LICENSE" }
