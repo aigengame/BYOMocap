@@ -20,7 +20,7 @@ git clone https://github.com/aigengame/BYOMocap.git
 > **24 GB VRAM / 52 GiB RAM GPUs (e.g., Colab L4, RTX 3090/4090 with 32–64 GiB RAM)**:
 > When running the full open-source 33B `Comfy-Org/MiniMax-H3` (`INT8_CONVROT`) + 32B `Qwen3VL` + `VideoVAE` (`~61.8 GiB` total weights) in the same ComfyUI process as downstream 3D mocap nodes, launch ComfyUI with:
 > ```bash
-> python3 main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
+> /path/to/comfyui-venv/bin/python main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
 > ```
 > `--fast-disk` keeps DynamicVRAM weights disk-backed in reclaimable OS page cache (`~26 GiB` active RAM during 33B sampling, zero speed penalty), and `BYOMocapSaveVideo` flushes ComfyUI VRAM and host RAM pins (`unload_all_models` + `free_pins` + `cleanup_models_gc` + `malloc_trim(0)`) before handing off to `BYOMocapSpanSR` and `BYOMocapFlowHMR`.
 

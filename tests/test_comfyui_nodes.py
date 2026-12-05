@@ -11,13 +11,11 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-import comfyui_nodes  # noqa: E402
 from comfyui_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS  # noqa: E402
 from comfyui_nodes.nodes import (  # noqa: E402
     BYOMocapBlenderCoupledIK,
     BYOMocapFlowHMR,
     BYOMocapFuseBodyHands,
-    BYOMocapSaveVideo,
     BYOMocapSpanSR,
     BYOMocapSpliceVideos,
     BYOMocapWiLoRHands,
@@ -37,6 +35,33 @@ class TestComfyUINodeRegistry(unittest.TestCase):
         }
         self.assertEqual(set(NODE_CLASS_MAPPINGS.keys()), expected)
         self.assertEqual(set(NODE_DISPLAY_NAME_MAPPINGS.keys()), expected)
+
+    def test_root_init_comfyui_and_direct_discovery(self):
+        import importlib.util
+
+        init_path = REPO_ROOT / "__init__.py"
+        # 1. ComfyUI package discovery (`ComfyUI/custom_nodes/BYOMocap`)
+        pkg_spec = importlib.util.spec_from_file_location(
+            "BYOMocap_test_pkg", init_path, submodule_search_locations=[str(REPO_ROOT)]
+        )
+        assert pkg_spec and pkg_spec.loader
+        pkg_mod = importlib.util.module_from_spec(pkg_spec)
+        sys.modules["BYOMocap_test_pkg"] = pkg_mod
+        try:
+            pkg_spec.loader.exec_module(pkg_mod)
+            self.assertEqual(len(pkg_mod.NODE_CLASS_MAPPINGS), 7)
+            self.assertTrue(pkg_mod.__version__ and pkg_mod.__version__ != "0.0.0+unknown")
+        finally:
+            for k in [m for m in sys.modules if m == "BYOMocap_test_pkg" or m.startswith("BYOMocap_test_pkg.")]:
+                sys.modules.pop(k, None)
+
+        # 2. Direct module import (no parent package)
+        direct_spec = importlib.util.spec_from_file_location("byomocap_root_direct", init_path)
+        assert direct_spec and direct_spec.loader
+        direct_mod = importlib.util.module_from_spec(direct_spec)
+        direct_spec.loader.exec_module(direct_mod)
+        self.assertEqual(len(direct_mod.NODE_CLASS_MAPPINGS), 7)
+        self.assertEqual(direct_mod.__version__, pkg_mod.__version__)
 
     def test_comfyui_node_schema_attributes(self):
         for name, cls in NODE_CLASS_MAPPINGS.items():
@@ -460,6 +485,101 @@ class TestThinWrapperDelegation(unittest.TestCase):
         src = (REPO_ROOT / "scripts/local/retarget_coupled_ik.py").read_text()
         self.assertIn('for key in ("f_start", "f_end", "t_start", "t_end"):', src)
         self.assertIn("c.pop(key, None)", src)
+
+    def test_minimax_h3_ensure_comfy_server_uses_comfy_python(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "run_minimax_h3_video", REPO_ROOT / "scripts/colab/run_minimax_h3_video.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        fake_proc = mock.Mock()
+        fake_proc.poll.return_value = None
+        calls = {"n": 0}
+
+        def _fake_http(_url, timeout=3):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("not running yet")
+            return {"system": "ok"}
+
+        test_port = 18188
+        log_p = Path(f"/tmp/comfy_h3_{test_port}.log")
+        try:
+            with (
+                tempfile.TemporaryDirectory() as td,
+                mock.patch.object(mod, "http_json", side_effect=_fake_http),
+                mock.patch.object(mod.subprocess, "Popen", return_value=fake_proc) as m_pop,
+                mock.patch.object(mod.time, "sleep"),
+            ):
+                proc = mod.ensure_comfy_server(Path(td), test_port, 24000, comfy_python="./comfy-venv/bin/python")
+                self.assertIs(proc, fake_proc)
+                cmd = m_pop.call_args[0][0]
+                self.assertEqual(cmd[0], str(Path("./comfy-venv/bin/python").resolve()))
+                self.assertIn("--fast-disk", cmd)
+                self.assertIn("--cache-none", cmd)
+        finally:
+            log_p.unlink(missing_ok=True)
+
+    def test_run_cli_sanitizes_colab_mplbackend(self):
+        import io
+        from comfyui_nodes.common import run_cli
+
+        captured_env: dict[str, str] = {}
+
+        class _FakeProc:
+            def __init__(self, _cmd, **kwargs):
+                captured_env.update(kwargs.get("env", {}))
+                self.stdout = io.StringIO("ok\n")
+
+            def wait(self):
+                return 0
+
+        with (
+            mock.patch.dict("os.environ", {"MPLBACKEND": "module://matplotlib_inline.backend_inline"}),
+            mock.patch("comfyui_nodes.common.subprocess.Popen", side_effect=_FakeProc),
+        ):
+            run_cli(["echo", "hi"], label="test")
+            self.assertEqual(captured_env.get("MPLBACKEND"), "Agg")
+
+        captured_env.clear()
+        with (
+            mock.patch.dict("os.environ", {"MPLBACKEND": "TkAgg"}),
+            mock.patch("comfyui_nodes.common.subprocess.Popen", side_effect=_FakeProc),
+        ):
+            run_cli(["echo", "hi"], label="test")
+            self.assertEqual(captured_env.get("MPLBACKEND"), "TkAgg")
+
+    def test_cache_models_ensure_huggingface_hub_uses_uv_and_skips_when_present(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "cache_models_to_drive", REPO_ROOT / "scripts/colab/cache_models_to_drive.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Already installed -> no subprocess call
+        with (
+            mock.patch.object(mod.importlib.util, "find_spec", return_value=object()),
+            mock.patch.object(mod, "run") as m_run,
+        ):
+            mod.ensure_huggingface_hub()
+            m_run.assert_not_called()
+
+        # Missing + uv present -> uses `uv pip install --python <sys.executable>`
+        with (
+            mock.patch.object(mod.importlib.util, "find_spec", return_value=None),
+            mock.patch.object(mod.shutil, "which", return_value="/usr/local/bin/uv"),
+            mock.patch.object(mod, "run") as m_run,
+        ):
+            mod.ensure_huggingface_hub()
+            cmd = m_run.call_args[0][0]
+            self.assertEqual(cmd[:5], ["/usr/local/bin/uv", "pip", "install", "--python", sys.executable])
 
 
 if __name__ == "__main__":

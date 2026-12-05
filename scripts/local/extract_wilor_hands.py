@@ -44,6 +44,9 @@ import sys
 import types
 from pathlib import Path
 
+if os.environ.get("MPLBACKEND", "").startswith("module://"):
+    os.environ["MPLBACKEND"] = "Agg"
+
 # 1) Compatibility shims for NumPy 2.x, PyTorch 2.6+ weights_only, and chumpy unpickling
 import numpy as np
 for _a, _v in (("bool", bool), ("int", int), ("float", float), ("complex", complex),

@@ -103,6 +103,8 @@ def run_cli(
     """Execute a BYOMocap CLI script in an isolated subprocess and return combined output."""
     work_cwd = str(cwd) if cwd else str(REPO_ROOT)
     run_env = os.environ.copy()
+    if run_env.get("MPLBACKEND", "").startswith("module://"):
+        run_env["MPLBACKEND"] = "Agg"
     if env:
         run_env.update(env)
 

@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -203,7 +202,7 @@ def ensure_comfy_and_deps(comfy_dir: Path, repo_dir: Path, wilor_dir: Path) -> N
         run(["git", "clone", "--depth", "1", "https://github.com/warmshao/WiLoR-mini.git", str(wilor_dir)])
     run([
         sys.executable, "-m", "pip", "install", "-q",
-        "torchsde", "smplx==0.1.28", "timm", "einops", "scikit-image", "roma",
+        "torchsde", "dill", "smplx==0.1.28", "timm", "einops", "scikit-image", "roma",
         "opencv-python-headless", "pyyaml", "spandrel", "ultralytics==8.4.216",
     ])
     run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "-e", str(wilor_dir)])

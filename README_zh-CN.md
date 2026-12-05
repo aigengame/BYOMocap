@@ -9,9 +9,11 @@
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/aigengame/BYOMocap)](https://github.com/aigengame/BYOMocap/releases)
+[![CI](https://github.com/aigengame/BYOMocap/actions/workflows/ci.yml/badge.svg)](https://github.com/aigengame/BYOMocap/actions/workflows/ci.yml)
 [![ComfyUI Full E2E Nodes](https://img.shields.io/badge/ComfyUI-Full%20E2E%20Nodes-7C3AED.svg)](workflows/comfyui/README.md)
-[![Blender 4.x / 5.x](https://img.shields.io/badge/Blender-4.x%20%2F%205.x-orange.svg)](https://www.blender.org/)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
+[![Blender 5.2 LTS](https://img.shields.io/badge/Blender-5.2%20LTS-orange.svg)](https://www.blender.org/)
+[![Python 3.10–3.12](https://img.shields.io/badge/Python-3.10%E2%80%933.12-blue.svg)](https://www.python.org/)
 [![Colab T4 / L4 Ready](https://img.shields.io/badge/Colab-T4%20%2F%20L4%20Ready-yellow.svg)](docs/MODEL_DOWNLOADS.md)
 
 [English](README.md) | **简体中文**
@@ -152,8 +154,8 @@ git clone https://github.com/aigengame/BYOMocap.git
 # 2. 复制标准虚拟动捕演员 Jet 的锚定参考图到 ComfyUI/input/
 cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/input/
 
-# 3. 启动 ComfyUI（24 GB 显存 / 52 GB 内存环境如 Colab L4 务必加 --fast-disk --cache-none）
-cd /path/to/ComfyUI && python3 main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
+# 3. 使用 ComfyUI 自身虚拟环境启动 ComfyUI（24 GB 显存 / 52 GB 内存环境如 Colab L4 务必加 --fast-disk --cache-none）
+cd /path/to/ComfyUI && /path/to/comfyui-venv/bin/python main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
 ```
 
 - **范式 A — 单段 I2V（第 2–7 步，如弓步直刺）**：提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json)（Colab L4 单次 Prompt `13m55s` 实测通过；默认 `blend_in="AUTO_TEST_RIG"` 使用内置 MIT 极简程序化冒烟骨架，正式生产替换为已标定的角色 `.blend` 以完成完整 `G2` 生物力学校验）。
@@ -165,23 +167,36 @@ cd /path/to/ComfyUI && python3 main.py --listen 127.0.0.1 --port 8188 --fast-dis
 
 ### 模式 B — 独立模块化 CLI（按步灵活组合，第 1–7 步）
 
-上方每个 ComfyUI 自定义节点底层均调用以下原子 CLI 脚本，可脱离 ComfyUI 按需单独运行任意阶段：
+上方每个 ComfyUI 自定义节点底层均调用以下原子 CLI 脚本，可脱离 ComfyUI 按需单独运行任意阶段（本地与 Colab 统一使用 `uv`，Colab 与本地的唯一差异仅在于挂载 Google Drive 缓存模型）：
 
 #### 1. 配置运行环境与准备模型（ComfyUI、视频模型与 3D 视觉权重）
-1. **编排框架与视频生成模型**：安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并下载开源 [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3)（24 GB 显存选 `INT8_CONVROT`）或其它任意 `720p+` I2V / FLF2V 模型（见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)）。
-2. **下游 3D 与 Blender 环境**：安装 **Blender 4.x / 5.x**、`ffmpeg` 与 Python 3.10+（`torch`、`numpy`、`scipy`、`opencv-python-headless`、`Pillow`、`wilor-mini`），并获取所需的 3D 视觉与人体模型（`AMASS SMPL-H / MANO`、`SAM 3D Body`、`FlowHMR`、`YOLO26m`）。本地 GPU 与 Colab 路径详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
+1. **编排框架与视频生成模型**：在独立虚拟环境（`/path/to/comfyui-venv`）中安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并下载开源 [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3)（24 GB 显存选 `INT8_CONVROT`）或其它任意 `720p+` I2V / FLF2V 模型（见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)）。
+2. **Python 虚拟环境（`uv`）与 Blender**：安装 [uv](https://docs.astral.sh/uv/)（`curl -LsSf https://astral.sh/uv/install.sh | sh`）、`ffmpeg` 与 **Blender 5.2 LTS**（已在 `5.2.1 LTS` 实测；第 7 步运行在 Blender 自带嵌入式 Python `bpy` 中），随后同步锁定的 Python 依赖：
+```bash
+git clone https://github.com/aigengame/BYOMocap.git && cd BYOMocap
+
+# 核心跨平台 CLI 与单测环境（零 GPU / 零 torch；按 .python-version 自动使用 Python 3.12）
+uv sync
+
+# 按需安装 GPU 视觉依赖（统一覆盖第 3 步 SPAN、第 4 步 FlowHMR 与第 5 步 WiLoR）
+uv sync --extra gpu --no-install-package torch --no-install-package torchvision
+uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
+```
+   并获取所需的 3D 视觉与人体模型（`AMASS SMPL-H / MANO`、`SAM 3D Body`、`FlowHMR`、`YOLO26m`）。本地 GPU 与 Colab Drive 路径详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
 3. **如使用 Colab 部署 — 将下游 3D 视觉模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
 ```bash
-# 仅在使用 Colab 时需要（本地 GPU 部署请直接存放于本地目录并跳过此步）：
-python3 scripts/colab/cache_models_to_drive.py \
+# 仅在 Colab 挂载 Google Drive 后需要（本地 GPU 部署跳过此步）：
+uv run --no-sync python scripts/colab/cache_models_to_drive.py \
   --drive-root /content/drive/MyDrive/byomocap
 ```
 
 #### 2. AI 慢放动作视频生成（独立 MiniMax-H3 CLI 或其它任意视频模型）
-- **快速试跑（零视频生成成本）**：若想先体验下游 3D 提取与 Blender IK，可直接使用内置 1080p 示例 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
-- **范式 A — 单段 I2V（独立 MiniMax-H3 CLI）**（`1280×704 @ 24 fps`，`0.5×` 慢放）：
+- **快速试跑（零视频生成成本）**：完成第 1 步 `uv` GPU 依赖安装（`--extra gpu`、`torch`/`torchvision` 与 `wilor-mini`）后，可直接使用内置 1080p 示例 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
+- **范式 A — 单段 I2V（独立 MiniMax-H3 CLI）**（`1280×704 @ 24 fps`，`0.5×` 慢放；若 ComfyUI 尚未在 `:8188` 监听，通过 `--comfy-python` 指定其虚拟环境以自动拉起）：
 ```bash
-python3 scripts/colab/run_minimax_h3_video.py \
+uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
+  --comfy-python /path/to/comfyui-venv/bin/python \
   --start-image showcase/keyframes/thrust_start_anchor.png \
   --prompt "Locked static 35-degree oblique studio camera, 0.5x slow-motion martial arts straight two-handed staff thrust, full body inside frame, zero motion blur." \
   --out-mp4 input_720p_slow.mp4 \
@@ -190,24 +205,26 @@ python3 scripts/colab/run_minimax_h3_video.py \
 - **范式 B — 两段式 FLF2V + 帧精确去重无缝拼接（腾空下劈）**：
 ```bash
 # 第一段（Key-A -> Key-B）与第二段（Key-B -> Key-C）
-python3 scripts/colab/run_minimax_h3_video.py \
+uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
+  --comfy-python /path/to/comfyui-venv/bin/python \
   --start-image showcase/keyframes/leap_slam_key_a_launch.png \
   --end-image showcase/keyframes/leap_slam_key_b_apex.png \
   --prompt "<第一段起跳至腾空最高点提示词>" --out-mp4 seg1.mp4 --length 57 --seed 42
-python3 scripts/colab/run_minimax_h3_video.py \
+uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
+  --comfy-python /path/to/comfyui-venv/bin/python \
   --start-image showcase/keyframes/leap_slam_key_b_apex.png \
   --end-image showcase/keyframes/leap_slam_key_c_impact.png \
   --prompt "<第二段最高点下劈至落地提示词>" --out-mp4 seg2.mp4 --length 41 --seed 43
 
 # 帧精确无缝拼接（自动去掉第二段首帧重复的 Key-B）
-python3 scripts/local/splice_video_segments.py \
+uv run --no-sync python scripts/local/splice_video_segments.py \
   --videos seg1.mp4 seg2.mp4 --out input_720p_slow.mp4 --drop-seam-frames 1
 ```
   提示词契约与其它候选视频模型（`Wan 2.1/2.2`、`Kling`、`Seedance`、`Veo`、`HunyuanVideo`、`LTX-Video`）详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。
 
 #### 3. 720p 慢放视频 1080p 无幻觉超分（`2xNomosUni SPAN`）
 ```bash
-python3 scripts/colab/run_span_sr_1080p.py \
+uv run --no-sync python scripts/colab/run_span_sr_1080p.py \
   --video input_720p_slow.mp4 \
   --out clip_1080p.mp4
 ```
@@ -217,14 +234,14 @@ python3 scripts/colab/run_span_sr_1080p.py \
 # 默认模式（爆发力武术/腾空动作）：
 # 本地 GPU：传入 --smplh-npz /path/to/smplh/neutral/model.npz（并导出 HF_TOKEN）
 # Colab：改为传入 --drive-root /content/drive/MyDrive/byomocap
-python3 scripts/colab/run_flowhmr_extract.py \
+uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_thrust \
   --out-dir . \
   --smplh-npz /path/to/smplh/neutral/model.npz
 
 # 平地稳态平滑招式（同时导出 flowhmr_latest，额外耗时约 +1.3 s 以便择优）：
-python3 scripts/colab/run_flowhmr_extract.py \
+uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_block \
   --also-latest \
@@ -234,7 +251,7 @@ python3 scripts/colab/run_flowhmr_extract.py \
 
 #### 5. WiLoR-mini（`1280 + 3D 腕点 ROI`）高召回手部姿态提取
 ```bash
-python3 scripts/local/extract_wilor_hands.py \
+uv run --no-sync python scripts/local/extract_wilor_hands.py \
   --video clip_1080p.mp4 \
   --gvhmr-npz my_thrust_flowhmr_base_static_fk.npz \
   --out-npz my_thrust_wilor.npz \
@@ -244,7 +261,7 @@ python3 scripts/local/extract_wilor_hands.py \
 
 #### 6. FlowHMR 全身 + WiLoR 手部融合（圆均值世界偏航角对齐）
 ```bash
-python3 scripts/local/fuse_body_hands.py \
+uv run --no-sync python scripts/local/fuse_body_hands.py \
   --flowhmr-fk my_thrust_flowhmr_base_static_fk.npz \
   --wilor-fullbody my_thrust_wilor.npz \
   --out-npz my_thrust_fullbody.npz

@@ -37,10 +37,12 @@ def ensure_deps() -> None:
         import spandrel  # noqa: F401
         import cv2  # noqa: F401
     except ImportError:
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-q", "spandrel", "safetensors", "opencv-python-headless"],
-            check=True,
-        )
+        pkgs = ["spandrel", "safetensors", "opencv-python-headless"]
+        uv_bin = shutil.which("uv")
+        if uv_bin:
+            subprocess.run([uv_bin, "pip", "install", "--python", sys.executable, "-q", *pkgs], check=True)
+        else:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=True)
 
 
 def main() -> None:
@@ -55,7 +57,6 @@ def main() -> None:
 
     ensure_deps()
     import cv2
-    import numpy as np
     import torch
     from spandrel import ModelLoader
 

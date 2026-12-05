@@ -18,6 +18,7 @@ Prerequisites:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -30,6 +31,17 @@ from pathlib import Path
 def run(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
     print(f"$ {' '.join(cmd)}", flush=True)
     return subprocess.run(cmd, check=check)
+
+
+def ensure_huggingface_hub() -> None:
+    if importlib.util.find_spec("huggingface_hub") is not None:
+        return
+    pkg = "huggingface_hub>=1.31.0,<3.0"
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        run([uv_bin, "pip", "install", "--python", sys.executable, "-q", pkg])
+    else:
+        run([sys.executable, "-m", "pip", "install", "-q", "-U", pkg])
 
 
 def main() -> None:
@@ -54,7 +66,7 @@ def main() -> None:
             if not shutil.which("rclone"):
                 run(["bash", "-c", "curl -fsSL https://rclone.org/install.sh | bash"])
             assert conf.exists(), f"Missing {conf}; mount Drive at {drive_mount} or provide --rclone-conf"
-        run([sys.executable, "-m", "pip", "install", "-q", "-U", "huggingface_hub>=1.31.0,<3.0"])
+        ensure_huggingface_hub()
 
     def drive_file_size(rel_path: str) -> int:
         if use_mount:
