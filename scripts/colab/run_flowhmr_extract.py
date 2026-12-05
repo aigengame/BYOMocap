@@ -212,6 +212,8 @@ def main() -> None:
     run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader"])
     hf_token = token_file.read_text().strip() if token_file.exists() else os.environ.get("HF_TOKEN", "")
     env = os.environ.copy()
+    if env.get("MPLBACKEND", "").startswith("module://"):
+        env["MPLBACKEND"] = "Agg"
 
     variants = ["flowhmr_base", "flowhmr_latest"] if args.also_latest else ["flowhmr_base"]
     try:

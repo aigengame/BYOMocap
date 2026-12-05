@@ -180,8 +180,8 @@ uv sync
 
 # On-demand GPU stack for Steps 3 (SPAN SR), 4 (FlowHMR), and 5 (WiLoR-mini)
 uv sync --extra gpu --no-install-package torch --no-install-package torchvision
-uv pip install --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
-uv pip install --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
+uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 ```
    Obtain the required 3D vision and body models (`AMASS SMPL-H / MANO`, `SAM 3D Body`, `FlowHMR`, `YOLO26m`). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) for local GPU and Colab Drive paths.
 3. **If Running on Colab — Cache 3D Vision Models to Google Drive (Optional, One-Time, Zero GPU Quota)**:

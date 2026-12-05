@@ -28,8 +28,8 @@ uv sync
 
 # 2. On-demand GPU stack for Steps 3 (SPAN SR), 4 (FlowHMR), and 5 (WiLoR-mini)
 uv sync --extra gpu --no-install-package torch --no-install-package torchvision
-uv pip install --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
-uv pip install --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
+uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 
 # After adding torch/wilor-mini into .venv, invoke CLI scripts with --no-sync (or re-sync with --extra gpu --inexact)
 uv run --no-sync python scripts/local/splice_video_segments.py --help

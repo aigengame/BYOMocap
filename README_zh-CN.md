@@ -180,8 +180,8 @@ uv sync
 
 # 按需安装 GPU 视觉依赖（统一覆盖第 3 步 SPAN、第 4 步 FlowHMR 与第 5 步 WiLoR）
 uv sync --extra gpu --no-install-package torch --no-install-package torchvision
-uv pip install --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
-uv pip install --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
+uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 ```
    并获取所需的 3D 视觉与人体模型（`AMASS SMPL-H / MANO`、`SAM 3D Body`、`FlowHMR`、`YOLO26m`）。本地 GPU 与 Colab Drive 路径详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
 3. **如使用 Colab 部署 — 将下游 3D 视觉模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
