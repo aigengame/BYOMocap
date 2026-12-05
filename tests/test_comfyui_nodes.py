@@ -52,7 +52,8 @@ class TestComfyUINodeRegistry(unittest.TestCase):
             self.assertEqual(len(pkg_mod.NODE_CLASS_MAPPINGS), 7)
             self.assertTrue(pkg_mod.__version__ and pkg_mod.__version__ != "0.0.0+unknown")
         finally:
-            sys.modules.pop("BYOMocap_test_pkg", None)
+            for k in [m for m in sys.modules if m == "BYOMocap_test_pkg" or m.startswith("BYOMocap_test_pkg.")]:
+                sys.modules.pop(k, None)
 
         # 2. Direct module import (no parent package)
         direct_spec = importlib.util.spec_from_file_location("byomocap_root_direct", init_path)
@@ -505,18 +506,80 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 raise OSError("not running yet")
             return {"system": "ok"}
 
+        test_port = 18188
+        log_p = Path(f"/tmp/comfy_h3_{test_port}.log")
+        try:
+            with (
+                tempfile.TemporaryDirectory() as td,
+                mock.patch.object(mod, "http_json", side_effect=_fake_http),
+                mock.patch.object(mod.subprocess, "Popen", return_value=fake_proc) as m_pop,
+                mock.patch.object(mod.time, "sleep"),
+            ):
+                proc = mod.ensure_comfy_server(Path(td), test_port, 24000, comfy_python="./comfy-venv/bin/python")
+                self.assertIs(proc, fake_proc)
+                cmd = m_pop.call_args[0][0]
+                self.assertEqual(cmd[0], str(Path("./comfy-venv/bin/python").resolve()))
+                self.assertIn("--fast-disk", cmd)
+                self.assertIn("--cache-none", cmd)
+        finally:
+            log_p.unlink(missing_ok=True)
+
+    def test_run_cli_sanitizes_colab_mplbackend(self):
+        import io
+        from comfyui_nodes.common import run_cli
+
+        captured_env: dict[str, str] = {}
+
+        class _FakeProc:
+            def __init__(self, _cmd, **kwargs):
+                captured_env.update(kwargs.get("env", {}))
+                self.stdout = io.StringIO("ok\n")
+
+            def wait(self):
+                return 0
+
         with (
-            tempfile.TemporaryDirectory() as td,
-            mock.patch.object(mod, "http_json", side_effect=_fake_http),
-            mock.patch.object(mod.subprocess, "Popen", return_value=fake_proc) as m_pop,
-            mock.patch.object(mod.time, "sleep"),
+            mock.patch.dict("os.environ", {"MPLBACKEND": "module://matplotlib_inline.backend_inline"}),
+            mock.patch("comfyui_nodes.common.subprocess.Popen", side_effect=_FakeProc),
         ):
-            proc = mod.ensure_comfy_server(Path(td), 8188, 24000, comfy_python="/opt/comfy-venv/bin/python")
-            self.assertIs(proc, fake_proc)
-            cmd = m_pop.call_args[0][0]
-            self.assertEqual(cmd[0], "/opt/comfy-venv/bin/python")
-            self.assertIn("--fast-disk", cmd)
-            self.assertIn("--cache-none", cmd)
+            run_cli(["echo", "hi"], label="test")
+            self.assertEqual(captured_env.get("MPLBACKEND"), "Agg")
+
+        captured_env.clear()
+        with (
+            mock.patch.dict("os.environ", {"MPLBACKEND": "TkAgg"}),
+            mock.patch("comfyui_nodes.common.subprocess.Popen", side_effect=_FakeProc),
+        ):
+            run_cli(["echo", "hi"], label="test")
+            self.assertEqual(captured_env.get("MPLBACKEND"), "TkAgg")
+
+    def test_cache_models_ensure_huggingface_hub_uses_uv_and_skips_when_present(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "cache_models_to_drive", REPO_ROOT / "scripts/colab/cache_models_to_drive.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Already installed -> no subprocess call
+        with (
+            mock.patch.object(mod.importlib.util, "find_spec", return_value=object()),
+            mock.patch.object(mod, "run") as m_run,
+        ):
+            mod.ensure_huggingface_hub()
+            m_run.assert_not_called()
+
+        # Missing + uv present -> uses `uv pip install --python <sys.executable>`
+        with (
+            mock.patch.object(mod.importlib.util, "find_spec", return_value=None),
+            mock.patch.object(mod.shutil, "which", return_value="/usr/local/bin/uv"),
+            mock.patch.object(mod, "run") as m_run,
+        ):
+            mod.ensure_huggingface_hub()
+            cmd = m_run.call_args[0][0]
+            self.assertEqual(cmd[:5], ["/usr/local/bin/uv", "pip", "install", "--python", sys.executable])
 
 
 if __name__ == "__main__":

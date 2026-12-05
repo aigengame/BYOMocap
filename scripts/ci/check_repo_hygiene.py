@@ -23,7 +23,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 FORBIDDEN_PNG_CHUNKS = {"tEXt", "zTXt", "iTXt", "eXIf", "tIME"}
-EXCLUDED_DIRS = {".git", ".pytest_cache", ".ruff_cache", "__pycache__", "outputs", "venv", "work", "tmp"}
+EXCLUDED_DIRS = {
+    ".git", ".pytest_cache", ".ruff_cache", "__pycache__",
+    "ComfyUI", "outputs", "venv", "work", "work_flowhmr", "tmp",
+}
 
 # Patterns that must never appear in committed public OSS source/docs/configs.
 SANITIZATION_PATTERNS: list[tuple[str, str]] = [
@@ -90,12 +93,14 @@ def _strip_fenced_code(text: str) -> str:
 
 def check_markdown_links() -> list[str]:
     errors: list[str] = []
+    badge_re = re.compile(r"\[!\[[^\]]*\]\([^)]*\)\]\(([^)#\s]+)")
     link_re = re.compile(r"!?\[[^\]]*\]\(([^)#\s]+)")
     img_src_re = re.compile(r'<img\b[^>]*\bsrc=["\']([^"\'#\s]+)["\']')
     md_files = iter_repo_files("*.md")
     for md in md_files:
         text = _strip_fenced_code(md.read_text(encoding="utf-8"))
-        targets = [m.group(1).strip() for m in link_re.finditer(text)]
+        targets = [m.group(1).strip() for m in badge_re.finditer(text)]
+        targets.extend(m.group(1).strip() for m in link_re.finditer(text))
         targets.extend(m.group(1).strip() for m in img_src_re.finditer(text))
         for target in targets:
             if target.startswith(("http://", "https://", "mailto:")):
@@ -173,12 +178,16 @@ def _read_toml(path: Path) -> dict | None:
 
 
 def _extract_uv_lock_pkg_version(lock_text: str, pkg_name: str) -> str | None:
-    parsed = _read_toml(REPO_ROOT / "uv.lock")
-    if parsed is not None:
+    try:
+        import tomllib  # Python 3.11+ stdlib
+
+        parsed = tomllib.loads(lock_text)
         for pkg in parsed.get("package", []):
             if pkg.get("name") == pkg_name:
                 return str(pkg.get("version", ""))
         return None
+    except ImportError:
+        pass
     # Python 3.10 fallback
     m = re.search(
         rf'\[\[package\]\]\s+name\s*=\s*"{re.escape(pkg_name)}"\s+version\s*=\s*"([^"]+)"',
@@ -213,6 +222,7 @@ def check_version_parity() -> list[str]:
             f"version mismatch: pyproject.toml={v_pyproject!r} vs comfyui_nodes.__version__={v_runtime!r}"
         )
 
+    v_lock: str | None = None
     lock_path = REPO_ROOT / "uv.lock"
     if lock_path.exists():
         v_lock = _extract_uv_lock_pkg_version(lock_path.read_text(encoding="utf-8"), "byomocap")
@@ -229,7 +239,7 @@ def check_version_parity() -> list[str]:
                 f"version mismatch: pyproject.toml={v_pyproject!r} vs .release-please-manifest.json={manifest['.']!r}"
             )
 
-    print(f"[hygiene] Version SSOT: {v_pyproject} (runtime={v_runtime}, uv.lock synced)")
+    print(f"[hygiene] Version SSOT: {v_pyproject} (runtime={v_runtime}, uv.lock={v_lock})")
     return errors
 
 

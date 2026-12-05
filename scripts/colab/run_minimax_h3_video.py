@@ -169,7 +169,14 @@ def ensure_comfy_server(
         return None
     except Exception:
         pass
-    py_exe = comfy_python.strip() or sys.executable
+    raw_py = comfy_python.strip()
+    if raw_py:
+        if raw_py.startswith("~") or "/" in raw_py or "\\" in raw_py:
+            py_exe = str(Path(raw_py).expanduser().resolve())
+        else:
+            py_exe = raw_py
+    else:
+        py_exe = sys.executable
     cmd = [py_exe, "main.py", "--listen", "127.0.0.1", "--port", str(port)]
     if vram_mb >= 75000:
         cmd.append("--highvram")

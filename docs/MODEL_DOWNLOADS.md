@@ -31,7 +31,8 @@ uv sync --extra gpu --no-install-package torch --no-install-package torchvision
 uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
 uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 
-# After adding torch/wilor-mini into .venv, invoke CLI scripts with --no-sync (or re-sync with --extra gpu --inexact)
+# After adding torch/wilor-mini into .venv, invoke CLI scripts with --no-sync
+# (or re-sync with --extra gpu --no-install-package torch --no-install-package torchvision --inexact)
 uv run --no-sync python scripts/local/splice_video_segments.py --help
 ```
 

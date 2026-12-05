@@ -192,7 +192,7 @@ uv run --no-sync python scripts/colab/cache_models_to_drive.py \
 ```
 
 #### 2. AI 慢放动作视频生成（独立 MiniMax-H3 CLI 或其它任意视频模型）
-- **快速试跑（零视频生成成本）**：完成第 1 步 `uv sync` 后，可直接使用内置 1080p 示例 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
+- **快速试跑（零视频生成成本）**：完成第 1 步 `uv` GPU 依赖安装（`--extra gpu`、`torch`/`torchvision` 与 `wilor-mini`）后，可直接使用内置 1080p 示例 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
 - **范式 A — 单段 I2V（独立 MiniMax-H3 CLI）**（`1280×704 @ 24 fps`，`0.5×` 慢放；若 ComfyUI 尚未在 `:8188` 监听，通过 `--comfy-python` 指定其虚拟环境以自动拉起）：
 ```bash
 uv run --no-sync python scripts/colab/run_minimax_h3_video.py \

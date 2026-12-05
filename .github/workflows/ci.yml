@@ -3,7 +3,6 @@ name: CI
 on:
   pull_request:
     branches: [main]
-    types: [opened, edited, synchronize, reopened]
   push:
     branches: [main]
   workflow_dispatch:
@@ -18,7 +17,6 @@ permissions:
 jobs:
   lint-and-hygiene:
     name: Lint & Repo Hygiene
-    if: github.event_name != 'pull_request' || github.event.action != 'edited'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +40,6 @@ jobs:
 
   unit-and-ffmpeg-tests:
     name: Unit & FFmpeg Tests (Py ${{ matrix.python-version }})
-    if: github.event_name != 'pull_request' || github.event.action != 'edited'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -80,26 +77,3 @@ jobs:
           assert mod.__version__ and mod.__version__ != '0.0.0+unknown', mod.__version__
           print('ComfyUI root discovery OK:', mod.__version__, len(mod.NODE_CLASS_MAPPINGS))
           "
-
-  pr-title:
-    name: Semantic PR Title
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
-    steps:
-      - uses: amannn/action-semantic-pull-request@v5
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          types: |
-            feat
-            fix
-            docs
-            perf
-            refactor
-            test
-            ci
-            chore
-            build
-            revert

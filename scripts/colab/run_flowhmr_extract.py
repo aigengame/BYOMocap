@@ -225,13 +225,14 @@ def main() -> None:
         if not marker.exists():
             required_mods = (
                 "accelerate", "torchdiffeq", "transforms3d", "einops", "cv2", "matplotlib",
-                "yaml", "omegaconf", "tqdm", "joblib", "imageio", "safetensors", "ultralytics",
-                "supervision", "loguru", "psutil", "tabulate", "pycocotools", "thop", "roma",
-                "yacs", "timm", "braceexpand", "PIL", "termcolor", "pytorch_lightning",
-                "huggingface_hub",
+                "yaml", "omegaconf", "tqdm", "joblib", "imageio", "imageio_ffmpeg", "safetensors",
+                "ultralytics", "supervision", "loguru", "psutil", "tabulate", "pycocotools",
+                "thop", "roma", "yacs", "timm", "braceexpand", "PIL", "termcolor",
+                "pytorch_lightning", "huggingface_hub",
             )
             missing = [m for m in required_mods if importlib.util.find_spec(m) is None]
             if missing:
+                # Fallback list kept aligned with `[project.optional-dependencies].gpu` in pyproject.toml
                 pkgs = [
                     "accelerate", "torchdiffeq==0.2.5", "transforms3d==0.4.2",
                     "einops", "opencv-python-headless", "matplotlib", "PyYAML", "omegaconf",

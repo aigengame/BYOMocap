@@ -192,7 +192,7 @@ uv run --no-sync python scripts/colab/cache_models_to_drive.py \
 ```
 
 #### Step 2 — Generate Slow-Motion Proxy Actor Video (`MiniMax-H3` CLI or Any Generator)
-- **Fast Trial (Zero Video Generation Needed)**: After Step 1 `uv sync`, use the pre-upscaled sample [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4) and jump straight to **Step 4**.
+- **Fast Trial (Zero Video Generation Needed)**: After completing Step 1's GPU setup (`--extra gpu`, `torch`/`torchvision`, and `wilor-mini`), use the pre-upscaled sample [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4) and jump straight to **Step 4**.
 - **Pattern A — Single-Stage I2V (`MiniMax-H3` CLI)** (`1280×704 @ 24 fps`, `0.5×` slow-mo; pass `--comfy-python` if ComfyUI is not already listening on `:8188`):
 ```bash
 uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
