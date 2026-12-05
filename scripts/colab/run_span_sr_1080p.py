@@ -55,7 +55,6 @@ def main() -> None:
 
     ensure_deps()
     import cv2
-    import numpy as np
     import torch
     from spandrel import ModelLoader
 

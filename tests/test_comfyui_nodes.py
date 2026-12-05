@@ -11,13 +11,11 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-import comfyui_nodes  # noqa: E402
 from comfyui_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS  # noqa: E402
 from comfyui_nodes.nodes import (  # noqa: E402
     BYOMocapBlenderCoupledIK,
     BYOMocapFlowHMR,
     BYOMocapFuseBodyHands,
-    BYOMocapSaveVideo,
     BYOMocapSpanSR,
     BYOMocapSpliceVideos,
     BYOMocapWiLoRHands,
