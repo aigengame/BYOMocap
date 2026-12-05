@@ -194,7 +194,7 @@ python3 scripts/colab/cache_models_to_drive.py \
 - **快速试跑（零视频生成成本）**：若想先体验下游 3D 提取与 Blender IK，可直接使用内置 1080p 示例 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
 - **范式 A — 单段 I2V（独立 MiniMax-H3 CLI）**（`1280×704 @ 24 fps`，`0.5×` 慢放）：
 ```bash
-python3 scripts/colab/run_minimax_h3_video.py \
+uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/thrust_start_anchor.png \
   --prompt "Locked static 35-degree oblique studio camera, 0.5x slow-motion martial arts straight two-handed staff thrust, full body inside frame, zero motion blur." \
   --out-mp4 input_720p_slow.mp4 \
@@ -203,24 +203,24 @@ python3 scripts/colab/run_minimax_h3_video.py \
 - **范式 B — 两段式 FLF2V + 帧精确去重无缝拼接（腾空下劈）**：
 ```bash
 # 第一段（Key-A -> Key-B）与第二段（Key-B -> Key-C）
-python3 scripts/colab/run_minimax_h3_video.py \
+uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/leap_slam_key_a_launch.png \
   --end-image showcase/keyframes/leap_slam_key_b_apex.png \
   --prompt "<第一段起跳至腾空最高点提示词>" --out-mp4 seg1.mp4 --length 57 --seed 42
-python3 scripts/colab/run_minimax_h3_video.py \
+uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/leap_slam_key_b_apex.png \
   --end-image showcase/keyframes/leap_slam_key_c_impact.png \
   --prompt "<第二段最高点下劈至落地提示词>" --out-mp4 seg2.mp4 --length 41 --seed 43
 
 # 帧精确无缝拼接（自动去掉第二段首帧重复的 Key-B）
-python3 scripts/local/splice_video_segments.py \
+uv run --no-sync python scripts/local/splice_video_segments.py \
   --videos seg1.mp4 seg2.mp4 --out input_720p_slow.mp4 --drop-seam-frames 1
 ```
   提示词契约与其它候选视频模型（`Wan 2.1/2.2`、`Kling`、`Seedance`、`Veo`、`HunyuanVideo`、`LTX-Video`）详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。
 
 #### 3. 720p 慢放视频 1080p 无幻觉超分（`2xNomosUni SPAN`）
 ```bash
-python3 scripts/colab/run_span_sr_1080p.py \
+uv run --no-sync python scripts/colab/run_span_sr_1080p.py \
   --video input_720p_slow.mp4 \
   --out clip_1080p.mp4
 ```
@@ -229,15 +229,15 @@ python3 scripts/colab/run_span_sr_1080p.py \
 ```bash
 # 默认模式（爆发力武术/腾空动作）：
 # 本地 GPU：传入 --smplh-npz /path/to/smplh/neutral/model.npz（并导出 HF_TOKEN）
-# Colab：改为传入 --drive-root /content/drive/MyDrive/byomocap
-python3 scripts/colab/run_flowhmr_extract.py \
+# Colab：改用 `python3` 并传入 --drive-root /content/drive/MyDrive/byomocap
+uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_thrust \
   --out-dir . \
   --smplh-npz /path/to/smplh/neutral/model.npz
 
 # 平地稳态平滑招式（同时导出 flowhmr_latest，额外耗时约 +1.3 s 以便择优）：
-python3 scripts/colab/run_flowhmr_extract.py \
+uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_block \
   --also-latest \
@@ -247,7 +247,7 @@ python3 scripts/colab/run_flowhmr_extract.py \
 
 #### 5. WiLoR-mini（`1280 + 3D 腕点 ROI`）高召回手部姿态提取
 ```bash
-python3 scripts/local/extract_wilor_hands.py \
+uv run --no-sync python scripts/local/extract_wilor_hands.py \
   --video clip_1080p.mp4 \
   --gvhmr-npz my_thrust_flowhmr_base_static_fk.npz \
   --out-npz my_thrust_wilor.npz \
@@ -257,7 +257,7 @@ python3 scripts/local/extract_wilor_hands.py \
 
 #### 6. FlowHMR 全身 + WiLoR 手部融合（圆均值世界偏航角对齐）
 ```bash
-python3 scripts/local/fuse_body_hands.py \
+uv run --no-sync python scripts/local/fuse_body_hands.py \
   --flowhmr-fk my_thrust_flowhmr_base_static_fk.npz \
   --wilor-fullbody my_thrust_wilor.npz \
   --out-npz my_thrust_fullbody.npz

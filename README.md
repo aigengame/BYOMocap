@@ -194,7 +194,7 @@ python3 scripts/colab/cache_models_to_drive.py \
 - **Fast Trial (Zero Video Generation Needed)**: Use the pre-upscaled sample [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4) and jump straight to **Step 4**.
 - **Pattern A — Single-Stage I2V (`MiniMax-H3` CLI)** (`1280×704 @ 24 fps`, `0.5×` slow-mo):
 ```bash
-python3 scripts/colab/run_minimax_h3_video.py \
+uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/thrust_start_anchor.png \
   --prompt "Locked static 35-degree oblique studio camera, 0.5x slow-motion martial arts straight two-handed staff thrust, full body inside frame, zero motion blur." \
   --out-mp4 input_720p_slow.mp4 \
@@ -203,24 +203,24 @@ python3 scripts/colab/run_minimax_h3_video.py \
 - **Pattern B — Two-Stage FLF2V + Frame-Accurate Seam-Deduplicated Splice (`Leap Slam`)**:
 ```bash
 # Stage 1 (Key-A -> Key-B) & Stage 2 (Key-B -> Key-C)
-python3 scripts/colab/run_minimax_h3_video.py \
+uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/leap_slam_key_a_launch.png \
   --end-image showcase/keyframes/leap_slam_key_b_apex.png \
   --prompt "<Stage 1 launch-to-apex prompt>" --out-mp4 seg1.mp4 --length 57 --seed 42
-python3 scripts/colab/run_minimax_h3_video.py \
+uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
   --start-image showcase/keyframes/leap_slam_key_b_apex.png \
   --end-image showcase/keyframes/leap_slam_key_c_impact.png \
   --prompt "<Stage 2 apex-to-impact prompt>" --out-mp4 seg2.mp4 --length 41 --seed 43
 
 # Frame-accurate splice dropping the duplicated Key-B boundary frame (--drop-seam-frames 1 on S2)
-python3 scripts/local/splice_video_segments.py \
+uv run --no-sync python scripts/local/splice_video_segments.py \
   --videos seg1.mp4 seg2.mp4 --out input_720p_slow.mp4 --drop-seam-frames 1
 ```
   See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for prompt contracts and alternative generators (`Wan 2.1/2.2`, `Kling`, `Seedance`, `Veo`, `HunyuanVideo`, `LTX-Video`).
 
 #### Step 3 — Upscale Generated 720p Slow-Mo Video to 1080p (Zero Finger Hallucination)
 ```bash
-python3 scripts/colab/run_span_sr_1080p.py \
+uv run --no-sync python scripts/colab/run_span_sr_1080p.py \
   --video input_720p_slow.mp4 \
   --out clip_1080p.mp4
 ```
@@ -229,15 +229,15 @@ python3 scripts/colab/run_span_sr_1080p.py \
 ```bash
 # Default (high-dynamic combat / leaps):
 # Local GPU: pass --smplh-npz /path/to/smplh/neutral/model.npz (with HF_TOKEN exported)
-# Colab: pass --drive-root /content/drive/MyDrive/byomocap instead
-python3 scripts/colab/run_flowhmr_extract.py \
+# Colab: use `python3` and pass --drive-root /content/drive/MyDrive/byomocap instead
+uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_thrust \
   --out-dir . \
   --smplh-npz /path/to/smplh/neutral/model.npz
 
 # Smooth flat-ground moves (also exports flowhmr_latest in ~+1.3s for comparison):
-python3 scripts/colab/run_flowhmr_extract.py \
+uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_block \
   --also-latest \
@@ -247,7 +247,7 @@ python3 scripts/colab/run_flowhmr_extract.py \
 
 #### Step 5 — High-Recall Hand Pose Extraction via WiLoR-mini (`1280 + 3D Wrist ROI`)
 ```bash
-python3 scripts/local/extract_wilor_hands.py \
+uv run --no-sync python scripts/local/extract_wilor_hands.py \
   --video clip_1080p.mp4 \
   --gvhmr-npz my_thrust_flowhmr_base_static_fk.npz \
   --out-npz my_thrust_wilor.npz \
@@ -257,7 +257,7 @@ python3 scripts/local/extract_wilor_hands.py \
 
 #### Step 6 — Fuse FlowHMR Body + WiLoR Hands (Circular-Mean World-Yaw Alignment)
 ```bash
-python3 scripts/local/fuse_body_hands.py \
+uv run --no-sync python scripts/local/fuse_body_hands.py \
   --flowhmr-fk my_thrust_flowhmr_base_static_fk.npz \
   --wilor-fullbody my_thrust_wilor.npz \
   --out-npz my_thrust_fullbody.npz
