@@ -173,6 +173,8 @@ Every ComfyUI Custom Node delegates to the standalone scripts below — run any 
 1. **Video Generation (ComfyUI / MiniMax-H3)**: Install [ComfyUI](https://github.com/comfyanonymous/ComfyUI) in its own venv (`/path/to/comfyui-venv`), place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/`, and download open-source [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3) (`INT8_CONVROT` for 24 GB VRAM) or any other `720p+` I2V / FLF2V model ([docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)).
 2. **Python Environment (`uv`) & Blender**: Install [uv](https://docs.astral.sh/uv/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`), `ffmpeg`, and **Blender 5.2 LTS** (verified on `5.2.1 LTS`; Step 7 runs inside Blender's bundled Python `bpy`). Sync the locked Python environment:
 ```bash
+git clone https://github.com/aigengame/BYOMocap.git && cd BYOMocap
+
 # Core cross-platform CLI + tests (zero GPU / zero torch; Python 3.12 via .python-version)
 uv sync
 

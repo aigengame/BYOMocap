@@ -173,6 +173,8 @@ cd /path/to/ComfyUI && /path/to/comfyui-venv/bin/python main.py --listen 127.0.0
 1. **编排框架与视频生成模型**：在独立虚拟环境（`/path/to/comfyui-venv`）中安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并下载开源 [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3)（24 GB 显存选 `INT8_CONVROT`）或其它任意 `720p+` I2V / FLF2V 模型（见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)）。
 2. **Python 虚拟环境（`uv`）与 Blender**：安装 [uv](https://docs.astral.sh/uv/)（`curl -LsSf https://astral.sh/uv/install.sh | sh`）、`ffmpeg` 与 **Blender 5.2 LTS**（已在 `5.2.1 LTS` 实测；第 7 步运行在 Blender 自带嵌入式 Python `bpy` 中），随后同步锁定的 Python 依赖：
 ```bash
+git clone https://github.com/aigengame/BYOMocap.git && cd BYOMocap
+
 # 核心跨平台 CLI 与单测环境（零 GPU / 零 torch；按 .python-version 自动使用 Python 3.12）
 uv sync
 

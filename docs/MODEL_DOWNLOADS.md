@@ -19,8 +19,9 @@ Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably o
 BYOMocap uses **`pyproject.toml` + `uv.lock` (`[tool.uv] package = false`)** so Local GPU and Colab run the exact same setup and commands (the only difference on Colab is mounting Google Drive for optional model caching):
 
 ```bash
-# 0. Install uv (if not already installed)
+# 0. Install uv (if not already installed) and clone BYOMocap
 curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone https://github.com/aigengame/BYOMocap.git && cd BYOMocap
 
 # 1. Core cross-platform environment (splicing, fusion, CLI orchestration, tests & lint)
 uv sync
