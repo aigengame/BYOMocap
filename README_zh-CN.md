@@ -9,6 +9,7 @@
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/aigengame/BYOMocap/actions/workflows/ci.yml/badge.svg)](https://github.com/aigengame/BYOMocap/actions/workflows/ci.yml)
 [![ComfyUI Full E2E Nodes](https://img.shields.io/badge/ComfyUI-Full%20E2E%20Nodes-7C3AED.svg)](workflows/comfyui/README.md)
 [![Blender 4.x / 5.x](https://img.shields.io/badge/Blender-4.x%20%2F%205.x-orange.svg)](https://www.blender.org/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
@@ -169,7 +170,18 @@ cd /path/to/ComfyUI && python3 main.py --listen 127.0.0.1 --port 8188 --fast-dis
 
 #### 1. 配置运行环境与准备模型（ComfyUI、视频模型与 3D 视觉权重）
 1. **编排框架与视频生成模型**：安装 [ComfyUI](https://github.com/comfyanonymous/ComfyUI)，将 `2xNomosUni_span_multijpg_ldl.safetensors` 放入 `ComfyUI/models/upscale_models/`，并下载开源 [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3)（24 GB 显存选 `INT8_CONVROT`）或其它任意 `720p+` I2V / FLF2V 模型（见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)）。
-2. **下游 3D 与 Blender 环境**：安装 **Blender 4.x / 5.x**、`ffmpeg` 与 Python 3.10+（`torch`、`numpy`、`scipy`、`opencv-python-headless`、`Pillow`、`wilor-mini`），并获取所需的 3D 视觉与人体模型（`AMASS SMPL-H / MANO`、`SAM 3D Body`、`FlowHMR`、`YOLO26m`）。本地 GPU 与 Colab 路径详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
+2. **Python 虚拟环境（`uv`）与 Blender**：安装 [uv](https://docs.astral.sh/uv/)、`ffmpeg` 与 **Blender 4.2 LTS – 5.2 LTS**（已在 `5.2.1 LTS` 实测；第 7 步运行在 Blender 自带嵌入式 Python `bpy` 中），随后同步锁定的 Python 依赖：
+```bash
+# 核心跨平台 CLI 与单测环境（零 GPU / 零 torch；按 .python-version 自动使用 Python 3.12）
+uv sync
+
+# 按需安装本地 GPU 视觉依赖（用于第 3 步 SPAN 超分与第 5 步 WiLoR 手部提取）
+uv sync --extra vision
+uv pip install --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+uv pip install --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
+# 提示：安装完 torch/wilor-mini 后，日常执行脚本建议用 `uv run --no-sync python ...` 以保留已装 GPU 包
+```
+   并获取所需的 3D 视觉与人体模型（`AMASS SMPL-H / MANO`、`SAM 3D Body`、`FlowHMR`、`YOLO26m`）。本地 GPU 与 Colab 路径详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
 3. **如使用 Colab 部署 — 将下游 3D 视觉模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
 ```bash
 # 仅在使用 Colab 时需要（本地 GPU 部署请直接存放于本地目录并跳过此步）：

@@ -11,8 +11,28 @@ Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably o
 | Capability | Software / Framework | Where It Runs | Key Packages / Extensions |
 |---|---|---|---|
 | **Full ComfyUI E2E Pipeline (Steps 2–7)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** + built-in **BYOMocap Custom Nodes** | Local CUDA GPU or Colab L4/A100 | `git clone` BYOMocap directly into `ComfyUI/custom_nodes/BYOMocap` (zero external ComfyUI extensions required; on 24 GB VRAM / 52 GB RAM GPUs such as Colab L4, launch ComfyUI with `--fast-disk --cache-none`) |
-| **Standalone Modular CLI (Steps 2–6)** | **Python 3.10+ / PyTorch (Headless CLI)** | Local CUDA GPU or Colab T4/L4 | `torch`, `numpy`, `scipy`, `opencv-python-headless`, `Pillow`, `ffmpeg`, `spandrel`, `wilor-mini` (same scripts invoked under the hood by BYOMocap ComfyUI nodes; add `rclone` if using Colab Drive caching) |
-| **IK Retargeting & glTF Export (Domain 3)** | **Blender 4.x / 5.x (Headless CLI)** | Any OS (macOS / Linux / Windows) | Blender bundled Python (`numpy`) for `retarget_coupled_ik.py` and `validate_motion.py` |
+| **Standalone Modular CLI (Steps 2–6)** | **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA GPU or Colab T4/L4 | Core locked in `pyproject.toml` + `uv.lock` (`numpy`, `scipy`, `pillow`, `pyyaml`, `imageio`, `imageio-ffmpeg`); on-demand `--extra vision` + `--torch-backend=auto` + `wilor-mini` for local GPU Steps 3 & 5 |
+| **IK Retargeting & glTF Export (Domain 3)** | **Blender 4.2 LTS – 5.2 LTS** *(verified on `5.2.1 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
+
+### Python Environment Setup with `uv` (Standalone CLI & Dev)
+
+BYOMocap uses **`pyproject.toml` + `uv.lock` (`[tool.uv] package = false`)** to keep local environments reproducible without interfering with `ComfyUI/custom_nodes/BYOMocap` discovery or host GPU runtimes:
+
+```bash
+# 1. Core cross-platform environment (local splicing, fusion, CLI orchestration, tests & lint)
+uv sync
+
+# 2. Local GPU workstation only (Steps 3 SPAN SR & 5 WiLoR-mini; skip on CPU-only or ComfyUI/Colab hosts)
+uv sync --extra vision
+uv pip install --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+uv pip install --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
+
+# After adding torch/wilor-mini into .venv, run scripts with --no-sync (or re-sync with --extra vision --inexact)
+uv run --no-sync python scripts/local/splice_video_segments.py --help
+```
+
+- **Step 4 (`FlowHMR`)** runs in its own isolated upstream environment (`run_flowhmr_extract.py` / `BYOMocapFlowHMR(python_exe=...)`) due to gated Meta `SAM 3D Body` and custom CUDA dependencies.
+- **Mode A (`ComfyUI / Colab`)** reuses ComfyUI's or Colab's host PyTorch environment; `BYOMocap` custom nodes default to `sys.executable` unless `python_exe` is explicitly set.
 
 ---
 

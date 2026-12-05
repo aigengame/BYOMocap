@@ -812,6 +812,10 @@ def main():
             for key in ("f_start", "f_end", "t_start", "t_end"):
                 c.pop(key, None)
 
+    if bpy.app.version < (4, 0, 0):
+        raise RuntimeError(
+            f"BYOMocap requires Blender 4.2 LTS - 5.2 LTS (verified on 5.2.1 LTS), got {bpy.app.version_string}."
+        )
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
     scene.render.fps = 60

@@ -9,6 +9,7 @@
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/aigengame/BYOMocap/actions/workflows/ci.yml/badge.svg)](https://github.com/aigengame/BYOMocap/actions/workflows/ci.yml)
 [![ComfyUI Full E2E Nodes](https://img.shields.io/badge/ComfyUI-Full%20E2E%20Nodes-7C3AED.svg)](workflows/comfyui/README.md)
 [![Blender 4.x / 5.x](https://img.shields.io/badge/Blender-4.x%20%2F%205.x-orange.svg)](https://www.blender.org/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
@@ -169,7 +170,18 @@ Every ComfyUI Custom Node delegates to the standalone scripts below — run any 
 
 #### Step 1 — Configure Runtime Environments & Prepare Models
 1. **Video Generation (ComfyUI / MiniMax-H3)**: Install [ComfyUI](https://github.com/comfyanonymous/ComfyUI), place `2xNomosUni_span_multijpg_ldl.safetensors` in `ComfyUI/models/upscale_models/`, and download open-source [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3) (`INT8_CONVROT` for 24 GB VRAM) or any other `720p+` I2V / FLF2V model ([docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)).
-2. **Downstream 3D & Blender Environment**: Install **Blender 4.x / 5.x**, `ffmpeg`, and Python 3.10+ (`torch`, `numpy`, `scipy`, `opencv-python-headless`, `Pillow`, `wilor-mini`), and obtain the required 3D vision models (`AMASS SMPL-H / MANO`, `SAM 3D Body`, `FlowHMR`, `YOLO26m`). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) for local GPU and Colab paths.
+2. **Python Environment (`uv`) & Blender**: Install [uv](https://docs.astral.sh/uv/), `ffmpeg`, and **Blender 4.2 LTS – 5.2 LTS** (verified on `5.2.1 LTS`; Step 7 runs inside Blender's bundled Python `bpy`), then sync locked Python dependencies:
+```bash
+# Core cross-platform CLI + tests (zero GPU / zero torch; Python 3.12 via .python-version)
+uv sync
+
+# Optional: add local GPU vision stack for Step 3 (SPAN SR) & Step 5 (WiLoR-mini)
+uv sync --extra vision
+uv pip install --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+uv pip install --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
+# Tip: after adding torch/wilor-mini, invoke scripts via `uv run --no-sync python ...`
+```
+   Obtain the required 3D vision models (`AMASS SMPL-H / MANO`, `SAM 3D Body`, `FlowHMR`, `YOLO26m`). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) for local GPU and Colab paths.
 3. **If Running on Colab — Cache 3D Vision Models to Google Drive (Optional, One-Time, Zero GPU Quota)**:
 ```bash
 # Colab only (skip if running on a local GPU workstation):
