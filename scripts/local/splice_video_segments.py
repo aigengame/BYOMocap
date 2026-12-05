@@ -44,6 +44,40 @@ def resolve_ffmpeg_binaries() -> tuple[str, str | None]:
     return ffmpeg, ffprobe
 
 
+def _parse_ffprobe_fps(*candidates: str | None, default: float = 24.0) -> float:
+    for raw in candidates:
+        if not raw:
+            continue
+        text = str(raw).strip()
+        if not text or text.upper() == "N/A":
+            continue
+        try:
+            if "/" in text:
+                num_s, den_s = text.split("/", 1)
+                num, den = float(num_s), float(den_s)
+                if num > 0.0 and den > 0.0:
+                    return num / den
+            else:
+                val = float(text)
+                if val > 0.0:
+                    return val
+        except ValueError:
+            continue
+    return default
+
+
+def _parse_positive_int(*candidates: str | int | None) -> int:
+    for raw in candidates:
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if text.isdigit():
+            val = int(text)
+            if val > 0:
+                return val
+    return 0
+
+
 def probe_video_info(video: Path, ffmpeg: str, ffprobe: str | None) -> dict:
     """Return width, height, fps, and exact decoded frame count for a video."""
     if ffprobe:
@@ -61,18 +95,13 @@ def probe_video_info(video: Path, ffmpeg: str, ffprobe: str | None) -> dict:
         if not streams:
             raise RuntimeError(f"No video stream found in {video}")
         s = streams[0]
-        rate_str = s.get("avg_frame_rate") or s.get("r_frame_rate") or "24/1"
-        if "/" in rate_str:
-            num, den = rate_str.split("/", 1)
-            fps = float(num) / float(den) if float(den) != 0 else 24.0
-        else:
-            fps = float(rate_str)
-        nb_str = s.get("nb_read_frames") or s.get("nb_frames") or "0"
+        fps = _parse_ffprobe_fps(s.get("avg_frame_rate"), s.get("r_frame_rate"), default=24.0)
+        frames = _parse_positive_int(s.get("nb_read_frames"), s.get("nb_frames"))
         return {
             "width": int(s["width"]),
             "height": int(s["height"]),
             "fps": fps,
-            "frames": int(nb_str),
+            "frames": frames,
         }
 
     # Fallback when ffprobe is unavailable (e.g. bundled imageio_ffmpeg): use imageio or cv2
@@ -99,6 +128,9 @@ def probe_video_info(video: Path, ffmpeg: str, ffprobe: str | None) -> dict:
         import cv2  # type: ignore
 
         cap = cv2.VideoCapture(str(video))
+        if not cap.isOpened():
+            cap.release()
+            raise RuntimeError(f"OpenCV failed to open video: {video}")
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -137,6 +169,13 @@ def splice_videos(
 
     ref_w, ref_h = infos[0]["width"], infos[0]["height"]
     ref_fps = float(fps_override) if fps_override > 0 else float(infos[0]["fps"])
+    fps_mismatch = any(abs(float(inf["fps"]) - ref_fps) > 1e-3 for inf in infos)
+    if fps_mismatch and fps_override <= 0:
+        fps_list = [round(float(inf["fps"]), 4) for inf in infos]
+        raise ValueError(
+            f"Input segments have mismatched FPS ({fps_list}); pass --fps explicitly to resample."
+        )
+    resampling_fps = fps_override > 0 and fps_mismatch
 
     expected_frames = 0
     for idx, info in enumerate(infos):
@@ -158,6 +197,9 @@ def splice_videos(
             chain.append(f"trim=start_frame={drop_seam_frames}")
         if (info["width"], info["height"]) != (ref_w, ref_h):
             chain.append(f"scale={ref_w}:{ref_h}:flags=lanczos")
+        if resampling_fps:
+            chain.append(f"fps={ref_fps:.6f}")
+        chain.append("setsar=1")
         chain.append("setpts=PTS-STARTPTS")
         chain.append("format=yuv420p")
         filter_parts.append(f"[{idx}:v]" + ",".join(chain) + f"[v{idx}]")
@@ -184,6 +226,13 @@ def splice_videos(
         raise RuntimeError(f"ffmpeg splice failed (rc={res.returncode}): {res.stderr[-1500:]}")
 
     out_info = probe_video_info(out_mp4, ffmpeg, ffprobe)
+    if out_info["frames"] <= 0:
+        raise RuntimeError(f"Spliced output {out_mp4} contains 0 decoded frames.")
+    if not resampling_fps and out_info["frames"] != expected_frames:
+        raise RuntimeError(
+            f"Frame-count mismatch after splice: expected {expected_frames}, got {out_info['frames']}."
+        )
+
     seam_indices = []
     acc = infos[0]["frames"]
     for idx in range(1, len(infos)):

@@ -216,6 +216,14 @@ class TestThinWrapperDelegation(unittest.TestCase):
         ):
             wf = json.loads((wf_dir / name).read_text())
             for nid, spec in wf.items():
+                # Every [src_id, slot_idx] link across the entire graph must point to an existing node
+                for key, val in spec.get("inputs", {}).items():
+                    if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str) and isinstance(val[1], int):
+                        self.assertIn(val[0], wf, f"{name} node {nid}.{key} has dangling link {val}")
+                        src_cls = wf[val[0]]["class_type"]
+                        if src_cls in NODE_CLASS_MAPPINGS:
+                            n_out = len(NODE_CLASS_MAPPINGS[src_cls].RETURN_TYPES)
+                            self.assertLess(val[1], n_out, f"{name} link {val} exceeds outputs of {src_cls}")
                 cls_name = spec["class_type"]
                 if cls_name not in NODE_CLASS_MAPPINGS:
                     continue
@@ -226,13 +234,6 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 given_keys = set(spec["inputs"].keys())
                 self.assertTrue(req_keys.issubset(given_keys), f"{name} node {nid} ({cls_name}) missing {req_keys - given_keys}")
                 self.assertTrue(given_keys.issubset(all_keys), f"{name} node {nid} ({cls_name}) unknown {given_keys - all_keys}")
-                # Check outgoing links from any BYOMocap node stay within RETURN_TYPES bounds
-                for val in spec["inputs"].values():
-                    if isinstance(val, list) and len(val) == 2 and val[0] in wf:
-                        src_cls = wf[val[0]]["class_type"]
-                        if src_cls in NODE_CLASS_MAPPINGS:
-                            n_out = len(NODE_CLASS_MAPPINGS[src_cls].RETURN_TYPES)
-                            self.assertLess(val[1], n_out, f"{name} link {val} exceeds outputs of {src_cls}")
 
     def test_flowhmr_tar_archiving_excludes_self_and_tars(self):
         import tarfile
@@ -322,6 +323,143 @@ class TestThinWrapperDelegation(unittest.TestCase):
             # Frame 9 is seam boundary (~100); frame 10 must jump immediately to S2 (~200), NOT duplicate ~100!
             self.assertLess(abs(float(decoded[9].mean()) - 100.0), 15.0)
             self.assertLess(abs(float(decoded[10].mean()) - 200.0), 15.0)
+
+    def test_splice_video_segments_stdlib_filtergraph_and_edge_cases(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "splice_video_segments", REPO_ROOT / "scripts/local/splice_video_segments.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # ffprobe parser edge cases ("0/0", "N/A")
+        self.assertAlmostEqual(mod._parse_ffprobe_fps("0/0", "24000/1000"), 24.0)
+        self.assertAlmostEqual(mod._parse_ffprobe_fps("N/A", "0/0", default=16.0), 16.0)
+        self.assertEqual(mod._parse_positive_int("N/A", "73"), 73)
+        self.assertEqual(mod._parse_positive_int("N/A", None), 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            s1 = td_p / "s1.mp4"
+            s2 = td_p / "s2.mp4"
+            out = td_p / "out.mp4"
+            s1.write_bytes(b"fake1")
+            s2.write_bytes(b"fake2")
+
+            # Validation errors
+            with self.assertRaises(ValueError):
+                mod.splice_videos([s1], out)
+            with self.assertRaises(ValueError):
+                mod.splice_videos([s1, s2], out, drop_seam_frames=-1)
+            with self.assertRaises(FileNotFoundError):
+                mod.splice_videos([s1, td_p / "missing.mp4"], out)
+
+            # Mismatched resolution adds scale + setsar=1; drop_seam_frames=0 omits trim
+            captured_cmds: list[list[str]] = []
+
+            def _fake_run(cmd, **_kw):
+                captured_cmds.append(cmd)
+                out.write_bytes(b"spliced")
+                return mock.Mock(returncode=0, stderr="")
+
+            probe_seq = [
+                {"width": 1280, "height": 704, "fps": 24.0, "frames": 57},
+                {"width": 1280, "height": 720, "fps": 24.0, "frames": 41},
+                {"width": 1280, "height": 704, "fps": 24.0, "frames": 98},
+            ]
+            with (
+                mock.patch.object(mod, "resolve_ffmpeg_binaries", return_value=("/usr/bin/ffmpeg", "/usr/bin/ffprobe")),
+                mock.patch.object(mod, "probe_video_info", side_effect=probe_seq),
+                mock.patch.object(mod.subprocess, "run", side_effect=_fake_run),
+            ):
+                meta = mod.splice_videos([s1, s2], out, drop_seam_frames=0)
+                self.assertEqual(meta["expected_frames"], 98)
+                self.assertEqual(meta["actual_frames"], 98)
+                fc = captured_cmds[-1][captured_cmds[-1].index("-filter_complex") + 1]
+                self.assertNotIn("trim=start_frame=", fc)
+                self.assertIn("scale=1280:704:flags=lanczos", fc)
+                self.assertEqual(fc.count("setsar=1"), 2)
+
+            # FPS mismatch without --fps raises ValueError
+            with (
+                mock.patch.object(mod, "resolve_ffmpeg_binaries", return_value=("/usr/bin/ffmpeg", "/usr/bin/ffprobe")),
+                mock.patch.object(
+                    mod,
+                    "probe_video_info",
+                    side_effect=[
+                        {"width": 1280, "height": 704, "fps": 24.0, "frames": 57},
+                        {"width": 1280, "height": 704, "fps": 16.0, "frames": 41},
+                    ],
+                ),
+            ):
+                with self.assertRaises(ValueError):
+                    mod.splice_videos([s1, s2], out, drop_seam_frames=1)
+
+            # Segment too short to drop seam frames raises ValueError
+            with (
+                mock.patch.object(mod, "resolve_ffmpeg_binaries", return_value=("/usr/bin/ffmpeg", "/usr/bin/ffprobe")),
+                mock.patch.object(
+                    mod,
+                    "probe_video_info",
+                    side_effect=[
+                        {"width": 1280, "height": 704, "fps": 24.0, "frames": 10},
+                        {"width": 1280, "height": 704, "fps": 24.0, "frames": 1},
+                    ],
+                ),
+            ):
+                with self.assertRaises(ValueError):
+                    mod.splice_videos([s1, s2], out, drop_seam_frames=1)
+
+            # Non-zero ffmpeg exit raises RuntimeError
+            with (
+                mock.patch.object(mod, "resolve_ffmpeg_binaries", return_value=("/usr/bin/ffmpeg", "/usr/bin/ffprobe")),
+                mock.patch.object(
+                    mod,
+                    "probe_video_info",
+                    side_effect=[
+                        {"width": 1280, "height": 704, "fps": 24.0, "frames": 10},
+                        {"width": 1280, "height": 704, "fps": 24.0, "frames": 8},
+                    ],
+                ),
+                mock.patch.object(mod.subprocess, "run", return_value=mock.Mock(returncode=1, stderr="boom")),
+            ):
+                with self.assertRaises(RuntimeError):
+                    mod.splice_videos([s1, s2], out, drop_seam_frames=1)
+
+            # BYOMocapSpliceVideos rejects <2 non-empty segments
+            with mock.patch("comfyui_nodes.nodes.release_comfy_vram"):
+                with self.assertRaises(ValueError):
+                    BYOMocapSpliceVideos().splice_videos("/tmp/s1.mp4", "", str(td_p), "bad", 1, 15)
+
+    def test_e2e_verify_mode_defaults(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "run_comfyui_e2e_verify", REPO_ROOT / "scripts/colab/run_comfyui_e2e_verify.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        self.assertEqual(
+            mod.resolve_mode_defaults("single_i2v", None, None, None),
+            ("staff_light_thrust", 73, "e2e_thrust"),
+        )
+        self.assertEqual(
+            mod.resolve_mode_defaults("flf2v_2stage", None, None, None),
+            ("staff_skill_leap_slam", 57, "e2e_leap_slam"),
+        )
+        self.assertEqual(
+            mod.resolve_mode_defaults("flf2v_2stage", "custom_act", 49, "my_tag"),
+            ("custom_act", 49, "my_tag"),
+        )
+
+    def test_retarget_npz_override_clears_clip_frame_bounds(self):
+        src = (REPO_ROOT / "scripts/local/retarget_coupled_ik.py").read_text()
+        self.assertIn('for key in ("f_start", "f_end", "t_start", "t_end"):', src)
+        self.assertIn("c.pop(key, None)", src)
 
 
 if __name__ == "__main__":

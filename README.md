@@ -22,7 +22,7 @@
 
 Stop buying canned animation packs or renting studios: direct **Jet** using **your own** choice of AI video model (`MiniMax-H3`, `Wan`, etc.) and compute (`Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready.
 
-Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified in a single `13m55s` Colab L4 prompt with open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4`, paired with headless Blender on macOS / Linux / Windows.
+Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified on Colab L4 for both single-stage I2V in `13m55s` and two-stage FLF2V + splice in `26m01s`, using open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4`, paired with headless Blender on macOS / Linux / Windows.
 
 ## Showcase: `Jet` → Keyframe-Anchored Video → Game-Ready 3D
 
@@ -43,7 +43,7 @@ Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-i
 See [docs/JET_SPEC.md](docs/JET_SPEC.md) for **Jet**'s full visual tracking specification and prompt guidelines.
 
 ### 2. Directing `Jet` — Keyframe-Anchored Slow-Motion Video Generation
-High-precision downstream 3D extraction depends on clean source video. We first generate **keyframe anchors** of **Jet** via ImageGen on the exact same locked 35° diagonal floor grid, then direct a video generator (e.g. open-source 33B **MiniMax-H3**) under strict locked-camera prompt and resolution/timing constraints (**`720p+`, native `24 fps`, `0.5×` slow motion**) before deterministic `1080p` SPAN super-resolution. Continuous grounded strikes run as **Single-Stage I2V**, while extreme multi-beat airborne actions split into **Multi-Stage FLF2V** and splice frame-accurately (`skip_first_frames=1` on Segment 2):
+High-precision downstream 3D extraction depends on clean source video. First, generate **keyframe anchors** of **Jet** via ImageGen on the exact same locked 35° diagonal floor grid. Next, direct a video generator (e.g. open-source 33B **MiniMax-H3**) under locked-camera prompt and timing constraints (**`720p+`, native `24 fps`, `0.5×` slow motion**) before deterministic `1080p` SPAN super-resolution. Grounded strikes run as **Single-Stage I2V**, while extreme multi-beat airborne actions split into **Multi-Stage FLF2V** and splice frame-accurately (`drop_seam_frames=1` on Segment 2):
 
 - **Pattern A — Single-Stage I2V (`Staff Thrust`)**: 1 ImageGen start anchor + structured timeline prompt (`[0–0.5s]` coil → `[0.5–1.5s]` bow-stance lunge → `[1.5–2.2s]` peak hold → `[2.2–3.0s]` recoil) produces natural continuous physics without over-constraining recovery.
 
@@ -58,7 +58,7 @@ High-precision downstream 3D extraction depends on clean source video. We first 
 | ![Leap Slam Key-A Launch](showcase/keyframes/leap_slam_key_a_launch.png) | ![Leap Slam Key-B Apex](showcase/keyframes/leap_slam_key_b_apex.png) | ![Leap Slam Key-C Impact](showcase/keyframes/leap_slam_key_c_impact.png) |
 
 <details>
-<summary><strong>Inspect 16-Frame Seamless Splice Strip (Leap Slam: S1 → f55 S2 SEAM → S2)</strong></summary>
+<summary><strong>Inspect 16-Frame Seamless Splice Strip (93f Reference Showcase Clip: S1 → f55 S2 SEAM → S2)</strong></summary>
 
 ![Leap Slam 16-Frame Spliced Strip](showcase/keyframes/leap_slam_spliced_16f_strip.png)
 
@@ -90,7 +90,7 @@ Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clot
 </p>
 
 - **Dual-Mode Orchestration (Full ComfyUI E2E Pipeline + Standalone Modular CLI)**:
-  - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 7 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`). Live-verified on Colab L4 (`--fast-disk --cache-none`) for **both** Pattern A single-stage I2V (`13m55s`) and Pattern B two-stage FLF2V + seam-deduplicated splice (`25m56s`) using open-source 33B [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3) (`INT8_CONVROT`, `1280×704 @ 24 fps`, `0.5×` slow-mo) through decoupled `.glb` export — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
+  - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 7 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`). Live-verified on Colab L4 (`--fast-disk --cache-none`) for **both** Pattern A single-stage I2V (`13m55s` graph) and Pattern B two-stage FLF2V + seam-deduplicated splice (`26m01s` graph) using open-source 33B [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3) (`INT8_CONVROT`, `1280×704 @ 24 fps`, `0.5×` slow-mo) through decoupled `.glb` export — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
   - **Mode B — Standalone Modular CLI (Single Source of Truth)**: Every Custom Node is a thin wrapper over the decoupled atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, so you can invoke, script, or re-run any individual step without ComfyUI.
 - **Default 3D Body Recovery (`flowhmr_base` + `--static_camera`)**: Preserves explosive martial poses (airborne tucks, deep bow-stance lunges) with `0.1–1.9 cm` floor drift; matches `--camera pi4` within `< 0.2 cm` on a fixed 35° studio rig while fitting cleanly in 16 GB VRAM.
 - **Smooth flat-ground moves (`--also-latest`)**: For blocks, idles, or grounded transitions, append `--also-latest` to `scripts/colab/run_flowhmr_extract.py` (reusing FlowHMR's cached detection & SAM features in only `~+1.3 s` for `~26%` less full-body jitter) and choose the better fit per move.
@@ -157,7 +157,7 @@ cd /path/to/ComfyUI && python3 main.py --listen 127.0.0.1 --port 8188 --fast-dis
 ```
 
 - **Pattern A — Single-Stage I2V (Steps 2–7, e.g. Staff Thrust)**: Submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json) (live-verified in `13m55s` on Colab L4; defaults to `blend_in="AUTO_TEST_RIG"`—a minimal MIT procedural smoke-test rig; swap in your calibrated production character `.blend` for full `G2` biomechanics validation).
-- **Pattern B — Two-Stage FLF2V + Seamless Splice (Steps 2–7, e.g. Leap Slam)**: Copy `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` into `ComfyUI/input/` and submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json) (live-verified in `25m56s` on Colab L4: S1 `73f` + S2 `56f` − `1f/seam` = `128f` via `BYOMocapSpliceVideos`, `1.03 cm` floor drift, `G2/G3 PASS`).
+- **Pattern B — Two-Stage FLF2V + Seamless Splice (Steps 2–7, e.g. Leap Slam)**: Copy `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` into `ComfyUI/input/` and submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json) (live-verified in `26m01s` ComfyUI graph on Colab L4: `MiniMax-H3` `length=57/41` decoded `73f + 56f − 1f/seam = 128f` via `BYOMocapSpliceVideos`, `1.03 cm` floor drift, `G3_weapon_lock PASS` `0.00/0.00 cm` on `blend_in="AUTO_TEST_RIG"`—swap in a calibrated production `.blend` for full `G2` biomechanics; `G1` currently falls back to horizontal `staff_heavy_sweep` since `validate_motion.py` has no vertical-cleave contract yet).
 - **Steps 3–7 Only (Bring Any Video / Generator)**: Submit [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json) pointing to any `720p+` slow-motion clip (e.g., video from Wan / Kling / Seedance / Veo, or wire already-1080p clips directly into `BYOMocapFlowHMR`).
 - **Automated Colab L4 E2E Runner**: Use `scripts/colab/run_comfyui_e2e_verify.py` (`--mode single_i2v` or `--mode flf2v_2stage`; see `--help`) for unattended Colab setup, ComfyUI execution, Gate-4 scorecard output, and tarball bundling. See [`workflows/comfyui/README.md`](workflows/comfyui/README.md) for all 7 node schemas and per-node `python_exe` / `blender_exe` isolation options.
 
@@ -199,7 +199,7 @@ python3 scripts/colab/run_minimax_h3_video.py \
   --end-image showcase/keyframes/leap_slam_key_c_impact.png \
   --prompt "<Stage 2 apex-to-impact prompt>" --out-mp4 seg2.mp4 --length 41 --seed 43
 
-# Frame-accurate splice dropping the duplicated Key-B boundary frame (skip_first_frames=1 on S2)
+# Frame-accurate splice dropping the duplicated Key-B boundary frame (--drop-seam-frames 1 on S2)
 python3 scripts/local/splice_video_segments.py \
   --videos seg1.mp4 seg2.mp4 --out input_720p_slow.mp4 --drop-seam-frames 1
 ```

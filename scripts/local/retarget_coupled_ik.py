@@ -809,6 +809,8 @@ def main():
     if args.npz_override:
         for c in cfgs:
             c["npz"] = args.npz_override
+            for key in ("f_start", "f_end", "t_start", "t_end"):
+                c.pop(key, None)
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene

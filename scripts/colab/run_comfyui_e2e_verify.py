@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """End-to-End Full ComfyUI Pipeline Runner & Verifier (Colab L4/A100/H100 or Local CUDA).
 
-Executes the complete BYOMocap pipeline inside ONE unified ComfyUI prompt graph:
-  LoadImage (Proxy Actor v2)
-    -> Open-Source Full 33B MiniMax-H3 (`MiniMaxH3ImageToVideo`, INT8_CONVROT / BF16)
-    -> `VAEDecode` -> `BYOMocapSaveVideo` (720p @ 24fps CRF 15 MP4 + flush ComfyUI RAM/VRAM)
-    -> `BYOMocapSpanSR` (streaming FP16 1920x1080 2xNomosUni SPAN SR)
-    -> `BYOMocapFlowHMR` (auto-releases ComfyUI VRAM -> `flowhmr_base` + `--static_camera`)
-    -> `BYOMocapWiLoRHands` (1280 + 3D Wrist ROI -> NPZ + ComfyUI QC `IMAGE`)
-    -> `BYOMocapFuseBodyHands` (circular-mean world-yaw fusion -> `motion_fullbody_v2.npz`)
-    -> `BYOMocapBlenderCoupledIK` (Headless Blender -> Gate-4 QA + decoupled `.glb`)
+Executes the complete BYOMocap pipeline inside ONE unified ComfyUI prompt graph in either:
+  - Pattern A (``--mode single_i2v``):
+      LoadImage (Start Anchor) -> 33B MiniMax-H3 I2V -> VAEDecode -> BYOMocapSaveVideo
+  - Pattern B (``--mode flf2v_2stage``):
+      Key-A + Key-B -> S1 MiniMax-H3 FLF2V -> BYOMocapSaveVideo (flush)
+      Key-B + Key-C -> S2 MiniMax-H3 FLF2V -> BYOMocapSaveVideo (flush)
+      -> BYOMocapSpliceVideos (frame-accurate ``--drop-seam-frames 1``)
+Followed by shared downstream 3D nodes:
+  -> ``BYOMocapSpanSR`` (streaming FP16 1920x1080 2xNomosUni SPAN SR)
+  -> ``BYOMocapFlowHMR`` (auto-releases ComfyUI VRAM -> ``flowhmr_base`` + ``--static_camera``)
+  -> ``BYOMocapWiLoRHands`` (1280 + 3D Wrist ROI -> NPZ + ComfyUI QC ``IMAGE``)
+  -> ``BYOMocapFuseBodyHands`` (circular-mean world-yaw fusion -> ``motion_fullbody_v2.npz``)
+  -> ``BYOMocapBlenderCoupledIK`` (Headless Blender -> Gate-4 QA + decoupled ``.glb``)
 
 Usage (Colab L4 with Drive or rclone cache):
     python3 scripts/colab/run_comfyui_e2e_verify.py \
+        --mode flf2v_2stage \
         --repo-dir /content/BYOMocap \
-        --drive-root /content/drive/MyDrive/byomocap \
-        --tag e2e_thrust
+        --drive-root /content/drive/MyDrive/byomocap
 """
 from __future__ import annotations
 
@@ -538,6 +542,21 @@ def build_full_e2e_graph(
     return wf
 
 
+def resolve_mode_defaults(mode: str, action_filter: str | None, length: int | None, tag: str | None) -> tuple[str, int, str]:
+    """Resolve mode-aware defaults for Pattern A (single_i2v) vs Pattern B (flf2v_2stage)."""
+    if mode == "flf2v_2stage":
+        return (
+            action_filter if action_filter is not None else "staff_skill_leap_slam",
+            length if length is not None else 57,
+            tag if tag is not None else "e2e_leap_slam",
+        )
+    return (
+        action_filter if action_filter is not None else "staff_light_thrust",
+        length if length is not None else 73,
+        tag if tag is not None else "e2e_thrust",
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Run and verify BYOMocap Full ComfyUI E2E Pipeline")
     ap.add_argument("--repo-dir", default="/content/BYOMocap")
@@ -552,7 +571,7 @@ def main() -> None:
     ap.add_argument("--smplh-npz", default="")
     ap.add_argument("--blend-in", default="AUTO_TEST_RIG")
     ap.add_argument("--mode", choices=("single_i2v", "flf2v_2stage"), default="single_i2v", help="Pattern A (single_i2v) or Pattern B (flf2v_2stage + splice)")
-    ap.add_argument("--action-filter", default="staff_light_thrust")
+    ap.add_argument("--action-filter", default=None, help="Action config filter (default: staff_light_thrust for single_i2v, staff_skill_leap_slam for flf2v_2stage)")
     ap.add_argument("--start-image", default="", help="Start anchor PNG (Key-A in flf2v_2stage)")
     ap.add_argument("--key-b", default="", help="Shared midpoint anchor PNG for flf2v_2stage (S1 end / S2 start)")
     ap.add_argument("--key-c", default="", help="End anchor PNG for flf2v_2stage (S2 end)")
@@ -560,18 +579,21 @@ def main() -> None:
     ap.add_argument("--prompt-s2", default="")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=704)
-    ap.add_argument("--length", type=int, default=73)
-    ap.add_argument("--length-s2", type=int, default=41)
+    ap.add_argument("--length", type=int, default=None, help="Stage-1 length arg (default: 73 for single_i2v, 57 for flf2v_2stage)")
+    ap.add_argument("--length-s2", type=int, default=41, help="Stage-2 length arg for flf2v_2stage (default: 41)")
     ap.add_argument("--steps", type=int, default=20)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--seed-s2", type=int, default=43)
-    ap.add_argument("--tag", default="e2e_thrust")
+    ap.add_argument("--tag", default=None, help="Output artifact tag (default: e2e_thrust for single_i2v, e2e_leap_slam for flf2v_2stage)")
     ap.add_argument("--out-root", default="/content/byomocap_e2e_out")
     ap.add_argument("--bundle-tar", default="/content/byomocap_e2e_bundle.tar")
     ap.add_argument("--skip-h3-video", default="", help="Optional existing MP4 to skip H3 generation and test Steps 3-7")
     ap.add_argument("--port", type=int, default=8188)
     ap.add_argument("--timeout", type=int, default=3600)
     args = ap.parse_args()
+    args.action_filter, args.length, args.tag = resolve_mode_defaults(
+        args.mode, args.action_filter, args.length, args.tag
+    )
 
     t0 = time.time()
     repo_dir = Path(args.repo_dir).resolve()
@@ -693,12 +715,13 @@ def main() -> None:
             expected_files.insert(0, out_root / "video" / f"{args.tag}_720p_spliced.mp4")
             expected_files.insert(1, out_root / "video" / f"{args.tag}_splice_meta.json")
         summary = {"mode": args.mode, "elapsed_total_s": round(time.time() - t0, 1), "elapsed_graph_s": round(time.time() - t_run, 1), "files": {}}
-        if args.mode == "flf2v_2stage" and (out_root / "video" / f"{args.tag}_splice_meta.json").exists():
+        if args.mode == "flf2v_2stage" and not args.skip_h3_video and (out_root / "video" / f"{args.tag}_splice_meta.json").exists():
             summary["splice"] = json.loads((out_root / "video" / f"{args.tag}_splice_meta.json").read_text())
         for p in expected_files:
             assert p.exists() and p.stat().st_size > 0, f"Missing or empty E2E artifact: {p}"
             summary["files"][str(p.relative_to(out_root))] = p.stat().st_size
-        scorecards = sorted((out_root / "export" / "eval").glob(f"{args.tag}_*_scorecard.json"))
+        sc_pattern = f"{args.tag}_{args.action_filter}_scorecard.json" if args.action_filter else f"{args.tag}_*_scorecard.json"
+        scorecards = sorted((out_root / "export" / "eval").glob(sc_pattern))
         assert scorecards, f"Missing Gate-4 scorecard under {out_root / 'export' / 'eval'}"
         sc = json.loads(scorecards[0].read_text())
         summary["scorecard"] = sc
