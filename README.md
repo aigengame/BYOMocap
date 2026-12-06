@@ -272,6 +272,8 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # Don't have a rigged .blend yet? Generate an MIT-licensed procedural test rig first:
 # blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --out test_rig.blend
 
+# Recommended SSOT export: animation-only .glb (0 meshes, pure DEF-* 60fps NLA clips).
+# Character geometry/materials stay owned by BYORig; pass --export-glb-dir instead if you need both files.
 blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_arp_staff.json \
@@ -280,8 +282,25 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
   --npz-override my_thrust_fullbody.npz \
   --blend-out output_animated.blend \
   --save \
-  --export-glb-dir ./exported_glbs
+  --anims-out ./exported_glbs/anim_hero_combat.glb
 ```
+
+---
+
+## Downstream Engine Contract (`BYORig` Handoff & Godot 4)
+
+To keep asset ownership strictly orthogonal (Single Source of Truth), separate static/rigged geometry from motion libraries across the two sister pipelines:
+
+| Pipeline / Layer | Sole Ownership (SSOT) | Canonical Output (`snake_case`) |
+|---|---|---|
+| **[BYORig](https://github.com/aigengame/BYORig)** | Character/creature meshes, PBR materials, Pure-LBS `DEF-*` rig, weapons & props | `chr_<name>_base.glb`, `wpn_<name>.glb`, `rig_profile.json` |
+| **BYOMocap** (this repo) | Video → 3D motion recovery, Coupled Weapon-Hand IK, pure-skeleton 60fps clips | `anim_<name>_<set>.glb` (via `--anims-out`, `0` meshes) |
+| **Game Engine (Godot 4)** | Scene composition, `BoneAttachment3D`, `AnimationPlayer` / `AnimationTree` | Imports `anim_*.glb` as standalone `AnimationLibrary` (`.res`) |
+
+### Godot 4 `AnimationLibrary` Import Guidelines
+- **Import As `Animation Library` (`.res`)**: Set `anim_*.glb` to `Import As: Animation Library` (`importer="animation_library"`, `animation/fps=60`) so iterating combat moves **never** requires reimporting `chr_*_base.glb`.
+- **Keep `SkeletonProfileHumanoid` Retargeting OFF for Same-Rig Pure-LBS Exports**: `BYOMocap` performs closed-loop IK retargeting directly onto your character's `DEF-*` skeleton in Blender. Enabling Godot's `SkeletonProfileHumanoid` retargeter on a 64-bone Pure-LBS rig rewrites primary bone rest spaces while leaving auxiliary twist/helper bones (`DEF-forearm_twist.01/.02`, `DEF-upper_arm_twist.01`, `DEF-shoulder_helper`, `DEF-elbow_helper`) and 6-DOF weapon tracks (`DEF-weapon_root`) unmapped—causing arm twist artifacts or weapon drift. Use direct same-skeleton `AnimationLibrary` loading for `BYOMocap` clips, and reserve `BoneMap` / `SkeletonProfileHumanoid` strictly for optional third-party external animations.
+- **Backward Compatibility**: Passing `--export-glb-dir <dir>` continues to export both `character_model.glb` and `character_anims.glb` (or custom filenames configured under `rig_profile.json`'s optional `"export_names": {"model": ..., "anims": ...}`).
 
 ---
 

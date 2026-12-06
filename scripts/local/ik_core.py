@@ -791,12 +791,43 @@ def push_all_actions_to_nla(arm, action_order):
     print(f"[NLA] Pushed {len(arm.animation_data.nla_tracks)} actions to NLA tracks!", flush=True)
 
 
+def export_anims_only_glb(arm, anims_glb: str) -> str:
+    """Export animation-only glTF 2.0 `.glb` (0 meshes, pure `DEF-*` 60fps NLA clips).
+
+    Recommended SSOT export mode when character geometry/materials are owned upstream by BYORig
+    and imported downstream in Godot 4 as an `AnimationLibrary` (`.res`), allowing rapid motion
+    iteration without touching or reimporting the character model.
+    """
+    out_path = os.path.abspath(anims_glb)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    arm.hide_viewport = False
+    arm.hide_render = False
+    arm.animation_data.use_nla = True
+    bpy.ops.object.select_all(action='DESELECT')
+    arm.select_set(True)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.export_scene.gltf(
+        filepath=out_path, export_format='GLB', use_selection=True, export_yup=True,
+        export_apply=False, export_skins=True, export_def_bones=True, export_animations=True,
+        export_animation_mode='NLA_TRACKS', export_bake_animation=True, export_force_sampling=True,
+        export_frame_step=1, export_reset_pose_bones=True, export_optimize_animation_size=False,
+        export_optimize_animation_keep_anim_armature=True,
+    )
+    print(f"[EXPORT] Anims: {out_path} ({os.path.getsize(out_path)/1e6:.2f} MB)", flush=True)
+    return out_path
+
+
 def export_decoupled_gltf_files(arm, out_dir: str, profile: dict | None = None):
-    """Export decoupled game-engine glTF 2.0 files (`character_model.glb` + `character_anims.glb`)."""
+    """Export decoupled game-engine glTF 2.0 files (`character_model.glb` + `character_anims.glb`).
+
+    Supports optional filename overrides via `profile["export_names"] = {"model": ..., "anims": ...}`
+    while defaulting to `character_model.glb` and `character_anims.glb` for backward compatibility.
+    """
     os.makedirs(out_dir, exist_ok=True)
-    model_glb = os.path.join(out_dir, "character_model.glb")
-    anims_glb = os.path.join(out_dir, "character_anims.glb")
     prof = profile or {}
+    export_names = prof.get("export_names") or {}
+    model_glb = os.path.join(out_dir, export_names.get("model") or "character_model.glb")
+    anims_glb = os.path.join(out_dir, export_names.get("anims") or "character_anims.glb")
     prefix = prof.get("character_mesh_prefix", "")
     weapon_name = prof.get("weapon_mesh_name", "")
 
@@ -825,15 +856,5 @@ def export_decoupled_gltf_files(arm, out_dir: str, profile: dict | None = None):
     )
     print(f"[EXPORT] Model: {model_glb} ({os.path.getsize(model_glb)/1e6:.2f} MB)", flush=True)
 
-    arm.animation_data.use_nla = True
-    bpy.ops.object.select_all(action='DESELECT')
-    arm.select_set(True)
-    bpy.context.view_layer.objects.active = arm
-    bpy.ops.export_scene.gltf(
-        filepath=anims_glb, export_format='GLB', use_selection=True, export_yup=True,
-        export_apply=False, export_skins=True, export_def_bones=True, export_animations=True,
-        export_animation_mode='NLA_TRACKS', export_bake_animation=True, export_force_sampling=True,
-        export_frame_step=1, export_reset_pose_bones=True, export_optimize_animation_size=False,
-        export_optimize_animation_keep_anim_armature=True,
-    )
-    print(f"[EXPORT] Anims: {anims_glb} ({os.path.getsize(anims_glb)/1e6:.2f} MB)", flush=True)
+    export_anims_only_glb(arm, anims_glb)
+    return model_glb, anims_glb

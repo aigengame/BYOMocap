@@ -272,6 +272,8 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # 还没有绑定角色 .blend？可先用 MIT 协议程序化脚本生成测试骨架：
 # blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --out test_rig.blend
 
+# 推荐 SSOT 导出模式：仅导出纯骨骼动画库 .glb（0 网格、纯 DEF-* 60fps NLA 轨道），
+# 不重复导出由 BYORig 拥有的角色网格；如需同时导出模型与动画，改用 --export-glb-dir。
 blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_arp_staff.json \
@@ -280,8 +282,25 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
   --npz-override my_thrust_fullbody.npz \
   --blend-out output_animated.blend \
   --save \
-  --export-glb-dir ./exported_glbs
+  --anims-out ./exported_glbs/anim_hero_combat.glb
 ```
+
+---
+
+## 下游引擎契约（与 `BYORig` 职责边界及 Godot 4 `AnimationLibrary`）
+
+为遵循 **SSOT（单一事实来源）** 与 **正交解耦** 原则，两条姊妹管线与游戏引擎各司其职：
+
+| 管线 / 层级 | 唯一职责（SSOT） | 规范交付物（`snake_case`） |
+|---|---|---|
+| **[BYORig](https://github.com/aigengame/BYORig)** | 角色/生物网格、PBR 材质、Pure-LBS `DEF-*` 骨架、独立武器与道具 | `chr_<name>_base.glb`、`wpn_<name>.glb`、`rig_profile.json` |
+| **BYOMocap**（本仓库） | 视频→3D 动捕提取、手械耦合 IK 重定向、纯骨骼 60fps 动作库 | `anim_<name>_<set>.glb`（经 `--anims-out`，`0` 网格） |
+| **游戏引擎（Godot 4）** | 场景组装、`BoneAttachment3D` 武器挂载、`AnimationPlayer` / `AnimationTree` | 将 `anim_*.glb` 导入为独立 `AnimationLibrary`（`.res`） |
+
+### Godot 4 `AnimationLibrary` 导入规范
+- **设为 `Animation Library`（`.res`）**：在 Godot 4 导入面板将 `anim_*.glb` 的 `Import As` 设为 **`Animation Library`**（`importer="animation_library"`，`animation/fps=60`），单独产出 `.res` 动作库；后续迭代招式 **100% 无需重新导入角色模型**。
+- **同源 Pure-LBS 骨架务必关闭 `SkeletonProfileHumanoid` 重定向**：`BYOMocap` 已在 Blender 端完成面向目标 `DEF-*` 骨架的闭环 IK 重定向。若在 Godot 端再次开启 `SkeletonProfileHumanoid`，引擎会重写主链骨骼 Rest 空间，而 64 骨 Pure-LBS 中的扭转/辅助骨（`DEF-forearm_twist.01/.02`、`DEF-upper_arm_twist.01`、`DEF-shoulder_helper`、`DEF-elbow_helper`）与 6-DOF 武器骨（`DEF-weapon_root`）不在标准 56 骨映射内，极易引发手臂扭曲或武器偏移。同源动作请直连 `AnimationLibrary`，`BoneMap` / `SkeletonProfileHumanoid` 仅作外接第三方通用动作时的可选兼容轨。
+- **向后兼容**：`--export-glb-dir <dir>` 仍完整保留（默认输出 `character_model.glb` 与 `character_anims.glb`，也支持在 `rig_profile.json` 中通过可选字段 `"export_names": {"model": ..., "anims": ...}` 自定义文件名）。
 
 ---
 

@@ -792,7 +792,8 @@ def main():
     ap.add_argument("--action-filter", default="", help="Optional comma-separated action names or tags to process from --config")
     ap.add_argument("--blend-out", default="", help="Optional output .blend path (defaults to in-place if --save)")
     ap.add_argument("--save", action="store_true")
-    ap.add_argument("--export-glb-dir", default="", help="Optional output directory to export decoupled character_model.glb + character_anims.glb")
+    ap.add_argument("--anims-out", default="", help="Recommended animation-only .glb output path (e.g. anim_hero_combat.glb; 0 meshes, pure DEF-* 60fps clips without re-exporting character geometry)")
+    ap.add_argument("--export-glb-dir", default="", help="Optional output directory to export both model and animation .glb files (defaults to character_model.glb + character_anims.glb)")
     ap.add_argument("--eval-dir", default="/tmp/byomocap_gate4_eval")
     ap.add_argument("--tag", default="byomocap")
     ap.add_argument("--render", action="store_true")
@@ -850,9 +851,13 @@ def main():
             mp = g4.render_4view_contact_sheet(arm, cfg["action"], rep["key_frames"], args.eval_dir, args.tag)
             print(f"GATE4_RENDER_MANIFEST={mp}", flush=True)
 
-    if args.save or args.blend_out or args.export_glb_dir:
+    if args.save or args.blend_out or args.export_glb_dir or args.anims_out:
         all_acts = [a.name for a in bpy.data.actions]
         base.push_all_actions_to_nla(arm, all_acts)
+        if args.anims_out:
+            arm.animation_data.action = None
+            out_anim = base.export_anims_only_glb(arm, args.anims_out)
+            print(f"EXPORTED_ANIMS_GLB={out_anim}", flush=True)
         if args.export_glb_dir:
             arm.animation_data.action = None
             base.export_decoupled_gltf_files(arm, args.export_glb_dir, profile=profile)
