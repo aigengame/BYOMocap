@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/aigengame/BYOMocap/compare/v0.5.0...v0.5.1) (2026-12-06)
+
+
+### Features
+
+* **export:** add animation-only --anims-out export and Godot 4 engine contract ([#8](https://github.com/aigengame/BYOMocap/issues/8)) ([8f2b5a2](https://github.com/aigengame/BYOMocap/commit/8f2b5a227d009c4f3611a883e6830f80794f1f50))
+
 ## 0.5.0 (2026-12-05)
 
 
