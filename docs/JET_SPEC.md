@@ -11,8 +11,6 @@
 
 ## Reference Assets (`showcase/actor_ref/`)
 
-*(Legacy `proxy_actor_v2_*.png` filenames are retained for backward compatibility with existing ComfyUI workflows and CLI scripts.)*
-
 - [`proxy_actor_v2_35deg_master.png`](../showcase/actor_ref/proxy_actor_v2_35deg_master.png): Locked 35° oblique-front studio master anchor with a straight rigid 2.1 m terracotta-brown wooden bo staff (bright orange tape wraps at both ends). Use as the canonical start/identity anchor for FLF2V / I2V motion generation.
 - [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png): Empty-handed 3-view turnaround (front, 35° oblique 3/4, 90° side profile) showing every suit seam, joint band, bare-hand proportion, and footwear profile unobstructed.
 

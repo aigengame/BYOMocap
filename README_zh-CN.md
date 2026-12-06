@@ -300,7 +300,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 ### Godot 4 `AnimationLibrary` 导入规范
 - **设为 `Animation Library`（`.res`）**：在 Godot 4 导入面板将 `anim_*.glb` 的 `Import As` 设为 **`Animation Library`**（`importer="animation_library"`，`animation/fps=60`），单独产出 `.res` 动作库；后续迭代招式无需重新导入 `chr_*_base.glb`。
 - **同源骨架导出务必关闭 `SkeletonProfileHumanoid` 重定向**：`BYOMocap` 已在 Blender 端完成面向目标 `DEF-*` 骨架的闭环 IK 重定向。若在 Godot 端再次开启 56 骨 `SkeletonProfileHumanoid`，引擎会重写主链骨骼 Rest 空间，而包含辅助扭转/补形骨的骨架（例如 `BYORig` 64 骨 Pure-LBS 生产骨架中的 `DEF-forearm_twist.01/.02`、`DEF-upper_arm_twist.01`、`DEF-shoulder_helper`、`DEF-elbow_helper`，注意本仓库 `generate_test_rig.py` 的 54 骨冒烟测试骨架不含此类辅助骨）以及 6-DOF 武器骨（`DEF-weapon_root`）均不在标准 56 骨映射内，极易引发手臂扭曲或武器偏移。同源动作请直连 `AnimationLibrary`，`BoneMap` / `SkeletonProfileHumanoid` 仅作外接第三方通用动作时的可选兼容轨。
-- **导出模式与向后兼容**：`--anims-out <file.glb>`（推荐 CLI 模式）仅导出纯动画 `.glb`，与 `--export-glb-dir <dir>` 互斥；`--export-glb-dir <dir>`（ComfyUI 节点 `BYOMocapBlenderCoupledIK` 同样采用）继续导出 `character_model.glb` 与 `character_anims.glb`，并支持在 `--rig-profile` JSON（可由 `BYORig` 生成或基于 `configs/rig_profiles/*.json` 改造）中通过可选字段 `"export_names": {"model": ..., "anims": ...}` 指定单层文件名（详见 [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md)）。
+- **导出模式**：`--anims-out <file.glb>`（推荐 CLI 模式）仅导出纯动画 `.glb`，与 `--export-glb-dir <dir>` 互斥；`--export-glb-dir <dir>`（ComfyUI 节点 `BYOMocapBlenderCoupledIK` 同样采用）导出 `character_model.glb` 与 `character_anims.glb`，并支持在 `--rig-profile` JSON（可由 `BYORig` 生成或基于 `configs/rig_profiles/*.json` 改造）中通过可选字段 `"export_names": {"model": ..., "anims": ...}` 指定单层文件名（详见 [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md)）。
 
 ---
 

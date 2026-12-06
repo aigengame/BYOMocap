@@ -178,7 +178,7 @@ def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: P
     calls: list[dict] = []
     ik_core, _ = _load_ik_core_with_mock_bpy([arm, body, staff], calls)
 
-    # 1. Default filenames remain backward-compatible and return absolute paths
+    # 1. Default filenames return absolute paths
     m_default, a_default = ik_core.export_decoupled_gltf_files(
         arm,
         str(tmp_path / "default"),
