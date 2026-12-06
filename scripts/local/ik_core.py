@@ -865,8 +865,8 @@ def export_decoupled_gltf_files(arm, out_dir: str, profile: dict | None = None):
     """Export decoupled game-engine glTF 2.0 files (`character_model.glb` + `character_anims.glb`).
 
     Supports optional single-segment filename overrides via
-    `profile["export_names"] = {"model": ..., "anims": ...}` while defaulting to
-    `character_model.glb` and `character_anims.glb` for backward compatibility.
+    `profile["export_names"] = {"model": ..., "anims": ...}` (defaults:
+    `character_model.glb` and `character_anims.glb`).
     """
     abs_out_dir = os.path.abspath(out_dir)
     os.makedirs(abs_out_dir, exist_ok=True)
