@@ -272,6 +272,8 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # 还没有绑定角色 .blend？可先用 MIT 协议程序化脚本生成测试骨架：
 # blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --out test_rig.blend
 
+# 推荐 SSOT 导出模式：仅导出纯骨骼动画库 .glb（0 网格、纯 DEF-* 60fps NLA 轨道），
+# 不重复导出由 BYORig 拥有的角色网格；如需同时导出模型与动画，改用 --export-glb-dir。
 blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_arp_staff.json \
@@ -280,8 +282,25 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
   --npz-override my_thrust_fullbody.npz \
   --blend-out output_animated.blend \
   --save \
-  --export-glb-dir ./exported_glbs
+  --anims-out ./exported_glbs/anim_hero_combat.glb
 ```
+
+---
+
+## 下游引擎契约（推荐 `BYORig` + Godot 4 对接规范）
+
+为遵循 **SSOT（单一事实来源）** 原则、让每条管线仅负责一类资产，推荐在与 **[BYORig](https://github.com/aigengame/BYORig)** 和 Godot 4 配合时将静态/绑定几何体与动作库分离（该约定面向 `BYORig` + Godot 4 生产工作流，并非对 Mixamo、Rigify、Unreal 或 Unity 用户的强制限制）：
+
+| 管线 / 层级 | 唯一职责（SSOT） | 推荐交付物（`snake_case`） |
+|---|---|---|
+| **[BYORig](https://github.com/aigengame/BYORig)** | 角色/生物网格、PBR 材质、`DEF-*` 骨架、独立武器与道具 | `chr_<name>_base.glb`、`wpn_<name>.glb`、`--rig-profile` JSON |
+| **BYOMocap**（本仓库） | 视频→3D 动捕提取、手械耦合 IK 重定向、纯骨骼 60fps 动作库 | `anim_<name>_<set>.glb`（经 `--anims-out`，`0` 网格） |
+| **游戏引擎（Godot 4）** | 场景组装、`BoneAttachment3D` 武器挂载、`AnimationPlayer` / `AnimationTree` | 将 `anim_*.glb` 导入为独立 `AnimationLibrary`（`.res`） |
+
+### Godot 4 `AnimationLibrary` 导入规范
+- **设为 `Animation Library`（`.res`）**：在 Godot 4 导入面板将 `anim_*.glb` 的 `Import As` 设为 **`Animation Library`**（`importer="animation_library"`，`animation/fps=60`），单独产出 `.res` 动作库；后续迭代招式无需重新导入 `chr_*_base.glb`。
+- **同源骨架导出务必关闭 `SkeletonProfileHumanoid` 重定向**：`BYOMocap` 已在 Blender 端完成面向目标 `DEF-*` 骨架的闭环 IK 重定向。若在 Godot 端再次开启 56 骨 `SkeletonProfileHumanoid`，引擎会重写主链骨骼 Rest 空间，而包含辅助扭转/补形骨的骨架（例如 `BYORig` 64 骨 Pure-LBS 生产骨架中的 `DEF-forearm_twist.01/.02`、`DEF-upper_arm_twist.01`、`DEF-shoulder_helper`、`DEF-elbow_helper`，注意本仓库 `generate_test_rig.py` 的 54 骨冒烟测试骨架不含此类辅助骨）以及 6-DOF 武器骨（`DEF-weapon_root`）均不在标准 56 骨映射内，极易引发手臂扭曲或武器偏移。同源动作请直连 `AnimationLibrary`，`BoneMap` / `SkeletonProfileHumanoid` 仅作外接第三方通用动作时的可选兼容轨。
+- **导出模式与向后兼容**：`--anims-out <file.glb>`（推荐 CLI 模式）仅导出纯动画 `.glb`，与 `--export-glb-dir <dir>` 互斥；`--export-glb-dir <dir>`（ComfyUI 节点 `BYOMocapBlenderCoupledIK` 同样采用）继续导出 `character_model.glb` 与 `character_anims.glb`，并支持在 `--rig-profile` JSON（可由 `BYORig` 生成或基于 `configs/rig_profiles/*.json` 改造）中通过可选字段 `"export_names": {"model": ..., "anims": ...}` 指定单层文件名（详见 [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md)）。
 
 ---
 

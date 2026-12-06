@@ -791,17 +791,98 @@ def push_all_actions_to_nla(arm, action_order):
     print(f"[NLA] Pushed {len(arm.animation_data.nla_tracks)} actions to NLA tracks!", flush=True)
 
 
+def _normalize_glb_path(raw_path: str) -> str:
+    """Validate and normalize an explicit `.glb` file path (rejecting empty or directory paths)."""
+    cleaned = raw_path.strip() if isinstance(raw_path, str) else ""
+    if not cleaned:
+        raise ValueError("GLB output path must be a non-empty string.")
+    if cleaned.endswith((os.sep, "/")) or (os.altsep and cleaned.endswith(os.altsep)):
+        raise ValueError(f"GLB output path must be a file path, not a directory: {raw_path!r}")
+    abs_path = os.path.abspath(cleaned)
+    if os.path.isdir(abs_path):
+        raise ValueError(f"GLB output path points to an existing directory: {abs_path!r}")
+    if not abs_path.lower().endswith(".glb"):
+        abs_path = f"{abs_path}.glb"
+    return abs_path
+
+
+def _resolve_export_filename(export_names, key: str, default: str) -> str:
+    """Validate an optional single-segment `.glb` filename inside `profile['export_names']`."""
+    if export_names is None:
+        return default
+    if not isinstance(export_names, dict):
+        raise ValueError(f"profile['export_names'] must be a dict, got {type(export_names).__name__}")
+    raw = export_names.get(key)
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise ValueError(f"profile['export_names'][{key!r}] must be a string, got {type(raw).__name__}")
+    name = raw.strip()
+    if not name:
+        return default
+    if os.path.isabs(name) or "/" in name or "\\" in name or name in (".", ".."):
+        raise ValueError(
+            f"profile['export_names'][{key!r}] must be a single filename without path separators: {raw!r}"
+        )
+    if not name.lower().endswith(".glb"):
+        name = f"{name}.glb"
+    return name
+
+
+def export_anims_only_glb(arm, anims_glb: str) -> str:
+    """Export animation-only glTF 2.0 `.glb` (0 meshes, pure `DEF-*` 60fps NLA clips).
+
+    Recommended SSOT export mode when character geometry/materials are owned upstream by BYORig
+    and imported downstream in Godot 4 as an `AnimationLibrary` (`.res`), allowing rapid motion
+    iteration without touching or reimporting the character model.
+    """
+    out_path = _normalize_glb_path(anims_glb)
+    if arm.animation_data is None or not getattr(arm.animation_data, "nla_tracks", None):
+        raise ValueError(
+            f"Armature {arm.name!r} has no animation_data/NLA tracks to export; call push_all_actions_to_nla() first."
+        )
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    arm.hide_viewport = False
+    arm.hide_render = False
+    arm.animation_data.action = None
+    arm.animation_data.use_nla = True
+    bpy.context.view_layer.update()
+    bpy.ops.object.select_all(action='DESELECT')
+    arm.select_set(True)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.export_scene.gltf(
+        filepath=out_path, export_format='GLB', use_selection=True, export_yup=True,
+        export_apply=False, export_skins=True, export_def_bones=True, export_animations=True,
+        export_animation_mode='NLA_TRACKS', export_bake_animation=True, export_force_sampling=True,
+        export_frame_step=1, export_reset_pose_bones=True, export_optimize_animation_size=False,
+        export_optimize_animation_keep_anim_armature=True,
+    )
+    print(f"[EXPORT] Anims: {out_path} ({os.path.getsize(out_path)/1e6:.2f} MB)", flush=True)
+    return out_path
+
+
 def export_decoupled_gltf_files(arm, out_dir: str, profile: dict | None = None):
-    """Export decoupled game-engine glTF 2.0 files (`character_model.glb` + `character_anims.glb`)."""
-    os.makedirs(out_dir, exist_ok=True)
-    model_glb = os.path.join(out_dir, "character_model.glb")
-    anims_glb = os.path.join(out_dir, "character_anims.glb")
+    """Export decoupled game-engine glTF 2.0 files (`character_model.glb` + `character_anims.glb`).
+
+    Supports optional single-segment filename overrides via
+    `profile["export_names"] = {"model": ..., "anims": ...}` while defaulting to
+    `character_model.glb` and `character_anims.glb` for backward compatibility.
+    """
+    abs_out_dir = os.path.abspath(out_dir)
+    os.makedirs(abs_out_dir, exist_ok=True)
     prof = profile or {}
+    export_names = prof.get("export_names")
+    model_name = _resolve_export_filename(export_names, "model", "character_model.glb")
+    anims_name = _resolve_export_filename(export_names, "anims", "character_anims.glb")
+    model_glb = _normalize_glb_path(os.path.join(abs_out_dir, model_name))
+    anims_glb = _normalize_glb_path(os.path.join(abs_out_dir, anims_name))
     prefix = prof.get("character_mesh_prefix", "")
     weapon_name = prof.get("weapon_mesh_name", "")
 
     reset_all_ctrl_bones(arm)
-    arm.animation_data.use_nla = False
+    if arm.animation_data is not None:
+        arm.animation_data.action = None
+        arm.animation_data.use_nla = False
     bpy.context.view_layer.update()
 
     char_meshes = [
@@ -825,15 +906,5 @@ def export_decoupled_gltf_files(arm, out_dir: str, profile: dict | None = None):
     )
     print(f"[EXPORT] Model: {model_glb} ({os.path.getsize(model_glb)/1e6:.2f} MB)", flush=True)
 
-    arm.animation_data.use_nla = True
-    bpy.ops.object.select_all(action='DESELECT')
-    arm.select_set(True)
-    bpy.context.view_layer.objects.active = arm
-    bpy.ops.export_scene.gltf(
-        filepath=anims_glb, export_format='GLB', use_selection=True, export_yup=True,
-        export_apply=False, export_skins=True, export_def_bones=True, export_animations=True,
-        export_animation_mode='NLA_TRACKS', export_bake_animation=True, export_force_sampling=True,
-        export_frame_step=1, export_reset_pose_bones=True, export_optimize_animation_size=False,
-        export_optimize_animation_keep_anim_armature=True,
-    )
-    print(f"[EXPORT] Anims: {anims_glb} ({os.path.getsize(anims_glb)/1e6:.2f} MB)", flush=True)
+    anims_out = export_anims_only_glb(arm, anims_glb)
+    return model_glb, anims_out
