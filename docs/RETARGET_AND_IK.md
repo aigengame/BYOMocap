@@ -43,6 +43,15 @@ Create a JSON rig profile matching your Blender armature (no Python edits requir
   - [`configs/rig_profiles/biped_arp_staff.json`](../configs/rig_profiles/biped_arp_staff.json) (Auto-Rig Pro / CTRL+DEF humanoid + two-handed weapon rail)
   - [`configs/rig_profiles/biped_mixamo_template.json`](../configs/rig_profiles/biped_mixamo_template.json) (Adobe Mixamo `mixamorig:*` starter mapping)
 - If `footwear_meshes` is left blank, `ik_core.measure_rest_sole_offsets()` automatically scans all armature-deformed meshes to detect the rest sole floor height.
+- **Optional `export_names` & Export Modes (`--anims-out` vs `--export-glb-dir`)**:
+  - Pass `--anims-out <file.glb>` (recommended CLI SSOT mode) to export **only** the pure-skeleton, 0-mesh 60fps animation library `.glb` without touching character geometry owned by `BYORig`. `--anims-out` and `--export-glb-dir` are mutually exclusive.
+  - Pass `--export-glb-dir <dir>` (also used by the `BYOMocapBlenderCoupledIK` ComfyUI node) to export both model and animation `.glb` files. You may optionally override the default filenames (`character_model.glb` / `character_anims.glb`) in your rig profile via single-segment filenames:
+    ```json
+    "export_names": {
+      "model": "chr_hero_base.glb",
+      "anims": "anim_hero_combat.glb"
+    }
+    ```
 
 ---
 

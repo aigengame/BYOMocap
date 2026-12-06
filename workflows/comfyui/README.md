@@ -39,6 +39,7 @@ git clone https://github.com/aigengame/BYOMocap.git
 | `BYOMocapBlenderCoupledIK` | `BYOMocap/Retarget & Export` | Step 7 (IK & glTF) | `scripts/local/retarget_coupled_ik.py` (+ `generate_test_rig.py` if `blend_in="AUTO_TEST_RIG"`) | `model_glb_path`, `anims_glb_path`, `blend_out_path`, `qa_scorecard_json` |
 
 - **Environment Isolation**: Every subprocess node accepts an optional `python_exe` (or `blender_exe`) override so FlowHMR, WiLoR-mini, and Blender can run in dedicated virtualenvs/containers without polluting ComfyUI's base Python environment.
+- **Export Filenames & CLI-Only `--anims-out`**: `BYOMocapBlenderCoupledIK` preserves its 4-output `(model_glb_path, anims_glb_path, blend_out_path, qa_scorecard_json)` signature using `--export-glb-dir` and automatically resolves optional `rig_profile["export_names"]` overrides (`character_model.glb` / `character_anims.glb` by default). For animation-only exports that skip writing the character model `.glb`, invoke `scripts/local/retarget_coupled_ik.py --anims-out <file.glb>` via CLI (Mode B).
 
 ---
 

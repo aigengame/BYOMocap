@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import ast
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 IK_CORE_PATH = REPO_ROOT / "scripts" / "local" / "ik_core.py"
@@ -13,13 +15,20 @@ RETARGET_PATH = REPO_ROOT / "scripts" / "local" / "retarget_coupled_ik.py"
 
 
 class _FakeArmature:
-    def __init__(self, name: str = "Hero_Rig") -> None:
+    def __init__(self, name: str = "Hero_Rig", *, has_anim_data: bool = True, nla_tracks=None) -> None:
         self.name = name
         self.type = "ARMATURE"
         self.hide_viewport = True
         self.hide_render = True
         self.selected = False
-        self.animation_data = types.SimpleNamespace(use_nla=False, action=None)
+        if has_anim_data:
+            self.animation_data = types.SimpleNamespace(
+                use_nla=False,
+                action="stale_active_action",
+                nla_tracks=list(nla_tracks) if nla_tracks is not None else ["track_1"],
+            )
+        else:
+            self.animation_data = None
         self.pose = types.SimpleNamespace(bones=[])
 
     def select_set(self, val: bool) -> None:
@@ -38,7 +47,7 @@ class _FakeMesh:
         self.selected = val
 
 
-def _load_ik_core_with_mock_bpy(objects: list, export_calls: list[dict]):
+def _make_fake_bpy(objects: list, export_calls: list[dict], update_calls: list[int], saved_blends: list[str] | None = None):
     fake_bpy = types.ModuleType("bpy")
 
     def _deselect_all(action: str = "DESELECT"):
@@ -46,22 +55,43 @@ def _load_ik_core_with_mock_bpy(objects: list, export_calls: list[dict]):
             o.select_set(False)
 
     def _export_gltf(**kwargs):
-        Path(kwargs["filepath"]).write_bytes(b"glTF\x02\x00\x00\x00")
+        # Mirror Blender 5.2's real GLB exporter: auto-append `.glb` when missing.
+        fp = str(kwargs["filepath"])
+        if kwargs.get("export_format") == "GLB" and not fp.lower().endswith(".glb"):
+            fp = f"{fp}.glb"
+        Path(fp).parent.mkdir(parents=True, exist_ok=True)
+        Path(fp).write_bytes(b"glTF\x02\x00\x00\x00")
         selected = [o.name for o in objects if o.selected]
-        export_calls.append({"selected": selected, "kwargs": kwargs})
+        export_calls.append({"selected": selected, "written_path": fp, "kwargs": kwargs})
 
+    def _view_update():
+        update_calls.append(1)
+
+    view_layer = types.SimpleNamespace(
+        objects=types.SimpleNamespace(active=None),
+        update=_view_update,
+    )
+    fake_bpy.app = types.SimpleNamespace(version=(5, 2, 1), version_string="5.2.1 LTS")
     fake_bpy.ops = types.SimpleNamespace(
         object=types.SimpleNamespace(select_all=_deselect_all),
         export_scene=types.SimpleNamespace(gltf=_export_gltf),
+        wm=types.SimpleNamespace(
+            open_mainfile=lambda filepath="": None,
+            save_as_mainfile=lambda filepath="": saved_blends.append(filepath) if saved_blends is not None else None,
+        ),
     )
-    fake_bpy.data = types.SimpleNamespace(objects=objects)
+    fake_bpy.data = types.SimpleNamespace(
+        objects=objects,
+        actions={"staff_light_thrust": types.SimpleNamespace(name="staff_light_thrust")},
+    )
     fake_bpy.context = types.SimpleNamespace(
-        view_layer=types.SimpleNamespace(
-            objects=types.SimpleNamespace(active=None),
-            update=lambda: None,
-        )
+        view_layer=view_layer,
+        scene=types.SimpleNamespace(render=types.SimpleNamespace(fps=60, fps_base=1.0)),
     )
+    return fake_bpy
 
+
+def _make_fake_mathutils():
     class _DummyMath:
         def __init__(self, *args, **kwargs) -> None:
             pass
@@ -74,28 +104,42 @@ def _load_ik_core_with_mock_bpy(objects: list, export_calls: list[dict]):
     fake_mathutils.Matrix = _DummyMath
     fake_mathutils.Euler = _DummyMath
     fake_mathutils.Quaternion = _DummyMath
+    return fake_mathutils
+
+
+def _load_ik_core_with_mock_bpy(objects: list, export_calls: list[dict], update_calls: list[int] | None = None):
+    updates = update_calls if update_calls is not None else []
+    fake_bpy = _make_fake_bpy(objects, export_calls, updates)
+    fake_mathutils = _make_fake_mathutils()
 
     spec = importlib.util.spec_from_file_location("ik_core_test_mod", IK_CORE_PATH)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils}):
         spec.loader.exec_module(mod)
-    return mod
+    return mod, fake_bpy
 
 
-def test_export_anims_only_glb_selects_only_armature(tmp_path: Path) -> None:
+def test_export_anims_only_glb_selects_only_armature_and_clears_active_action(tmp_path: Path) -> None:
     arm = _FakeArmature("Hero_Rig")
     body = _FakeMesh("Hero_Body")
     staff = _FakeMesh("Weapon_Staff")
     calls: list[dict] = []
-    ik_core = _load_ik_core_with_mock_bpy([arm, body, staff], calls)
+    updates: list[int] = []
+    ik_core, fake_bpy = _load_ik_core_with_mock_bpy([arm, body, staff], calls, updates)
 
-    target = tmp_path / "nested" / "anim_hero_combat.glb"
+    target = tmp_path / "nested" / "anim_hero_combat"  # extensionless -> normalized to .glb
     out = ik_core.export_anims_only_glb(arm, str(target))
 
-    assert Path(out) == target.resolve()
-    assert target.is_file()
+    expected = (tmp_path / "nested" / "anim_hero_combat.glb").resolve()
+    assert Path(out) == expected
+    assert expected.is_file()
+    assert arm.hide_viewport is False
+    assert arm.hide_render is False
+    assert arm.animation_data.action is None
     assert arm.animation_data.use_nla is True
+    assert fake_bpy.context.view_layer.objects.active is arm
+    assert len(updates) >= 1
     assert len(calls) == 1
     assert calls[0]["selected"] == ["Hero_Rig"]
     kw = calls[0]["kwargs"]
@@ -106,19 +150,41 @@ def test_export_anims_only_glb_selects_only_armature(tmp_path: Path) -> None:
     assert kw["export_optimize_animation_size"] is False
 
 
-def test_export_decoupled_gltf_files_defaults_and_profile_overrides(tmp_path: Path) -> None:
+def test_export_anims_only_glb_rejects_bad_paths_and_missing_animation_data(tmp_path: Path) -> None:
+    arm = _FakeArmature("Hero_Rig")
+    calls: list[dict] = []
+    ik_core, _ = _load_ik_core_with_mock_bpy([arm], calls)
+
+    # Empty, whitespace, trailing slash, and existing directory must fail closed
+    for bad in ("", "   ", str(tmp_path) + "/", str(tmp_path)):
+        with pytest.raises(ValueError):
+            ik_core.export_anims_only_glb(arm, bad)
+
+    # Missing animation_data or empty NLA tracks must fail fast
+    arm_no_anim = _FakeArmature("Empty_Rig", has_anim_data=False)
+    with pytest.raises(ValueError, match="no animation_data"):
+        ik_core.export_anims_only_glb(arm_no_anim, str(tmp_path / "out.glb"))
+
+    arm_no_nla = _FakeArmature("NoNLA_Rig", has_anim_data=True, nla_tracks=[])
+    with pytest.raises(ValueError, match="no animation_data"):
+        ik_core.export_anims_only_glb(arm_no_nla, str(tmp_path / "out.glb"))
+    assert calls == []
+
+
+def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: Path) -> None:
     arm = _FakeArmature("Hero_Rig")
     body = _FakeMesh("Hero_Body")
     staff = _FakeMesh("Weapon_Staff")
     calls: list[dict] = []
-    ik_core = _load_ik_core_with_mock_bpy([arm, body, staff], calls)
+    ik_core, _ = _load_ik_core_with_mock_bpy([arm, body, staff], calls)
 
-    # 1. Default filenames remain backward-compatible
+    # 1. Default filenames remain backward-compatible and return absolute paths
     m_default, a_default = ik_core.export_decoupled_gltf_files(
         arm,
         str(tmp_path / "default"),
         profile={"character_mesh_prefix": "Hero_", "weapon_mesh_name": "Weapon_Staff"},
     )
+    assert Path(m_default).is_absolute() and Path(a_default).is_absolute()
     assert Path(m_default).name == "character_model.glb"
     assert Path(a_default).name == "character_anims.glb"
     assert calls[0]["selected"] == ["Hero_Rig", "Hero_Body"]
@@ -126,7 +192,7 @@ def test_export_decoupled_gltf_files_defaults_and_profile_overrides(tmp_path: Pa
     assert calls[1]["selected"] == ["Hero_Rig"]
     assert calls[1]["kwargs"]["export_animations"] is True
 
-    # 2. Optional profile export_names override produces canonical snake_case filenames
+    # 2. Optional profile export_names override normalizes missing .glb suffix
     calls.clear()
     m_custom, a_custom = ik_core.export_decoupled_gltf_files(
         arm,
@@ -134,18 +200,112 @@ def test_export_decoupled_gltf_files_defaults_and_profile_overrides(tmp_path: Pa
         profile={
             "character_mesh_prefix": "Hero_",
             "weapon_mesh_name": "Weapon_Staff",
-            "export_names": {"model": "chr_hero_base.glb", "anims": "anim_hero_combat.glb"},
+            "export_names": {"model": "chr_hero_base", "anims": "anim_hero_combat.glb"},
         },
     )
     assert Path(m_custom).name == "chr_hero_base.glb"
     assert Path(a_custom).name == "anim_hero_combat.glb"
     assert Path(m_custom).is_file() and Path(a_custom).is_file()
 
+    # 3. Path traversal, absolute paths, and malformed types must be rejected
+    for bad_export_names in (
+        ["not", "a", "dict"],
+        {"model": "../escape.glb"},
+        {"anims": "/tmp/evil.glb"},
+        {"anims": "sub/dir.glb"},
+        {"model": ".."},
+        {"model": 123},
+    ):
+        with pytest.raises(ValueError):
+            ik_core.export_decoupled_gltf_files(
+                arm,
+                str(tmp_path / "bad"),
+                profile={"export_names": bad_export_names},
+            )
 
-def test_retarget_cli_exposes_anims_out_flag() -> None:
-    src = RETARGET_PATH.read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    assert "--anims-out" in src
-    assert "export_anims_only_glb" in src
-    fn_names = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
-    assert "main" in fn_names
+
+def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, capsys) -> None:
+    arm = _FakeArmature("Hero_Rig")
+    body = _FakeMesh("Hero_Body")
+    calls: list[dict] = []
+    updates: list[int] = []
+    saved_blends: list[str] = []
+    fake_bpy = _make_fake_bpy([arm, body], calls, updates, saved_blends)
+    class _FakeActions:
+        def __iter__(self):
+            return iter([types.SimpleNamespace(name="staff_light_thrust")])
+
+        def __getitem__(self, k):
+            return types.SimpleNamespace(name=k)
+
+    fake_bpy.data.actions = _FakeActions()
+    fake_mathutils = _make_fake_mathutils()
+
+    fake_ik = types.ModuleType("ik_core")
+    fake_ik.load_rig_profile = lambda p: {"character_mesh_prefix": "Hero_"}
+    fake_ik.resolve_armature = lambda p: arm
+    fake_ik.measure_curled_grip_data = lambda a, s: {}
+    fake_ik.measure_rest_sole_offsets = lambda a, f: {}
+    fake_ik.compute_rest_alignment = lambda a: None
+    fake_ik.push_all_actions_to_nla = lambda a, acts: None
+    anims_exported: list[str] = []
+    decoupled_exported: list[str] = []
+    fake_ik.export_anims_only_glb = lambda a, p: (anims_exported.append(p) or str(Path(p).resolve()))
+    fake_ik.export_decoupled_gltf_files = lambda a, d, profile=None: decoupled_exported.append(d)
+
+    fake_vm = types.ModuleType("validate_motion")
+    fake_vm.evaluate_action = lambda a, name, profile=None: {"action": name, "key_frames": []}
+
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps([{"action": "staff_light_thrust", "npz": "dummy.npz"}]), encoding="utf-8")
+
+    spec = importlib.util.spec_from_file_location("retarget_cli_test_mod", RETARGET_PATH)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(
+        sys.modules,
+        {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik, "validate_motion": fake_vm},
+    ):
+        spec.loader.exec_module(mod)
+        mod.retarget_decoupled_action = lambda *a, **kw: None
+
+        # 1. --anims-out alone exports ONLY animations, skips .blend save, prints EXPORTED_ANIMS_GLB
+        out_glb = tmp_path / "anim_hero_combat.glb"
+        argv = [
+            "blender", "--",
+            "--config", str(cfg_path),
+            "--blend-in", str(tmp_path / "rig.blend"),
+            "--eval-dir", str(tmp_path / "eval"),
+            "--anims-out", str(out_glb),
+        ]
+        with mock.patch.object(sys, "argv", argv):
+            mod.main()
+        captured = capsys.readouterr().out
+        assert f"EXPORTED_ANIMS_GLB={out_glb.resolve()}" in captured
+        assert anims_exported == [str(out_glb)]
+        assert decoupled_exported == []
+        assert saved_blends == []
+
+        # 2. Combining --anims-out and --export-glb-dir is rejected cleanly
+        argv_both = argv + ["--export-glb-dir", str(tmp_path / "both")]
+        with mock.patch.object(sys, "argv", argv_both), pytest.raises(SystemExit) as exc:
+            mod.main()
+        assert exc.value.code == 2
+
+
+def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from comfyui_nodes import nodes as nmod
+
+    prof_p = tmp_path / "hero_profile.json"
+    prof_p.write_text(
+        json.dumps({"export_names": {"model": "chr_hero_base", "anims": "anim_hero_combat.glb"}}),
+        encoding="utf-8",
+    )
+    assert nmod._resolve_profile_export_names(str(prof_p)) == ("chr_hero_base.glb", "anim_hero_combat.glb")
+
+    bad_prof_p = tmp_path / "bad_profile.json"
+    bad_prof_p.write_text(json.dumps({"export_names": {"anims": "../escape.glb"}}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        nmod._resolve_profile_export_names(str(bad_prof_p))

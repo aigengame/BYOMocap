@@ -461,6 +461,40 @@ class BYOMocapFuseBodyHands:
         return (str(out_npz), log_txt.strip())
 
 
+def _validate_single_glb_name(export_names, key: str, default: str) -> str:
+    if export_names is None:
+        return default
+    if not isinstance(export_names, dict):
+        raise ValueError(f"rig_profile['export_names'] must be a dict, got {type(export_names).__name__}")
+    raw = export_names.get(key)
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise ValueError(f"rig_profile['export_names'][{key!r}] must be a string, got {type(raw).__name__}")
+    name = raw.strip()
+    if not name:
+        return default
+    if Path(name).is_absolute() or "/" in name or "\\" in name or name in (".", ".."):
+        raise ValueError(
+            f"rig_profile['export_names'][{key!r}] must be a single filename without path separators: {raw!r}"
+        )
+    if not name.lower().endswith(".glb"):
+        name = f"{name}.glb"
+    return name
+
+
+def _resolve_profile_export_names(rig_profile_path: str) -> tuple[str, str]:
+    p = Path(rig_profile_path)
+    if not rig_profile_path or not p.is_file():
+        return ("character_model.glb", "character_anims.glb")
+    prof = json.loads(p.read_text(encoding="utf-8"))
+    export_names = prof.get("export_names")
+    return (
+        _validate_single_glb_name(export_names, "model", "character_model.glb"),
+        _validate_single_glb_name(export_names, "anims", "character_anims.glb"),
+    )
+
+
 class BYOMocapBlenderCoupledIK:
     """Step 7: Headless Blender coupled weapon-hand IK, Gate-4 QA, and decoupled glTF 2.0 export."""
 
@@ -523,12 +557,13 @@ class BYOMocapBlenderCoupledIK:
         else:
             resolved_blend_in = resolve_repo_path(raw_blend_in)
 
+        resolved_rig_profile = resolve_repo_path(rig_profile)
         retarget_script = str(REPO_ROOT / "scripts/local/retarget_coupled_ik.py")
         cmd = [
             blender, "-b", "--python-exit-code", "1",
             "--python", retarget_script, "--",
             "--blend-in", resolved_blend_in,
-            "--rig-profile", resolve_repo_path(rig_profile),
+            "--rig-profile", resolved_rig_profile,
             "--config", resolve_repo_path(action_config),
             "--npz-override", resolve_repo_path(fullbody_npz),
             "--blend-out", str(blend_out),
@@ -549,8 +584,9 @@ class BYOMocapBlenderCoupledIK:
 
         run_cli(cmd, label="BYOMocapBlenderCoupledIK")
 
-        model_glb = (glb_dir / "character_model.glb").resolve()
-        anims_glb = (glb_dir / "character_anims.glb").resolve()
+        model_name, anims_name = _resolve_profile_export_names(resolved_rig_profile)
+        model_glb = (glb_dir / model_name).resolve()
+        anims_glb = (glb_dir / anims_name).resolve()
 
         sc_pattern = f"{tag}_{action_filter.strip()}_scorecard.json" if action_filter.strip() else f"{tag}_*_scorecard.json"
         scorecards = sorted(eval_dir.glob(sc_pattern))

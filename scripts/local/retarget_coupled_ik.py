@@ -798,6 +798,10 @@ def main():
     ap.add_argument("--tag", default="byomocap")
     ap.add_argument("--render", action="store_true")
     args = ap.parse_args(argv)
+    anims_out = args.anims_out.strip()
+    export_glb_dir = args.export_glb_dir.strip()
+    if anims_out and export_glb_dir:
+        ap.error("--anims-out and --export-glb-dir are mutually exclusive; choose one export mode.")
     if bpy.app.version < (5, 2, 0):
         raise RuntimeError(
             f"BYOMocap requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
@@ -851,16 +855,14 @@ def main():
             mp = g4.render_4view_contact_sheet(arm, cfg["action"], rep["key_frames"], args.eval_dir, args.tag)
             print(f"GATE4_RENDER_MANIFEST={mp}", flush=True)
 
-    if args.save or args.blend_out or args.export_glb_dir or args.anims_out:
+    if args.save or args.blend_out or export_glb_dir or anims_out:
         all_acts = [a.name for a in bpy.data.actions]
         base.push_all_actions_to_nla(arm, all_acts)
-        if args.anims_out:
-            arm.animation_data.action = None
-            out_anim = base.export_anims_only_glb(arm, args.anims_out)
+        if anims_out:
+            out_anim = base.export_anims_only_glb(arm, anims_out)
             print(f"EXPORTED_ANIMS_GLB={out_anim}", flush=True)
-        if args.export_glb_dir:
-            arm.animation_data.action = None
-            base.export_decoupled_gltf_files(arm, args.export_glb_dir, profile=profile)
+        elif export_glb_dir:
+            base.export_decoupled_gltf_files(arm, export_glb_dir, profile=profile)
             print("EXPORTED_DECOUPLED_GLBS=OK", flush=True)
         arm.animation_data.action = bpy.data.actions[cfgs[-1]["action"]]
         if args.save or args.blend_out:
