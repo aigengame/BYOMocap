@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/aigengame/BYOMocap/compare/v0.5.1...v0.5.2) (2026-12-06)
+
+
+### Documentation
+
+* remove pre-v1.0 backward-compatibility wording ([#10](https://github.com/aigengame/BYOMocap/issues/10)) ([2792c48](https://github.com/aigengame/BYOMocap/commit/2792c4804e12aae8ccd638d01456dcfe3c9f870c))
+
 ## [0.5.1](https://github.com/aigengame/BYOMocap/compare/v0.5.0...v0.5.1) (2026-12-06)
 
 
