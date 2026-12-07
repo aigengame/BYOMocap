@@ -1,0 +1,56 @@
+[
+  {
+    "action": "locomotion_idle",
+    "tag": "locomotion",
+    "fbx": "path/to/idle_fighting_inplace.fbx",
+    "source_profile": "configs/source_profiles/mixamo_humanoid.json",
+    "arm_mode": "fk",
+    "finger_mode": "retarget",
+    "root_motion": "in-place",
+    "foot_ik": "plant-lock",
+    "loop_seamless": true,
+    "fps_out": 60
+  },
+  {
+    "action": "locomotion_walk_root",
+    "tag": "locomotion",
+    "fbx": "path/to/walking_forward.fbx",
+    "source_profile": "configs/source_profiles/mixamo_humanoid.json",
+    "arm_mode": "weapon-carry",
+    "carry_hand": "R",
+    "carry_rail_pos": -0.35,
+    "finger_mode": "preset",
+    "r_preset": "Grip_Tight",
+    "l_preset": "Open_Relaxed",
+    "root_motion": "root-xy",
+    "foot_ik": "plant-lock",
+    "fps_out": 60
+  },
+  {
+    "action": "combat_heavy_slash",
+    "tag": "combat",
+    "fbx": "path/to/Great_Sword_Slash.fbx",
+    "source_profile": "configs/source_profiles/mixamo_humanoid.json",
+    "arm_mode": "weapon-2hand",
+    "weapon_axis_source": "torso_whip",
+    "front_hand": "L",
+    "s_r_rail": -0.52,
+    "finger_mode": "preset",
+    "r_preset": "Grip_Tight",
+    "l_preset": "Grip_ThumbSupport",
+    "root_motion": "in-place",
+    "foot_ik": "ground",
+    "fps_out": 60
+  },
+  {
+    "action": "unarmed_push_ik",
+    "tag": "unarmed",
+    "fbx": "path/to/unarmed_action.fbx",
+    "source_profile": "configs/source_profiles/mixamo_humanoid.json",
+    "arm_mode": "ik-hand",
+    "finger_mode": "retarget",
+    "root_motion": "hips",
+    "foot_ik": "plant-lock",
+    "fps_out": 60
+  }
+]

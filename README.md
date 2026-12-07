@@ -22,7 +22,7 @@
 
 > **No mocap suit. No studio. No human actor — build *Your Own Mocap* with Jet, our vision-engineered virtual actor.**
 
-Stop buying canned animation packs or renting studios: direct **Jet** using **your own** choice of AI video model (`MiniMax-H3`, `Wan`, etc.) and compute (`Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready.
+Stop buying canned animation packs or renting studios: direct **Jet** using **your own** choice of AI video model (`MiniMax-H3`, `Wan`, etc.) and compute (`Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready. And when you need standard locomotion or routine combat clips, the built-in generic FBX/Mixamo retargeter (`scripts/local/retarget_fbx.py`) closes the **dual-source motion loop**: **AI video for signature custom skills + Mixamo / commercial optical-mocap FBX for base locomotion and routine actions**, sharing the exact same `rig_profile.json`, Coupled IK solvers, and `--anims-out` glTF 2.0 export contract.
 
 Run **Dual Mode**: execute **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated **BYOMocap Custom Nodes** (live-verified on Colab L4 for both single-stage I2V in `13m55s` and two-stage FLF2V + splice in `26m01s`, using open-source 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` Coupled IK), **or** invoke each decoupled stage independently as a **Standalone Modular CLI**. Downstream 3D extraction (`SPAN + FlowHMR + WiLoR`) runs in `~2 min on L4 / ~3.5 min on T4`, paired with headless Blender on macOS / Linux / Windows.
 
@@ -96,6 +96,7 @@ Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clot
   - **Mode B — Standalone Modular CLI (Single Source of Truth)**: Every Custom Node is a thin wrapper over the decoupled atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, so you can invoke, script, or re-run any individual step without ComfyUI.
 - **Default 3D Body Recovery (`flowhmr_base` + `--static_camera`)**: Preserves explosive martial poses (airborne tucks, deep bow-stance lunges) with `0.1–1.9 cm` floor drift; matches `--camera pi4` within `< 0.2 cm` on a fixed 35° studio rig while fitting cleanly in 16 GB VRAM.
 - **Smooth flat-ground moves (`--also-latest`)**: For blocks, idles, or grounded transitions, append `--also-latest` to `scripts/colab/run_flowhmr_extract.py` (reusing FlowHMR's cached detection & SAM features in only `~+1.3 s` for `~26%` less full-body jitter) and choose the better fit per move.
+- **Dual-Source Motion Closed Loop (AI Video Custom Skills + Mixamo / Commercial Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_coupled_ik.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative source profiles (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, and unarmed/single-hand/two-handed Coupled IK, all sharing `--rig-profile` and `--anims-out` with zero Auto-Rig Pro runtime dependency.
 
 ---
 
@@ -285,6 +286,18 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
   --anims-out ./exported_glbs/anim_hero_combat.glb
 ```
 
+#### Step 7b (Optional) — Dual-Source FBX / Mixamo Retargeting (Base Locomotion & Routine Combat)
+```bash
+# Retarget Mixamo / commercial optical-mocap FBX clips onto the exact same rig & SSOT --anims-out contract:
+# Supports --arm-mode fk|ik-hand|weapon-carry|weapon-2hand, --finger-mode retarget|preset,
+# --root-motion in-place|root-xy|root-xyz|hips, and --foot-ik none|ground|plant-lock.
+blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+  --blend-in path/to/your_rigged_character.blend \
+  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --config configs/examples/fbx_locomotion_combat.example.json \
+  --anims-out ./exported_glbs/anim_hero_locomotion.glb
+```
+
 ---
 
 ## Downstream Engine Contract (Recommended `BYORig` + Godot 4 Handoff)
@@ -307,7 +320,8 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 ## Roadmap
 - [x] **ComfyUI Domain 1 Workflows (Steps 2–3)**: Generator-agnostic video wiring contract + deterministic `2xNomosUni SPAN` 1080p super-resolution ([`workflows/comfyui/`](workflows/comfyui/README.md)).
 - [x] **End-to-End ComfyUI Custom Node Wrapper (Steps 2–7)**: Dual-mode subprocess-isolated `BYOMocap` Custom Nodes (`comfyui_nodes/`) + live-verified Colab L4 E2E workflows with open-source 33B MiniMax-H3 ([`workflows/comfyui/README.md`](workflows/comfyui/README.md)).
-- [ ] **Expanded Rig Profiles**: Production-tested profiles for Rigify, Unreal Mannequin (UE5), and Unity Humanoid in addition to Auto-Rig Pro and Mixamo.
+- [x] **Dual-Source Motion Closed Loop (AI Video + Mixamo / Commercial Optical-Mocap FBX)**: Headless project-agnostic `scripts/local/retarget_fbx.py` + declarative `configs/source_profiles/mixamo_humanoid.json` with 30-bone fingers, Root Motion extraction, stance-foot plant lock, and unarmed/armed IK ([`docs/RETARGET_AND_IK.md`](docs/RETARGET_AND_IK.md)).
+- [ ] **Expanded Rig Profiles**: Production-tested profiles for Rigify, Unreal Mannequin (UE5), and Unity Humanoid in addition to BYORig, Auto-Rig Pro, and Mixamo.
 
 ---
 

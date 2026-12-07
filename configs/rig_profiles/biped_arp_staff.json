@@ -1,6 +1,6 @@
 {
   "name": "biped_arp_staff",
-  "description": "Reference 64-bone Auto-Rig Pro / CTRL+DEF humanoid rig with two-handed staff rail (`CTRL-weapon`, `MCH-grip.L/R`). Customize `armature_name`, `mesh_prefix`, and bone names to match your character.",
+  "description": "Reference 64-bone CTRL+DEF humanoid rig with two-handed staff rail (`CTRL-weapon`, `MCH-grip.L/R`), matching `scripts/local/generate_test_rig.py`. For canonical BYORig rigs see `biped_byorig_staff.json`; for native Auto-Rig Pro bone names (`c_root_master.x`) see `biped_arp_native.json`.",
   "armature_name": "Character_Rig",
   "weapon_mesh_name": "Weapon_Staff",
   "character_mesh_prefix": "Character_",

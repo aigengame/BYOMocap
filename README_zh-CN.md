@@ -22,7 +22,7 @@
 
 > **无需动捕服，无需动捕棚，无需真人演员——用专为 3D 视觉设计的虚拟演员 Jet，打造属于你自己的动捕（Build Your Own Mocap）。**
 
-告别千篇一律的现成动作包与高成本棚拍：用**你自选**的 AI 视频模型（`MiniMax-H3`、`Wan` 等）与算力（本地 CUDA 或 Colab）“执导” **Jet**，将提取出的高精度 3D 动作直接重定向至**你自己的游戏角色**（`glTF 2.0`）——稳健贴地、`< 4 mm` 双手持械锁定、60fps 开箱即用。
+告别千篇一律的现成动作包与高成本棚拍：用**你自选**的 AI 视频模型（`MiniMax-H3`、`Wan` 等）与算力（本地 CUDA 或 Colab）“执导” **Jet**，将提取出的高精度 3D 动作直接重定向至**你自己的游戏角色**（`glTF 2.0`）——稳健贴地、`< 4 mm` 双手持械锁定、60fps 开箱即用。同时内置通用 FBX / Mixamo 重定向器（`scripts/local/retarget_fbx.py`），**打通 AI 视频定制招式 + Mixamo 等商业光学动捕补齐基础移动与常规招式的双源闭环**，复用同一套 `rig_profile.json`、耦合 IK 求解器与 `--anims-out` 导出契约。
 
 原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR` → `WiLoR-mini` → `Fuse` → headless `Blender 5.2` 耦合 IK 单次 prompt 实测跑通单段 I2V `13m55s` 与两段式 FLF2V + 拼接 `26m01s`），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。下游 3D 提取（`SPAN + FlowHMR + WiLoR`）单条仅需约 `2 分钟 (L4) / 3.5 分钟 (T4)`，配合 macOS / Linux / Windows headless Blender 导出。
 
@@ -96,6 +96,7 @@
   - **模式 B — 独立模块化 CLI（单一事实源）**：所有 ComfyUI 自定义节点均为轻量封装，底层直接调用独立的 CLI 脚本（`scripts/colab/*.py`、`scripts/local/*.py`），通过标准 `.mp4` / `.npz` / `.glb` 契约衔接，脱离 ComfyUI 亦可按需单独调用或灵活组合。
 - **默认 3D 全身恢复主干（`flowhmr_base` + `--static_camera`）**：保留腾空、低弓步、劈砍等高动态爆发幅度，地面高度漂移低至 `0.1–1.9 cm`；在 35° 固定棚拍机位下与 `--camera pi4` 差异 `< 0.2 cm`，16 GB 显存即可稳定运行。
 - **平地稳态平滑招式（附加 `--also-latest`）**：格挡、起手/收势、待机转换等平地招式可在执行 `scripts/colab/run_flowhmr_extract.py` 时附加 `--also-latest`（复用 FlowHMR 缓存的前序检测与 SAM 特征，仅多花约 `+1.3 s`，全身抖动再降约 `26%`），按动作幅度与顺滑度择优使用。
+- **双源动作闭环（AI 视频定制招式 + Mixamo 等商业光学动捕）**：用第 2–7 步（`retarget_coupled_ik.py`）从 AI 视频生产高辨识度定制招式，用 `scripts/local/retarget_fbx.py` 与声明式源骨架配置（`configs/source_profiles/mixamo_humanoid.json`）批量接入 Mixamo 或商业光学动捕 FBX 补齐基础移动与常规招式——原生支持 30 骨手指重定向、`CTRL-root → DEF-root` 根运动（Root Motion）提取、支撑脚滑步锁定与徒手/单手持械/双手持械耦合 IK，且零 Auto-Rig Pro 运行时依赖。
 
 ---
 
@@ -285,6 +286,18 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
   --anims-out ./exported_glbs/anim_hero_combat.glb
 ```
 
+#### 7b（可选）. 通用 FBX / Mixamo 双源动作重定向（补齐基础移动与常规招式）
+```bash
+# 将 Mixamo 或商业光学动捕 FBX 批量重定向至同一目标骨架，复用 SSOT --anims-out 导出契约：
+# 支持 --arm-mode fk|ik-hand|weapon-carry|weapon-2hand、--finger-mode retarget|preset、
+# --root-motion in-place|root-xy|root-xyz|hips 与 --foot-ik none|ground|plant-lock。
+blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+  --blend-in path/to/your_rigged_character.blend \
+  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --config configs/examples/fbx_locomotion_combat.example.json \
+  --anims-out ./exported_glbs/anim_hero_locomotion.glb
+```
+
 ---
 
 ## 下游引擎契约（推荐 `BYORig` + Godot 4 对接规范）
@@ -307,7 +320,8 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 ## 演进路线
 - [x] **ComfyUI 上游视频工作流（第 2–3 步）**：通用慢放视频节点接线契约（model-agnostic）+ `2xNomosUni SPAN` 1080p 无幻觉超分（[`workflows/comfyui/`](workflows/comfyui/README.md)）。
 - [x] **全链路 ComfyUI Custom Nodes 封装（第 2–7 步）**：双模式子进程隔离自定义节点（`comfyui_nodes/`）+ 开源 33B MiniMax-H3 Colab L4 单次 prompt 实测全链路工作流（[`workflows/comfyui/README.md`](workflows/comfyui/README.md)）。
-- [ ] **更多骨骼绑定配置（Rig Profiles）**：在 Auto-Rig Pro 与 Mixamo 之外，补齐 Rigify、Unreal Mannequin（UE5）与 Unity Humanoid 实测配置。
+- [x] **双源动作闭环（AI 视频定制招式 + Mixamo 等商业光学动捕 FBX）**：项目无关的 headless 批量重定向器 `scripts/local/retarget_fbx.py` + 声明式 `configs/source_profiles/mixamo_humanoid.json`，补齐 30 骨手指、Root Motion、支撑脚防滑步锁与徒手/持械耦合 IK（[`docs/RETARGET_AND_IK.md`](docs/RETARGET_AND_IK.md)）。
+- [ ] **更多骨骼绑定配置（Rig Profiles）**：在 BYORig、Auto-Rig Pro 与 Mixamo 之外，补齐 Rigify、Unreal Mannequin（UE5）与 Unity Humanoid 实测配置。
 
 ---
 

@@ -40,8 +40,11 @@ Create a JSON rig profile matching your Blender armature (no Python edits requir
 ```
 
 - Starter templates provided:
-  - [`configs/rig_profiles/biped_arp_staff.json`](../configs/rig_profiles/biped_arp_staff.json) (Auto-Rig Pro / CTRL+DEF humanoid + two-handed weapon rail)
+  - [`configs/rig_profiles/biped_byorig_staff.json`](../configs/rig_profiles/biped_byorig_staff.json) (canonical BYORig 64-bone Pure-LBS `CTRL+DEF` humanoid + two-handed weapon rail)
+  - [`configs/rig_profiles/biped_arp_staff.json`](../configs/rig_profiles/biped_arp_staff.json) (reference `CTRL+DEF` humanoid + two-handed staff rail matching `scripts/local/generate_test_rig.py`)
+  - [`configs/rig_profiles/biped_arp_native.json`](../configs/rig_profiles/biped_arp_native.json) (optional starter mapping for native Auto-Rig Pro `c_root_master.x` / `c_arm_fk.l` armatures)
   - [`configs/rig_profiles/biped_mixamo_template.json`](../configs/rig_profiles/biped_mixamo_template.json) (Adobe Mixamo `mixamorig:*` starter mapping)
+- **Optional External DCC Tool Positioning (Auto-Rig Pro / ARP Remap)**: BYOMocap has **zero runtime dependency** on Auto-Rig Pro (`bpy.ops.arp.*` is never invoked). If you already use ARP as an interactive GUI Blender tool for manual animation polish, you can bridge to it via `biped_arp_native.json` while keeping headless batch retargeting and glTF export cleanly inside BYOMocap's SSOT CLI.
 - If `footwear_meshes` is left blank, `ik_core.measure_rest_sole_offsets()` automatically scans all armature-deformed meshes to detect the rest sole floor height.
 - **Optional `export_names` & Export Modes (`--anims-out` vs `--export-glb-dir`)**:
   - Pass `--anims-out <file.glb>` (recommended CLI SSOT mode) to export **only** the pure-skeleton, 0-mesh 60fps animation library `.glb` without touching character geometry owned by `BYORig`. `--anims-out` and `--export-glb-dir` are mutually exclusive.
@@ -82,3 +85,47 @@ blender -b animated.blend --python scripts/local/validate_motion.py -- \
 | **G2 — Biomechanics** | Max wrist bend `wb` (R/L), forearm twist `tw` (R/L), forearm-to-chest clearance `min_chest_cm`, floor grounding `min_sole_cm` | Catches broken wrists, mesh clipping, and foot penetration |
 | **G3 — Weapon Lock** | Radial grip cavity error `max_ge` (R/L, target `<= 1.2 cm`), mean hand separation, palm-Z orientation | Guarantees zero hand-off-shaft detachment |
 | **Soft Gate — 4-View Sheet** | Auto-renders `Front34 / Side / TopDown / GameCam` across 4 phase frames | Fast human visual verification |
+
+---
+
+## 5. Dual-Source Closed Loop: Generic FBX / Mixamo Retargeter (`scripts/local/retarget_fbx.py`)
+
+Alongside AI-video custom hero skills (`retarget_coupled_ik.py`), **BYOMocap** includes a project-agnostic, headless FBX retargeter (`scripts/local/retarget_fbx.py`) to close the **Dual-Source Motion Loop**: **AI video for signature custom skills + Mixamo / commercial optical-mocap FBX for base locomotion and routine combat**. Both paths share `ik_core.py`, `--rig-profile`, Pure-LBS `0°` elbow-twist protection, and `--anims-out` pure-skeleton 60fps `.glb` export.
+
+### Key Capabilities
+- **Declarative Source Profiles (`configs/source_profiles/*.json`)**: Ships with [`configs/source_profiles/mixamo_humanoid.json`](../configs/source_profiles/mixamo_humanoid.json) supporting `mixamorig:`, numbered `mixamorigN:`, and unprefixed bone names plus automatic cardinal facing detection (`+Y/-Y/+X/-X → -Y`). Extend to Rokoko, ActorCore, or studio optical FBX by adding a JSON profile—no Python edits needed.
+- **30-Bone Finger Retargeting or Grip Presets (`--finger-mode`)**:
+  - `retarget`: Parent-relative local-frame retargeting across all 30 finger bones, invariant to T-pose vs. A-pose rest differences and differing bone rolls.
+  - `preset`: Applies calibrated `ik_core.HAND_PRESETS` (`Grip_Tight`, `Grip_ThumbSupport`, `Open_Relaxed`) for weapon clips.
+- **Root Motion Extraction (`--root-motion`)**:
+  - `in-place`: Pins `CTRL-root` at origin and zeros horizontal XY drift on `CTRL-hips` while preserving vertical bob.
+  - `root-xy` / `root-xyz`: Projects locomotion travel cleanly onto `CTRL-root → DEF-root` while keeping `DEF-hips` locally centered (`0.000 m` XY drift) for Godot `AnimationTree`, Unity, and Unreal Root Motion.
+  - `hips`: Keeps `CTRL-root` fixed and preserves hips XY+Z displacement directly.
+- **Selective Per-Foot 2-Bone Leg IK & Plant Lock (`--foot-ik`)**:
+  - `none`: Pure FK legs.
+  - `ground`: Per-foot floor clamping (`sole_z >= floor_z`) while keeping swing feet completely free in mid-air (pass `--plant-both-feet` to pin both feet on stationary combat stances).
+  - `plant-lock`: Automatically detects low-velocity stance-foot contact spans and pins XY with smooth C1 heel-strike/toe-off blending to eliminate foot skating across differing leg proportions.
+- **Four Arm Modes (`--arm-mode`)**:
+  - `fk`: Rest-aligned FK + `0°` forearm axial twist + `MCH-clavicle_auto` protection (`--retarget-clavicles` to override).
+  - `ik-hand`: Proportional torso-relative 2-bone arm IK + chest clearance + safe wrist-bend clamping for unarmed actions across differing shoulder/arm proportions.
+  - `weapon-carry`: Single-hand weapon carry with configurable thigh-clearance abduction (`carry_hand`, `carry_rail_pos`, `carry_abduction_deg`) driving `CTRL-weapon` directly (`0.00 mm` grip sync).
+  - `weapon-2hand`: Two-handed weapon-first coupled IK reusing `ik_core.place_weapon_and_solve_hands()`, supporting `--weapon-axis-source wrist_diff | body_radial_sweep | torso_whip` (use `torso_whip` or `body_radial_sweep` for tight-hilt sword/axe clips).
+
+### Usage Examples
+```bash
+# Single FBX clip (locomotion with 30-bone fingers, Root Motion on DEF-root, stance plant lock):
+blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+  --blend-in path/to/hero_rigged.blend \
+  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --fbx path/to/walking_forward.fbx \
+  --action-name walk_fwd \
+  --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \
+  --anims-out ./exported_glbs/anim_hero_locomotion.glb
+
+# Batch JSON recipe (locomotion + weapon-carry + two-handed combat + unarmed IK in one .glb):
+blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+  --blend-in path/to/hero_rigged.blend \
+  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --config configs/examples/fbx_locomotion_combat.example.json \
+  --anims-out ./exported_glbs/anim_hero_pack.glb
+```
