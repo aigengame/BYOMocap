@@ -124,7 +124,8 @@ jobs:
           rm -f "/tmp/${TARBALL}" "/tmp/${SHA_FILE}"
 
       - name: Verify headless Blender binary
-        run: "${RUNNER_TEMP}/blender-5.2.1-cache/blender" --version
+        run: |
+          "${RUNNER_TEMP}/blender-5.2.1-cache/blender" --version
 
       - name: Set up uv (Python 3.12)
         uses: astral-sh/setup-uv@v6
