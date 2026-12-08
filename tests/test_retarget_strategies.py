@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
+if str(SCRIPTS_LOCAL) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_LOCAL))
+
+import retarget_fbx as rfbx  # noqa: E402
+import retarget_strategies as strat  # noqa: E402
+
+
+def _make_sample_kinematics(T: int = 24) -> strat.BodyKinematicsInput:
+    t = np.linspace(0.0, 1.0, T)
+    c_ch = np.stack([np.zeros(T), np.zeros(T), np.full(T, 1.25)], axis=1)
+    s_l = np.stack([np.full(T, +0.18), np.zeros(T), np.full(T, 1.45)], axis=1)
+    s_r = np.stack([np.full(T, -0.18), np.zeros(T), np.full(T, 1.45)], axis=1)
+    e_l = np.stack([np.full(T, +0.34), np.full(T, -0.10), np.full(T, 1.22)], axis=1)
+    e_r = np.stack([np.full(T, -0.34), np.full(T, -0.10), np.full(T, 1.22)], axis=1)
+    # Sweep wrists cleanly across front (-Y)
+    ang = np.linspace(-0.7, +0.7, T)
+    w_l = np.stack([0.20 + 0.35 * np.sin(ang), -0.45 * np.cos(ang), 1.08 + 0.05 * np.sin(t * math.pi)], axis=1)
+    w_r = np.stack([-0.20 + 0.35 * np.sin(ang), -0.35 * np.cos(ang), 1.00 + 0.05 * np.sin(t * math.pi)], axis=1)
+    pitch = np.linspace(-15.0, 95.0, T)
+    return strat.BodyKinematicsInput(
+        C_ch=c_ch,
+        S_l=s_l,
+        E_l=e_l,
+        W_l=w_l,
+        S_r=s_r,
+        E_r=e_r,
+        W_r=w_r,
+        j3_wrist_l=w_l.copy(),
+        j3_wrist_r=w_r.copy(),
+        video_weapon_pitch_deg=pitch,
+    )
+
+
+def test_all_builtin_weapon_strategies_produce_normalized_plans() -> None:
+    reg = strat.create_default_registry()
+    assert set(reg.list_weapon_strategies()) == set(strat.BUILTIN_WEAPON_STRATEGIES)
+    kin = _make_sample_kinematics(24)
+    wspec = strat.WeaponSpec()
+
+    for name in strat.BUILTIN_WEAPON_STRATEGIES:
+        fn = reg.get_weapon_strategy(name)
+        plan = fn(kin, {"front_hand": "L", "min_sep": 0.26, "max_sep": 0.56}, wspec)
+        assert isinstance(plan, strat.WeaponTrajectoryPlan)
+        assert plan.dirs.shape == (24, 3)
+        assert plan.seps.shape == (24,)
+        assert plan.poles_r.shape == (24, 3)
+        assert plan.poles_l.shape == (24, 3)
+        assert plan.chest_fwds.shape == (24, 3)
+        norms = np.linalg.norm(plan.dirs, axis=1)
+        assert np.allclose(norms, 1.0, atol=1e-5), f"{name} produced non-unit dirs: {norms}"
+        if name == "parametric_arc":
+            assert plan.body_yaws_rad is not None and plan.body_yaws_rad.shape == (24,)
+
+
+def test_weapon_spec_resolution_and_validation() -> None:
+    prof = {
+        "weapon_spec": {
+            "enabled": True,
+            "length_m": 1.60,
+            "grip_radius_m": 0.022,
+            "grip_l_rest_offset_y": 0.24,
+            "weapon_bone": "DEF-spear_root",
+            "ctrl_weapon_bone": "CTRL-spear",
+            "mch_grip_r_bone": "MCH-spear_r",
+            "mch_grip_l_bone": "MCH-spear_l",
+        }
+    }
+    ws = strat.resolve_weapon_spec(prof)
+    assert ws.enabled is True
+    assert math.isclose(ws.length_m, 1.60)
+    assert math.isclose(ws.half_length_m, 0.80)
+    assert math.isclose(ws.grip_radius_m, 0.022)
+    assert ws.weapon_bone == "DEF-spear_root"
+    assert ws.ctrl_weapon_bone == "CTRL-spear"
+
+    with pytest.raises(ValueError, match="length_m"):
+        strat.resolve_weapon_spec({"weapon_spec": {"length_m": 0.0}})
+    with pytest.raises(ValueError, match="grip_radius_m"):
+        strat.resolve_weapon_spec({"weapon_spec": {"grip_radius_m": -0.01}})
+
+
+def test_gate4_contract_presets_and_inline_overrides() -> None:
+    reg = strat.create_default_registry()
+    assert set(reg.list_gate4_contracts()) == set(strat.BUILTIN_GATE4_CONTRACTS)
+
+    unarmed = reg.resolve_gate4_contract("unarmed")
+    assert unarmed["require_weapon"] is False
+
+    custom = reg.resolve_gate4_contract({"preset": "horizontal_sweep", "min_sweep_az_deg": 110.0, "max_wb_deg": 35.0})
+    assert custom["min_sweep_az_deg"] == 110.0
+    assert custom["max_wb_deg"] == 35.0
+    assert custom["min_peak_angvel_dps"] == 220.0
+
+    with pytest.raises(ValueError, match="Unknown gate4_contract"):
+        reg.resolve_gate4_contract("nonexistent_contract")
+
+
+def test_plugin_loader_injects_custom_strategy_modifier_and_contract(tmp_path: Path) -> None:
+    plugin_file = tmp_path / "downstream_game_plugin.py"
+    plugin_file.write_text(
+        """
+import numpy as np
+import retarget_strategies as strat
+
+def _fixed_forward_strategy(kin, cfg, weapon_spec):
+    T = kin.num_frames
+    dirs = np.tile(np.array([0.0, -1.0, 0.0]), (T, 1))
+    seps = np.full(T, 0.35)
+    pr = np.tile(np.array([-0.6, 0.3, -0.7]), (T, 1))
+    pl = np.tile(np.array([+0.6, 0.3, -0.7]), (T, 1))
+    cf = np.tile(np.array([0.0, -1.0, 0.0]), (T, 1))
+    return strat.WeaponTrajectoryPlan(dirs=dirs, seps=seps, poles_r=pr, poles_l=pl, chest_fwds=cf, anchor_mode="wrist_r")
+
+def _custom_mod(arm, ctx):
+    return ctx["frame"]
+
+def register(registry):
+    registry.register_weapon_strategy("game:fixed_forward", _fixed_forward_strategy)
+    registry.register_posture_modifier("game:custom_mod", _custom_mod)
+    registry.register_gate4_contract("game:boss_cleave", {"min_sweep_az_deg": 90.0, "max_active_elev_deg": 45.0})
+""",
+        encoding="utf-8",
+    )
+
+    reg = strat.create_default_registry(plugins=[plugin_file])
+    plan = reg.get_weapon_strategy("game:fixed_forward")(_make_sample_kinematics(10), {}, strat.WeaponSpec())
+    assert plan.dirs.shape == (10, 3)
+    assert np.allclose(plan.dirs[0], [0.0, -1.0, 0.0])
+
+    mods = strat.resolve_posture_modifiers({"posture_modifiers": ["weapon_floor_clamp", "game:custom_mod"]}, reg)
+    assert mods == ["weapon_floor_clamp", "game:custom_mod"]
+
+    c = reg.resolve_gate4_contract("game:boss_cleave")
+    assert c["min_sweep_az_deg"] == 90.0
+    assert c["max_active_elev_deg"] == 45.0
+
+    # Custom strategy also validates cleanly inside retarget_fbx ActionRecipe!
+    norm = rfbx.validate_clip_config(
+        {"fbx": "slash.fbx", "arm_mode": "weapon-2hand", "weapon_strategy": "game:fixed_forward"},
+        registry=reg,
+    )
+    assert norm["weapon_strategy"] == "game:fixed_forward"
+
+
+def test_plugin_loader_fails_fast_on_missing_or_invalid_plugin(tmp_path: Path) -> None:
+    reg = strat.create_default_registry()
+    with pytest.raises(FileNotFoundError):
+        reg.load_plugin(tmp_path / "missing_plugin.py")
+
+    bad_plugin = tmp_path / "no_register.py"
+    bad_plugin.write_text("X = 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="register"):
+        reg.load_plugin(bad_plugin)
+
+
+def test_clamp_weapon_axis_floor_np_prevents_tip_penetration() -> None:
+    anchor = np.array([0.0, 0.0, 0.85])
+    steep_down = np.array([0.0, -0.5, -0.8660254])
+    clamped = strat.clamp_weapon_axis_floor_np(anchor, steep_down, rail_pos=-0.35, half_weapon_len=1.07, z_tip_min=0.03)
+    assert math.isclose(float(np.linalg.norm(clamped)), 1.0, abs_tol=1e-6)
+    z_fwd = anchor[2] + (1.07 - (-0.35)) * clamped[2]
+    z_bck = anchor[2] + (-1.07 - (-0.35)) * clamped[2]
+    assert min(z_fwd, z_bck) >= 0.029
+
+
+def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
+    reg = strat.create_default_registry()
+    showcase = json.loads((REPO_ROOT / "configs" / "examples" / "thrust_leap_slam.json").read_text(encoding="utf-8"))
+    assert len(showcase) == 2
+    for item in showcase:
+        assert "weapon_mode" not in item
+        assert item["arm_mode"] in strat.VALID_ARM_MODES
+        reg.get_weapon_strategy(item["weapon_strategy"])
+        strat.resolve_posture_modifiers(item, reg)
+        reg.resolve_gate4_contract(item["gate4_contract"])
+
+    fbx_ex = json.loads(
+        (REPO_ROOT / "configs" / "examples" / "fbx_locomotion_combat.example.json").read_text(encoding="utf-8")
+    )
+    for item in fbx_ex:
+        assert "weapon_axis_source" not in item
+        rfbx.validate_clip_config(item, registry=reg)

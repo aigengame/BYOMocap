@@ -8,7 +8,8 @@
     "timing_knots": [[0.00, 0.00], [0.22, 0.18], [0.46, 0.44], [0.68, 0.72], [1.00, 1.00]],
     "target_frames": 38,
     "yaw_deg": 84.5,
-    "weapon_mode": "thrust_linear_staff",
+    "arm_mode": "weapon-2hand",
+    "weapon_strategy": "linear_thrust",
     "front_hand": "R",
     "s_l_rail_fixed": -0.74,
     "min_sep": 0.24,
@@ -26,7 +27,9 @@
     "l_preset": "Grip_Tight",
     "use_hand_obs": true,
     "use_finger_curl": true,
-    "plant_both_feet": true
+    "plant_both_feet": true,
+    "posture_modifiers": ["weapon_floor_clamp"],
+    "gate4_contract": "linear_thrust"
   },
   {
     "tag": "showcase_leap_slam",
@@ -37,7 +40,8 @@
     "timing_knots": [[0.00, 0.00], [0.15, 0.11], [0.33, 0.25], [0.47, 0.60], [0.73, 0.84], [1.00, 1.00]],
     "target_frames": 60,
     "yaw_deg": 98.9,
-    "weapon_mode": "leap_sagittal_cleave",
+    "arm_mode": "weapon-2hand",
+    "weapon_strategy": "sagittal_cleave",
     "front_hand": "R",
     "s_l_rail_fixed": -0.82,
     "min_sep": 0.22,
@@ -57,7 +61,7 @@
     "jump_scale": 2.1,
     "airborne_thresh_m": 0.018,
     "plant_both_feet": true,
-    "stabilize_clavicles": true,
-    "overhead_cleave_align": true
+    "posture_modifiers": ["clavicle_shrug", "overhead_torso_align", "weapon_floor_clamp"],
+    "gate4_contract": "vertical_cleave"
   }
 ]

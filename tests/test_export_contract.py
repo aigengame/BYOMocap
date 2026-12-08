@@ -244,8 +244,8 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
     fake_ik = types.ModuleType("ik_core")
     fake_ik.load_rig_profile = lambda p: {"character_mesh_prefix": "Hero_"}
     fake_ik.resolve_armature = lambda p: arm
-    fake_ik.measure_curled_grip_data = lambda a, s: {}
-    fake_ik.measure_rest_sole_offsets = lambda a, f: {}
+    fake_ik.measure_curled_grip_data = lambda a, s, **kw: {}
+    fake_ik.measure_rest_sole_offsets = lambda a, f, **kw: {}
     fake_ik.compute_rest_alignment = lambda a: None
     fake_ik.push_all_actions_to_nla = lambda a, acts: None
     anims_exported: list[str] = []
@@ -254,7 +254,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
     fake_ik.export_decoupled_gltf_files = lambda a, d, profile=None: decoupled_exported.append(d)
 
     fake_vm = types.ModuleType("validate_motion")
-    fake_vm.evaluate_action = lambda a, name, profile=None: {"action": name, "key_frames": []}
+    fake_vm.evaluate_action = lambda a, name, **kw: {"action": name, "key_frames": []}
 
     cfg_path = tmp_path / "cfg.json"
     cfg_path.write_text(json.dumps([{"action": "staff_light_thrust", "npz": "dummy.npz"}]), encoding="utf-8")

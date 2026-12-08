@@ -59,14 +59,19 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import retarget_strategies as strat  # noqa: E402
+
 DEFAULT_SOURCE_PROFILE_PATH = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
 
-VALID_ARM_MODES = ("fk", "ik-hand", "weapon-carry", "weapon-2hand")
-VALID_FINGER_MODES = ("retarget", "preset")
-VALID_ROOT_MOTION_MODES = ("in-place", "root-xy", "root-xyz", "hips")
-VALID_FOOT_IK_MODES = ("none", "ground", "plant-lock")
-VALID_WEAPON_AXIS_SOURCES = ("wrist_diff", "body_radial_sweep", "torso_whip")
-VALID_HAND_PRESETS = ("Grip_Tight", "Grip_Slide", "Grip_ThumbSupport", "Grip_Open")
+VALID_ARM_MODES = strat.VALID_ARM_MODES
+VALID_FINGER_MODES = strat.VALID_FINGER_MODES
+VALID_ROOT_MOTION_MODES = strat.VALID_ROOT_MOTION_MODES
+VALID_FOOT_IK_MODES = strat.VALID_FOOT_IK_MODES
+VALID_WEAPON_STRATEGIES = strat.BUILTIN_WEAPON_STRATEGIES
+VALID_HAND_PRESETS = strat.VALID_HAND_PRESETS
 
 CANONICAL_BODY_KEYS: tuple[str, ...] = (
     "hips",
@@ -529,8 +534,8 @@ def resolve_config_relative_path(raw_path: str, config_dir: Path | None = None) 
     return str((config_dir / p).resolve()) if config_dir is not None else str(p.resolve())
 
 
-def validate_clip_config(cfg: dict) -> dict:
-    """Validate and normalize a single FBX clip retargeting config dictionary."""
+def validate_clip_config(cfg: dict, registry: strat.StrategyRegistry | None = None) -> dict:
+    """Validate and normalize a single FBX clip ActionRecipe dictionary."""
     if not isinstance(cfg, dict):
         raise ValueError(f"Clip config must be a dict, got {type(cfg).__name__}")
     out = dict(cfg)
@@ -559,12 +564,10 @@ def validate_clip_config(cfg: dict) -> dict:
         raise ValueError(f"Invalid foot_ik={foot_ik!r}; expected one of {VALID_FOOT_IK_MODES}")
     out["foot_ik"] = foot_ik
 
-    weapon_axis_source = str(out.get("weapon_axis_source", "wrist_diff")).strip()
-    if weapon_axis_source not in VALID_WEAPON_AXIS_SOURCES:
-        raise ValueError(
-            f"Invalid weapon_axis_source={weapon_axis_source!r}; expected one of {VALID_WEAPON_AXIS_SOURCES}"
-        )
-    out["weapon_axis_source"] = weapon_axis_source
+    weapon_strategy = str(out.get("weapon_strategy", "wrist_diff")).strip()
+    reg = registry if registry is not None else strat.create_default_registry()
+    reg.get_weapon_strategy(weapon_strategy)
+    out["weapon_strategy"] = weapon_strategy
 
     carry_hand = str(out.get("carry_hand", "R")).upper()
     if carry_hand not in ("L", "R"):
@@ -594,22 +597,11 @@ def validate_clip_config(cfg: dict) -> dict:
     out.setdefault("min_sep", 0.26)
     out.setdefault("max_sep", 0.56)
 
-    if arm_mode == "weapon-2hand":
-        default_r_preset = "Grip_Tight"
-        default_l_preset = "Grip_ThumbSupport"
-    elif arm_mode == "weapon-carry":
-        default_r_preset = "Grip_Tight" if carry_hand == "R" else "Grip_Open"
-        default_l_preset = "Grip_Tight" if carry_hand == "L" else "Grip_Open"
-    else:
-        default_r_preset = "Grip_Open"
-        default_l_preset = "Grip_Open"
-
-    r_preset = str(out.get("r_preset") or default_r_preset).strip()
-    l_preset = str(out.get("l_preset") or default_l_preset).strip()
-    if r_preset not in VALID_HAND_PRESETS:
-        raise ValueError(f"Invalid r_preset={r_preset!r}; expected one of {VALID_HAND_PRESETS}")
-    if l_preset not in VALID_HAND_PRESETS:
-        raise ValueError(f"Invalid l_preset={l_preset!r}; expected one of {VALID_HAND_PRESETS}")
+    default_r_preset, default_l_preset = strat.resolve_default_hand_presets(arm_mode, carry_hand)
+    r_preset, l_preset = strat.validate_hand_presets(
+        out.get("r_preset") or default_r_preset,
+        out.get("l_preset") or default_l_preset,
+    )
     out["r_preset"] = r_preset
     out["l_preset"] = l_preset
 
@@ -849,33 +841,6 @@ def _solve_unarmed_hand_ik(
     bpy.context.view_layer.update()
 
 
-def _clamp_weapon_axis_floor(
-    anchor_w,
-    sdir,
-    rail_pos: float,
-    half_weapon_len: float,
-    z_tip_min: float,
-    Vector,
-):
-    """Tilt weapon axis minimally upward so neither ferrule (`±half_weapon_len`) penetrates `z_tip_min`."""
-    l_fwd = float(half_weapon_len) - float(rail_pos)
-    l_bck = -float(half_weapon_len) - float(rail_pos)
-    z_fwd = anchor_w.z + l_fwd * sdir.z
-    z_bck = anchor_w.z + l_bck * sdir.z
-    new_sz = None
-    if z_fwd < z_tip_min and l_fwd > 1e-3:
-        new_sz = max(-0.98, min(0.98, (z_tip_min - anchor_w.z) / l_fwd))
-    elif z_bck < z_tip_min and l_bck < -1e-3:
-        new_sz = max(-0.98, min(0.98, (z_tip_min - anchor_w.z) / l_bck))
-    if new_sz is None:
-        return sdir
-    h_xy = math.hypot(sdir.x, sdir.y)
-    new_h = math.sqrt(max(1e-6, 1.0 - new_sz * new_sz))
-    if h_xy > 1e-4:
-        return Vector((sdir.x * (new_h / h_xy), sdir.y * (new_h / h_xy), new_sz)).normalized()
-    return Vector((0.0, -new_h, new_sz)).normalized()
-
-
 def _compute_hand_to_forearm_rest(arm, side: str, rig_profile: dict):
     """Compute `R_hand_to_forearm_rest` directly from `def_bones` (no finger bones required)."""
     def_bones = rig_profile.get("def_bones") or {}
@@ -1099,10 +1064,14 @@ def retarget_fbx_action(
     sole_offsets: dict,
     grip_r: dict | None,
     grip_l: dict | None,
+    *,
+    registry: strat.StrategyRegistry | None = None,
 ) -> tuple[object, dict]:
-    """Import an FBX clip and retarget it onto `arm` according to `cfg` and profiles."""
+    """Import an FBX clip and retarget it onto `arm` according to `cfg`, profiles, and `StrategyRegistry`."""
     bpy, Vector, Matrix, Euler, Quaternion, base = _import_blender_deps()
-    cfg = validate_clip_config(cfg)
+    reg = registry if registry is not None else strat.create_default_registry()
+    cfg = validate_clip_config(cfg, registry=reg)
+    weapon_spec = strat.resolve_weapon_spec(rig_profile)
     fbx_path = os.path.abspath(str(cfg["fbx"]))
     if not os.path.isfile(fbx_path):
         raise FileNotFoundError(f"FBX file not found: {fbx_path}")
@@ -1122,13 +1091,12 @@ def retarget_fbx_action(
             f"{arm.name!r}. Add 'root_ctrl' to rig_profile or use --root-motion in-place / hips."
         )
 
-    ws = rig_profile.get("weapon_spec") or {}
-    ctrl_weapon_bn = ws.get("ctrl_weapon_bone", "CTRL-weapon")
-    mch_grip_r_bn = ws.get("mch_grip_r_bone", "MCH-grip.R")
-    mch_grip_l_bn = ws.get("mch_grip_l_bone", "MCH-grip.L")
-    grip_l_rest_y = float(ws.get("grip_l_rest_offset_y", 0.28))
+    ctrl_weapon_bn = weapon_spec.ctrl_weapon_bone
+    mch_grip_r_bn = weapon_spec.mch_grip_r_bone
+    mch_grip_l_bn = weapon_spec.mch_grip_l_bone
+    grip_l_rest_y = weapon_spec.grip_l_rest_offset_y
     if arm_mode in ("weapon-carry", "weapon-2hand"):
-        if ws.get("enabled") is False:
+        if not weapon_spec.enabled:
             raise ValueError(
                 f"arm_mode={arm_mode!r} is disabled by rig_profile['weapon_spec']['enabled']=False "
                 f"on profile {rig_profile.get('name', '<unnamed>')!r}."
@@ -1471,70 +1439,23 @@ def retarget_fbx_action(
                 blend_frames=int(cfg["plant_blend_frames"]),
             )
 
-        # Precompute smoothed weapon axis & grip signs for weapon-2hand mode
+        # Precompute WeaponTrajectoryPlan via shared StrategyRegistry for weapon-2hand mode
         front_hand = cfg["front_hand"]
-        sm_dirs = sm_seps = sm_poles_r = sm_poles_l = None
+        plan: strat.WeaponTrajectoryPlan | None = None
         r_gs = float(cfg.get("r_grip_sign", +1.0))
         l_gs = float(cfg.get("l_grip_sign", -1.0))
         if arm_mode == "weapon-2hand":
-            min_sep = float(cfg["min_sep"])
-            max_sep = float(cfg["max_sep"])
-            axis_source = cfg["weapon_axis_source"]
-            default_sep = float(cfg.get("hand_sep", 0.34))
-            raw_dirs = np.zeros((T, 3), dtype=np.float64)
-            raw_seps = np.zeros(T, dtype=np.float64)
-            raw_pr = np.zeros((T, 3), dtype=np.float64)
-            raw_pl = np.zeros((T, 3), dtype=np.float64)
-            for t in range(T):
-                pa = p1_arms[t]
-                v_lr = pa["S_l"] - pa["S_r"]
-                cf = Vector((v_lr.x, v_lr.y, 0.0)).cross(Vector((0.0, 0.0, 1.0)))
-                cf = cf.normalized() if cf.length > 1e-4 else Vector((0.0, -1.0, 0.0))
-
-                d = (pa["W_l"] - pa["W_r"]) if front_hand == "L" else (pa["W_r"] - pa["W_l"])
-                sep_raw = d.length
-                raw_seps[t] = max(min_sep, min(max_sep, sep_raw if sep_raw > 0.22 else default_sep))
-
-                if axis_source == "torso_whip":
-                    h_mid = pa["W_r"].lerp(pa["W_l"], 0.5)
-                    rad_xy = Vector((h_mid.x - pa["C_ch"].x, h_mid.y - pa["C_ch"].y, 0.0))
-                    az_ch = math.atan2(cf.x, -cf.y)
-                    az_hand = math.atan2(rad_xy.x, -rad_xy.y) if rad_xy.length > 0.05 else az_ch
-                    whip_raw = (az_hand - az_ch + math.pi) % (2.0 * math.pi) - math.pi
-                    whip_gain = float(cfg.get("whip_gain", 0.45))
-                    whip_max = math.radians(float(cfg.get("whip_max_deg", 22.0)))
-                    whip = max(-whip_max, min(whip_max, whip_raw * whip_gain))
-                    base_ang = math.radians(float(cfg.get("weapon_chest_angle_deg", +58.0 if front_hand == "L" else -58.0)))
-                    az_w = az_ch + base_ang + whip
-                    elev_rad = math.radians(float(cfg.get("weapon_elev_deg", -3.0)))
-                    ce = math.cos(elev_rad)
-                    raw_dirs[t] = np.array([ce * math.sin(az_w), -ce * math.cos(az_w), math.sin(elev_rad)])
-                    Rb = Matrix.Rotation(az_ch, 3, "Z")
-                    raw_pr[t] = np.array(Rb @ Vector((-0.65, 0.40, -0.65)))
-                    raw_pl[t] = np.array(Rb @ Vector((+0.65, 0.40, -0.65)))
-                elif axis_source == "body_radial_sweep":
-                    s_mid = pa["S_r"].lerp(pa["S_l"], 0.5)
-                    h_mid = pa["W_r"].lerp(pa["W_l"], 0.5)
-                    rad = Vector((h_mid.x - s_mid.x, h_mid.y - s_mid.y, (h_mid.z - s_mid.z) * 0.25))
-                    raw_dirs[t] = np.array(rad.normalized()) if rad.length > 0.05 else np.array([0.0, -1.0, 0.0])
-                    pr = pa["E_r"] - pa["S_r"].lerp(pa["W_r"], 0.5)
-                    pl = pa["E_l"] - pa["S_l"].lerp(pa["W_l"], 0.5)
-                    raw_pr[t] = np.array(pr) if pr.length > 0.025 else np.array([-0.6, 0.3, -0.7])
-                    raw_pl[t] = np.array(pl) if pl.length > 0.025 else np.array([+0.6, 0.3, -0.7])
-                else:
-                    raw_dirs[t] = (
-                        np.array(d.normalized()) if sep_raw > 0.05 else (raw_dirs[t - 1] if t > 0 else np.array([0.0, -1.0, 0.0]))
-                    )
-                    pr = pa["E_r"] - pa["S_r"].lerp(pa["W_r"], 0.5)
-                    pl = pa["E_l"] - pa["S_l"].lerp(pa["W_l"], 0.5)
-                    raw_pr[t] = np.array(pr) if pr.length > 0.025 else np.array([-0.6, 0.3, -0.7])
-                    raw_pl[t] = np.array(pl) if pl.length > 0.025 else np.array([+0.6, 0.3, -0.7])
-
-            sm_dirs = base.gaussian_smooth_1d(raw_dirs, sigma=float(cfg.get("dir_smooth_sigma", 1.8)))
-            sm_dirs /= np.maximum(np.linalg.norm(sm_dirs, axis=1, keepdims=True), 1e-6)
-            sm_seps = base.gaussian_smooth_1d(raw_seps, sigma=1.8)
-            sm_poles_r = base.gaussian_smooth_1d(raw_pr, sigma=2.0)
-            sm_poles_l = base.gaussian_smooth_1d(raw_pl, sigma=2.0)
+            kin_in = strat.BodyKinematicsInput(
+                C_ch=np.array([tuple(pa["C_ch"]) for pa in p1_arms], dtype=np.float64),
+                S_l=np.array([tuple(pa["S_l"]) for pa in p1_arms], dtype=np.float64),
+                E_l=np.array([tuple(pa["E_l"]) for pa in p1_arms], dtype=np.float64),
+                W_l=np.array([tuple(pa["W_l"]) for pa in p1_arms], dtype=np.float64),
+                S_r=np.array([tuple(pa["S_r"]) for pa in p1_arms], dtype=np.float64),
+                E_r=np.array([tuple(pa["E_r"]) for pa in p1_arms], dtype=np.float64),
+                W_r=np.array([tuple(pa["W_r"]) for pa in p1_arms], dtype=np.float64),
+            )
+            strategy_fn = reg.get_weapon_strategy(cfg["weapon_strategy"])
+            plan = strategy_fn(kin_in, cfg, weapon_spec)
 
             # Auto-vote optimal Yin-Yang grip signs if not explicitly set in config
             if "r_grip_sign" not in cfg or "l_grip_sign" not in cfg:
@@ -1547,11 +1468,11 @@ def retarget_fbx_action(
                         tot = 0.0
                         for t_idx in sample_ts:
                             pa = p1_arms[int(t_idx)]
-                            sdir = Vector(sm_dirs[int(t_idx)]).normalized()
+                            sdir = Vector(plan.dirs[int(t_idx)]).normalized()
                             S = pa[f"S_{side.lower()}"]
                             E = pa[f"E_{side.lower()}"]
                             W = pa[f"W_{side.lower()}"]
-                            pole = Vector(sm_poles_r[int(t_idx)] if side == "R" else sm_poles_l[int(t_idx)])
+                            pole = Vector(plan.poles_r[int(t_idx)] if side == "R" else plan.poles_l[int(t_idx)])
                             pole = pole.normalized() if pole.length > 1e-4 else Vector((-1.0 if side == "R" else 1.0, 0.3, -0.7)).normalized()
                             _, R_f_w = base.build_v2_arm_frames(S, E, W, pole)
                             ref = Vector((0, 0, 1)) if abs(sdir.z) < 0.9 else Vector((1, 0, 0))
@@ -1574,7 +1495,7 @@ def retarget_fbx_action(
                     else:
                         l_gs = best_gs
 
-        # Pass 2: Bake clean 60fps Action onto target rig CTRL-* bones
+        # Pass 2: Bake clean 60fps Action onto target rig CTRL-* bones with explicit FrameSolverState
         old_act = bpy.data.actions.get(action_name)
         if old_act:
             bpy.data.actions.remove(old_act)
@@ -1598,14 +1519,15 @@ def retarget_fbx_action(
             if f_bn and f_bn not in ctrl_names:
                 ctrl_names.append(f_bn)
 
-        prev_eul = {}
-        prev_palms = {}
+        solver_state = strat.FrameSolverState()
         carry_hand = cfg["carry_hand"]
         carry_rail_pos = float(cfg["carry_rail_pos"])
         carry_abduction_rad = math.radians(float(cfg["carry_abduction_deg"]))
         max_wb_deg = float(cfg["max_wrist_bend_deg"])
         s_r_rail = float(cfg["s_r_rail"])
-        half_w_len = float(ws.get("length_m", 2.14)) * 0.5
+        half_w_len = weapon_spec.half_length_m
+        chest_def_bn = def_bones.get("chest", "DEF-spine.002")
+        default_chest_z = (dmw @ arm.data.bones[chest_def_bn].head_local).z if chest_def_bn in arm.data.bones else hips_rest_w.z + 0.09
 
         for t in range(T):
             sf = sampled_frames[t]
@@ -1743,9 +1665,14 @@ def retarget_fbx_action(
                 if cfg.get("carry_flip_axis", False):
                     s_ax = -s_ax
                 if bool(cfg["clamp_weapon_floor"]):
-                    s_ax = _clamp_weapon_axis_floor(
-                        grip_ctr_w, s_ax, carry_rail_pos, half_w_len, float(cfg.get("weapon_floor_z", 0.028)), Vector
+                    s_ax_np = strat.clamp_weapon_axis_floor_np(
+                        np.array([grip_ctr_w.x, grip_ctr_w.y, grip_ctr_w.z]),
+                        np.array([s_ax.x, s_ax.y, s_ax.z]),
+                        carry_rail_pos,
+                        half_w_len,
+                        float(cfg.get("weapon_floor_z", 0.028)),
                     )
+                    s_ax = Vector((float(s_ax_np[0]), float(s_ax_np[1]), float(s_ax_np[2]))).normalized()
                 up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < 0.92 else Vector((1.0, 0.0, 0.0))
                 x_st = s_ax.cross(up_ref).normalized()
                 z_st = x_st.cross(s_ax).normalized()
@@ -1764,39 +1691,53 @@ def retarget_fbx_action(
                         arm.pose.bones[mch_grip_r_bn].location = Vector((0.0, carry_rail_pos - 0.28, 0.0))
                 bpy.context.view_layer.update()
 
-            elif arm_mode == "weapon-2hand":
+            elif arm_mode == "weapon-2hand" and plan is not None:
                 if grip_r is None or grip_l is None:
                     raise RuntimeError("arm_mode='weapon-2hand' requires curled grip measurements for both hands.")
                 pa = p1_arms[t]
-                sdir = Vector(sm_dirs[t]).normalized()
-                sep = float(sm_seps[t])
-                pole_r = Vector(sm_poles_r[t])
+                sdir = Vector(plan.dirs[t]).normalized()
+                sep = float(plan.seps[t])
+                pole_r = Vector(plan.poles_r[t])
                 pole_r = pole_r.normalized() if pole_r.length > 1e-4 else Vector((-0.6, 0.3, -0.7)).normalized()
-                pole_l = Vector(sm_poles_l[t])
+                pole_l = Vector(plan.poles_l[t])
                 pole_l = pole_l.normalized() if pole_l.length > 1e-4 else Vector((+0.6, 0.3, -0.7)).normalized()
 
                 z_shift = Vector((0.0, 0.0, dz_gnd - hip_drop))
-                if cfg["weapon_axis_source"] == "torso_whip":
-                    c_ch = (dmw @ arm.pose.bones[def_bones.get("chest", "DEF-spine.002")].head).copy()
-                    v_lr = pa["S_l"] - pa["S_r"]
-                    cf = Vector((v_lr.x, v_lr.y, 0.0)).cross(Vector((0.0, 0.0, 1.0)))
-                    cf = cf.normalized() if cf.length > 1e-4 else Vector((0.0, -1.0, 0.0))
-                    arc_r = float(cfg.get("arc_radius", 0.40))
+                if plan.anchor_mode == "custom" and plan.custom_anchors is not None:
+                    r_tgt = Vector(plan.custom_anchors[t]) + z_shift
+                elif plan.anchor_mode == "chest_arc":
+                    c_ch = (dmw @ arm.pose.bones[chest_def_bn].head).copy()
+                    cf = Vector(plan.chest_fwds[t]).normalized()
+                    arc_r = float(cfg.get("arc_radius", plan.defaults.get("arc_radius", 0.40)))
                     w_mid_z = 0.5 * (pa["W_r"].z + pa["W_l"].z) + dz_gnd - hip_drop
-                    default_arc_z = hips_rest_w.z + 0.09
-                    arc_z = float(cfg.get("arc_z", default_arc_z)) + r_off.z
-                    z_blend = float(cfg.get("plane_z_blend", 0.50))
+                    arc_z = float(cfg.get("arc_z", default_chest_z)) + r_off.z
+                    z_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.50)))
                     grip_mid = Vector((c_ch.x + cf.x * arc_r, c_ch.y + cf.y * arc_r, w_mid_z * (1.0 - z_blend) + arc_z * z_blend))
+                    r_tgt = (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
+                elif plan.anchor_mode == "chest_guard":
+                    c_ch = (dmw @ arm.pose.bones[chest_def_bn].head).copy()
+                    cf = Vector(plan.chest_fwds[t]).normalized()
+                    guard_dist = float(cfg.get("guard_dist_m", plan.defaults.get("guard_dist_m", 0.33)))
+                    guard_z = float(cfg.get("guard_z_m", default_chest_z)) + r_off.z
+                    grip_mid = Vector((c_ch.x + cf.x * guard_dist, c_ch.y + cf.y * guard_dist, guard_z))
+                    r_tgt = (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
+                elif plan.anchor_mode == "wrist_r":
+                    r_tgt = pa["W_r"] + z_shift
                 else:
                     grip_mid = pa["W_r"].lerp(pa["W_l"], 0.5) + z_shift
-                r_tgt = (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
+                    r_tgt = (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
                 s_r_t = s_r_rail
                 s_l_t = (s_r_rail + sep) if front_hand == "L" else (s_r_rail - sep)
 
                 if bool(cfg["clamp_weapon_floor"]):
-                    sdir = _clamp_weapon_axis_floor(
-                        r_tgt, sdir, s_r_t, half_w_len, float(cfg.get("weapon_floor_z", 0.028)), Vector
+                    sdir_np = strat.clamp_weapon_axis_floor_np(
+                        np.array([r_tgt.x, r_tgt.y, r_tgt.z]),
+                        np.array([sdir.x, sdir.y, sdir.z]),
+                        s_r_t,
+                        half_w_len,
+                        float(cfg.get("weapon_floor_z", 0.028)),
                     )
+                    sdir = Vector((float(sdir_np[0]), float(sdir_np[1]), float(sdir_np[2]))).normalized()
 
                 base.place_weapon_and_solve_hands(
                     arm,
@@ -1811,7 +1752,7 @@ def retarget_fbx_action(
                     two_handed=True,
                     r_grip_sign=r_gs,
                     l_grip_sign=l_gs,
-                    prev_palms=prev_palms,
+                    prev_palms=solver_state.prev_palms,
                     max_swivel_deg=56,
                     ctrl_weapon_bone=ctrl_weapon_bn,
                     mch_grip_r_bone=mch_grip_r_bn,
@@ -1833,7 +1774,7 @@ def retarget_fbx_action(
                 base.set_hand_pose_preset(arm, "L", l_preset)
 
             bpy.context.view_layer.update()
-            base.keyframe_ctrl_bones(arm, ctrl_names, t + 1, prev_eul)
+            base.keyframe_ctrl_bones(arm, ctrl_names, t + 1, solver_state.prev_eul)
 
         if bool(cfg["loop_seamless"]):
             _apply_seamless_loop_blend(
@@ -1880,9 +1821,10 @@ def retarget_fbx_action(
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="BYOMocap Generic FBX / Mixamo Humanoid Retargeter")
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
-    ap.add_argument("--rig-profile", default="", help="Optional target rig profile JSON (configs/rig_profiles/*.json)")
-    ap.add_argument("--source-profile", default="", help="Optional source FBX skeleton profile JSON (default: mixamo_humanoid.json)")
-    ap.add_argument("--config", default="", help="Batch JSON recipe (single dict or list of dicts); mutually exclusive with --fbx")
+    ap.add_argument("--rig-profile", default="", help="Optional target RigProfile JSON (configs/rig_profiles/*.json)")
+    ap.add_argument("--source-profile", default="", help="Optional SourceProfile JSON (default: mixamo_humanoid.json)")
+    ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom strategies/contracts")
+    ap.add_argument("--config", default="", help="Batch ActionRecipe JSON (single dict or list of dicts); mutually exclusive with --fbx")
     ap.add_argument("--action-filter", default="", help="Optional comma-separated action names or tags to process from --config")
 
     # Single-FBX CLI mode options
@@ -1897,10 +1839,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--carry-hand", default="R", choices=("L", "R"), help="Hand carrying weapon in --arm-mode weapon-carry")
     ap.add_argument("--front-hand", default="L", choices=("L", "R"), help="Front hand along weapon axis in --arm-mode weapon-2hand")
     ap.add_argument(
-        "--weapon-axis-source",
+        "--weapon-strategy",
         default="wrist_diff",
-        choices=VALID_WEAPON_AXIS_SOURCES,
-        help="How to reconstruct two-handed weapon axis in --arm-mode weapon-2hand (use torso_whip or body_radial_sweep for tight-hilt sword/axe clips)",
+        help="Registered weapon_strategy for --arm-mode weapon-2hand (built-ins: wrist_diff, planar_fit, hand_faithful, linear_thrust, torso_whip, body_radial_sweep, diagonal_guard, sagittal_cleave, parametric_arc; or custom --plugin strategy)",
     )
     ap.add_argument(
         "--r-preset",
@@ -1927,7 +1868,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def _load_clip_configs_from_args(args: argparse.Namespace, ap: argparse.ArgumentParser) -> list[dict]:
+def _load_clip_configs_from_args(
+    args: argparse.Namespace,
+    ap: argparse.ArgumentParser,
+    registry: strat.StrategyRegistry | None = None,
+) -> list[dict]:
     has_cfg = bool(args.config.strip())
     has_fbx = bool(args.fbx.strip())
     if has_cfg == has_fbx:
@@ -1947,7 +1892,7 @@ def _load_clip_configs_from_args(args: argparse.Namespace, ap: argparse.Argument
                 ap.error(f"No clip config matched --action-filter={args.action_filter!r}")
         normalized = []
         for c in cfgs:
-            item = validate_clip_config(c)
+            item = validate_clip_config(c, registry=registry)
             item["fbx"] = resolve_config_relative_path(str(item["fbx"]), cfg_dir)
             if item.get("source_profile"):
                 item["source_profile"] = resolve_config_relative_path(str(item["source_profile"]), cfg_dir)
@@ -1966,7 +1911,7 @@ def _load_clip_configs_from_args(args: argparse.Namespace, ap: argparse.Argument
         "fps_out": args.fps_out,
         "carry_hand": args.carry_hand,
         "front_hand": args.front_hand,
-        "weapon_axis_source": args.weapon_axis_source,
+        "weapon_strategy": args.weapon_strategy,
         "loop_seamless": bool(args.loop_seamless),
         "retarget_clavicles": bool(args.retarget_clavicles),
         "plant_both_feet": bool(args.plant_both_feet),
@@ -1979,14 +1924,15 @@ def _load_clip_configs_from_args(args: argparse.Namespace, ap: argparse.Argument
         single["yaw_deg"] = args.yaw_deg
     if args.source_profile.strip():
         single["source_profile"] = args.source_profile.strip()
-    return [validate_clip_config(single)]
+    return [validate_clip_config(single, registry=registry)]
 
 
 def main() -> None:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
     ap = build_arg_parser()
     args = ap.parse_args(argv)
-    cfgs = _load_clip_configs_from_args(args, ap)
+    registry = strat.create_default_registry(plugins=args.plugin)
+    cfgs = _load_clip_configs_from_args(args, ap, registry=registry)
 
     bpy, _, _, _, _, base = _import_blender_deps()
     if bpy.app.version < (5, 2, 0):
@@ -2002,6 +1948,7 @@ def main() -> None:
         else:
             raise FileNotFoundError(f"Rig profile not found: {rig_profile_arg}")
     rig_profile = base.load_rig_profile(rig_profile_arg or None)
+    weapon_spec = strat.resolve_weapon_spec(rig_profile)
     default_src_profile = load_source_profile(args.source_profile or None)
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
@@ -2017,25 +1964,30 @@ def main() -> None:
     )
     grip_r = grip_l = None
     try:
-        grip_r = base.measure_curled_grip_data(arm, "R")
-        grip_l = base.measure_curled_grip_data(arm, "L")
+        grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
+        grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
     except KeyError:
         # Target rig without standard DEF-index..pinky finger bones still supports FK/ik-hand/root-motion/foot-IK
         pass
 
-    ws = rig_profile.get("weapon_spec") or {}
-    weapon_def_bn = ws.get("weapon_bone", "DEF-weapon_root")
-
     built_actions: list[str] = []
     for cfg in cfgs:
         sp = load_source_profile(cfg["source_profile"]) if cfg.get("source_profile") else default_src_profile
-        _, rep = retarget_fbx_action(arm, cfg, rig_profile, sp, sole_offsets, grip_r, grip_l)
+        _, rep = retarget_fbx_action(arm, cfg, rig_profile, sp, sole_offsets, grip_r, grip_l, registry=registry)
         built_actions.append(cfg["action"])
 
-        if args.run_gate4 and weapon_def_bn in arm.pose.bones:
+        if args.run_gate4:
             import validate_motion as g4
 
-            rep["gate4"] = g4.evaluate_action(arm, cfg["action"], profile=rig_profile)
+            default_contract = "unarmed" if cfg["arm_mode"] in ("fk", "ik-hand") else "linear_thrust"
+            contract_spec = cfg.get("gate4_contract") or default_contract
+            rep["gate4"] = g4.evaluate_action(
+                arm,
+                cfg["action"],
+                contract=contract_spec,
+                profile=rig_profile,
+                registry=registry,
+            )
 
         if args.eval_dir.strip():
             os.makedirs(args.eval_dir, exist_ok=True)

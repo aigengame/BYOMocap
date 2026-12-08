@@ -6,7 +6,7 @@ In monocular 3D human recovery, even a small `2–3 cm` relative Z-depth error b
 **BYOMocap** solves this with a two-layer decoupled solver (`scripts/local/retarget_coupled_ik.py` + `scripts/local/ik_core.py`):
 1. **Pass 1 (Authentic Body Prior)**: Maps SMPL-H `global_orient`, `body_pose`, and `transl` from Y-up to Blender Z-up using exact T-pose→A-pose rest-alignment matrices (`ik_core.compute_rest_alignment`), preserving authentic pelvis lunge, spine torque, and head gaze.
 2. **Pass 2 (Weapon-First Coupled IK & Foot Grounding)**:
-   - Stabilizes `CTRL-weapon` along the action's gameplay contract (`thrust_linear_staff`, `leap_sagittal_cleave`, `block_diagonal_shield`, `monocular_planar_fit`) with smooth Gaussian filtering (`smooth_sigma`).
+   - Stabilizes `CTRL-weapon` via a registered `weapon_strategy` (`planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, `wrist_diff`, or a custom `--plugin` strategy) with smooth Gaussian filtering (`smooth_sigma`) and weapon dimensions read strictly from `RigProfile["weapon_spec"]`.
    - Slides grip targets (`MCH-grip.R` / `MCH-grip.L`) along the weapon's local `+Y` shaft rail with reachability clamping (`l_reach_ratio`).
    - Solves **3-iteration closed-loop analytical 2-bone arm IK** (0.0° elbow axial twist by construction, live clavicle lift convergence, WiLoR palm-normal guidance, cylindrical torso clearance, and temporal elbow/palm continuity).
    - Solves **2-bone analytical leg IK** (`ground_both_feet_2bone_ik`) on grounded frames so both soles rest flush at `Z = +0.002 m` without toe burial or floating feet.
@@ -73,11 +73,12 @@ Because Stage 2 generates `0.5x` slow-motion video (`73–93 frames @ 24fps`), `
 
 ## 4. Gate-4 Dual-Gate Automated Validator (`scripts/local/validate_motion.py`)
 
-Every retargeted action can be audited headlessly in Blender:
+Every retargeted action can be audited headlessly in Blender against a generic `Gate4Contract` preset (`horizontal_sweep`, `linear_thrust`, `vertical_cleave`, `guard_stance`, `unarmed`, or a custom `--plugin` contract):
 ```bash
 blender -b animated.blend --python scripts/local/validate_motion.py -- \
   --action staff_light_thrust \
-  --rig-profile configs/rig_profiles/biped_arp_staff.json \
+  --contract linear_thrust \
+  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
   --out-dir /tmp/gate4_eval --tag thrust
 ```
 
@@ -111,7 +112,7 @@ Alongside AI-video custom hero skills (`retarget_coupled_ik.py`), **BYOMocap** i
   - `fk`: Rest-aligned FK + `0°` forearm axial twist + `MCH-clavicle_auto` protection (`--retarget-clavicles` to override).
   - `ik-hand`: Proportional torso-relative 2-bone arm IK + chest clearance + safe wrist-bend clamping for unarmed actions across differing shoulder/arm proportions.
   - `weapon-carry`: Single-hand weapon carry with live torso-forward thigh-clearance abduction (`--carry-hand` CLI flag; JSON recipe keys `carry_rail_pos`, `carry_abduction_deg`) and floor-penetration clamping (`clamp_weapon_floor`), driving `CTRL-weapon` directly (`0.00 mm` grip sync).
-  - `weapon-2hand`: Two-handed weapon-first coupled IK reusing `ik_core.place_weapon_and_solve_hands()`, supporting `--weapon-axis-source wrist_diff | body_radial_sweep | torso_whip` (use `torso_whip` or `body_radial_sweep` for tight-hilt sword/axe clips).
+  - `weapon-2hand`: Two-handed weapon-first coupled IK reusing `ik_core.place_weapon_and_solve_hands()`, dispatched through the shared `StrategyRegistry` via `--weapon-strategy` (`wrist_diff`, `planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, or a `--plugin` strategy; use `torso_whip` or `body_radial_sweep` for tight-hilt sword/axe clips).
 
 ### Usage Examples
 ```bash
@@ -131,3 +132,51 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --config configs/examples/fbx_locomotion_combat.example.json \
   --anims-out ./exported_glbs/anim_hero_pack.glb
 ```
+
+---
+
+## 6. Downstream Reuse Contract, Ubiquitous Language & Strategy Plugins (`--plugin`)
+
+**BYOMocap** is a project-agnostic, stateless motion pipeline: given `(rig.blend, RigProfile, motion_source, ActionRecipe)`, every run is deterministic and idempotent, while frame-to-frame continuity (`prev_palms`, `prev_eul`) stays confined to an explicit per-action `FrameSolverState`.
+
+### 3-Tier Downstream Reuse Model
+1. **Tier 1 — Declarative CLI & Config (recommended default)**: Downstream game repositories keep pure data (`RigProfile`, `SourceProfile`, `ActionRecipe`, `Gate4Contract`) and invoke `retarget_coupled_ik.py`, `retarget_fbx.py`, and `validate_motion.py` as stateless build steps.
+2. **Tier 2 — Strategy Plugin Injection (`--plugin <module.py>`)**: When a game needs bespoke weapon kinematics, posture modifiers, or Gate-4 rules without modifying BYOMocap source, write a small Python plugin exporting `register(registry)` and pass `--plugin path/to/my_strategies.py`:
+   ```python
+   import numpy as np
+   import retarget_strategies as strat
+
+   def my_dual_blade_strategy(kin: strat.BodyKinematicsInput, cfg: dict, weapon_spec: strat.WeaponSpec):
+       T = kin.num_frames
+       dirs = np.tile(np.array([0.0, -1.0, 0.0]), (T, 1))
+       return strat.WeaponTrajectoryPlan(
+           dirs=dirs,
+           seps=np.full(T, 0.34),
+           poles_r=np.tile(np.array([-0.6, 0.3, -0.7]), (T, 1)),
+           poles_l=np.tile(np.array([+0.6, 0.3, -0.7]), (T, 1)),
+           chest_fwds=np.tile(np.array([0.0, -1.0, 0.0]), (T, 1)),
+           anchor_mode="wrist_midpoint",
+       )
+
+   def register(registry: strat.StrategyRegistry) -> None:
+       registry.register_weapon_strategy("mygame:dual_blade", my_dual_blade_strategy)
+       registry.register_gate4_contract("mygame:boss_slash", {"min_sweep_az_deg": 90.0, "max_active_elev_deg": 35.0})
+   ```
+3. **Tier 3 — Solver Primitives SDK**: Highly bespoke state-machine timelines (e.g., single-hand carry transitioning into a two-handed guard loop) can import `ik_core.py` and `retarget_strategies.py` primitives directly without duplicating IK or glTF export logic.
+
+### DDD Ubiquitous Language (Shared Across AI-Video & FBX Retargeters)
+
+| Canonical Term | Meaning & Single Source of Truth |
+|---|---|
+| `RigProfile` | Target skeleton contract (`def_bones`, `ctrl_bones`, `finger_bones`, `weapon_spec`, `footwear_meshes`, `export_names`). |
+| `SourceProfile` | External FBX/mocap skeleton mapping (`body_map`, `finger_map`, prefix rules, facing/leg reference bones). |
+| `ActionRecipe` | Unified per-clip JSON recipe (`arm_mode`, `weapon_strategy`, `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`, `gate4_contract`). |
+| `arm_mode` | `fk` · `ik-hand` · `weapon-carry` · `weapon-2hand`. |
+| `weapon_strategy` | `StrategyRegistry` key for `weapon-2hand` (`wrist_diff`, `planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, or plugin key). |
+| `finger_mode` | `retarget` (30-bone source retarget) · `preset` (`Grip_Tight`, `Grip_Slide`, `Grip_ThumbSupport`, `Grip_Open`). |
+| `root_motion` | `in-place` · `root-xy` · `root-xyz` · `hips`. |
+| `foot_ik` | `none` · `ground` · `plant-lock`. |
+| `posture_modifiers` | Composable ordered list (`clavicle_shrug`, `head_forward_gaze`, `overhead_torso_align`, `weapon_floor_clamp`, or plugin key). |
+| `Gate4Contract` | Generic validation preset (`horizontal_sweep`, `linear_thrust`, `vertical_cleave`, `guard_stance`, `unarmed`) + optional per-field overrides. |
+| `StrategyPlugin` | External `.py` module exposing `register(registry)` loaded via `--plugin`. |
+| `FrameSolverState` | Explicit per-action transient continuity state (`prev_palms`, `prev_eul`). |

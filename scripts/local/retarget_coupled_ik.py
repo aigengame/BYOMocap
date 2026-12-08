@@ -1,38 +1,39 @@
-"""BYOMocap — Decoupled Weapon-Arc & Timing Coupled-IK Retargeter (`retarget_coupled_ik.py`).
+"""BYOMocap — Strategy-Driven Coupled-IK Retargeter (`retarget_coupled_ik.py`).
 
-Solves the 3 structural bottlenecks of monocular mocap for armed game characters:
-  1. Breaks monocular lever-arm error (`~2.1m weapon / 0.3m grip`):
-     Extracts authentic human body kinematics (pelvis, grounded legs, spine twist, head)
-     from FlowHMR + WiLoR while stabilizing `CTRL-weapon` (6-DOF) onto the action's
-     gameplay attack plane and solving closed-loop 2-bone analytical arm/leg IK.
-  2. Supports Slow-Mo Video -> Game-Feel Timing Compression (`timing_knots`):
-     Takes crisp `0.5x` slow-motion AI/self-filmed videos (zero motion blur!) and remaps
-     time non-linearly (deliberate anticipation -> explosive strike -> brief hold -> recovery).
-  3. Built-in Gate-4 Dual-Gate Scorecard verification (`validate_motion.evaluate_action`)
-     enforcing BOTH Biomechanics (G2/G3) AND Gameplay Action Contract (G1).
+Decoupled, stateless AI-video / monocular SMPL-H retargeter implementing BYOMocap's
+DDD Ubiquitous Language and 3-tier downstream extension contract:
+  - Tier 1 (Declarative Config): `ActionRecipe` JSON selects `arm_mode`, `weapon_strategy`,
+    `posture_modifiers`, `timing_knots`, `finger_mode`, and `gate4_contract`; weapon geometry
+    is sourced strictly from `RigProfile["weapon_spec"]` (zero hardcoded staff constants).
+  - Tier 2 (Strategy Plugin): Pass `--plugin path/to/my_strategies.py` (`register(registry)`)
+    to inject custom `weapon_strategy`, `posture_modifier`, or `gate4_contract` entries.
+  - Tier 3 (Solver Primitives): Composes `ik_core.py` and `retarget_strategies.py` primitives
+    with explicit per-action `FrameSolverState`.
 """
+from __future__ import annotations
+
 import argparse
 import json
 import math
 import os
 import sys
-import numpy as np
+from pathlib import Path
+
 import bpy
-from mathutils import Vector, Matrix
+import numpy as np
+from mathutils import Matrix, Quaternion, Vector
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import ik_core as base
-import ik_core as rg
+import retarget_strategies as strat
 import validate_motion as g4
 
 
 def build_timing_sample_grid(src_len: int, target_frames: int, timing_knots=None) -> np.ndarray:
-    """Map target frame indices [0..target_frames-1] -> continuous source frame indices [0..src_len-1].
-    `timing_knots`: list of [dst_norm, src_norm] pairs, e.g. [[0.0,0.0], [0.35,0.28], [0.58,0.72], [1.0,1.0]]
-    for classic game animation pacing (deliberate anticipation -> explosive cleave -> follow-through!)."""
+    """Map target frame indices `[0..target_frames-1]` -> continuous source indices `[0..src_len-1]`."""
     dst_u = np.linspace(0.0, 1.0, target_frames)
     if not timing_knots or len(timing_knots) < 2:
         src_u = dst_u
@@ -41,8 +42,9 @@ def build_timing_sample_grid(src_len: int, target_frames: int, timing_knots=None
         ks = np.array([k[1] for k in timing_knots], dtype=np.float64)
         src_u = np.interp(dst_u, kd, ks)
         if target_frames >= 12:
-            s_sm = rg.gaussian_smooth_1d(src_u[:, None], sigma=1.4)[:, 0]
-            s_sm[0] = src_u[0]; s_sm[-1] = src_u[-1]
+            s_sm = strat.gaussian_smooth_1d(src_u[:, None], sigma=1.4)[:, 0]
+            s_sm[0] = src_u[0]
+            s_sm[-1] = src_u[-1]
             src_u = np.maximum.accumulate(np.clip(s_sm, 0.0, 1.0))
     return src_u * max(src_len - 1, 1)
 
@@ -56,63 +58,202 @@ def resample_array_at_grid(arr: np.ndarray, grid: np.ndarray) -> np.ndarray:
     return out.reshape((len(grid),) + arr.shape[1:])
 
 
-def stabilize_weapon_axis_planar(raw_dirs: np.ndarray, max_pitch_deg: float = 14.0,
-                                 smooth_sigma: float = 2.2) -> np.ndarray:
-    """Break the 7x monocular lever-arm error:
-    Smooth horizontal azimuth cleanly (unwrapped) and clamp elevation smoothly to `[-max_pitch_deg, +max_pitch_deg]`
-    so monocular wrist depth noise NEVER turns a horizontal sweep into a vertical flagpole!"""
-    n = len(raw_dirs)
-    az = np.zeros(n, dtype=np.float64)
-    el = np.zeros(n, dtype=np.float64)
-    for t in range(n):
-        v = raw_dirs[t]
-        h = math.hypot(v[0], v[1])
-        az[t] = math.atan2(v[0], -v[1]) if h > 1e-4 else (az[t - 1] if t > 0 else 0.0)
-        el[t] = math.atan2(v[2], max(h, 1e-4))
-    az_unw = np.unwrap(az)
-    az_sm = rg.gaussian_smooth_1d(az_unw, sigma=smooth_sigma)
-    el_sm = rg.gaussian_smooth_1d(el, sigma=max(smooth_sigma, 2.5))
-    max_el = math.radians(max_pitch_deg)
-    # Soft tanh clamp preserves subtle natural tilt while hard-bounding elevation!
-    el_clamped = max_el * np.tanh(el_sm / max(max_el * 1.4, 1e-4))
-
-    out = np.zeros((n, 3), dtype=np.float64)
-    for t in range(n):
-        ce = math.cos(el_clamped[t])
-        out[t, 0] = ce * math.sin(az_sm[t])
-        out[t, 1] = -ce * math.cos(az_sm[t])
-        out[t, 2] = math.sin(el_clamped[t])
-    return out
-
-
 def compute_smooth_clavicle_world_rot(arm, side: str, hand_target_w: Vector) -> Matrix:
-    """Singularity-free anatomical clavicle elevation (0°..20° upward shrug) in world space.
-    Setting `CTRL-clavicle.{side}` to this world rotation AFTER arm IK cancels any ±180°
-    Euler flip in `MCH-clavicle_auto.{side}` when arms sweep straight overhead!"""
+    """Singularity-free anatomical clavicle elevation (0°..20° upward shrug) in world space."""
     mw = arm.matrix_world
     pb_sp = arm.pose.bones["CTRL-spine.003"]
     R_sp = (mw @ pb_sp.matrix).to_3x3()
-    rest_rel = arm.data.bones["CTRL-spine.003"].matrix_local.inverted() @ arm.data.bones[f"DEF-clavicle.{side}"].matrix_local
-    R_clav_neutral = (R_sp @ rest_rel.to_3x3())
+    rest_rel = (
+        arm.data.bones["CTRL-spine.003"].matrix_local.inverted()
+        @ arm.data.bones[f"DEF-clavicle.{side}"].matrix_local
+    )
+    R_clav_neutral = R_sp @ rest_rel.to_3x3()
 
-    # Elevation ratio based on how high hand_target_w is above neutral shoulder height
     S_ref = mw @ pb_sp.tail
     dz = hand_target_w.z - S_ref.z
     u = max(0.0, min(1.0, (dz + 0.04) / 0.48))
     shrug_deg = 20.0 * (u * u * (3.0 - 2.0 * u))
-    # Rotate around chest forward axis (-Y local of spine.003 -> world chest forward)
     R_sp_rest = (mw @ arm.data.bones["CTRL-spine.003"].matrix_local).to_3x3()
     ch_fwd_w = (R_sp @ (R_sp_rest.transposed() @ Vector((0.0, -1.0, 0.0)))).normalized()
-    # Verified right-hand rule around -Y (ch_fwd_w):
-    #   +angle lifts L (+X) shoulder UP (+Z); -angle lifts R (-X) shoulder UP (+Z)!
     sgn = +1.0 if side == "L" else -1.0
     R_shrug = Matrix.Rotation(math.radians(shrug_deg * sgn), 3, ch_fwd_w)
     return R_shrug @ R_clav_neutral
 
 
-def retarget_decoupled_action(arm, cfg: dict, M_align, sole_offsets, grip_r, grip_l, ctrl_names):
-    """Retarget a GVHMR `.npz` clip with Decoupled Weapon-Arc stabilization & Game Timing."""
+def _bone_fwd_xy(arm, bn_name: str) -> float:
+    mw = arm.matrix_world
+    pb_x = arm.pose.bones[bn_name]
+    db_x = arm.data.bones[bn_name]
+    R_cur = (mw @ pb_x.matrix).to_3x3()
+    R_rst = (mw @ db_x.matrix_local).to_3x3()
+    f_v = R_cur @ (R_rst.transposed() @ Vector((0.0, -1.0, 0.0)))
+    return math.atan2(f_v.x, -f_v.y)
+
+
+def _apply_overhead_torso_align(arm, ov_w: float, w_air: float) -> None:
+    """Square upper torso and gaze smoothly toward sagittal plane (-Y) during overhead arcs."""
+    mw = arm.matrix_world
+    az_ch = _bone_fwd_xy(arm, "DEF-spine.003")
+    dyaw_total = -az_ch * 0.90 * ov_w
+    h_share = 0.45 * w_air
+    R_hy = Matrix.Rotation(dyaw_total * h_share, 3, "Z")
+    pb_h = arm.pose.bones["CTRL-hips"]
+    cur_hp = (mw @ pb_h.head).copy()
+    cur_hR = (mw @ pb_h.matrix).to_3x3()
+    base.set_pose_bone_world_transform(arm, pb_h, cur_hp, R_hy @ cur_hR)
+    bpy.context.view_layer.update()
+
+    rem_y = dyaw_total * (1.0 - h_share)
+    ext_rad = math.radians(8.0 * ov_w)
+    for bn_s, wy, wx in (
+        ("CTRL-spine.001", 0.25, 0.0),
+        ("CTRL-spine.002", 0.35, 0.45),
+        ("CTRL-spine.003", 0.40, 0.55),
+    ):
+        pb_s = arm.pose.bones[bn_s]
+        R_cur = (mw @ pb_s.matrix).to_3x3()
+        R_delta = Matrix.Rotation(rem_y * wy, 3, "Z") @ Matrix.Rotation(-ext_rad * wx, 3, "X")
+        base.set_pose_bone_world_rot(arm, pb_s, R_delta @ R_cur)
+        bpy.context.view_layer.update()
+
+    az_hd = _bone_fwd_xy(arm, "DEF-head")
+    dyaw_hd = -az_hd * 0.92 * ov_w
+    pitch_hd = math.radians(+10.0 * ov_w)
+    for bn_n, frac in (("CTRL-neck", 0.35), ("CTRL-head", 0.65)):
+        pb_n = arm.pose.bones[bn_n]
+        R_cur = (mw @ pb_n.matrix).to_3x3()
+        R_nd = Matrix.Rotation(dyaw_hd * frac, 3, "Z") @ Matrix.Rotation(pitch_hd * frac, 3, "X")
+        base.set_pose_bone_world_rot(arm, pb_n, R_nd @ R_cur)
+        bpy.context.view_layer.update()
+
+
+def _apply_head_forward_gaze(arm, weight: float = 0.85) -> None:
+    """Align neck/head yaw smoothly toward dead-forward (-Y)."""
+    mw = arm.matrix_world
+    az_hd = _bone_fwd_xy(arm, "DEF-head")
+    dyaw_hd = -az_hd * float(weight)
+    for bn_n, frac in (("CTRL-neck", 0.35), ("CTRL-head", 0.65)):
+        pb_n = arm.pose.bones[bn_n]
+        R_cur = (mw @ pb_n.matrix).to_3x3()
+        base.set_pose_bone_world_rot(arm, pb_n, Matrix.Rotation(dyaw_hd * frac, 3, "Z") @ R_cur)
+        bpy.context.view_layer.update()
+
+
+def _clamp_wrist_world_rot(R_forearm_w, R_hand_w, R_hand_to_forearm_rest, max_bend_deg: float):
+    R_neutral = R_forearm_w @ R_hand_to_forearm_rest
+    R_rel = R_neutral.transposed() @ R_hand_w
+    q = R_rel.to_quaternion()
+    q_tw = Quaternion((q.w, 0.0, q.y, 0.0))
+    if q_tw.magnitude > 1e-6:
+        q_tw.normalize()
+    else:
+        q_tw = Quaternion((1.0, 0.0, 0.0, 0.0))
+    q_sw = q @ q_tw.conjugated()
+    sw_rad = 2.0 * math.acos(max(-1.0, min(1.0, abs(q_sw.w))))
+    max_rad = math.radians(max(1.0, float(max_bend_deg)))
+    if sw_rad <= max_rad:
+        return R_hand_w
+    axis, _ = q_sw.to_axis_angle()
+    if axis.length < 1e-6:
+        return R_hand_w
+    q_sw_clamped = Quaternion(axis.normalized(), max_rad)
+    return R_neutral @ (q_sw_clamped @ q_tw).to_matrix()
+
+
+def _compute_anchor_from_plan(
+    arm,
+    t: int,
+    mf: dict,
+    plan: strat.WeaponTrajectoryPlan,
+    cfg: dict,
+    dz_gnd: float,
+    hip_drop: float,
+    jump_lift: float,
+    sep: float,
+    sdir: Vector,
+    front_hand: str,
+    default_chest_z: float,
+    w_mid_z_ref: float,
+) -> Vector:
+    mw = arm.matrix_world
+    z_shift = dz_gnd - hip_drop + jump_lift
+    if plan.anchor_mode == "custom" and plan.custom_anchors is not None:
+        return Vector(plan.custom_anchors[t]) + Vector((0.0, 0.0, z_shift))
+
+    if plan.anchor_mode == "chest_guard":
+        C_ch = mw @ arm.pose.bones["DEF-spine.002"].head
+        cf = Vector(plan.chest_fwds[t]).normalized()
+        guard_dist = float(cfg.get("guard_dist_m", plan.defaults.get("guard_dist_m", 0.33)))
+        guard_z = float(cfg.get("guard_z_m", default_chest_z))
+        w_mid_z = 0.5 * (mf["W_r"].z + mf["W_l"].z) + dz_gnd
+        breath_dz = w_mid_z - w_mid_z_ref
+        guard_x_off = float(cfg.get("guard_x_offset_m", 0.0))
+        grip_mid = Vector((C_ch.x + cf.x * guard_dist + guard_x_off, C_ch.y + cf.y * guard_dist, guard_z + breath_dz))
+        return (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
+
+    if plan.anchor_mode == "chest_arc":
+        C_ch = mw @ arm.pose.bones["DEF-spine.002"].head
+        cf = Vector(plan.chest_fwds[t]).normalized()
+        arc_cfg = cfg.get("weapon_arc") or {}
+        arc_r = float(cfg.get("arc_radius", arc_cfg.get("arc_radius", plan.defaults.get("arc_radius", 0.41))))
+        arc_z = float(cfg.get("arc_z", arc_cfg.get("arc_z", default_chest_z)))
+        w_opt_z = 0.5 * (mf["W_r"].z + mf["W_l"].z) + z_shift
+        z_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.60)))
+        grip_mid = Vector((C_ch.x + cf.x * arc_r, C_ch.y + cf.y * arc_r, w_opt_z * (1.0 - z_blend) + arc_z * z_blend))
+        return (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
+
+    if plan.anchor_mode == "wrist_midpoint":
+        grip_mid = mf["W_r"].lerp(mf["W_l"], 0.5) + Vector((0.0, 0.0, z_shift))
+        return (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
+
+    # Default: "wrist_r" (follows Pass-1 right wrist with optional plane_z blend)
+    r_tgt = mf["W_r"] + Vector((0.0, 0.0, z_shift))
+    plane_z = cfg.get("plane_z")
+    if plane_z is not None:
+        pz_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.35)))
+        r_tgt.z = r_tgt.z * (1.0 - pz_blend) + float(plane_z) * pz_blend
+    return r_tgt
+
+
+def retarget_decoupled_action(
+    arm,
+    cfg: dict,
+    M_align,
+    sole_offsets,
+    grip_r,
+    grip_l,
+    ctrl_names,
+    *,
+    profile: dict | None = None,
+    registry: strat.StrategyRegistry | None = None,
+):
+    """Retarget a SMPL-H `.npz` clip using `StrategyRegistry`, `RigProfile["weapon_spec"]`, and `FrameSolverState`."""
+    reg = registry if registry is not None else strat.create_default_registry()
+    weapon_spec = strat.resolve_weapon_spec(profile)
     action_name = cfg["action"]
+
+    arm_mode = str(cfg.get("arm_mode", "weapon-2hand")).strip()
+    if arm_mode not in strat.VALID_ARM_MODES:
+        raise ValueError(f"Invalid arm_mode={arm_mode!r}; expected one of {strat.VALID_ARM_MODES}")
+    if arm_mode in ("weapon-carry", "weapon-2hand") and not weapon_spec.enabled:
+        raise ValueError(f"arm_mode={arm_mode!r} is disabled by RigProfile weapon_spec.enabled=False.")
+
+    weapon_strategy_name = str(cfg.get("weapon_strategy", "planar_fit")).strip()
+    if arm_mode == "weapon-2hand":
+        strategy_fn = reg.get_weapon_strategy(weapon_strategy_name)
+    else:
+        strategy_fn = None
+
+    posture_mods = strat.resolve_posture_modifiers(cfg, reg, default_modifiers=("weapon_floor_clamp",))
+    posture_set = set(posture_mods)
+
+    carry_hand = str(cfg.get("carry_hand", "R")).upper()
+    default_r_pre, default_l_pre = strat.resolve_default_hand_presets(arm_mode, carry_hand)
+    r_preset, l_preset = strat.validate_hand_presets(
+        cfg.get("r_preset") or default_r_pre,
+        cfg.get("l_preset") or default_l_pre,
+    )
+
     npz_path = cfg["npz"]
     if not os.path.isabs(npz_path):
         npz_path = os.path.abspath(npz_path)
@@ -133,14 +274,13 @@ def retarget_decoupled_action(arm, cfg: dict, M_align, sole_offsets, grip_r, gri
         i1 = min(N_all - 1, int(cfg.get("f_end", N_all - 1)))
 
     sigma = float(cfg.get("smooth_sigma", 1.2))
-    go_w = rg.gaussian_smooth_1d(go_all[i0 : i1 + 1], sigma=sigma)
-    bp_w = rg.gaussian_smooth_1d(bp_all[i0 : i1 + 1], sigma=sigma)
-    tr_w = rg.gaussian_smooth_1d(tr_all[i0 : i1 + 1], sigma=sigma)
+    go_w = strat.gaussian_smooth_1d(go_all[i0 : i1 + 1], sigma=sigma)
+    bp_w = strat.gaussian_smooth_1d(bp_all[i0 : i1 + 1], sigma=sigma)
+    tr_w = strat.gaussian_smooth_1d(tr_all[i0 : i1 + 1], sigma=sigma)
 
     target_frames = int(cfg.get("target_frames", 47))
     if bool(cfg.get("ping_pong_loop", False)):
         u = np.linspace(0.0, 1.0, target_frames, dtype=np.float64)
-        # Smooth C1 cosine ping-pong (0 -> 1 -> 0) so frame[0] == frame[-1] for seamless LOOP_LINEAR!
         src_u = 0.5 * (1.0 - np.cos(2.0 * math.pi * u))
         grid = src_u * max(len(go_w) - 1, 1)
     else:
@@ -148,310 +288,231 @@ def retarget_decoupled_action(arm, cfg: dict, M_align, sole_offsets, grip_r, gri
     go = resample_array_at_grid(go_w, grid)
     bp = resample_array_at_grid(bp_w, grid)
     tr = resample_array_at_grid(tr_w, grid)
-    j3_w = rg.gaussian_smooth_1d(j3_all[i0 : i1 + 1], sigma=sigma)
+    j3_w = strat.gaussian_smooth_1d(j3_all[i0 : i1 + 1], sigma=sigma)
     j3 = resample_array_at_grid(j3_w, grid)
 
-    # Optional WiLoR / Hand-Pose Observation Stream (unified `motion_fullbody_v2.npz` contract!)
+    # Optional hand-pose observation stream (WiLoR)
     has_hands = ("palm_normal_world" in data) and ("thumb_axis_world" in data) and bool(cfg.get("use_hand_obs", True))
     if has_hands:
-        h_palm_gv = resample_array_at_grid(data["palm_normal_world"][i0 : i1 + 1], grid)   # (T, 2, 3) [L, R]
-        h_thumb_gv = resample_array_at_grid(data["thumb_axis_world"][i0 : i1 + 1], grid)   # (T, 2, 3) [L, R]
-        h_conf = resample_array_at_grid(data["hand_conf"][i0 : i1 + 1], grid)              # (T, 2)
+        h_palm_gv = resample_array_at_grid(data["palm_normal_world"][i0 : i1 + 1], grid)
+        h_thumb_gv = resample_array_at_grid(data["thumb_axis_world"][i0 : i1 + 1], grid)
+        h_conf = resample_array_at_grid(data["hand_conf"][i0 : i1 + 1], grid)
         h_curl = resample_array_at_grid(data["finger_curl"][i0 : i1 + 1], grid) if "finger_curl" in data else None
     else:
         h_palm_gv = h_thumb_gv = h_conf = h_curl = None
 
-    # Optional locked-camera video priors (airborne silhouette height & rigid staff sagittal cleave pitch)
+    # Optional external video priors (canonical names with legacy npz key support for showcase data)
+    jump_key = "jump_z_m" if "jump_z_m" in data else ("video_jump_z_m" if "video_jump_z_m" in data else None)
+    pitch_key = (
+        "weapon_pitch_deg"
+        if "weapon_pitch_deg" in data
+        else ("video_staff_pitch_deg" if "video_staff_pitch_deg" in data else None)
+    )
     vid_jump_z = (
-        resample_array_at_grid(data["video_jump_z_m"][i0 : i1 + 1], grid)
-        if "video_jump_z_m" in data and bool(cfg.get("use_video_jump", False))
+        resample_array_at_grid(data[jump_key][i0 : i1 + 1], grid)
+        if jump_key is not None and bool(cfg.get("use_video_jump", False))
         else None
     )
     vid_pitch_deg = (
-        resample_array_at_grid(data["video_staff_pitch_deg"][i0 : i1 + 1], grid)
-        if "video_staff_pitch_deg" in data and bool(cfg.get("use_video_pitch", False))
+        resample_array_at_grid(data[pitch_key][i0 : i1 + 1], grid)
+        if pitch_key is not None and bool(cfg.get("use_video_pitch", False))
         else None
     )
 
     smpl_hip_y = float(np.median(j3_all[:, 0, 1]))
     smpl_ank_y = float(np.median(np.minimum(j3_all[:, 7, 1], j3_all[:, 8, 1])))
     mw = arm.matrix_world
-    ws_hip_z = (mw @ arm.data.bones["DEF-hips"].head_local).z
-    ws_ank_z = (mw @ arm.data.bones["DEF-foot.L"].head_local).z
+    def_bones = (profile or {}).get("def_bones") or {}
+    hips_def = def_bones.get("hips", "DEF-hips")
+    chest_def = def_bones.get("chest", "DEF-spine.002")
+    foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
+    foot_r_def = def_bones.get("foot.R", "DEF-foot.R")
+
+    ws_hip_z = (mw @ arm.data.bones[hips_def].head_local).z
+    ws_ank_z = (mw @ arm.data.bones[foot_l_def].head_local).z
+    default_chest_z = (mw @ arm.data.bones[chest_def].head_local).z
     leg_ratio = (ws_hip_z - ws_ank_z) / max(smpl_hip_y - smpl_ank_y, 0.35)
 
     yaw_deg = cfg.get("yaw_deg", None)
     if yaw_deg is None:
-        # Auto-align median pelvis forward across the middle 60% of the clip to dead-forward -Y!
         fwd_acc = Vector((0.0, 0.0, 0.0))
         for t in range(target_frames // 5, max(target_frames // 5 + 1, (4 * target_frames) // 5)):
-            R0 = rg.R_GV2BL @ rg.axis_angle_to_mat3(go[t]) @ rg.R_GV2BL_T
+            R0 = base.R_GV2BL @ base.axis_angle_to_mat3(go[t]) @ base.R_GV2BL_T
             fwd = R0 @ Vector((0.0, -1.0, 0.0))
             fwd.z = 0.0
             if fwd.length > 1e-4:
                 fwd_acc += fwd.normalized()
         yaw_deg = -math.degrees(math.atan2(fwd_acc.x, -fwd_acc.y))
-    R_yaw = Matrix.Rotation(math.radians(float(yaw_deg)), 3, 'Z')
+    R_yaw = Matrix.Rotation(math.radians(float(yaw_deg)), 3, "Z")
 
-    root_bl = [R_yaw @ (rg.R_GV2BL @ Vector((float(tr[t, 0]), float(tr[t, 1]), float(tr[t, 2])))) for t in range(target_frames)]
+    root_bl = [
+        R_yaw @ (base.R_GV2BL @ Vector((float(tr[t, 0]), float(tr[t, 1]), float(tr[t, 2]))))
+        for t in range(target_frames)
+    ]
     xy_origin = Vector((root_bl[0].x, root_bl[0].y, 0.0))
     xy_scale = float(cfg.get("xy_motion_scale", 0.35))
     z_base_smpl = float(np.percentile([p.z for p in root_bl], 12))
     hips_rest_pos = mw @ arm.data.bones["CTRL-hips"].head_local
 
-    # Pass 1: Apply real-human body prior to measure grounding + live wrists & elbows
+    # Pass 1: Apply real-human body prior to measure grounding + live shoulders, elbows & wrists
     if arm.animation_data is None:
         arm.animation_data_create()
     base.reset_all_ctrl_bones(arm)
     arm.animation_data.action = None
     sole_zs = []
     mocap_frames = []
+    j3_wl_arr = np.zeros((target_frames, 3), dtype=np.float64)
+    j3_wr_arr = np.zeros((target_frames, 3), dtype=np.float64)
+
     for t in range(target_frames):
-        R_bl = rg.build_smpl_global_rots_bl(go[t], bp[t], R_yaw)
+        R_bl = base.build_smpl_global_rots_bl(go[t], bp[t], R_yaw)
         dp_xy = (Vector((root_bl[t].x, root_bl[t].y, 0.0)) - xy_origin) * leg_ratio * xy_scale
         dp_z = (root_bl[t].z - z_base_smpl) * leg_ratio
         h_world = hips_rest_pos + Vector((dp_xy.x, dp_xy.y, dp_z))
         base.set_pose_bone_world_transform(arm, arm.pose.bones["CTRL-hips"], h_world, R_bl[0] @ M_align["CTRL-hips"])
-        for sj, bn in rg.BODY_MAP[1:]:
+        for sj, bn in base.BODY_MAP[1:]:
             base.set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_bl[sj] @ M_align[bn])
         for side in ("L", "R"):
             arm.pose.bones[f"CTRL-forearm.{side}"].rotation_euler.y = 0.0
             arm.pose.bones[f"CTRL-clavicle.{side}"].rotation_euler = (0.0, 0.0, 0.0)
         bpy.context.view_layer.update()
 
-        zl = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"]
-        zr = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"]
+        zl = (mw @ arm.pose.bones[foot_l_def].head).z - sole_offsets["L"]
+        zr = (mw @ arm.pose.bones[foot_r_def].head).z - sole_offsets["R"]
         sole_zs.append(min(zl, zr))
 
-        mocap_frames.append({
-            "R_bl": R_bl, "h_world": h_world,
-            "C_ch": (mw @ arm.pose.bones["DEF-spine.002"].head).copy(),
-            "S_r": (mw @ arm.pose.bones["DEF-upper_arm.R"].head).copy(),
-            "E_r": (mw @ arm.pose.bones["DEF-forearm.R"].head).copy(),
-            "W_r": (mw @ arm.pose.bones["DEF-hand.R"].head).copy(),
-            "S_l": (mw @ arm.pose.bones["DEF-upper_arm.L"].head).copy(),
-            "E_l": (mw @ arm.pose.bones["DEF-forearm.L"].head).copy(),
-            "W_l": (mw @ arm.pose.bones["DEF-hand.L"].head).copy(),
-        })
+        wl_gv = R_yaw @ (base.R_GV2BL @ Vector((float(j3[t, 20, 0]), float(j3[t, 20, 1]), float(j3[t, 20, 2]))))
+        wr_gv = R_yaw @ (base.R_GV2BL @ Vector((float(j3[t, 21, 0]), float(j3[t, 21, 1]), float(j3[t, 21, 2]))))
+        j3_wl_arr[t] = (wl_gv.x, wl_gv.y, wl_gv.z)
+        j3_wr_arr[t] = (wr_gv.x, wr_gv.y, wr_gv.z)
+
+        mocap_frames.append(
+            {
+                "R_bl": R_bl,
+                "h_world": h_world,
+                "C_ch": (mw @ arm.pose.bones[chest_def].head).copy(),
+                "S_r": (mw @ arm.pose.bones["DEF-upper_arm.R"].head).copy(),
+                "E_r": (mw @ arm.pose.bones["DEF-forearm.R"].head).copy(),
+                "W_r": (mw @ arm.pose.bones["DEF-hand.R"].head).copy(),
+                "S_l": (mw @ arm.pose.bones["DEF-upper_arm.L"].head).copy(),
+                "E_l": (mw @ arm.pose.bones["DEF-forearm.L"].head).copy(),
+                "W_l": (mw @ arm.pose.bones["DEF-hand.L"].head).copy(),
+            }
+        )
 
     dz_gnd = 0.002 - float(np.percentile(sole_zs, 10))
+    w_mid_z_ref = float(np.mean([0.5 * (m["W_r"].z + m["W_l"].z) + dz_gnd for m in mocap_frames]))
 
-    # Weapon Trajectory Decoupling
-    front_hand = cfg.get("front_hand", "L")
-    weapon_mode = cfg.get("weapon_mode", "monocular_planar_fit")
-    min_sep = float(cfg.get("min_sep", 0.28))
-    max_sep = float(cfg.get("max_sep", 0.56))
-    raw_dirs = np.zeros((target_frames, 3), dtype=np.float64)
-    raw_seps = np.zeros(target_frames, dtype=np.float64)
-    raw_poles_r = np.zeros((target_frames, 3), dtype=np.float64)
-    raw_poles_l = np.zeros((target_frames, 3), dtype=np.float64)
-    ch_fwds = np.zeros((target_frames, 3), dtype=np.float64)
+    # Dispatch WeaponTrajectoryStrategy via StrategyRegistry (zero scattered if/elif!)
+    front_hand = str(cfg.get("front_hand", "L")).upper()
+    plan: strat.WeaponTrajectoryPlan | None = None
+    if strategy_fn is not None:
+        kin_in = strat.BodyKinematicsInput(
+            C_ch=np.array([tuple(m["C_ch"]) for m in mocap_frames], dtype=np.float64),
+            S_l=np.array([tuple(m["S_l"]) for m in mocap_frames], dtype=np.float64),
+            E_l=np.array([tuple(m["E_l"]) for m in mocap_frames], dtype=np.float64),
+            W_l=np.array([tuple(m["W_l"]) for m in mocap_frames], dtype=np.float64),
+            S_r=np.array([tuple(m["S_r"]) for m in mocap_frames], dtype=np.float64),
+            E_r=np.array([tuple(m["E_r"]) for m in mocap_frames], dtype=np.float64),
+            W_r=np.array([tuple(m["W_r"]) for m in mocap_frames], dtype=np.float64),
+            j3_wrist_l=j3_wl_arr,
+            j3_wrist_r=j3_wr_arr,
+            video_weapon_pitch_deg=vid_pitch_deg,
+        )
+        plan = strategy_fn(kin_in, cfg, weapon_spec)
 
-    for t, mf in enumerate(mocap_frames):
-        v_lr = mf["S_l"] - mf["S_r"]
-        cf = Vector((v_lr.x, v_lr.y, 0.0)).cross(Vector((0.0, 0.0, 1.0)))
-        cf = cf.normalized() if cf.length > 1e-4 else Vector((0.0, -1.0, 0.0))
-        ch_fwds[t] = np.array(cf)
+        # Optional parametric body-yaw override (e.g. parametric_arc strategy)
+        if plan.body_yaws_rad is not None:
+            pelvis_share = float(plan.defaults.get("pelvis_share", 0.45))
+            for t in range(target_frames):
+                by = float(plan.body_yaws_rad[t])
+                Rp = Matrix.Rotation(by * pelvis_share, 3, "Z")
+                sp = by * (1.0 - pelvis_share)
+                Rs1 = Matrix.Rotation(sp * 0.30, 3, "Z")
+                Rs2 = Matrix.Rotation(sp * 0.35, 3, "Z")
+                Rs3 = Matrix.Rotation(sp * 0.35, 3, "Z")
+                mf = mocap_frames[t]
+                R_bl = list(mf["R_bl"])
+                R_bl[0] = Rp @ R_bl[0]
+                R_bl[3] = Rs1 @ Rp @ R_bl[3]
+                R_bl[6] = Rs2 @ Rs1 @ Rp @ R_bl[6]
+                R_bl[9] = Rs3 @ Rs2 @ Rs1 @ Rp @ R_bl[9]
+                R_bl[12] = Rs3 @ Rs2 @ Rs1 @ Rp @ R_bl[12]
+                mf["R_bl"] = R_bl
 
-        d = (mf["W_l"] - mf["W_r"]) if front_hand == "L" else (mf["W_r"] - mf["W_l"])
-        raw_seps[t] = max(min_sep, min(max_sep, d.length))
-        if weapon_mode == "torso_whip_staff":
-            az_ch = math.atan2(cf.x, -cf.y)
-            d_xy = Vector((d.x, d.y, 0.0))
-            az_raw = math.atan2(d_xy.x, -d_xy.y) if d_xy.length > 0.05 else az_ch
-            base_ang = math.radians(float(cfg.get("staff_chest_angle_deg", -80.0 if front_hand == "R" else +80.0)))
-            whip_raw = (az_raw - (az_ch + base_ang) + math.pi) % (2.0 * math.pi) - math.pi
-            whip_gain = float(cfg.get("whip_gain", 0.55))
-            whip_max = math.radians(float(cfg.get("whip_max_deg", 22.0)))
-            whip = max(-whip_max, min(whip_max, whip_raw * whip_gain))
-            az_staff = az_ch + base_ang + whip
-            elev_rad = math.radians(float(cfg.get("staff_elev_deg", -2.0)))
-            ce = math.cos(elev_rad)
-            raw_dirs[t] = np.array([ce * math.sin(az_staff), -ce * math.cos(az_staff), math.sin(elev_rad)])
-            raw_seps[t] = float(cfg.get("hand_sep", 0.38))
-            Rb = Matrix.Rotation(az_ch, 3, 'Z')
-            raw_poles_r[t] = np.array(Rb @ Vector((-0.65, 0.40, -0.65)))
-            raw_poles_l[t] = np.array(Rb @ Vector((+0.65, 0.40, -0.65)))
-        elif weapon_mode == "thrust_linear_staff":
-            # Straight spear thrust along character forward attack axis (0, -1, 0), immune to monocular wrist-overlap yaw drift!
-            p_rad = math.radians(float(cfg.get("thrust_pitch_deg", -1.5)))
-            raw_dirs[t] = np.array([0.0, -math.cos(p_rad), math.sin(p_rad)])
-            pr = mf["E_r"] - mf["S_r"].lerp(mf["W_r"], 0.5)
-            pl = mf["E_l"] - mf["S_l"].lerp(mf["W_l"], 0.5)
-            raw_poles_r[t] = np.array(pr) if pr.length > 0.025 else (raw_poles_r[t - 1] if t > 0 else np.array([-0.6, 0.3, -0.7]))
-            raw_poles_l[t] = np.array(pl) if pl.length > 0.025 else (raw_poles_l[t - 1] if t > 0 else np.array([+0.6, 0.3, -0.7]))
-        elif weapon_mode == "leap_sagittal_cleave" and vid_pitch_deg is not None:
-            # 220-deg vertical sagittal overhead cleave arc directly from locked-camera video staff pixels!
-            p_rad = math.radians(float(vid_pitch_deg[t]))
-            raw_dirs[t] = np.array([0.0, -math.cos(p_rad), math.sin(p_rad)])
-            pr = mf["E_r"] - mf["S_r"].lerp(mf["W_r"], 0.5)
-            pl = mf["E_l"] - mf["S_l"].lerp(mf["W_l"], 0.5)
-            raw_poles_r[t] = np.array(pr) if pr.length > 0.025 else (raw_poles_r[t - 1] if t > 0 else np.array([-0.6, 0.3, -0.7]))
-            raw_poles_l[t] = np.array(pl) if pl.length > 0.025 else (raw_poles_l[t - 1] if t > 0 else np.array([+0.6, 0.3, -0.7]))
-        elif weapon_mode == "block_diagonal_shield":
-            # Preserve exact true-3D GVHMR wrist-to-wrist diagonal shield angle (immune to Pass-1 clavicle drop!)
-            wl_gv = R_yaw @ (rg.R_GV2BL @ Vector((float(j3[t, 20, 0]), float(j3[t, 20, 1]), float(j3[t, 20, 2]))))
-            wr_gv = R_yaw @ (rg.R_GV2BL @ Vector((float(j3[t, 21, 0]), float(j3[t, 21, 1]), float(j3[t, 21, 2]))))
-            d_gv = (wl_gv - wr_gv) if front_hand == "L" else (wr_gv - wl_gv)
-            raw_dirs[t] = np.array(d_gv.normalized()) if d_gv.length > 0.05 else np.array([0.85, 0.0, 0.52])
-            raw_seps[t] = max(min_sep, min(max_sep, d_gv.length * float(cfg.get("sep_scale", 0.84))))
-            pr = mf["E_r"] - mf["S_r"].lerp(mf["W_r"], 0.5)
-            pl = mf["E_l"] - mf["S_l"].lerp(mf["W_l"], 0.5)
-            raw_poles_r[t] = np.array(pr) if pr.length > 0.025 else np.array([-0.6, 0.3, -0.7])
-            raw_poles_l[t] = np.array(pl) if pl.length > 0.025 else np.array([+0.6, 0.3, -0.7])
-        else:
-            raw_dirs[t] = np.array(d.normalized()) if d.length > 0.05 else (raw_dirs[t - 1] if t > 0 else np.array([0.0, -1.0, 0.0]))
-            pr = mf["E_r"] - mf["S_r"].lerp(mf["W_r"], 0.5)
-            pl = mf["E_l"] - mf["S_l"].lerp(mf["W_l"], 0.5)
-            raw_poles_r[t] = np.array(pr) if pr.length > 0.025 else (raw_poles_r[t - 1] if t > 0 else np.array([-0.6, 0.3, -0.7]))
-            raw_poles_l[t] = np.array(pl) if pl.length > 0.025 else (raw_poles_l[t - 1] if t > 0 else np.array([+0.6, 0.3, -0.7]))
-
-    sm_ch_fwds = rg.gaussian_smooth_1d(ch_fwds, sigma=1.8)
-
-    if weapon_mode in ("monocular_planar_fit", "wilor_faithful_staff"):
-        max_pitch_deg = float(cfg.get("max_pitch_deg", 14.0))
-        dir_sigma = float(cfg.get("dir_smooth_sigma", 1.6 if weapon_mode == "wilor_faithful_staff" else 2.2))
-        sm_dirs = stabilize_weapon_axis_planar(raw_dirs, max_pitch_deg=max_pitch_deg, smooth_sigma=dir_sigma)
-    elif weapon_mode == "block_diagonal_shield":
-        dir_sigma = float(cfg.get("dir_smooth_sigma", 2.0))
-        sm_dirs = rg.gaussian_smooth_1d(raw_dirs, sigma=dir_sigma)
-        sm_dirs /= np.maximum(np.linalg.norm(sm_dirs, axis=1, keepdims=True), 1e-6)
-    elif weapon_mode in ("thrust_linear_staff", "leap_sagittal_cleave"):
-        sm_dirs = raw_dirs.copy()
-    else:
-        sm_dirs = rg.gaussian_smooth_1d(raw_dirs, sigma=2.0)
-
-    sm_seps = rg.gaussian_smooth_1d(raw_seps, sigma=1.8 if weapon_mode == "wilor_faithful_staff" else 2.2)
-    sm_poles_r = rg.gaussian_smooth_1d(raw_poles_r, sigma=2.0 if weapon_mode == "wilor_faithful_staff" else 2.4)
-    sm_poles_l = rg.gaussian_smooth_1d(raw_poles_l, sigma=2.0 if weapon_mode == "wilor_faithful_staff" else 2.4)
-
-    # Transform WiLoR hand observation vectors from GVHMR Y-up world into Blender Z-up world (including R_yaw!)
-    palm_bl = None
-    thumb_bl = None
+    # Transform WiLoR hand observation vectors into Blender Z-up world
+    palm_bl = thumb_bl = None
     if has_hands:
         palm_bl = np.zeros((target_frames, 2, 3), dtype=np.float64)
         thumb_bl = np.zeros((target_frames, 2, 3), dtype=np.float64)
         for t in range(target_frames):
             for s_i in (0, 1):
-                pv = R_yaw @ (rg.R_GV2BL @ Vector(h_palm_gv[t, s_i]))
-                tv = R_yaw @ (rg.R_GV2BL @ Vector(h_thumb_gv[t, s_i]))
+                pv = R_yaw @ (base.R_GV2BL @ Vector(h_palm_gv[t, s_i]))
+                tv = R_yaw @ (base.R_GV2BL @ Vector(h_thumb_gv[t, s_i]))
                 palm_bl[t, s_i] = np.array(pv.normalized()) if pv.length > 1e-4 else np.array([0.0, 0.0, 1.0])
                 thumb_bl[t, s_i] = np.array(tv.normalized()) if tv.length > 1e-4 else np.array([1.0, 0.0, 0.0])
 
-    # Optionally stabilize grip anchor Z toward clean attack plane (reduces monocular vertical bounce!)
-    plane_z = cfg.get("plane_z", None)
-    plane_z_blend = float(cfg.get("plane_z_blend", 0.35))
-
-    # Optional 6-DOF Weapon-Driven Sweep Arc mode (Body Prior from Mocap + Clean 6-DOF Weapon Arc)
-    arc_cfg = cfg.get("weapon_arc", None)
-    if weapon_mode == "weapon_driven_arc" and arc_cfg:
-        az0 = math.radians(float(arc_cfg.get("az_start_deg", -100.0)))
-        az1 = math.radians(float(arc_cfg.get("az_end_deg", +80.0)))
-        el0 = math.radians(float(arc_cfg.get("elev_start_deg", -4.0)))
-        el1 = math.radians(float(arc_cfg.get("elev_end_deg", +4.0)))
-        # S-curve anticipation -> explosive cleave -> follow-through phase
-        u_arr = np.linspace(0.0, 1.0, target_frames)
-        # Smoothstep with deliberate anticipation (0..0.22) -> fast horizontal cleave (0.22..0.72) -> settle (0.72..1.0)
-        s_phase = np.clip((u_arr - 0.14) / 0.64, 0.0, 1.0)
-        s_phase = s_phase * s_phase * (3.0 - 2.0 * s_phase)
-        # Small counter-windup dip at start
-        s_phase = s_phase - 0.06 * np.sin(np.clip(u_arr / 0.25, 0.0, 1.0) * math.pi)
-        sm_dirs = np.zeros((target_frames, 3), dtype=np.float64)
-        for t in range(target_frames):
-            az_t = az0 + (az1 - az0) * s_phase[t]
-            el_t = el0 + (el1 - el0) * s_phase[t]
-            ce = math.cos(el_t)
-            sm_dirs[t] = [ce * math.sin(az_t), -ce * math.cos(az_t), math.sin(el_t)]
-        sm_seps = np.full(target_frames, float(arc_cfg.get("hand_sep", 0.36)), dtype=np.float64)
-        # Override torso/pelvis yaw smoothly to stay in the anatomical +45°..+75° sweet spot behind staff azimuth!
-        body_lag_rad = math.radians(float(arc_cfg.get("body_lag_deg", 60.0)))
-        pelvis_share = float(arc_cfg.get("pelvis_share", 0.45))
-        body_yaws = np.zeros(target_frames, dtype=np.float64)
-        for t in range(target_frames):
-            az_t = az0 + (az1 - az0) * s_phase[t]
-            by = max(math.radians(-105.0), min(math.radians(105.0), az_t - body_lag_rad))
-            body_yaws[t] = by
-            Rp = Matrix.Rotation(by * pelvis_share, 3, 'Z')
-            sp = by * (1.0 - pelvis_share)
-            Rs1 = Matrix.Rotation(sp * 0.30, 3, 'Z')
-            Rs2 = Matrix.Rotation(sp * 0.35, 3, 'Z')
-            Rs3 = Matrix.Rotation(sp * 0.35, 3, 'Z')
-            mf = mocap_frames[t]
-            R_bl = list(mf["R_bl"])
-            R_bl[0] = Rp @ R_bl[0]
-            R_bl[3] = Rs1 @ Rp @ R_bl[3]
-            R_bl[6] = Rs2 @ Rs1 @ Rp @ R_bl[6]
-            R_bl[9] = Rs3 @ Rs2 @ Rs1 @ Rp @ R_bl[9]
-            R_bl[12] = Rs3 @ Rs2 @ Rs1 @ Rp @ R_bl[12]
-            mf["R_bl"] = R_bl
-        sm_poles_r = np.zeros((target_frames, 3), dtype=np.float64)
-        sm_poles_l = np.zeros((target_frames, 3), dtype=np.float64)
-        for t in range(target_frames):
-            Rb = Matrix.Rotation(body_yaws[t], 3, 'Z')
-            sm_poles_r[t] = np.array(Rb @ Vector((-0.65, 0.40, -0.65)))
-            sm_poles_l[t] = np.array(Rb @ Vector((+0.65, 0.40, -0.65)))
-
-    # Pick Yin-Yang grip signs: if WiLoR hand observation is available, vote directly from observed thumb_axis!
+    # Vote grip signs for weapon-2hand
     r_gs = float(cfg.get("r_grip_sign", +1.0))
     l_gs = float(cfg.get("l_grip_sign", -1.0))
-    if has_hands and ("r_grip_sign" not in cfg or "l_grip_sign" not in cfg):
-        for side, s_i in (("R", 1), ("L", 0)):
-            if f"{side.lower()}_grip_sign" in cfg:
-                continue
-            w_sum = 0.0
-            dot_sum = 0.0
-            for t in range(target_frames):
-                w = max(0.05, float(h_conf[t, s_i]))
-                dot_sum += w * float(np.dot(thumb_bl[t, s_i], sm_dirs[t]))
-                w_sum += w
-            mean_dot = dot_sum / max(w_sum, 1e-6)
-            gs_obs = +1.0 if mean_dot >= 0.0 else -1.0
-            mean_pz = float(np.mean(palm_bl[:, s_i, 2]))
-            print(f"  [WILOR_GRIP {action_name}.{side}] thumb·staff={mean_dot:+.3f} -> gs={gs_obs:+.0f} | mean_palm_Z={mean_pz:+.2f} ({'阳手/UP' if mean_pz>0.1 else '阴手/DN'})", flush=True)
-            if side == "R":
-                r_gs = gs_obs
-            else:
-                l_gs = gs_obs
-    elif "r_grip_sign" not in cfg or "l_grip_sign" not in cfg:
-        sample_ts = np.linspace(0, target_frames - 1, min(7, target_frames), dtype=int)
-        for side, gd in (("R", grip_r), ("L", grip_l)):
-            if f"{side.lower()}_grip_sign" in cfg:
-                continue
-            scores = {}
-            for gs in (+1.0, -1.0):
-                tot = 0.0
-                for t in sample_ts:
-                    mf = mocap_frames[t]
-                    sdir = Vector(sm_dirs[t]).normalized()
-                    S, E, W = mf[f"S_{side.lower()}"], mf[f"E_{side.lower()}"], mf[f"W_{side.lower()}"]
-                    pole = Vector(sm_poles_r[t] if side == "R" else sm_poles_l[t])
-                    pole = pole.normalized() if pole.length > 1e-4 else Vector((-1.0 if side == "R" else 1.0, 0.3, -0.7)).normalized()
-                    _, R_f_w = base.build_v2_arm_frames(S, E, W, pole)
-                    ref = Vector((0, 0, 1)) if abs(sdir.z) < 0.9 else Vector((1, 0, 0))
-                    u = (ref - sdir * ref.dot(sdir)).normalized(); v = sdir.cross(u).normalized()
-                    best_c = 1e9
-                    for k in range(16):
-                        phi = k * math.pi / 8.0
-                        pc = (u * math.cos(phi) + v * math.sin(phi)).normalized()
-                        Rh = base.build_explicit_grip_hand_rot(sdir, gs, pc, gd)
-                        wb, tw = base.decompose_forearm_hand_angles(R_f_w, Rh, gd["R_hand_to_forearm_rest"])
-                        c = wb * 5.0 + tw * 0.15 + max(0.0, tw - 95.0) * 6.0
-                        if c < best_c:
-                            best_c = c
-                    tot += best_c
-                scores[gs] = tot
-            best_gs = +1.0 if scores[+1.0] <= scores[-1.0] else -1.0
-            print(f"  [GRIP_SIGN {action_name}.{side}] score(+1)={scores[+1.0]:.1f} vs score(-1)={scores[-1.0]:.1f} -> gs={best_gs:+.0f}", flush=True)
-            if side == "R":
-                r_gs = best_gs
-            else:
-                l_gs = best_gs
+    if arm_mode == "weapon-2hand" and plan is not None:
+        if has_hands and ("r_grip_sign" not in cfg or "l_grip_sign" not in cfg):
+            for side, s_i in (("R", 1), ("L", 0)):
+                if f"{side.lower()}_grip_sign" in cfg:
+                    continue
+                w_sum = 0.0
+                dot_sum = 0.0
+                for t in range(target_frames):
+                    w = max(0.05, float(h_conf[t, s_i]))
+                    dot_sum += w * float(np.dot(thumb_bl[t, s_i], plan.dirs[t]))
+                    w_sum += w
+                mean_dot = dot_sum / max(w_sum, 1e-6)
+                gs_obs = +1.0 if mean_dot >= 0.0 else -1.0
+                if side == "R":
+                    r_gs = gs_obs
+                else:
+                    l_gs = gs_obs
+        elif "r_grip_sign" not in cfg or "l_grip_sign" not in cfg:
+            sample_ts = np.linspace(0, target_frames - 1, min(7, target_frames), dtype=int)
+            for side, gd in (("R", grip_r), ("L", grip_l)):
+                if f"{side.lower()}_grip_sign" in cfg:
+                    continue
+                scores = {}
+                for gs in (+1.0, -1.0):
+                    tot = 0.0
+                    for t in sample_ts:
+                        mf = mocap_frames[t]
+                        sdir = Vector(plan.dirs[t]).normalized()
+                        S, E, W = mf[f"S_{side.lower()}"], mf[f"E_{side.lower()}"], mf[f"W_{side.lower()}"]
+                        pole = Vector(plan.poles_r[t] if side == "R" else plan.poles_l[t])
+                        pole = pole.normalized() if pole.length > 1e-4 else Vector((-1.0 if side == "R" else 1.0, 0.3, -0.7)).normalized()
+                        _, R_f_w = base.build_v2_arm_frames(S, E, W, pole)
+                        ref = Vector((0, 0, 1)) if abs(sdir.z) < 0.9 else Vector((1, 0, 0))
+                        u_v = (ref - sdir * ref.dot(sdir)).normalized()
+                        v_v = sdir.cross(u_v).normalized()
+                        best_c = 1e9
+                        for k in range(16):
+                            phi = k * math.pi / 8.0
+                            pc = (u_v * math.cos(phi) + v_v * math.sin(phi)).normalized()
+                            Rh = base.build_explicit_grip_hand_rot(sdir, gs, pc, gd)
+                            wb, tw = base.decompose_forearm_hand_angles(R_f_w, Rh, gd["R_hand_to_forearm_rest"])
+                            c = wb * 5.0 + tw * 0.15 + max(0.0, tw - 95.0) * 6.0
+                            if c < best_c:
+                                best_c = c
+                        tot += best_c
+                    scores[gs] = tot
+                best_gs = +1.0 if scores[+1.0] <= scores[-1.0] else -1.0
+                if side == "R":
+                    r_gs = best_gs
+                else:
+                    l_gs = best_gs
 
     s_r_rail = float(cfg.get("s_r_rail", -0.52 if front_hand == "L" else +0.14))
-    r_preset = cfg.get("r_preset", "Grip_Tight")
-    l_preset = cfg.get("l_preset", "Grip_ThumbSupport")
+    carry_rail_pos = float(cfg.get("carry_rail_pos", -0.35))
+    carry_abduction_rad = math.radians(float(cfg.get("carry_abduction_deg", 14.0)))
+    max_wb_deg = float(cfg.get("max_wrist_bend_deg", 30.0))
 
-    # Pass 2: Bake clean 60fps Action on rig CTRL-* bones
+    # Pass 2: Bake clean 60fps Action on rig CTRL-* bones with explicit FrameSolverState
     old = bpy.data.actions.get(action_name)
     if old:
         bpy.data.actions.remove(old)
@@ -460,22 +521,30 @@ def retarget_decoupled_action(arm, cfg: dict, M_align, sole_offsets, grip_r, gri
     base.reset_all_ctrl_bones(arm)
     arm.animation_data.action = act
 
-    prev_eul = {}
-    prev_palms = {}
+    solver_state = strat.FrameSolverState()
+    custom_posture_mods = [
+        (m_name, reg.get_posture_modifier(m_name))
+        for m_name in posture_mods
+        if m_name not in strat.BUILTIN_POSTURE_MODIFIERS
+    ]
+
     for t in range(target_frames):
         mf = mocap_frames[t]
         R_bl = mf["R_bl"]
         h_world = mf["h_world"] + Vector((0.0, 0.0, dz_gnd))
         base.set_pose_bone_world_transform(arm, arm.pose.bones["CTRL-hips"], h_world, R_bl[0] @ M_align["CTRL-hips"])
-        for sj, bn in rg.BODY_MAP[1:]:
-            if "upper_arm" in bn or "forearm" in bn or "hand" in bn:
+        skip_arm_fk = arm_mode in ("ik-hand", "weapon-2hand")
+        for sj, bn in base.BODY_MAP[1:]:
+            if skip_arm_fk and ("upper_arm" in bn or "forearm" in bn or "hand" in bn):
                 continue
             base.set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_bl[sj] @ M_align[bn])
         for side in ("L", "R"):
+            if not skip_arm_fk:
+                arm.pose.bones[f"CTRL-forearm.{side}"].rotation_euler.y = 0.0
             arm.pose.bones[f"CTRL-clavicle.{side}"].rotation_euler = (0.0, 0.0, 0.0)
         bpy.context.view_layer.update()
 
-        # Smooth continuous airborne jump lift + C1-blended grounded dual-foot 2-bone IK (zero takeoff/touchdown snap!)
+        # Airborne jump lift + C1-blended grounded dual-foot 2-bone IK
         raw_jl = float(vid_jump_z[t]) * float(cfg.get("jump_scale", 2.1)) if vid_jump_z is not None else 0.0
         air_th = float(cfg.get("airborne_thresh_m", 0.015))
         t_air = max(0.0, min(1.0, (raw_jl - air_th) / 0.10))
@@ -488,7 +557,6 @@ def retarget_decoupled_action(arm, cfg: dict, M_align, sole_offsets, grip_r, gri
             if w_gnd >= 0.999:
                 hip_drop = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002)
             else:
-                # Capture raw airborne leg pose, solve grounded IK, then smoothly SLERP by w_gnd!
                 leg_bones = [f"CTRL-{p}.{s}" for s in ("L", "R") for p in ("thigh", "shin", "foot", "toe")]
                 air_quats = {bn: arm.pose.bones[bn].rotation_euler.to_quaternion() for bn in leg_bones}
                 air_hp = (mw @ arm.pose.bones["CTRL-hips"].head).copy()
@@ -497,11 +565,13 @@ def retarget_decoupled_action(arm, cfg: dict, M_align, sole_offsets, grip_r, gri
                 gnd_quats = {bn: arm.pose.bones[bn].rotation_euler.to_quaternion() for bn in leg_bones}
                 for bn in leg_bones:
                     q_bl = air_quats[bn].slerp(gnd_quats[bn], w_gnd)
-                    arm.pose.bones[bn].rotation_euler = q_bl.to_euler('XYZ')
+                    arm.pose.bones[bn].rotation_euler = q_bl.to_euler("XYZ")
                 hip_drop = hd_full * w_gnd
                 base.set_pose_bone_world_transform(
-                    arm, arm.pose.bones["CTRL-hips"],
-                    air_hp + Vector((0.0, 0.0, jump_lift - hip_drop)), air_hR,
+                    arm,
+                    arm.pose.bones["CTRL-hips"],
+                    air_hp + Vector((0.0, 0.0, jump_lift - hip_drop)),
+                    air_hR,
                 )
                 bpy.context.view_layer.update()
         elif jump_lift > 1e-4:
@@ -511,252 +581,220 @@ def retarget_decoupled_action(arm, cfg: dict, M_align, sole_offsets, grip_r, gri
             base.set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, jump_lift)), cur_hR)
             bpy.context.view_layer.update()
 
-        pole_r = Vector(sm_poles_r[t]); pole_r = pole_r.normalized() if pole_r.length > 1e-4 else Vector((-0.6, 0.3, -0.7)).normalized()
-        pole_l = Vector(sm_poles_l[t]); pole_l = pole_l.normalized() if pole_l.length > 1e-4 else Vector((+0.6, 0.3, -0.7)).normalized()
-        sdir = Vector(sm_dirs[t]).normalized()
-
-        # Step B (optional `overhead_cleave_align`): during airborne overhead cleave, square upper torso/head
-        # toward the sagittal cleave plane (-Y) and add gentle thoracic backward extension (+8 deg) so:
-        #   1) Staff passes straight overhead perpendicular to the character's face/coronal plane (eliminates 53° skew!)
-        #   2) Arms rise symmetrically on either side of head instead of left arm cutting across forehead
-        #   3) Combined with +20° clavicle shrug, shoulder sockets lift ~7-8 cm for reach-safe overhead clearance!
+        # Built-in posture modifiers: overhead_torso_align & head_forward_gaze
         ov_w = 0.0
-        if weapon_mode == "leap_sagittal_cleave" and bool(cfg.get("overhead_cleave_align", False)) and vid_pitch_deg is not None:
+        if "overhead_torso_align" in posture_set and vid_pitch_deg is not None:
             ov_u = max(0.0, min(1.0, (float(vid_pitch_deg[t]) - 25.0) / 75.0))
             ov_w = ov_u * ov_u * (3.0 - 2.0 * ov_u)
             if ov_w > 1e-4:
-                # Measure current chest & head yaw relative to -Y attack plane
-                def _bone_fwd_xy(bn_name):
-                    pb_x = arm.pose.bones[bn_name]
-                    db_x = arm.data.bones[bn_name]
-                    R_cur = (mw @ pb_x.matrix).to_3x3()
-                    R_rst = (mw @ db_x.matrix_local).to_3x3()
-                    f_v = R_cur @ (R_rst.transposed() @ Vector((0.0, -1.0, 0.0)))
-                    return math.atan2(f_v.x, -f_v.y)
+                _apply_overhead_torso_align(arm, ov_w, w_air)
+        if "head_forward_gaze" in posture_set:
+            _apply_head_forward_gaze(arm, float(cfg.get("head_forward_weight", 0.85)))
 
-                az_ch = _bone_fwd_xy("DEF-spine.003")
-                # Counter-yaw torso smoothly so chest squares up to ~+4 deg (perpendicular to staff!)
-                dyaw_total = -az_ch * 0.90 * ov_w
-                # Airborne hips absorb 45% (legs follow cleanly in mid-air without foot slip since w_air~1),
-                # spine.001/.002/.003 absorb remaining 55% cleanly!
-                h_share = 0.45 * w_air
-                R_hy = Matrix.Rotation(dyaw_total * h_share, 3, 'Z')
-                pb_h = arm.pose.bones["CTRL-hips"]
-                cur_hp = (mw @ pb_h.head).copy()
-                cur_hR = (mw @ pb_h.matrix).to_3x3()
-                base.set_pose_bone_world_transform(arm, pb_h, cur_hp, R_hy @ cur_hR)
+        # Custom downstream --plugin posture modifiers (pre-arm)
+        for m_name, m_fn in custom_posture_mods:
+            m_fn(arm, {"frame": t, "total_frames": target_frames, "cfg": cfg, "w_air": w_air, "phase": "pre_arm"})
+
+        # Arm & Weapon Solve by arm_mode
+        if arm_mode == "ik-hand":
+            for side, gd in (("L", grip_l), ("R", grip_r)):
+                w_tgt = mf[f"W_{side.lower()}"] + Vector((0.0, 0.0, dz_gnd - hip_drop + jump_lift))
+                pole = mf[f"E_{side.lower()}"] - mf[f"S_{side.lower()}"].lerp(mf[f"W_{side.lower()}"], 0.5)
+                pole = pole.normalized() if pole.length > 1e-4 else Vector((+1.0 if side == "L" else -1.0, 0.3, -0.7)).normalized()
+                base.solve_relaxed_free_arm_ik(arm, side, w_tgt, gd, pole, forearm_roll_deg=0.0)
+
+        elif arm_mode == "weapon-carry":
+            gd_c = grip_r if carry_hand == "R" else grip_l
+            if abs(carry_abduction_rad) > 1e-5:
+                s_l_live = mw @ arm.pose.bones["DEF-upper_arm.L"].head
+                s_r_live = mw @ arm.pose.bones["DEF-upper_arm.R"].head
+                v_lr_live = s_l_live - s_r_live
+                cf_live = Vector((v_lr_live.x, v_lr_live.y, 0.0)).cross(Vector((0.0, 0.0, 1.0)))
+                cf_live = cf_live.normalized() if cf_live.length > 1e-4 else Vector((0.0, -1.0, 0.0))
+                sgn_ab = +1.0 if carry_hand == "L" else -1.0
+                R_abd = Matrix.Rotation(carry_abduction_rad * sgn_ab, 3, cf_live)
+                R_u_cur = (mw @ arm.pose.bones[f"DEF-upper_arm.{carry_hand}"].matrix).to_3x3()
+                base.set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-upper_arm.{carry_hand}"], R_abd @ R_u_cur)
                 bpy.context.view_layer.update()
 
-                # Apply remaining yaw + gentle thoracic backward extension (+8 deg around world +X) across spine
-                rem_y = dyaw_total * (1.0 - h_share)
-                ext_rad = math.radians(8.0 * ov_w)  # +X rotation tilts torso head (+Z) slightly backward (+Y) -> chest open!
-                for bn_s, wy, wx in (
-                    ("CTRL-spine.001", 0.25, 0.0),
-                    ("CTRL-spine.002", 0.35, 0.45),
-                    ("CTRL-spine.003", 0.40, 0.55),
-                ):
-                    pb_s = arm.pose.bones[bn_s]
-                    R_cur = (mw @ pb_s.matrix).to_3x3()
-                    # Note: around +X (character left), -angle tilts +Z backward toward +Y (thoracic extension)!
-                    R_delta = Matrix.Rotation(rem_y * wy, 3, 'Z') @ Matrix.Rotation(-ext_rad * wx, 3, 'X')
-                    base.set_pose_bone_world_rot(arm, pb_s, R_delta @ R_cur)
-                    bpy.context.view_layer.update()
+            R_f_cur = (mw @ arm.pose.bones[f"DEF-forearm.{carry_hand}"].matrix).to_3x3()
+            R_h_cur = (mw @ arm.pose.bones[f"DEF-hand.{carry_hand}"].matrix).to_3x3()
+            R_h_safe = _clamp_wrist_world_rot(R_f_cur, R_h_cur, gd_c["R_hand_to_forearm_rest"], max_wb_deg)
+            base.set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-hand.{carry_hand}"], R_h_safe)
+            arm.pose.bones[f"CTRL-forearm.{carry_hand}"].rotation_euler.y = 0.0
+            bpy.context.view_layer.update()
 
-                # Square head yaw to dead-forward (0 deg) and counter-pitch chin forward (+10 deg) so eyes lock onto target!
-                az_hd = _bone_fwd_xy("DEF-head")
-                dyaw_hd = -az_hd * 0.92 * ov_w
-                pitch_hd = math.radians(+10.0 * ov_w)  # +X tilts head slightly forward/down toward target
-                for bn_n, frac in (("CTRL-neck", 0.35), ("CTRL-head", 0.65)):
-                    pb_n = arm.pose.bones[bn_n]
-                    R_cur = (mw @ pb_n.matrix).to_3x3()
-                    R_nd = Matrix.Rotation(dyaw_hd * frac, 3, 'Z') @ Matrix.Rotation(pitch_hd * frac, 3, 'X')
-                    base.set_pose_bone_world_rot(arm, pb_n, R_nd @ R_cur)
-                    bpy.context.view_layer.update()
+            hm_live = mw @ arm.pose.bones[f"DEF-hand.{carry_hand}"].matrix
+            grip_ctr_w = hm_live @ gd_c["grip_ctr_loc"]
+            s_ax = (hm_live.to_3x3() @ gd_c["staff_ax_loc"]).normalized()
+            if "weapon_floor_clamp" in posture_set:
+                s_ax_np = strat.clamp_weapon_axis_floor_np(
+                    np.array([grip_ctr_w.x, grip_ctr_w.y, grip_ctr_w.z]),
+                    np.array([s_ax.x, s_ax.y, s_ax.z]),
+                    carry_rail_pos,
+                    weapon_spec.half_length_m,
+                    float(cfg.get("weapon_floor_z", 0.028)),
+                )
+                s_ax = Vector((float(s_ax_np[0]), float(s_ax_np[1]), float(s_ax_np[2]))).normalized()
+            up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < 0.92 else Vector((1.0, 0.0, 0.0))
+            x_st = s_ax.cross(up_ref).normalized()
+            z_st = x_st.cross(s_ax).normalized()
+            R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
+            C_staff = grip_ctr_w - s_ax * carry_rail_pos
+            base.set_pose_bone_world_transform(arm, arm.pose.bones[weapon_spec.ctrl_weapon_bone], C_staff, R_staff_w)
+            if carry_hand == "R":
+                if weapon_spec.mch_grip_r_bone in arm.pose.bones:
+                    arm.pose.bones[weapon_spec.mch_grip_r_bone].location = Vector((0.0, carry_rail_pos, 0.0))
+                if weapon_spec.mch_grip_l_bone in arm.pose.bones:
+                    arm.pose.bones[weapon_spec.mch_grip_l_bone].location = Vector((0.0, carry_rail_pos + 0.28 - weapon_spec.grip_l_rest_offset_y, 0.0))
+            else:
+                if weapon_spec.mch_grip_l_bone in arm.pose.bones:
+                    arm.pose.bones[weapon_spec.mch_grip_l_bone].location = Vector((0.0, carry_rail_pos - weapon_spec.grip_l_rest_offset_y, 0.0))
+                if weapon_spec.mch_grip_r_bone in arm.pose.bones:
+                    arm.pose.bones[weapon_spec.mch_grip_r_bone].location = Vector((0.0, carry_rail_pos - 0.28, 0.0))
+            bpy.context.view_layer.update()
 
-        if bool(cfg.get("head_forward_align", False)):
-            # Gently align head/neck gaze straight forward (-Y) so defender stares directly at incoming threat
-            hd_w = float(cfg.get("head_forward_weight", 0.85))
-            pb_hd = arm.pose.bones["DEF-head"]
-            R_hd = (mw @ pb_hd.matrix).to_3x3()
-            R_hd_r = (mw @ arm.data.bones["DEF-head"].matrix_local).to_3x3()
-            fwd_hd = R_hd @ (R_hd_r.transposed() @ Vector((0.0, -1.0, 0.0)))
-            az_hd = math.atan2(fwd_hd.x, -fwd_hd.y)
-            dyaw_hd = -az_hd * hd_w
-            for bn_n, frac in (("CTRL-neck", 0.35), ("CTRL-head", 0.65)):
-                pb_n = arm.pose.bones[bn_n]
-                R_cur = (mw @ pb_n.matrix).to_3x3()
-                base.set_pose_bone_world_rot(arm, pb_n, Matrix.Rotation(dyaw_hd * frac, 3, 'Z') @ R_cur)
+        elif arm_mode == "weapon-2hand" and plan is not None:
+            pole_r = Vector(plan.poles_r[t])
+            pole_r = pole_r.normalized() if pole_r.length > 1e-4 else Vector((-0.6, 0.3, -0.7)).normalized()
+            pole_l = Vector(plan.poles_l[t])
+            pole_l = pole_l.normalized() if pole_l.length > 1e-4 else Vector((+0.6, 0.3, -0.7)).normalized()
+            sdir = Vector(plan.dirs[t]).normalized()
+            sep = float(plan.seps[t])
+
+            if ov_w > 1e-4 and "overhead_torso_align" in posture_set:
+                sep = sep * (1.0 - ov_w) + 0.26 * ov_w
+
+            r_tgt = _compute_anchor_from_plan(
+                arm,
+                t,
+                mf,
+                plan,
+                cfg,
+                dz_gnd,
+                hip_drop,
+                jump_lift,
+                sep,
+                sdir,
+                front_hand,
+                default_chest_z,
+                w_mid_z_ref,
+            )
+
+            if "s_l_rail_fixed" in cfg:
+                s_l_rail_t = float(cfg["s_l_rail_fixed"])
+                s_r_rail_t = (s_l_rail_t - sep) if front_hand == "L" else (s_l_rail_t + sep)
+            else:
+                s_r_rail_t = s_r_rail
+                s_l_rail_t = (s_r_rail + sep) if front_hand == "L" else (s_r_rail - sep)
+
+            pref_r_p = Vector(palm_bl[t, 1]).normalized() if palm_bl is not None else None
+            pref_l_p = Vector(palm_bl[t, 0]).normalized() if palm_bl is not None else None
+            if ov_w > 1e-4 and "overhead_torso_align" in posture_set:
+                ov_pr = Vector((+0.92, 0.0, -0.38)).normalized()
+                ov_pl = Vector((-0.92, 0.0, -0.38)).normalized()
+                pref_r_p = pref_r_p.lerp(ov_pr, ov_w).normalized() if pref_r_p is not None else ov_pr
+                pref_l_p = pref_l_p.lerp(ov_pl, ov_w).normalized() if pref_l_p is not None else ov_pl
+
+            p_weight = float(cfg.get("palm_weight", 180.0 if palm_bl is not None else 4.0))
+            if bool(cfg.get("conf_gate_palm", False)) and h_conf is not None:
+                c_avg = 0.5 * (float(h_conf[t, 0]) + float(h_conf[t, 1]))
+                u_c = max(0.0, min(1.0, (c_avg - 0.10) / 0.35))
+                w_c = u_c * u_c * (3.0 - 2.0 * u_c)
+                p_weight = 4.0 + (p_weight - 4.0) * w_c
+            tw_free = float(cfg.get("tw_free_deg", 148.0 if palm_bl is not None else 95.0))
+            l_reach = float(cfg.get("l_reach_ratio", plan.defaults.get("l_reach_ratio", 0.89)))
+
+            use_clav_shrug = "clavicle_shrug" in posture_set
+            clav_rots = {}
+            auto_cons = []
+            if use_clav_shrug:
+                l_tgt_approx = r_tgt - sdir * sep if front_hand == "R" else r_tgt + sdir * sep
+                for side, ht in (("R", r_tgt), ("L", l_tgt_approx)):
+                    pb_auto = arm.pose.bones.get(f"MCH-clavicle_auto.{side}")
+                    if pb_auto:
+                        for c in pb_auto.constraints:
+                            auto_cons.append((c, c.mute))
+                            c.mute = True
+                    clav_rots[side] = compute_smooth_clavicle_world_rot(arm, side, ht)
+                    base.set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-clavicle.{side}"], clav_rots[side])
                 bpy.context.view_layer.update()
 
-        sep = float(sm_seps[t])
-        r_tgt = mf["W_r"] + Vector((0.0, 0.0, dz_gnd - hip_drop + jump_lift))
-        if weapon_mode == "block_diagonal_shield":
-            # Center diagonal iron-bar shield cleanly in front of chest with subtle live GVHMR breathing delta
-            C_ch = mw @ arm.pose.bones["DEF-spine.002"].head
-            cf = Vector(sm_ch_fwds[t]).normalized()
-            guard_dist = float(cfg.get("guard_dist_m", 0.33))
-            guard_z = float(cfg.get("guard_z_m", 1.04))
-            w_mid_z = 0.5 * (mf["W_r"].z + mf["W_l"].z) + dz_gnd
-            z_ref = float(np.mean([0.5 * (m["W_r"].z + m["W_l"].z) + dz_gnd for m in mocap_frames]))
-            breath_dz = (w_mid_z - z_ref)
-            guard_x_off = float(cfg.get("guard_x_offset_m", 0.0))
-            grip_mid = Vector((C_ch.x + cf.x * guard_dist + guard_x_off, C_ch.y + cf.y * guard_dist, guard_z + breath_dz))
-            r_tgt = grip_mid - sdir * (sep * 0.5) if front_hand == "L" else grip_mid + sdir * (sep * 0.5)
-        elif weapon_mode == "leap_sagittal_cleave":
-            # Center BOTH hands around live two-hand midpoint so neither arm over-reaches during 185-deg overhead cleave!
-            grip_mid = mf["W_r"].lerp(mf["W_l"], 0.5) + Vector((0.0, 0.0, dz_gnd - hip_drop + jump_lift))
-            r_tgt = grip_mid - sdir * (sep * 0.5) if front_hand == "L" else grip_mid + sdir * (sep * 0.5)
-        elif weapon_mode == "torso_whip_staff":
-            C_ch = mw @ arm.pose.bones["DEF-spine.002"].head
-            cf = Vector(sm_ch_fwds[t]).normalized()
-            arc_r = float(cfg.get("arc_radius", 0.41))
-            w_opt_z = (mf["W_r"].z + mf["W_l"].z) * 0.5 + dz_gnd
-            arc_z = float(cfg.get("arc_z", 1.04))
-            z_blend = float(cfg.get("plane_z_blend", 0.65))
-            grip_mid = Vector((C_ch.x + cf.x * arc_r, C_ch.y + cf.y * arc_r, w_opt_z * (1.0 - z_blend) + arc_z * z_blend))
-            sep_h = float(sm_seps[t]) * 0.5
-            r_tgt = grip_mid - sdir * sep_h if front_hand == "L" else grip_mid + sdir * sep_h
-        elif weapon_mode == "weapon_driven_arc" and arc_cfg:
-            C_ch = mw @ arm.pose.bones["DEF-spine.002"].head
-            arc_r = float(arc_cfg.get("arc_radius", 0.42))
-            arc_z = float(arc_cfg.get("arc_z", 1.04))
-            # Exact axis-agnostic chest forward direction from body_yaws[t]!
-            ch_fwd = (Matrix.Rotation(body_yaws[t], 3, 'Z') @ Vector((0.0, -1.0, 0.0))).normalized()
-            pivot = Vector((C_ch.x, C_ch.y, arc_z))
-            grip_mid = pivot + ch_fwd * arc_r
-            sep_h = float(sm_seps[t]) * 0.5
-            r_tgt = grip_mid - sdir * sep_h if front_hand == "L" else grip_mid + sdir * sep_h
-        elif plane_z is not None and weapon_mode in ("monocular_planar_fit", "wilor_faithful_staff", "thrust_linear_staff"):
-            r_tgt.z = r_tgt.z * (1.0 - plane_z_blend) + float(plane_z) * plane_z_blend
+                if ov_w > 1e-4 and "overhead_torso_align" in posture_set:
+                    S_L_live = mw @ arm.pose.bones["DEF-upper_arm.L"].head
+                    S_R_live = mw @ arm.pose.bones["DEF-upper_arm.R"].head
+                    S_mid_live = 0.5 * (S_L_live + S_R_live)
+                    H_top_live = mw @ arm.pose.bones["DEF-head"].tail
+                    arm_len = arm.data.bones["DEF-upper_arm.L"].length + arm.data.bones["DEF-forearm.L"].length
+                    ideal_z = min(S_mid_live.z + 0.435, max(H_top_live.z + 0.10, S_mid_live.z + 0.38))
+                    ideal_mid = Vector((S_mid_live.x, S_mid_live.y - 0.02, ideal_z))
+                    cur_mid = (r_tgt - sdir * (sep * 0.5)) if front_hand == "R" else (r_tgt + sdir * (sep * 0.5))
+                    blended_mid = cur_mid.lerp(ideal_mid, ov_w)
 
-        sep = float(sm_seps[t])
-        if ov_w > 1e-4 and weapon_mode == "leap_sagittal_cleave" and bool(cfg.get("overhead_cleave_align", False)):
-            # Tighten two-hand grip spacing smoothly toward 0.26 m at overhead apex so hands lift
-            # cleanly together above the head without colliding with headgear or back props!
-            sep = sep * (1.0 - ov_w) + 0.26 * ov_w
-        if "s_l_rail_fixed" in cfg:
-            # Dynamic front-hand sliding rail (exact Wushu thrust slide & overhead leap-slam grip slide!)
-            s_l_rail_t = float(cfg["s_l_rail_fixed"])
-            s_r_rail_t = (s_l_rail_t - sep) if front_hand == "L" else (s_l_rail_t + sep)
-        else:
-            s_r_rail_t = s_r_rail
-            s_l_rail_t = (s_r_rail + sep) if front_hand == "L" else (s_r_rail - sep)
+                    max_r = 0.88 * arm_len
+                    for _ in range(3):
+                        rt_chk = blended_mid + sdir * (sep * 0.5) if front_hand == "R" else blended_mid - sdir * (sep * 0.5)
+                        lt_chk = blended_mid - sdir * (sep * 0.5) if front_hand == "R" else blended_mid + sdir * (sep * 0.5)
+                        d_r = (rt_chk - S_R_live).length
+                        d_l = (lt_chk - S_L_live).length
+                        if max(d_r, d_l) <= max_r:
+                            break
+                        scale_in = max_r / max(d_r, d_l)
+                        blended_mid = S_mid_live + (blended_mid - S_mid_live) * scale_in
 
-        pref_r_p = Vector(palm_bl[t, 1]).normalized() if palm_bl is not None else None
-        pref_l_p = Vector(palm_bl[t, 0]).normalized() if palm_bl is not None else None
-        if ov_w > 1e-4 and weapon_mode == "leap_sagittal_cleave" and bool(cfg.get("overhead_cleave_align", False)):
-            # When staff runs straight overhead along sagittal Y-Z plane, natural anatomical grip has
-            # Right palm facing inward (+X) and Left palm facing inward (-X) -> neutral ~15 deg wrist!
-            ov_pr = Vector((+0.92, 0.0, -0.38)).normalized()
-            ov_pl = Vector((-0.92, 0.0, -0.38)).normalized()
-            pref_r_p = pref_r_p.lerp(ov_pr, ov_w).normalized() if pref_r_p is not None else ov_pr
-            pref_l_p = pref_l_p.lerp(ov_pl, ov_w).normalized() if pref_l_p is not None else ov_pl
-        p_weight = float(cfg.get("palm_weight", 180.0 if palm_bl is not None else 4.0))
-        if bool(cfg.get("conf_gate_palm", False)) and h_conf is not None:
-            # Smooth C1 confidence ramp (ZERO 1-frame on/off step snap!)
-            c_avg = 0.5 * (float(h_conf[t, 0]) + float(h_conf[t, 1]))
-            u_c = max(0.0, min(1.0, (c_avg - 0.10) / 0.35))
-            w_c = u_c * u_c * (3.0 - 2.0 * u_c)
-            p_weight = 4.0 + (p_weight - 4.0) * w_c
-        tw_free = float(cfg.get("tw_free_deg", 148.0 if palm_bl is not None else 95.0))
-        l_reach = float(cfg.get("l_reach_ratio", 0.96 if weapon_mode == "wilor_faithful_staff" else 0.89))
+                    r_tgt = blended_mid + sdir * (sep * 0.5) if front_hand == "R" else blended_mid - sdir * (sep * 0.5)
+                    pole_r = pole_r.lerp(Vector((-0.90, -0.32, -0.15)).normalized(), ov_w * 0.65).normalized()
+                    pole_l = pole_l.lerp(Vector((+0.90, -0.32, -0.15)).normalized(), ov_w * 0.65).normalized()
 
-        stab_clav = bool(cfg.get("stabilize_clavicles", False))
-        clav_rots = {}
-        auto_cons = []
-        if stab_clav:
-            l_tgt_approx = r_tgt - sdir * sep if front_hand == "R" else r_tgt + sdir * sep
-            for side, ht in (("R", r_tgt), ("L", l_tgt_approx)):
-                pb_auto = arm.pose.bones.get(f"MCH-clavicle_auto.{side}")
-                if pb_auto:
-                    for c in pb_auto.constraints:
-                        auto_cons.append((c, c.mute))
-                        c.mute = True
-                clav_rots[side] = compute_smooth_clavicle_world_rot(arm, side, ht)
-                base.set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-clavicle.{side}"], clav_rots[side])
-            bpy.context.view_layer.update()
+            if "weapon_floor_clamp" in posture_set:
+                sdir_np = strat.clamp_weapon_axis_floor_np(
+                    np.array([r_tgt.x, r_tgt.y, r_tgt.z]),
+                    np.array([sdir.x, sdir.y, sdir.z]),
+                    s_r_rail_t,
+                    weapon_spec.half_length_m,
+                    float(cfg.get("weapon_floor_z", 0.028)),
+                )
+                sdir = Vector((float(sdir_np[0]), float(sdir_np[1]), float(sdir_np[2]))).normalized()
 
-            # Step B: After clavicles are naturally shrugged UP, place overhead grip_mid cleanly above
-            # head top AND strictly inside BOTH arms' 87% comfortable reach sphere (zero wrist over-reach!).
-            if ov_w > 1e-4 and weapon_mode == "leap_sagittal_cleave":
-                S_L_live = mw @ arm.pose.bones["DEF-upper_arm.L"].head
-                S_R_live = mw @ arm.pose.bones["DEF-upper_arm.R"].head
-                S_mid_live = 0.5 * (S_L_live + S_R_live)
-                H_top_live = mw @ arm.pose.bones["DEF-head"].tail
-                arm_len = arm.data.bones["DEF-upper_arm.L"].length + arm.data.bones["DEF-forearm.L"].length
-                # Ideal overhead anchor: centered on live shoulders X, slightly forward of skull (-0.02m Y),
-                # cleanly +10cm above head top (strictly within ~88% of lifted shoulder-to-wrist reach!)
-                ideal_z = min(S_mid_live.z + 0.435, max(H_top_live.z + 0.10, S_mid_live.z + 0.38))
-                ideal_mid = Vector((S_mid_live.x, S_mid_live.y - 0.02, ideal_z))
-                cur_mid = (r_tgt - sdir * (sep * 0.5)) if front_hand == "R" else (r_tgt + sdir * (sep * 0.5))
-                blended_mid = cur_mid.lerp(ideal_mid, ov_w)
+            base.place_weapon_and_solve_hands(
+                arm,
+                r_tgt,
+                sdir,
+                s_r_rail_t,
+                s_l_rail_t,
+                grip_r,
+                grip_l,
+                pole_r,
+                pole_l,
+                two_handed=True,
+                pref_r_palm=pref_r_p,
+                pref_l_palm=pref_l_p,
+                r_grip_sign=r_gs,
+                l_grip_sign=l_gs,
+                prev_palms=solver_state.prev_palms,
+                max_swivel_deg=56,
+                palm_weight=p_weight,
+                tw_free_deg=tw_free,
+                l_reach_ratio=l_reach,
+                ctrl_weapon_bone=weapon_spec.ctrl_weapon_bone,
+                mch_grip_r_bone=weapon_spec.mch_grip_r_bone,
+                mch_grip_l_bone=weapon_spec.mch_grip_l_bone,
+                grip_l_rest_offset_y=weapon_spec.grip_l_rest_offset_y,
+            )
 
-                # Hard reach-sphere safety cap: ensure BOTH hands stay <= 88% arm length so IK NEVER breaks wrist!
-                max_r = 0.88 * arm_len
-                for _ in range(3):
-                    rt_chk = blended_mid + sdir * (sep * 0.5) if front_hand == "R" else blended_mid - sdir * (sep * 0.5)
-                    lt_chk = blended_mid - sdir * (sep * 0.5) if front_hand == "R" else blended_mid + sdir * (sep * 0.5)
-                    d_r = (rt_chk - S_R_live).length
-                    d_l = (lt_chk - S_L_live).length
-                    if max(d_r, d_l) <= max_r:
-                        break
-                    # Pull blended_mid gently toward S_mid_live proportionally
-                    scale_in = max_r / max(d_r, d_l)
-                    blended_mid = S_mid_live + (blended_mid - S_mid_live) * scale_in
+            if use_clav_shrug:
+                for c, was_muted in auto_cons:
+                    c.mute = was_muted
+                bpy.context.view_layer.update()
+                for side in ("R", "L"):
+                    base.set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-clavicle.{side}"], clav_rots[side])
+                bpy.context.view_layer.update()
 
-                r_tgt = blended_mid + sdir * (sep * 0.5) if front_hand == "R" else blended_mid - sdir * (sep * 0.5)
-                # Gentle outward elbow flare (keeps elbows cleanly outside ears without inverting forearms!)
-                pole_r = pole_r.lerp(Vector((-0.90, -0.32, -0.15)).normalized(), ov_w * 0.65).normalized()
-                pole_l = pole_l.lerp(Vector((+0.90, -0.32, -0.15)).normalized(), ov_w * 0.65).normalized()
-
-        # Analytical staff floor-contact guard: prevent either staff ferrule (±1.072m, r=2.5cm)
-        # from stabbing below Z=0 on low crouch/slam frames (zero effect whenever staff is above floor!).
-        if bool(cfg.get("clamp_staff_floor", True)):
-            half_len = 1.072
-            z_tip_min = float(cfg.get("staff_floor_z", 0.028))  # 2.5cm end radius + 3mm clearance
-            l_fwd = half_len - s_r_rail_t
-            l_bck = -half_len - s_r_rail_t
-            z_fwd = r_tgt.z + l_fwd * sdir.z
-            z_bck = r_tgt.z + l_bck * sdir.z
-            new_sz = None
-            if z_fwd < z_tip_min and l_fwd > 1e-3:
-                new_sz = max(-0.98, min(0.98, (z_tip_min - r_tgt.z) / l_fwd))
-            elif z_bck < z_tip_min and l_bck < -1e-3:
-                new_sz = max(-0.98, min(0.98, (z_tip_min - r_tgt.z) / l_bck))
-            if new_sz is not None:
-                h_xy = math.hypot(sdir.x, sdir.y)
-                new_h = math.sqrt(max(1e-6, 1.0 - new_sz * new_sz))
-                if h_xy > 1e-4:
-                    sdir = Vector((sdir.x * (new_h / h_xy), sdir.y * (new_h / h_xy), new_sz)).normalized()
-                else:
-                    sdir = Vector((0.0, -new_h, new_sz)).normalized()
-
-        base.place_weapon_and_solve_hands(
-            arm, r_tgt, sdir, s_r_rail_t, s_l_rail_t,
-            grip_r, grip_l, pole_r, pole_l,
-            two_handed=True,
-            pref_r_palm=pref_r_p, pref_l_palm=pref_l_p,
-            r_grip_sign=r_gs, l_grip_sign=l_gs,
-            prev_palms=prev_palms,
-            max_swivel_deg=56,
-            palm_weight=p_weight, tw_free_deg=tw_free, l_reach_ratio=l_reach,
-        )
-
-        if stab_clav:
-            # Restore MCH-clavicle_auto constraints intact, then re-set CTRL-clavicle to exact same R_cl
-            # so DEF-clavicle & DEF-upper_arm.head move 0.000mm and grip lock stays 0.00cm!
-            for c, was_muted in auto_cons:
-                c.mute = was_muted
-            bpy.context.view_layer.update()
-            for side in ("R", "L"):
-                base.set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-clavicle.{side}"], clav_rots[side])
-            bpy.context.view_layer.update()
+        # Hands & optional WiLoR finger curl modulation
         base.set_hand_pose_preset(arm, "R", r_preset)
         base.set_hand_pose_preset(arm, "L", l_preset)
-        # Subtle finger tightness modulation from WiLoR observed curl (strictly clamped to prevent shaft clipping!)
         if h_curl is not None and bool(cfg.get("use_finger_curl", True)):
             for side, s_i in (("R", 1), ("L", 0)):
-                # Modulate thumb & index slightly toward observed curl [0.78..1.10] around calibrated Ø3.8cm grip
                 th_scale = 0.82 + 0.28 * float(h_curl[t, s_i, 0])
                 ix_scale = 0.85 + 0.22 * float(h_curl[t, s_i, 1])
                 for seg in ("01", "02", "03"):
@@ -766,34 +804,44 @@ def retarget_decoupled_action(arm, cfg: dict, M_align, sole_offsets, grip_r, gri
                     pb_ix = arm.pose.bones.get(f"CTRL-index.{seg}.{side}")
                     if pb_ix:
                         pb_ix.rotation_euler = (pb_ix.rotation_euler.x * ix_scale, pb_ix.rotation_euler.y, pb_ix.rotation_euler.z)
+
+        # Custom downstream --plugin posture modifiers (post-arm)
+        for m_name, m_fn in custom_posture_mods:
+            m_fn(arm, {"frame": t, "total_frames": target_frames, "cfg": cfg, "w_air": w_air, "phase": "post_arm"})
+
         bpy.context.view_layer.update()
-        base.keyframe_ctrl_bones(arm, ctrl_names, t + 1, prev_eul)
+        base.keyframe_ctrl_bones(arm, ctrl_names, t + 1, solver_state.prev_eul)
 
     for lay in act.layers:
         for st in lay.strips:
             for cb in st.channelbags:
                 for fc in cb.fcurves:
                     for kp in fc.keyframe_points:
-                        kp.interpolation = 'LINEAR'
+                        kp.interpolation = "LINEAR"
                     fc.update()
 
     arm.animation_data.action = None
-    print(f"[DECOUPLED->V2] Built `{action_name}` ({target_frames}f, mode={weapon_mode}, yaw={yaw_deg:+.1f}°, gs=R:{r_gs:+.0f}/L:{l_gs:+.0f})", flush=True)
+    print(
+        f"[COUPLED-IK] Built `{action_name}` ({target_frames}f, arm_mode={arm_mode}, "
+        f"strategy={weapon_strategy_name}, yaw={yaw_deg:+.1f}°, gs=R:{r_gs:+.0f}/L:{l_gs:+.0f})",
+        flush=True,
+    )
     return act
 
 
 def main():
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="BYOMocap Coupled-IK Retargeter")
-    ap.add_argument("--config", required=True, help="Action JSON config (single dict or list of dicts)")
+    ap.add_argument("--config", required=True, help="ActionRecipe JSON config (single dict or list of dicts)")
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
-    ap.add_argument("--rig-profile", default="", help="Optional JSON rig profile (configs/rig_profiles/*.json)")
-    ap.add_argument("--npz-override", default="", help="Optional fullbody .npz path overriding `npz` in every matched action config")
+    ap.add_argument("--rig-profile", default="", help="Optional JSON RigProfile (configs/rig_profiles/*.json)")
+    ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom strategies/modifiers/contracts")
+    ap.add_argument("--npz-override", default="", help="Optional fullbody .npz path overriding `npz` in every matched ActionRecipe")
     ap.add_argument("--action-filter", default="", help="Optional comma-separated action names or tags to process from --config")
     ap.add_argument("--blend-out", default="", help="Optional output .blend path (defaults to in-place if --save)")
     ap.add_argument("--save", action="store_true")
-    ap.add_argument("--anims-out", default="", help="Recommended animation-only .glb output path (e.g. anim_hero_combat.glb; 0 meshes, pure DEF-* 60fps clips without re-exporting character geometry)")
-    ap.add_argument("--export-glb-dir", default="", help="Optional output directory to export both model and animation .glb files (defaults to character_model.glb + character_anims.glb)")
+    ap.add_argument("--anims-out", default="", help="Recommended animation-only .glb output path (e.g. anim_hero_combat.glb; 0 meshes, pure DEF-* 60fps clips)")
+    ap.add_argument("--export-glb-dir", default="", help="Optional output directory to export both model and animation .glb files")
     ap.add_argument("--eval-dir", default="/tmp/byomocap_gate4_eval")
     ap.add_argument("--tag", default="byomocap")
     ap.add_argument("--render", action="store_true")
@@ -807,8 +855,10 @@ def main():
             f"BYOMocap requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
         )
 
+    registry = strat.create_default_registry(plugins=args.plugin)
     profile = base.load_rig_profile(args.rig_profile or None)
-    cfgs = json.loads(open(args.config).read())
+    weapon_spec = strat.resolve_weapon_spec(profile)
+    cfgs = json.loads(Path(args.config).read_text(encoding="utf-8"))
     if isinstance(cfgs, dict):
         cfgs = [cfgs]
     if args.action_filter:
@@ -827,27 +877,54 @@ def main():
     scene.render.fps_base = 1.0
 
     arm = base.resolve_armature(profile)
-    grip_r = base.measure_curled_grip_data(arm, "R")
-    grip_l = base.measure_curled_grip_data(arm, "L")
-    sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"))
-    M_align = rg.compute_rest_alignment(arm)
+    grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
+    grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
+    sole_offsets = base.measure_rest_sole_offsets(
+        arm,
+        profile.get("footwear_meshes"),
+        def_bones=profile.get("def_bones"),
+    )
+    M_align = base.compute_rest_alignment(arm)
 
     ctrl_names = [
         "CTRL-root", "CTRL-hips", "CTRL-spine.001", "CTRL-spine.002", "CTRL-spine.003", "CTRL-neck", "CTRL-head",
         "CTRL-clavicle.L", "CTRL-clavicle.R",
         "CTRL-upper_arm.L", "CTRL-forearm.L", "CTRL-hand.L",
         "CTRL-upper_arm.R", "CTRL-forearm.R", "CTRL-hand.R",
-        "CTRL-weapon", "MCH-grip.R", "MCH-grip.L",
+        weapon_spec.ctrl_weapon_bone, weapon_spec.mch_grip_r_bone, weapon_spec.mch_grip_l_bone,
         "CTRL-thigh.L", "CTRL-shin.L", "CTRL-foot.L", "CTRL-toe.L",
         "CTRL-thigh.R", "CTRL-shin.R", "CTRL-foot.R", "CTRL-toe.R",
-    ] + [b.name for b in arm.pose.bones if any(b.name.startswith(f"CTRL-{f}.") for f in ("thumb", "index", "middle", "ring", "pinky"))]
+    ] + [
+        b.name
+        for b in arm.pose.bones
+        if any(b.name.startswith(f"CTRL-{f}.") for f in ("thumb", "index", "middle", "ring", "pinky"))
+    ]
 
     for cfg in cfgs:
-        retarget_decoupled_action(arm, cfg, M_align, sole_offsets, grip_r, grip_l, ctrl_names)
-        rep = g4.evaluate_action(arm, cfg["action"], profile=profile)
+        retarget_decoupled_action(
+            arm,
+            cfg,
+            M_align,
+            sole_offsets,
+            grip_r,
+            grip_l,
+            ctrl_names,
+            profile=profile,
+            registry=registry,
+        )
+        arm_mode = str(cfg.get("arm_mode", "weapon-2hand")).strip()
+        default_contract = "unarmed" if arm_mode in ("fk", "ik-hand") else "linear_thrust"
+        contract_spec = cfg.get("gate4_contract") or default_contract
+        rep = g4.evaluate_action(
+            arm,
+            cfg["action"],
+            contract=contract_spec,
+            profile=profile,
+            registry=registry,
+        )
         os.makedirs(args.eval_dir, exist_ok=True)
         rp = os.path.join(args.eval_dir, f"{args.tag}_{cfg['action']}_scorecard.json")
-        with open(rp, "w") as f:
+        with open(rp, "w", encoding="utf-8") as f:
             json.dump(rep, f, indent=2)
         print(f"\n=== SCORECARD [{args.tag} / {cfg['action']}] ===", flush=True)
         print(json.dumps(rep, indent=2), flush=True)
@@ -867,6 +944,7 @@ def main():
         arm.animation_data.action = bpy.data.actions[cfgs[-1]["action"]]
         if args.save or args.blend_out:
             out_p = args.blend_out or args.blend_in
+            os.makedirs(os.path.dirname(os.path.abspath(out_p)), exist_ok=True)
             bpy.ops.wm.save_as_mainfile(filepath=out_p)
             print(f"SAVED_BLEND={out_p}", flush=True)
     print("DECOUPLED_RETARGET_DONE=OK", flush=True)

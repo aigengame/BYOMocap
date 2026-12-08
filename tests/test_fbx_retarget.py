@@ -227,8 +227,8 @@ def test_validate_clip_config_and_example_recipe_schema() -> None:
         rfbx.validate_clip_config({"fbx": "a.fbx", "root_motion": "invalid"})
     with pytest.raises(ValueError, match="foot_ik"):
         rfbx.validate_clip_config({"fbx": "a.fbx", "foot_ik": "invalid"})
-    with pytest.raises(ValueError, match="weapon_axis_source"):
-        rfbx.validate_clip_config({"fbx": "a.fbx", "weapon_axis_source": "invalid"})
+    with pytest.raises(ValueError, match="weapon_strategy"):
+        rfbx.validate_clip_config({"fbx": "a.fbx", "weapon_strategy": "invalid"})
     with pytest.raises(ValueError, match="r_preset"):
         rfbx.validate_clip_config({"fbx": "a.fbx", "r_preset": "Open_Relaxed"})
     with pytest.raises(ValueError, match="l_preset"):

@@ -12,7 +12,8 @@ Enforces BOTH:
 
 Usage:
   blender --background character.blend --python scripts/local/validate_motion.py -- \
-      --action staff_light_thrust --rig-profile configs/rig_profiles/biped_arp_staff.json \
+      --action staff_light_thrust --contract linear_thrust \
+      --rig-profile configs/rig_profiles/biped_byorig_staff.json \
       --out-dir /tmp/gate4_eval --tag thrust
 """
 import argparse
@@ -28,28 +29,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import ik_core as base
-
-# Default Gameplay Action Contracts (G1 + G2 + G3 thresholds)
-ACTION_CONTRACTS = {
-    "staff_heavy_sweep": {
-        "min_sweep_az_deg": 140.0,       # Minimum total horizontal sweep azimuth span
-        "max_active_elev_deg": 20.0,     # Max |pitch| from horizontal plane during active strike window
-        "min_peak_angvel_dps": 220.0,    # Minimum peak horizontal angular velocity (deg/s)
-        "max_wb_deg": 32.0,              # Max anatomical wrist bend
-        "max_ge_cm": 1.2,                # Max hand-to-staff grip cavity radial error
-        "min_chest_cm": 22.0,            # Min forearm-to-chest horizontal clearance
-        "min_sole_cm": -2.0,             # Max floor penetration tolerance
-    },
-    "staff_light_thrust": {
-        "min_sweep_az_deg": 0.0,
-        "max_active_elev_deg": 25.0,
-        "min_peak_angvel_dps": 0.0,
-        "max_wb_deg": 32.0,
-        "max_ge_cm": 1.2,
-        "min_chest_cm": 22.0,
-        "min_sole_cm": -2.0,
-    },
-}
+import retarget_strategies as strat
 
 
 def unwrap_angles_deg(angles_deg):
@@ -63,17 +43,42 @@ def unwrap_angles_deg(angles_deg):
     return out
 
 
-def evaluate_action(arm, action_name, contract=None, obs_palm_bl=None, profile=None):
+def evaluate_action(
+    arm,
+    action_name,
+    contract=None,
+    obs_palm_bl=None,
+    profile=None,
+    registry=None,
+):
     act = bpy.data.actions.get(action_name)
     assert act is not None, f"Action '{action_name}' not found!"
-    if contract is None:
-        contract = ACTION_CONTRACTS.get(action_name, ACTION_CONTRACTS["staff_heavy_sweep"])
+    reg = registry if registry is not None else strat.create_default_registry()
+    resolved_contract = reg.resolve_gate4_contract(contract, default_name="linear_thrust")
+    weapon_spec = strat.resolve_weapon_spec(profile)
+    def_bones = (profile or {}).get("def_bones") or {}
+    chest_def = def_bones.get("chest", "DEF-spine.002")
+    foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
+    foot_r_def = def_bones.get("foot.R", "DEF-foot.R")
+    weapon_def = weapon_spec.weapon_bone
+
+    require_weapon = bool(resolved_contract.get("require_weapon", True))
+    has_weapon = require_weapon and (weapon_def in arm.pose.bones)
+    if require_weapon and not has_weapon:
+        raise KeyError(
+            f"Gate-4 contract {resolved_contract['name']!r} requires weapon bone {weapon_def!r} "
+            f"on armature {arm.name!r}; use gate4_contract='unarmed' for unarmed clips."
+        )
 
     mw = arm.matrix_world
     fps = bpy.context.scene.render.fps / bpy.context.scene.render.fps_base
-    grip_r = base.measure_curled_grip_data(arm, "R")
-    grip_l = base.measure_curled_grip_data(arm, "L")
-    sole_off = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes") if profile else None)
+    grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
+    grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
+    sole_off = base.measure_rest_sole_offsets(
+        arm,
+        profile.get("footwear_meshes") if profile else None,
+        def_bones=def_bones,
+    )
 
     arm.animation_data.use_nla = False
     arm.animation_data.action = act
@@ -97,32 +102,44 @@ def evaluate_action(arm, action_name, contract=None, obs_palm_bl=None, profile=N
         bpy.context.scene.frame_set(fr)
         bpy.context.view_layer.update()
 
-        C_chest = mw @ arm.pose.bones["DEF-spine.002"].head
-        wm = mw @ arm.pose.bones["DEF-weapon_root"].matrix
-        w0 = wm.translation
-        s_ax = (wm.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
-        tip_w = w0 + s_ax * 1.072
+        C_chest = mw @ arm.pose.bones[chest_def].head
+        if has_weapon:
+            wm = mw @ arm.pose.bones[weapon_def].matrix
+            w0 = wm.translation
+            s_ax = (wm.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
+            tip_w = w0 + s_ax * weapon_spec.half_length_m
 
-        # Azimuth relative to dead-forward -Y: 0° = -Y, +90° = +X (character left), -90° = -X (character right)
-        az_deg = math.degrees(math.atan2(s_ax.x, -s_ax.y))
-        elev_deg = math.degrees(math.asin(max(-1.0, min(1.0, s_ax.z))))
-        az_raw.append(az_deg)
-        elev_list.append(elev_deg)
-        tip_fwd_list.append(-(tip_w.y - C_chest.y))
+            # Azimuth relative to dead-forward -Y: 0° = -Y, +90° = +X (character left), -90° = -X (character right)
+            az_deg = math.degrees(math.atan2(s_ax.x, -s_ax.y))
+            elev_deg = math.degrees(math.asin(max(-1.0, min(1.0, s_ax.z))))
+            az_raw.append(az_deg)
+            elev_list.append(elev_deg)
+            tip_fwd_list.append(-(tip_w.y - C_chest.y))
+        else:
+            w0 = s_ax = None
+            az_deg = elev_deg = 0.0
+            az_raw.append(0.0)
+            elev_list.append(0.0)
+            tip_fwd_list.append(0.0)
 
-        zl = ((mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_off["L"]) * 100.0
-        zr = ((mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_off["R"]) * 100.0
+        zl = ((mw @ arm.pose.bones[foot_l_def].head).z - sole_off["L"]) * 100.0
+        zr = ((mw @ arm.pose.bones[foot_r_def].head).z - sole_off["R"]) * 100.0
         min_sole_cm = min(min_sole_cm, zl, zr)
 
         fr_rec = {"frame": fr, "az_deg": round(az_deg, 1), "elev_deg": round(elev_deg, 1)}
         for side, gd in (("R", grip_r), ("L", grip_l)):
-            E = mw @ arm.pose.bones[f"DEF-forearm.{side}"].head
-            W = mw @ arm.pose.bones[f"DEF-hand.{side}"].head
-            Rf = (mw @ arm.pose.bones[f"DEF-forearm.{side}"].matrix).to_3x3()
-            Rh = (mw @ arm.pose.bones[f"DEF-hand.{side}"].matrix).to_3x3()
+            f_def = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
+            h_def = def_bones.get(f"hand.{side}", f"DEF-hand.{side}")
+            E = mw @ arm.pose.bones[f_def].head
+            W = mw @ arm.pose.bones[h_def].head
+            Rf = (mw @ arm.pose.bones[f_def].matrix).to_3x3()
+            Rh = (mw @ arm.pose.bones[h_def].matrix).to_3x3()
             wb, tw = base.decompose_forearm_hand_angles(Rf, Rh, gd["R_hand_to_forearm_rest"])
-            g_w = (mw @ arm.pose.bones[f"DEF-hand.{side}"].matrix) @ gd["grip_ctr_loc"]
-            ge = ((g_w - w0) - s_ax * (g_w - w0).dot(s_ax)).length * 100.0
+            if has_weapon:
+                g_w = (mw @ arm.pose.bones[h_def].matrix) @ gd["grip_ctr_loc"]
+                ge = ((g_w - w0) - s_ax * (g_w - w0).dot(s_ax)).length * 100.0
+            else:
+                ge = 0.0
             mid_f = E.lerp(W, 0.5)
             if 0.72 <= mid_f.z <= 1.48:
                 min_ch = min(min_ch, math.hypot(mid_f.x - C_chest.x, mid_f.y - C_chest.y) * 100.0)
@@ -139,8 +156,8 @@ def evaluate_action(arm, action_name, contract=None, obs_palm_bl=None, profile=N
                 palm_z_l_list.append(live_palm.z)
                 if obs_palm_bl is not None and (fr - f0) < len(obs_palm_bl):
                     palm_cos_l_list.append(live_palm.dot(Vector(obs_palm_bl[fr - f0, 0]).normalized()))
-        g_wr = (mw @ arm.pose.bones["DEF-hand.R"].matrix) @ grip_r["grip_ctr_loc"]
-        g_wl = (mw @ arm.pose.bones["DEF-hand.L"].matrix) @ grip_l["grip_ctr_loc"]
+        g_wr = (mw @ arm.pose.bones[def_bones.get("hand.R", "DEF-hand.R")].matrix) @ grip_r["grip_ctr_loc"]
+        g_wl = (mw @ arm.pose.bones[def_bones.get("hand.L", "DEF-hand.L")].matrix) @ grip_l["grip_ctr_loc"]
         hand_sep_cm_list.append((g_wl - g_wr).length * 100.0)
         per_frame.append(fr_rec)
 
@@ -178,32 +195,34 @@ def evaluate_action(arm, action_name, contract=None, obs_palm_bl=None, profile=N
                     break
     key_frames = sorted(key_frames[:4])
 
-    g1_pass = (
-        sweep_az_span >= contract["min_sweep_az_deg"]
-        and max_active_elev <= contract["max_active_elev_deg"]
-        and peak_angvel >= contract["min_peak_angvel_dps"]
+    g1_pass = (not has_weapon) or (
+        sweep_az_span >= resolved_contract["min_sweep_az_deg"]
+        and max_active_elev <= resolved_contract["max_active_elev_deg"]
+        and peak_angvel >= resolved_contract["min_peak_angvel_dps"]
     )
     g2_pass = (
-        max(max_wb_r, max_wb_l) <= contract["max_wb_deg"]
-        and min_ch >= contract["min_chest_cm"]
-        and min_sole_cm >= contract["min_sole_cm"]
+        max(max_wb_r, max_wb_l) <= resolved_contract["max_wb_deg"]
+        and min_ch >= resolved_contract["min_chest_cm"]
+        and min_sole_cm >= resolved_contract["min_sole_cm"]
     )
-    g3_pass = max(max_ge_r, max_ge_l) <= contract["max_ge_cm"]
+    g3_pass = (not has_weapon) or (max(max_ge_r, max_ge_l) <= resolved_contract["max_ge_cm"])
 
     report = {
         "action": action_name,
+        "contract": resolved_contract["name"],
+        "weapon_required": has_weapon,
         "frames": [f0, f1],
         "fps": fps,
         "key_frames": key_frames,
         "G1_gameplay_contract": {
             "pass": g1_pass,
             "sweep_az_span_deg": round(sweep_az_span, 1),
-            "min_req_az_deg": contract["min_sweep_az_deg"],
+            "min_req_az_deg": resolved_contract["min_sweep_az_deg"],
             "max_active_elev_deg": round(max_active_elev, 1),
             "mean_active_elev_deg": round(mean_active_elev, 1),
-            "max_req_elev_deg": contract["max_active_elev_deg"],
+            "max_req_elev_deg": resolved_contract["max_active_elev_deg"],
             "peak_angvel_dps": round(peak_angvel, 1),
-            "min_req_angvel_dps": contract["min_peak_angvel_dps"],
+            "min_req_angvel_dps": resolved_contract["min_peak_angvel_dps"],
             "apex_frame": frames[apex_idx],
             "max_tip_forward_m": round(max(tip_fwd_list), 2),
         },
@@ -218,8 +237,8 @@ def evaluate_action(arm, action_name, contract=None, obs_palm_bl=None, profile=N
         },
         "G3_weapon_lock": {
             "pass": g3_pass,
-            "max_ge_R_cm": round(max_ge_r, 2),
-            "max_ge_L_cm": round(max_ge_l, 2),
+            "max_ge_R_cm": round(max_ge_r, 2) if has_weapon else None,
+            "max_ge_L_cm": round(max_ge_l, 2) if has_weapon else None,
             "mean_hand_sep_cm": round(sum(hand_sep_cm_list) / max(1, len(hand_sep_cm_list)), 1),
             "mean_palm_Z_R": round(sum(palm_z_r_list) / max(1, len(palm_z_r_list)), 2),
             "mean_palm_Z_L": round(sum(palm_z_l_list) / max(1, len(palm_z_l_list)), 2),
@@ -327,15 +346,18 @@ def main():
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="BYOMocap Gate-4 Motion Validator")
     ap.add_argument("--action", default="staff_light_thrust")
+    ap.add_argument("--contract", default="linear_thrust", help="Gate-4 contract preset name (horizontal_sweep, linear_thrust, vertical_cleave, guard_stance, unarmed, or plugin contract)")
+    ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom Gate-4 contracts")
     ap.add_argument("--rig-profile", default="", help="Optional JSON rig profile")
     ap.add_argument("--out-dir", default="/tmp/byomocap_gate4_eval")
     ap.add_argument("--tag", default="eval")
     ap.add_argument("--no-render", action="store_true")
     args = ap.parse_args(argv)
 
+    registry = strat.create_default_registry(plugins=args.plugin)
     profile = base.load_rig_profile(args.rig_profile or None)
     arm = base.resolve_armature(profile)
-    rep = evaluate_action(arm, args.action, profile=profile)
+    rep = evaluate_action(arm, args.action, contract=args.contract, profile=profile, registry=registry)
     os.makedirs(args.out_dir, exist_ok=True)
     rep_path = os.path.join(args.out_dir, f"{args.tag}_{args.action}_scorecard.json")
     with open(rep_path, "w") as f:

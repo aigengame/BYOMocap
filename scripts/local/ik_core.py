@@ -47,7 +47,7 @@ DEFAULT_BODY_MAP = [
 ]
 
 BODY_MAP = list(DEFAULT_BODY_MAP)
-STAFF_GRIP_RADIUS = 0.019  # Default Ø 3.8cm grip cylinder (overridden by rig profile)
+DEFAULT_GRIP_RADIUS_M = 0.019  # Default fallback grip radius when RigProfile omits weapon_spec.grip_radius_m
 
 HAND_PRESETS = {
     "Grip_Tight": {
@@ -259,7 +259,7 @@ def set_hand_pose_preset(arm, side, preset_a, preset_b=None, blend=0.0):
             pbn.rotation_euler = tuple(math.radians(v) for v in eul)
 
 
-def measure_curled_grip_data(arm, side="R"):
+def measure_curled_grip_data(arm, side="R", grip_radius_m: float | None = None):
     reset_all_ctrl_bones(arm)
     mw = arm.matrix_world
     R_fa_rest = (mw @ arm.data.bones[f"DEF-forearm.{side}"].matrix_local).to_3x3()
@@ -300,7 +300,8 @@ def measure_curled_grip_data(arm, side="R"):
     rel_mcp = grip_ctr_loc - m_mcp
     rel_perp = rel_mcp - staff_ax_loc * rel_mcp.dot(staff_ax_loc)
     cur_r = rel_perp.length
-    min_r = STAFF_GRIP_RADIUS + 0.0025
+    radius = float(grip_radius_m) if grip_radius_m is not None else DEFAULT_GRIP_RADIUS_M
+    min_r = radius + 0.0025
     if cur_r > 1e-4 and cur_r < min_r:
         grip_ctr_loc = grip_ctr_loc + rel_perp.normalized() * (min_r - cur_r)
 
