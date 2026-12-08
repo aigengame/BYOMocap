@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import ntpath
 import os
 import numpy as np
 import bpy
@@ -809,7 +810,7 @@ def _normalize_glb_path(raw_path: str) -> str:
     cleaned = raw_path.strip() if isinstance(raw_path, str) else ""
     if not cleaned:
         raise ValueError("GLB output path must be a non-empty string.")
-    if cleaned.endswith((os.sep, "/")) or (os.altsep and cleaned.endswith(os.altsep)):
+    if cleaned.endswith((os.sep, "/", "\\")) or (os.altsep and cleaned.endswith(os.altsep)):
         raise ValueError(f"GLB output path must be a file path, not a directory: {raw_path!r}")
     abs_path = os.path.abspath(cleaned)
     if os.path.isdir(abs_path):
@@ -833,7 +834,7 @@ def _resolve_export_filename(export_names, key: str, default: str) -> str:
     name = raw.strip()
     if not name:
         return default
-    if os.path.isabs(name) or "/" in name or "\\" in name or name in (".", ".."):
+    if os.path.isabs(name) or ntpath.splitdrive(name)[0] or ":" in name or "/" in name or "\\" in name or name in (".", ".."):
         raise ValueError(
             f"profile['export_names'][{key!r}] must be a single filename without path separators: {raw!r}"
         )

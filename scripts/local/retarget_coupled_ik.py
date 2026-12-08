@@ -17,6 +17,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import bpy
@@ -893,7 +894,7 @@ def main():
     ap.add_argument("--save", action="store_true")
     ap.add_argument("--anims-out", default="", help="Recommended animation-only .glb output path (e.g. anim_hero_combat.glb; 0 meshes, pure DEF-* 60fps clips)")
     ap.add_argument("--export-glb-dir", default="", help="Optional output directory to export both model and animation .glb files")
-    ap.add_argument("--eval-dir", default="/tmp/byomocap_gate4_eval")
+    ap.add_argument("--eval-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
     ap.add_argument("--tag", default="byomocap")
     ap.add_argument("--render", action="store_true")
     ap.add_argument(

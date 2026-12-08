@@ -155,8 +155,8 @@ def test_export_anims_only_glb_rejects_bad_paths_and_missing_animation_data(tmp_
     calls: list[dict] = []
     ik_core, _ = _load_ik_core_with_mock_bpy([arm], calls)
 
-    # Empty, whitespace, trailing slash, and existing directory must fail closed
-    for bad in ("", "   ", str(tmp_path) + "/", str(tmp_path)):
+    # Empty, whitespace, trailing slash/backslash, and existing directory must fail closed
+    for bad in ("", "   ", str(tmp_path) + "/", str(tmp_path) + "\\", str(tmp_path)):
         with pytest.raises(ValueError):
             ik_core.export_anims_only_glb(arm, bad)
 
@@ -212,7 +212,10 @@ def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: P
         ["not", "a", "dict"],
         {"model": "../escape.glb"},
         {"anims": "/tmp/evil.glb"},
+        {"anims": r"C:\temp\evil.glb"},
+        {"anims": "C:evil.glb"},
         {"anims": "sub/dir.glb"},
+        {"anims": r"sub\dir.glb"},
         {"model": ".."},
         {"model": 123},
     ):
@@ -443,7 +446,8 @@ def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:
     )
     assert nmod._resolve_profile_export_names(str(prof_p)) == ("chr_hero_base.glb", "anim_hero_combat.glb")
 
-    bad_prof_p = tmp_path / "bad_profile.json"
-    bad_prof_p.write_text(json.dumps({"export_names": {"anims": "../escape.glb"}}), encoding="utf-8")
-    with pytest.raises(ValueError):
-        nmod._resolve_profile_export_names(str(bad_prof_p))
+    for bad_anims in ("../escape.glb", "C:evil.glb", r"sub\dir.glb"):
+        bad_prof_p = tmp_path / "bad_profile.json"
+        bad_prof_p.write_text(json.dumps({"export_names": {"anims": bad_anims}}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            nmod._resolve_profile_export_names(str(bad_prof_p))

@@ -41,6 +41,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -319,7 +320,7 @@ def main() -> None:
     ap.add_argument("--gvhmr-npz", required=True)
     ap.add_argument("--out-npz", required=True)
     ap.add_argument("--out-qc", required=True)
-    ap.add_argument("--cache-dir", default="/tmp/wilor_cache")
+    ap.add_argument("--cache-dir", default=os.path.join(tempfile.gettempdir(), "wilor_cache"))
     ap.add_argument("--config", default=None, help="Optional YAML/JSON config (reads `wilor_hands` section)")
     ap.add_argument("--det-imgsz", default=None, help="'auto' (adaptive to video res) or explicit integer (e.g. 1280, 1920)")
     ap.add_argument("--det-imgsz-min", type=int, default=None)

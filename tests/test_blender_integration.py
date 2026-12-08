@@ -1,0 +1,420 @@
+"""End-to-end headless Blender 5.2+ dual-source integration smoke tests.
+
+Guarded by `BYOMOCAP_RUN_BLENDER_TESTS=1` so fast pure-Python unit tests stay under
+a few seconds, while CI's `blender-integration` job (and local developers with
+Blender 5.2 LTS installed) verify real `bpy` execution across BOTH motion sources:
+  1. `generate_test_rig.py` -> MIT procedural rig `.blend`
+  2. Source A: `retarget_coupled_ik.py` on bundled `showcase/data/thrust_flowhmr_wilor_fullbody.npz`
+     + `validate_motion.py --no-render --no-strict` + binary glTF 2.0 contract check
+  3. Source B: synthetic animated Mixamo-style FBX -> `retarget_fbx.py` (`fk`, `weapon-carry`,
+     `weapon-2hand` with `timing_knots` and `--run-gate4`) + binary glTF 2.0 contract check
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from comfyui_nodes.common import resolve_blender_exe  # noqa: E402
+
+SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
+RUN_BLENDER = os.environ.get("BYOMOCAP_RUN_BLENDER_TESTS", "").strip().lower() in {"1", "true", "yes"}
+
+pytestmark = pytest.mark.skipif(
+    not RUN_BLENDER,
+    reason="Set BYOMOCAP_RUN_BLENDER_TESTS=1 to run headless Blender 5.2+ integration tests.",
+)
+
+
+def _resolve_blender() -> str:
+    resolved = resolve_blender_exe("")
+    if Path(resolved).is_file():
+        return resolved
+    found = shutil.which(resolved)
+    if found:
+        return found
+    env_bin = os.environ.get("BLENDER_BIN", "").strip()
+    if env_bin:
+        pytest.fail(f"BLENDER_BIN={env_bin!r} does not exist.")
+    pytest.fail("Blender 5.2+ not found. Set BLENDER_BIN or add blender to PATH.")
+
+
+def _run_blender(blender_bin: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+    cmd = [blender_bin, "-b", "--factory-startup", "--python-exit-code", "1", *args]
+    proc = subprocess.run(
+        cmd,
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        tail_out = (proc.stdout or "")[-2500:]
+        tail_err = (proc.stderr or "")[-2500:]
+        pytest.fail(
+            f"Blender command failed (exit {proc.returncode}): {' '.join(cmd)}\n"
+            f"--- STDOUT ---\n{tail_out}\n--- STDERR ---\n{tail_err}"
+        )
+    return proc
+
+
+def _parse_glb_json(glb_path: Path) -> dict:
+    raw = glb_path.read_bytes()
+    assert len(raw) >= 20, f"GLB too short: {glb_path}"
+    magic, version, total_len = struct.unpack_from("<4sII", raw, 0)
+    assert magic == b"glTF", f"Invalid GLB magic {magic!r}"
+    assert version == 2, f"Expected glTF 2.0, got {version}"
+    assert total_len == len(raw), f"GLB length mismatch: header={total_len}, file={len(raw)}"
+    chunk_len, chunk_type = struct.unpack_from("<I4s", raw, 12)
+    assert chunk_type == b"JSON", f"First chunk must be JSON, got {chunk_type!r}"
+    return json.loads(raw[20 : 20 + chunk_len].decode("utf-8"))
+
+
+def _assert_anims_only_glb(glb_path: Path, expected_anims: set[str]) -> None:
+    assert glb_path.is_file(), f"Missing exported GLB: {glb_path}"
+    gltf = _parse_glb_json(glb_path)
+    assert len(gltf.get("meshes", [])) == 0, f"Animation-only GLB must contain 0 meshes, got {len(gltf.get('meshes', []))}"
+    nodes = gltf.get("nodes", [])
+    accessors = gltf.get("accessors", [])
+    skins = gltf.get("skins", [])
+    animations = gltf.get("animations", [])
+
+    anim_by_name = {a.get("name", ""): a for a in animations}
+    missing = expected_anims - set(anim_by_name.keys())
+    assert not missing, f"Missing exported animation(s) {sorted(missing)}; got {sorted(anim_by_name.keys())}"
+
+    animated_node_indices: set[int] = set()
+    for name in sorted(expected_anims):
+        anim = anim_by_name[name]
+        channels = anim.get("channels", [])
+        samplers = anim.get("samplers", [])
+        assert channels and samplers, f"Exported animation {name!r} has empty channels/samplers"
+        max_keyframes = 0
+        for smp in samplers:
+            inp_idx = smp.get("input")
+            assert isinstance(inp_idx, int) and 0 <= inp_idx < len(accessors), f"Invalid sampler input in {name!r}"
+            max_keyframes = max(max_keyframes, int(accessors[inp_idx].get("count", 0)))
+        assert max_keyframes >= 2, f"Exported animation {name!r} has <2 keyframes (max={max_keyframes})"
+        for ch in channels:
+            tgt_node = (ch.get("target") or {}).get("node")
+            if isinstance(tgt_node, int):
+                animated_node_indices.add(tgt_node)
+
+    joint_names: list[str] = []
+    if skins:
+        for j_idx in skins[0].get("joints", []):
+            joint_names.append(nodes[j_idx].get("name", ""))
+    else:
+        # Animation-only GLBs have no skins; verify every targeted node in animations is a DEF-* bone.
+        joint_names = [nodes[idx].get("name", "") for idx in sorted(animated_node_indices)]
+    assert joint_names, "No skeleton joint nodes found in exported animation GLB"
+    non_def = [jn for jn in joint_names if not jn.startswith("DEF-")]
+    assert not non_def, f"Non-DEF bones leaked into animation GLB: {non_def}"
+
+
+def _assert_scorecard_valid(sc: dict, *, expected_action: str, expected_frames: int | None = None) -> None:
+    assert sc.get("action") == expected_action, sc
+    assert isinstance(sc.get("OVERALL_HARD_PASS"), bool), sc
+    frames = sc.get("frames")
+    assert isinstance(frames, list) and len(frames) == 2 and frames[1] >= frames[0], sc
+    if expected_frames is not None:
+        assert frames[1] - frames[0] + 1 == expected_frames, sc
+    for section in ("G1_gameplay_contract", "G2_biomechanics", "G3_weapon_lock"):
+        assert isinstance(sc.get(section), dict) and isinstance(sc[section].get("pass"), bool), (section, sc)
+    min_sole = sc["G2_biomechanics"].get("min_sole_cm")
+    assert min_sole is None or math.isfinite(float(min_sole)), sc
+    for ge_key in ("max_ge_R_cm", "max_ge_L_cm"):
+        val = sc["G3_weapon_lock"].get(ge_key)
+        assert val is None or math.isfinite(float(val)), sc
+
+
+_SYNTH_MIXAMO_FBX_SCRIPT = """
+import math, sys
+from pathlib import Path
+import bpy
+from mathutils import Vector
+
+argv = sys.argv[sys.argv.index("--") + 1:]
+out_fbx = argv[0]
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+scene.render.fps = 30
+scene.frame_start = 1
+scene.frame_end = 20
+
+arm_data = bpy.data.armatures.new("MixamoSynth")
+arm = bpy.data.objects.new("MixamoSynth", arm_data)
+bpy.context.collection.objects.link(arm)
+bpy.context.view_layer.objects.active = arm
+bpy.ops.object.mode_set(mode="EDIT")
+eb = arm_data.edit_bones
+
+# Canonical Mixamo skeleton (facing +Y, Z-up, 22 body bones matching configs/source_profiles/mixamo_humanoid.json)
+specs = [
+    ("Hips",         (0.00, 0.00, 0.95), (0.00, 0.00, 1.07), None),
+    ("Spine",        (0.00, 0.00, 1.07), (0.00, 0.00, 1.21), "Hips"),
+    ("Spine1",       (0.00, 0.00, 1.21), (0.00, 0.00, 1.37), "Spine"),
+    ("Spine2",       (0.00, 0.00, 1.37), (0.00, 0.00, 1.49), "Spine1"),
+    ("Neck",         (0.00, 0.00, 1.49), (0.00, 0.00, 1.58), "Spine2"),
+    ("Head",         (0.00, 0.00, 1.58), (0.00, 0.00, 1.78), "Neck"),
+    ("LeftUpLeg",    (-0.10, 0.00, 0.93), (-0.10, 0.00, 0.51), "Hips"),
+    ("LeftLeg",      (-0.10, 0.00, 0.51), (-0.10, -0.01, 0.08), "LeftUpLeg"),
+    ("LeftFoot",     (-0.10, -0.01, 0.08), (-0.10, 0.14, 0.02), "LeftLeg"),
+    ("LeftToeBase",  (-0.10, 0.14, 0.02), (-0.10, 0.22, 0.02), "LeftFoot"),
+    ("RightUpLeg",   (0.10, 0.00, 0.93), (0.10, 0.00, 0.51), "Hips"),
+    ("RightLeg",     (0.10, 0.00, 0.51), (0.10, -0.01, 0.08), "RightUpLeg"),
+    ("RightFoot",    (0.10, -0.01, 0.08), (0.10, 0.14, 0.02), "RightLeg"),
+    ("RightToeBase", (0.10, 0.14, 0.02), (0.10, 0.22, 0.02), "RightFoot"),
+    ("LeftShoulder", (-0.03, 0.00, 1.45), (-0.18, 0.00, 1.45), "Spine2"),
+    ("LeftArm",      (-0.18, 0.00, 1.45), (-0.46, 0.00, 1.45), "LeftShoulder"),
+    ("LeftForeArm",  (-0.46, 0.00, 1.45), (-0.72, 0.00, 1.45), "LeftArm"),
+    ("LeftHand",     (-0.72, 0.00, 1.45), (-0.81, 0.00, 1.45), "LeftForeArm"),
+    ("RightShoulder",(0.03, 0.00, 1.45), (0.18, 0.00, 1.45), "Spine2"),
+    ("RightArm",     (0.18, 0.00, 1.45), (0.46, 0.00, 1.45), "RightShoulder"),
+    ("RightForeArm", (0.46, 0.00, 1.45), (0.72, 0.00, 1.45), "RightArm"),
+    ("RightHand",    (0.72, 0.00, 1.45), (0.81, 0.00, 1.45), "RightForeArm"),
+]
+
+bones = {}
+for name, h, t, par in specs:
+    b = eb.new(f"mixamorig:{name}")
+    b.head = Vector(h)
+    b.tail = Vector(t)
+    b.use_connect = False
+    if par:
+        b.parent = bones[par]
+    bones[name] = b
+
+bpy.ops.object.mode_set(mode="POSE")
+for pb in arm.pose.bones:
+    pb.rotation_mode = "XYZ"
+
+for fr in range(1, 21):
+    u = (fr - 1) / 19.0
+    ang = math.sin(2.0 * math.pi * u)
+    pb_hips = arm.pose.bones["mixamorig:Hips"]
+    pb_hips.location = (0.0, 0.30 * u, 0.02 * abs(ang))
+    pb_hips.keyframe_insert(data_path="location", frame=fr)
+    pb_spine = arm.pose.bones["mixamorig:Spine1"]
+    pb_spine.rotation_euler = (0.0, 0.0, 0.25 * ang)
+    pb_spine.keyframe_insert(data_path="rotation_euler", frame=fr)
+    for side, sgn in (("Left", 1.0), ("Right", -1.0)):
+        pb_arm = arm.pose.bones[f"mixamorig:{side}Arm"]
+        pb_arm.rotation_euler = (0.35 * sgn * ang, 0.0, -0.55 * sgn)
+        pb_arm.keyframe_insert(data_path="rotation_euler", frame=fr)
+        pb_leg = arm.pose.bones[f"mixamorig:{side}UpLeg"]
+        pb_leg.rotation_euler = (0.25 * sgn * ang, 0.0, 0.0)
+        pb_leg.keyframe_insert(data_path="rotation_euler", frame=fr)
+
+bpy.ops.object.mode_set(mode="OBJECT")
+bpy.ops.object.select_all(action="DESELECT")
+arm.select_set(True)
+bpy.context.view_layer.objects.active = arm
+Path(out_fbx).parent.mkdir(parents=True, exist_ok=True)
+bpy.ops.export_scene.fbx(
+    filepath=out_fbx,
+    use_selection=True,
+    object_types={"ARMATURE"},
+    add_leaf_bones=True,
+    bake_anim=True,
+    bake_anim_use_nla_strips=False,
+    bake_anim_use_all_actions=False,
+)
+print(f"SYNTH_MIXAMO_FBX={out_fbx}", flush=True)
+"""
+
+
+def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> None:
+    blender_bin = _resolve_blender()
+    rig_profile = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
+    source_profile = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
+    sample_npz = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    assert sample_npz.is_file(), f"Missing bundled showcase sample NPZ: {sample_npz}"
+
+    # 1. Generate MIT procedural test rig inside real Blender 5.2+
+    test_rig = tmp_path / "test_rig.blend"
+    _run_blender(
+        blender_bin,
+        ["--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--", "--out", str(test_rig)],
+    )
+    assert test_rig.is_file() and test_rig.stat().st_size > 0
+
+    # 2. Source A: Coupled-IK retarget on bundled showcase NPZ + animation-only GLB + Gate-4 validation
+    ik_cfg = tmp_path / "coupled_ik_smoke.json"
+    ik_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "tag": "ci_ik_thrust",
+                    "action": "ci_thrust",
+                    "npz": str(sample_npz),
+                    "f_start": 0,
+                    "f_end": 20,
+                    "target_frames": 12,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "front_hand": "R",
+                    "gate4_contract": "linear_thrust",
+                }
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    coupled_blend = tmp_path / "coupled_out.blend"
+    coupled_glb = tmp_path / "anim_coupled.glb"
+    eval_ik = tmp_path / "eval_ik"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(ik_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile),
+            "--blend-out",
+            str(coupled_blend),
+            "--anims-out",
+            str(coupled_glb),
+            "--eval-dir",
+            str(eval_ik),
+            "--tag",
+            "ci_ik",
+        ],
+    )
+    assert coupled_blend.is_file()
+    _assert_anims_only_glb(coupled_glb, {"ci_thrust"})
+    assert (eval_ik / "ci_ik_ci_thrust_scorecard.json").is_file()
+
+    eval_val = tmp_path / "eval_val"
+    _run_blender(
+        blender_bin,
+        [
+            str(coupled_blend),
+            "--python",
+            str(SCRIPTS_LOCAL / "validate_motion.py"),
+            "--",
+            "--action",
+            "ci_thrust",
+            "--contract",
+            "linear_thrust",
+            "--rig-profile",
+            str(rig_profile),
+            "--out-dir",
+            str(eval_val),
+            "--tag",
+            "ci_val",
+            "--no-render",
+            "--no-strict",
+        ],
+    )
+    val_sc = json.loads((eval_val / "ci_val_ci_thrust_scorecard.json").read_text(encoding="utf-8"))
+    _assert_scorecard_valid(val_sc, expected_action="ci_thrust", expected_frames=12)
+
+    # 3. Source B: Synthesize Mixamo-style FBX inside Blender and retarget across fk / weapon-carry / weapon-2hand
+    synth_script = tmp_path / "make_synth_fbx.py"
+    synth_script.write_text(_SYNTH_MIXAMO_FBX_SCRIPT, encoding="utf-8")
+    synth_fbx = tmp_path / "synth_mixamo.fbx"
+    _run_blender(blender_bin, ["--python", str(synth_script), "--", str(synth_fbx)])
+    assert synth_fbx.is_file() and synth_fbx.stat().st_size > 0
+
+    fbx_cfg = tmp_path / "fbx_smoke.json"
+    fbx_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "tag": "ci_fbx_fk",
+                    "action": "ci_fbx_fk",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "fk",
+                    "finger_mode": "preset",
+                    "root_motion": "root-xy",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 14,
+                    "gate4_contract": "unarmed",
+                },
+                {
+                    "tag": "ci_fbx_carry",
+                    "action": "ci_fbx_carry",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-carry",
+                    "carry_hand": "R",
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "loop_seamless": True,
+                    "fps_out": 60,
+                    "target_frames": 14,
+                    "posture_modifiers": ["weapon_floor_clamp"],
+                    "gate4_contract": "single_hand_carry",
+                },
+                {
+                    "tag": "ci_fbx_2hand",
+                    "action": "ci_fbx_2hand",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "torso_whip",
+                    "front_hand": "R",
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 14,
+                    "timing_knots": [[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]],
+                    "posture_modifiers": ["weapon_floor_clamp"],
+                    "gate4_contract": "horizontal_sweep",
+                },
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    fbx_glb = tmp_path / "anim_fbx.glb"
+    eval_fbx = tmp_path / "eval_fbx"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_fbx.py"),
+            "--",
+            "--config",
+            str(fbx_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile),
+            "--source-profile",
+            str(source_profile),
+            "--run-gate4",
+            "--eval-dir",
+            str(eval_fbx),
+            "--tag",
+            "ci_fbx",
+            "--anims-out",
+            str(fbx_glb),
+        ],
+    )
+    _assert_anims_only_glb(fbx_glb, {"ci_fbx_fk", "ci_fbx_carry", "ci_fbx_2hand"})
+    for act in ("ci_fbx_fk", "ci_fbx_carry", "ci_fbx_2hand"):
+        rep_p = eval_fbx / f"ci_fbx_{act}_report.json"
+        assert rep_p.is_file(), f"Missing FBX telemetry report: {rep_p}"
+        rep = json.loads(rep_p.read_text(encoding="utf-8"))
+        assert "gate4" in rep, rep
+        _assert_scorecard_valid(rep["gate4"], expected_action=act, expected_frames=14)

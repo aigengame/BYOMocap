@@ -89,7 +89,7 @@ def probe_video_info(video: Path, ffmpeg: str, ffprobe: str | None) -> dict:
             "-of", "json",
             str(video),
         ]
-        out = subprocess.check_output(cmd, text=True)
+        out = subprocess.check_output(cmd, text=True, encoding="utf-8", errors="replace")
         streams = json.loads(out).get("streams", [])
         if not streams:
             raise RuntimeError(f"No video stream found in {video}")
@@ -220,7 +220,7 @@ def splice_videos(
         str(out_mp4),
     ])
 
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if res.returncode != 0 or not out_mp4.exists():
         raise RuntimeError(f"ffmpeg splice failed (rc={res.returncode}): {res.stderr[-1500:]}")
 
@@ -288,7 +288,7 @@ def main() -> None:
     if args.out_meta:
         mp = Path(args.out_meta).resolve()
         mp.parent.mkdir(parents=True, exist_ok=True)
-        mp.write_text(json.dumps(meta, indent=2) + "\n")
+        mp.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
