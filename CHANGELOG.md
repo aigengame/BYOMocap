@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.3](https://github.com/aigengame/BYOMocap/compare/v0.5.2...v0.5.3) (2026-12-08)
+
+
+### Features
+
+* **retarget:** add generic FBX/Mixamo retargeter for dual-source motion loop ([#15](https://github.com/aigengame/BYOMocap/issues/15)) ([8e4b021](https://github.com/aigengame/BYOMocap/commit/8e4b021b2f23ccb47e3e87daf1cc644da7d51c72))
+
+
+### Documentation
+
+* **readme:** polish Chinese README terminology and prose ([#12](https://github.com/aigengame/BYOMocap/issues/12)) ([47a4b91](https://github.com/aigengame/BYOMocap/commit/47a4b91288d95b2c0973547d1e22a83e2d753763))
+* **readme:** tighten over-expanded term glosses in Chinese README ([#14](https://github.com/aigengame/BYOMocap/issues/14)) ([507c716](https://github.com/aigengame/BYOMocap/commit/507c716f01ca5418ee9856fcc140c67bfe1839b7))
+
 ## [0.5.2](https://github.com/aigengame/BYOMocap/compare/v0.5.1...v0.5.2) (2026-12-06)
 
 
