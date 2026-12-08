@@ -109,16 +109,31 @@ jobs:
           path: ${{ runner.temp }}/blender-5.2.1-cache
           key: blender-linux-x64-${{ env.BLENDER_VERSION }}
 
-      - name: Download & verify Blender 5.2.1 LTS (on cache miss)
+      - name: Download & verify Blender 5.2.1 LTS from official mirrors (on cache miss)
         if: steps.cache-blender.outputs.cache-hit != 'true'
         run: |
           CACHE_DIR="${RUNNER_TEMP}/blender-5.2.1-cache"
           mkdir -p "${CACHE_DIR}"
           TARBALL="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
           SHA_FILE="blender-${BLENDER_VERSION}.sha256"
-          BASE_URL="https://download.blender.org/release/Blender${BLENDER_SERIES}"
-          curl -fsSL --retry 3 --retry-delay 5 -o "/tmp/${TARBALL}" "${BASE_URL}/${TARBALL}"
-          curl -fsSL --retry 3 --retry-delay 5 -o "/tmp/${SHA_FILE}" "${BASE_URL}/${SHA_FILE}"
+          MIRRORS=(
+            "https://mirrors.ocf.berkeley.edu/blender/release/Blender${BLENDER_SERIES}"
+            "https://ftp.nluug.nl/pub/graphics/blender/release/Blender${BLENDER_SERIES}"
+            "https://mirror.clarkson.edu/blender/release/Blender${BLENDER_SERIES}"
+          )
+          DOWNLOADED=0
+          for BASE_URL in "${MIRRORS[@]}"; do
+            echo "Trying Blender mirror: ${BASE_URL}"
+            if curl -fsSL --retry 2 --retry-delay 3 -o "/tmp/${TARBALL}" "${BASE_URL}/${TARBALL}" \
+               && curl -fsSL --retry 2 --retry-delay 3 -o "/tmp/${SHA_FILE}" "${BASE_URL}/${SHA_FILE}"; then
+              DOWNLOADED=1
+              break
+            fi
+          done
+          if [ "${DOWNLOADED}" -ne 1 ]; then
+            echo "Failed to download ${TARBALL} from all official Blender mirrors" >&2
+            exit 1
+          fi
           (cd /tmp && grep " ${TARBALL}\$" "${SHA_FILE}" | sha256sum -c -)
           tar -xJf "/tmp/${TARBALL}" -C "${CACHE_DIR}" --strip-components=1
           rm -f "/tmp/${TARBALL}" "/tmp/${SHA_FILE}"
