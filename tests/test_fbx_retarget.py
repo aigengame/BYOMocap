@@ -106,6 +106,34 @@ def test_build_fbx_sample_times_resamples_30fps_to_60fps_cleanly() -> None:
     times_fixed = rfbx.build_fbx_sample_times(1.0, 31.0, src_fps=30.0, fps_out=60.0, target_frames=25)
     assert len(times_fixed) == 25
 
+    # Native timing_knots support: fast wind-up (0.5 -> 0.85) then slow hold to 1.0, strictly monotonic & bounded
+    knots = [[0.0, 0.0], [0.5, 0.85], [1.0, 1.0]]
+    times_warped = rfbx.build_fbx_sample_times(
+        1.0, 31.0, src_fps=30.0, fps_out=60.0, target_frames=25, timing_knots=knots
+    )
+    assert len(times_warped) == 25
+    assert math.isclose(times_warped[0], 1.0)
+    assert math.isclose(times_warped[-1], 31.0)
+    assert np.all(np.diff(times_warped) >= -1e-9)
+    # Midpoint must be well ahead of linear midpoint (16.0)
+    assert times_warped[12] > 22.0
+
+    # Invalid non-monotonic / out-of-range timing_knots must fail closed
+    for bad_knots in (
+        [[0.0, 0.0]],
+        [[0.1, 0.0], [1.0, 1.0]],
+        [[0.0, 0.0], [0.6, 0.8], [0.5, 0.9], [1.0, 1.0]],
+        [[0.0, 0.0], [0.5, 0.8], [0.8, 0.4], [1.0, 1.0]],
+        [[0.0, 0.0], [0.5, 1.2], [1.0, 1.0]],
+    ):
+        with pytest.raises(ValueError, match="timing_knots"):
+            rfbx.build_fbx_sample_times(1.0, 31.0, src_fps=30.0, fps_out=60.0, target_frames=20, timing_knots=bad_knots)
+
+    # CLI parser exposes --strict-gate4
+    ap = rfbx.build_arg_parser()
+    parsed = ap.parse_args(["--blend-in", "a.blend", "--fbx", "clip.fbx", "--strict-gate4"])
+    assert parsed.strict_gate4 is True
+
 
 def test_compute_root_motion_split_invariants() -> None:
     t = np.linspace(0.0, 1.0, 21)

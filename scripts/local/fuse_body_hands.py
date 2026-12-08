@@ -63,11 +63,28 @@ def unwrap_axis_angle(aa: np.ndarray) -> np.ndarray:
     return out
 
 
+def build_arg_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="BYOMocap — Fuse body FK SMPL-H NPZ with optional WiLoR hand/video-prior NPZ")
+    ap.add_argument(
+        "--body-npz",
+        "--flowhmr-fk",
+        dest="flowhmr_fk",
+        required=True,
+        help="Primary body FK SMPL-H NPZ (e.g. FlowHMR extraction output)",
+    )
+    ap.add_argument(
+        "--hands-npz",
+        "--wilor-fullbody",
+        dest="wilor_fullbody",
+        default=None,
+        help="Optional hand & video-prior fullbody NPZ (e.g. WiLoR/GVHMR) to fuse hands and priors",
+    )
+    ap.add_argument("--out-npz", required=True, help="Output fused fullbody SMPL-H NPZ path")
+    return ap
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--flowhmr-fk", required=True)
-    ap.add_argument("--wilor-fullbody", default=None, help="Optional GVHMR+WiLoR fullbody NPZ to fuse hands & video priors")
-    ap.add_argument("--out-npz", required=True)
+    ap = build_arg_parser()
     args = ap.parse_args()
 
     fh = np.load(args.flowhmr_fk, allow_pickle=True)

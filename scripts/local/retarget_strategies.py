@@ -50,11 +50,156 @@ BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = (
     "parametric_arc",
 )
 
+VALID_SOLVERS: tuple[str, ...] = ("coupled_ik", "fbx")
+
 BUILTIN_POSTURE_MODIFIERS: tuple[str, ...] = (
     "clavicle_shrug",
     "head_forward_gaze",
     "overhead_torso_align",
     "weapon_floor_clamp",
+)
+
+SOLVER_SUPPORTED_BUILTIN_MODIFIERS: dict[str, tuple[str, ...]] = {
+    "coupled_ik": BUILTIN_POSTURE_MODIFIERS,
+    "fbx": ("head_forward_gaze", "weapon_floor_clamp"),
+}
+
+LEGACY_ACTION_RECIPE_KEYS: dict[str, str] = {
+    "weapon_mode": "weapon_strategy",
+    "axis_source": "weapon_strategy",
+    "staff_chest_angle_deg": "weapon_chest_angle_deg",
+    "staff_elev_deg": "weapon_elev_deg",
+    "stabilize_clavicles": "posture_modifiers (['clavicle_shrug'])",
+    "overhead_cleave_align": "posture_modifiers (['overhead_torso_align'])",
+    "head_forward_align": "posture_modifiers (['head_forward_gaze'])",
+}
+
+METADATA_ACTION_RECIPE_KEYS = frozenset({"tag", "notes", "status", "tuning_notes", "description", "_meta", "plugin_params"})
+
+_SHARED_STRATEGY_KEYS = frozenset(
+    {
+        "dir_smooth_sigma",
+        "front_hand",
+        "hand_sep",
+        "max_pitch_deg",
+        "max_sep",
+        "min_sep",
+        "posture_modifiers",
+        "sep_scale",
+        "thrust_pitch_deg",
+        "weapon_arc",
+        "weapon_chest_angle_deg",
+        "weapon_elev_deg",
+        "whip_gain",
+        "whip_max_deg",
+    }
+)
+
+COUPLED_IK_RECIPE_KEYS = frozenset(
+    {
+        *_SHARED_STRATEGY_KEYS,
+        *METADATA_ACTION_RECIPE_KEYS,
+        "action",
+        "airborne_thresh_m",
+        "arc_radius",
+        "arc_z",
+        "arm_mode",
+        "carry_abduction_deg",
+        "carry_hand",
+        "carry_rail_pos",
+        "conf_gate_palm",
+        "f_end",
+        "f_start",
+        "gate4_contract",
+        "guard_dist_m",
+        "guard_x_offset_m",
+        "guard_z_m",
+        "head_forward_weight",
+        "jump_scale",
+        "l_grip_sign",
+        "l_preset",
+        "l_reach_ratio",
+        "max_wrist_bend_deg",
+        "npz",
+        "palm_weight",
+        "ping_pong_loop",
+        "plane_z",
+        "plane_z_blend",
+        "plant_both_feet",
+        "r_grip_sign",
+        "r_preset",
+        "s_l_rail_fixed",
+        "s_r_rail",
+        "smooth_sigma",
+        "t_end",
+        "t_start",
+        "target_frames",
+        "timing_knots",
+        "tw_free_deg",
+        "use_finger_curl",
+        "use_hand_obs",
+        "use_video_jump",
+        "use_video_pitch",
+        "weapon_floor_z",
+        "weapon_strategy",
+        "xy_motion_scale",
+        "yaw_deg",
+    }
+)
+
+FBX_RECIPE_KEYS = frozenset(
+    {
+        *_SHARED_STRATEGY_KEYS,
+        *METADATA_ACTION_RECIPE_KEYS,
+        "action",
+        "arc_radius",
+        "arc_z",
+        "arm_mode",
+        "carry_abduction_deg",
+        "carry_flip_axis",
+        "carry_hand",
+        "carry_rail_pos",
+        "f_end",
+        "f_start",
+        "fbx",
+        "finger_mode",
+        "floor_z",
+        "foot_ik",
+        "fps_out",
+        "gate4_contract",
+        "guard_dist_m",
+        "guard_x_offset_m",
+        "guard_z_m",
+        "head_forward_weight",
+        "l_grip_sign",
+        "l_preset",
+        "l_reach_ratio",
+        "loop_blend_frames",
+        "loop_seamless",
+        "max_wrist_bend_deg",
+        "plane_z",
+        "plane_z_blend",
+        "plant_blend_frames",
+        "plant_both_feet",
+        "plant_height_thresh_m",
+        "plant_min_frames",
+        "plant_speed_thresh_mps",
+        "r_grip_sign",
+        "r_preset",
+        "retarget_clavicles",
+        "root_motion",
+        "root_xy_scale",
+        "s_l_rail_fixed",
+        "s_r_rail",
+        "source_profile",
+        "t_end",
+        "t_start",
+        "target_frames",
+        "timing_knots",
+        "weapon_floor_z",
+        "weapon_strategy",
+        "yaw_deg",
+    }
 )
 
 DEFAULT_GATE4_CONTRACTS: dict[str, dict[str, Any]] = {
@@ -145,7 +290,7 @@ class WeaponSpec:
     length_m: float = 2.14
     grip_radius_m: float = 0.019
     grip_l_rest_offset_y: float = 0.28
-    weapon_bone: str = "DEF-weapon_root"
+    weapon_socket: str = "DEF-weapon_root"
     ctrl_weapon_bone: str = "CTRL-weapon"
     mch_grip_r_bone: str = "MCH-grip.R"
     mch_grip_l_bone: str = "MCH-grip.L"
@@ -206,6 +351,11 @@ class WeaponTrajectoryPlan:
 def resolve_weapon_spec(rig_profile: dict | None) -> WeaponSpec:
     """Extract canonical `WeaponSpec` from a `RigProfile` dict without hardcoded magic literals."""
     ws = (rig_profile or {}).get("weapon_spec") or {}
+    if isinstance(ws, dict) and "weapon_bone" in ws:
+        raise ValueError(
+            "Legacy key 'weapon_spec.weapon_bone' is no longer supported; use 'weapon_spec.weapon_socket'."
+        )
+    ec = (rig_profile or {}).get("engine_contract") or {}
     enabled = bool(ws.get("enabled", True))
     length_m = float(ws.get("length_m", 2.14))
     grip_radius_m = float(ws.get("grip_radius_m", 0.019))
@@ -213,12 +363,13 @@ def resolve_weapon_spec(rig_profile: dict | None) -> WeaponSpec:
         raise ValueError(f"weapon_spec.length_m must be positive, got {length_m}")
     if grip_radius_m <= 0.0:
         raise ValueError(f"weapon_spec.grip_radius_m must be positive, got {grip_radius_m}")
+    weapon_socket = str(ws.get("weapon_socket") or ec.get("weapon_socket") or "DEF-weapon_root")
     return WeaponSpec(
         enabled=enabled,
         length_m=length_m,
         grip_radius_m=grip_radius_m,
         grip_l_rest_offset_y=float(ws.get("grip_l_rest_offset_y", 0.28)),
-        weapon_bone=str(ws.get("weapon_bone") or "DEF-weapon_root"),
+        weapon_socket=weapon_socket,
         ctrl_weapon_bone=str(ws.get("ctrl_weapon_bone") or "CTRL-weapon"),
         mch_grip_r_bone=str(ws.get("mch_grip_r_bone") or "MCH-grip.R"),
         mch_grip_l_bone=str(ws.get("mch_grip_l_bone") or "MCH-grip.L"),
@@ -832,6 +983,7 @@ def resolve_posture_modifiers(
     registry: StrategyRegistry | None = None,
     *,
     default_modifiers: Sequence[str] = ("weapon_floor_clamp",),
+    solver: str | None = None,
 ) -> list[str]:
     """Validate and return the ordered list of `posture_modifiers` for an `ActionRecipe`."""
     raw = cfg.get("posture_modifiers")
@@ -844,4 +996,203 @@ def resolve_posture_modifiers(
     if registry is not None:
         for m in mods:
             registry.get_posture_modifier(m)
+    if solver is not None:
+        if solver not in VALID_SOLVERS:
+            raise ValueError(f"Invalid solver={solver!r}; expected one of {VALID_SOLVERS}")
+        supported_builtins = set(SOLVER_SUPPORTED_BUILTIN_MODIFIERS[solver])
+        for m in mods:
+            if m in BUILTIN_POSTURE_MODIFIERS and m not in supported_builtins:
+                raise ValueError(
+                    f"Built-in posture_modifier {m!r} is not supported by solver={solver!r} "
+                    f"(supported built-ins: {sorted(supported_builtins)})."
+                )
     return mods
+
+
+def validate_timing_knots(timing_knots: Any) -> list[tuple[float, float]]:
+    """Validate piecewise-linear `timing_knots` (`[[u_out, u_src], ...]`) in `[0.0, 1.0]`."""
+    if not isinstance(timing_knots, (list, tuple)) or len(timing_knots) < 2:
+        raise ValueError("timing_knots must be a list of at least 2 [u_out, u_src] pairs.")
+    pairs: list[tuple[float, float]] = []
+    for idx, knot in enumerate(timing_knots):
+        if not isinstance(knot, (list, tuple)) or len(knot) != 2:
+            raise ValueError(f"timing_knots[{idx}] must be a [u_out, u_src] pair, got {knot!r}")
+        if isinstance(knot[0], bool) or isinstance(knot[1], bool):
+            raise ValueError(f"timing_knots[{idx}] values must be numeric, got {knot!r}")
+        u_out = float(knot[0])
+        u_src = float(knot[1])
+        if not (math.isfinite(u_out) and math.isfinite(u_src)):
+            raise ValueError(f"timing_knots[{idx}] must be finite, got {knot!r}")
+        if not (0.0 <= u_out <= 1.0 and 0.0 <= u_src <= 1.0):
+            raise ValueError(f"timing_knots[{idx}] values must be within [0.0, 1.0], got {knot!r}")
+        pairs.append((u_out, u_src))
+    if abs(pairs[0][0] - 0.0) > 1e-6 or abs(pairs[-1][0] - 1.0) > 1e-6:
+        raise ValueError(
+            f"timing_knots u_out must start at 0.0 and end at 1.0, got {pairs[0][0]}..{pairs[-1][0]}"
+        )
+    for i in range(1, len(pairs)):
+        if pairs[i][0] <= pairs[i - 1][0]:
+            raise ValueError(
+                f"timing_knots u_out must be strictly increasing at index {i}: "
+                f"{pairs[i - 1][0]} -> {pairs[i][0]}"
+            )
+        if pairs[i][1] < pairs[i - 1][1]:
+            raise ValueError(
+                f"timing_knots u_src must be monotonically non-decreasing at index {i}: "
+                f"{pairs[i - 1][1]} -> {pairs[i][1]}"
+            )
+    return pairs
+
+
+def build_normalized_timing_grid(n_out: int, timing_knots: Any = None) -> np.ndarray:
+    """Build monotonic normalized source-time samples `u_src` in `[0.0, 1.0]` of length `n_out`."""
+    n = max(2, int(n_out))
+    dst_u = np.linspace(0.0, 1.0, n, dtype=np.float64)
+    if not timing_knots:
+        return dst_u
+    pairs = validate_timing_knots(timing_knots)
+    kd = np.array([k[0] for k in pairs], dtype=np.float64)
+    ks = np.array([k[1] for k in pairs], dtype=np.float64)
+    src_u = np.interp(dst_u, kd, ks)
+    if n >= 12:
+        s_sm = gaussian_smooth_1d(src_u[:, None], sigma=1.4)[:, 0]
+        s_sm[0] = src_u[0]
+        s_sm[-1] = src_u[-1]
+        src_u = np.maximum.accumulate(np.clip(s_sm, 0.0, 1.0))
+    return src_u
+
+
+def validate_action_recipe(
+    cfg: dict,
+    *,
+    solver: str = "coupled_ik",
+    registry: StrategyRegistry | None = None,
+    allow_unknown_keys: bool = False,
+) -> dict:
+    """Pure-Python fail-closed validator for a single `ActionRecipe` shared by `coupled_ik` and `fbx` solvers."""
+    if not isinstance(cfg, dict):
+        raise ValueError(f"ActionRecipe must be a dict, got {type(cfg).__name__}")
+    if solver not in VALID_SOLVERS:
+        raise ValueError(f"Invalid solver={solver!r}; expected one of {VALID_SOLVERS}")
+
+    legacy_found = [k for k in sorted(cfg) if k in LEGACY_ACTION_RECIPE_KEYS]
+    if legacy_found:
+        hints = "; ".join(f"{k!r} -> {LEGACY_ACTION_RECIPE_KEYS[k]}" for k in legacy_found)
+        raise ValueError(f"Deprecated legacy ActionRecipe key(s) are not supported: {hints}")
+
+    allowed_keys = COUPLED_IK_RECIPE_KEYS if solver == "coupled_ik" else FBX_RECIPE_KEYS
+    if not allow_unknown_keys:
+        unknown = sorted(k for k in cfg if k not in allowed_keys)
+        if unknown:
+            raise ValueError(f"Unknown or unsupported ActionRecipe key(s) for solver={solver!r}: {unknown}")
+
+    out = dict(cfg)
+    reg = registry if registry is not None else create_default_registry()
+
+    if solver == "fbx":
+        if not str(out.get("fbx") or "").strip():
+            raise ValueError("Clip config requires a non-empty 'fbx' path.")
+        if not str(out.get("action") or "").strip():
+            out["action"] = Path(str(out["fbx"])).stem
+    else:
+        if not str(out.get("npz") or "").strip():
+            raise ValueError("ActionRecipe for solver='coupled_ik' requires a non-empty 'npz' path.")
+        if not str(out.get("action") or "").strip():
+            raise ValueError("ActionRecipe for solver='coupled_ik' requires a non-empty 'action' name.")
+
+    default_arm = "weapon-2hand" if solver == "coupled_ik" else "fk"
+    arm_mode = str(out.get("arm_mode", default_arm)).strip()
+    if arm_mode not in VALID_ARM_MODES:
+        raise ValueError(f"Invalid arm_mode={arm_mode!r}; expected one of {VALID_ARM_MODES}")
+    out["arm_mode"] = arm_mode
+
+    default_ws = "planar_fit" if solver == "coupled_ik" else "wrist_diff"
+    weapon_strategy = str(out.get("weapon_strategy", default_ws)).strip()
+    reg.get_weapon_strategy(weapon_strategy)
+    out["weapon_strategy"] = weapon_strategy
+
+    carry_hand = str(out.get("carry_hand", "R")).upper()
+    if carry_hand not in ("L", "R"):
+        raise ValueError(f"Invalid carry_hand={carry_hand!r}; expected 'L' or 'R'")
+    out["carry_hand"] = carry_hand
+
+    default_front = "R" if solver == "coupled_ik" else "L"
+    front_hand = str(out.get("front_hand", default_front)).upper()
+    if front_hand not in ("L", "R"):
+        raise ValueError(f"Invalid front_hand={front_hand!r}; expected 'L' or 'R'")
+    out["front_hand"] = front_hand
+
+    if out.get("target_frames") is not None:
+        tf = out["target_frames"]
+        if isinstance(tf, bool) or int(tf) < 2:
+            raise ValueError(f"target_frames must be an integer >= 2, got {tf!r}")
+        out["target_frames"] = int(tf)
+
+    if out.get("timing_knots") is not None:
+        validate_timing_knots(out["timing_knots"])
+
+    default_r_preset, default_l_preset = resolve_default_hand_presets(arm_mode, carry_hand)
+    r_preset, l_preset = validate_hand_presets(
+        out.get("r_preset") or default_r_preset,
+        out.get("l_preset") or default_l_preset,
+    )
+    out["r_preset"] = r_preset
+    out["l_preset"] = l_preset
+
+    out["posture_modifiers"] = resolve_posture_modifiers(
+        out, reg, default_modifiers=("weapon_floor_clamp",), solver=solver
+    )
+
+    if out.get("gate4_contract") is not None:
+        reg.resolve_gate4_contract(out["gate4_contract"])
+
+    if solver == "fbx":
+        finger_mode = str(out.get("finger_mode", "retarget")).strip()
+        if finger_mode not in VALID_FINGER_MODES:
+            raise ValueError(f"Invalid finger_mode={finger_mode!r}; expected one of {VALID_FINGER_MODES}")
+        out["finger_mode"] = finger_mode
+
+        root_motion = str(out.get("root_motion", "in-place")).strip()
+        if root_motion not in VALID_ROOT_MOTION_MODES:
+            raise ValueError(f"Invalid root_motion={root_motion!r}; expected one of {VALID_ROOT_MOTION_MODES}")
+        out["root_motion"] = root_motion
+
+        foot_ik = str(out.get("foot_ik", "ground")).strip()
+        if foot_ik not in VALID_FOOT_IK_MODES:
+            raise ValueError(f"Invalid foot_ik={foot_ik!r}; expected one of {VALID_FOOT_IK_MODES}")
+        out["foot_ik"] = foot_ik
+
+        fps_out = float(out.get("fps_out", 60.0))
+        if fps_out <= 0.0:
+            raise ValueError(f"fps_out must be positive, got {fps_out}")
+        out["fps_out"] = fps_out
+
+        out.setdefault("root_xy_scale", 1.0)
+        out.setdefault("floor_z", 0.002)
+        out.setdefault("loop_seamless", False)
+        out.setdefault("loop_blend_frames", 4)
+        out.setdefault("retarget_clavicles", False)
+        out.setdefault("plant_both_feet", False)
+        out.setdefault("max_wrist_bend_deg", 30.0)
+        out.setdefault("carry_rail_pos", -0.35)
+        out.setdefault("carry_abduction_deg", 14.0)
+        out.setdefault("s_r_rail", -0.52 if front_hand == "L" else +0.14)
+        out.setdefault("min_sep", 0.26)
+        out.setdefault("max_sep", 0.56)
+        out.setdefault("plant_height_thresh_m", 0.045)
+        out.setdefault("plant_speed_thresh_mps", 0.28)
+        out.setdefault("plant_min_frames", 3)
+        out.setdefault("plant_blend_frames", 2)
+    else:
+        if out.get("smooth_sigma") is not None and float(out["smooth_sigma"]) < 0.0:
+            raise ValueError(f"smooth_sigma must be >= 0, got {out['smooth_sigma']}")
+
+    return out
+
+
+def enforce_gate4_strict(failed_actions: Sequence[str], *, strict: bool) -> None:
+    """Fail closed with exit code 1 when `strict=True` and one or more clips failed Gate-4."""
+    failed = [str(a) for a in failed_actions if str(a).strip()]
+    if strict and failed:
+        print(f"GATE4_STRICT_FAILED={','.join(failed)}", flush=True)
+        raise SystemExit(1)

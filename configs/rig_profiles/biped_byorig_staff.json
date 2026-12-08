@@ -12,7 +12,7 @@
   },
   "weapon_spec": {
     "enabled": true,
-    "weapon_bone": "DEF-weapon_root",
+    "weapon_socket": "DEF-weapon_root",
     "parent_bone": "DEF-spine.001",
     "length_m": 2.14,
     "grip_radius_m": 0.019,
@@ -66,6 +66,7 @@
     "finger_def": "DEF-"
   },
   "engine_contract": {
+    "def_prefix": "DEF-",
     "pure_lbs_preserve_volume": false,
     "pure_lbs_max_weights": 4,
     "weapon_socket": "DEF-weapon_root",

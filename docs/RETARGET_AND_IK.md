@@ -25,6 +25,8 @@ Create a JSON rig profile matching your Blender armature (no Python edits requir
   "character_mesh_prefix": "Hero_",
   "footwear_meshes": { "L": "Hero_Boot_L", "R": "Hero_Boot_R" },
   "weapon_spec": {
+    "enabled": true,
+    "weapon_socket": "DEF-weapon_root",
     "length_m": 2.14,
     "grip_radius_m": 0.019,
     "grip_l_rest_offset_y": 0.28,
@@ -62,7 +64,7 @@ Create a JSON rig profile matching your Blender armature (no Python edits requir
 
 ## 3. Slow-Mo to Game-Feel Timing Compression (`timing_knots`)
 
-Because Stage 2 generates `0.5x` slow-motion video (`73–93 frames @ 24fps`), `retarget_coupled_ik.py` remaps time non-linearly into 60fps game animations via `timing_knots: [[dst_norm, src_norm], ...]`:
+Because Stage 2 generates `0.5x` slow-motion video (`73–93 frames @ 24fps`), both `retarget_coupled_ik.py` and `retarget_fbx.py` support non-linear time remapping into 60fps game animations via `timing_knots: [[dst_norm, src_norm], ...]` (shared via `retarget_strategies.build_normalized_timing_grid()`):
 - Example (`thrust`, `38 frames @ 60fps = 0.63s`):
   ```json
   "timing_knots": [[0.00, 0.00], [0.22, 0.18], [0.46, 0.44], [0.68, 0.72], [1.00, 1.00]]
@@ -73,9 +75,9 @@ Because Stage 2 generates `0.5x` slow-motion video (`73–93 frames @ 24fps`), `
 
 ## 4. Gate-4 Dual-Gate Automated Validator (`scripts/local/validate_motion.py`)
 
-Every retargeted action can be audited headlessly in Blender against a generic `Gate4Contract` preset (`horizontal_sweep`, `linear_thrust`, `vertical_cleave`, `guard_stance`, `single_hand_carry`, `unarmed`, or a custom `--plugin` contract):
+Every retargeted action can be audited headlessly in Blender against a generic `Gate4Contract` preset (`horizontal_sweep`, `linear_thrust`, `vertical_cleave`, `guard_stance`, `single_hand_carry`, `unarmed`, or a custom `--plugin` contract). `validate_motion.py` fails closed with exit code `1` whenever `OVERALL_HARD_PASS` is `False` (pass `--no-strict` for exploratory debugging):
 ```bash
-blender -b animated.blend --python scripts/local/validate_motion.py -- \
+blender -b --factory-startup --python-exit-code 1 animated.blend --python scripts/local/validate_motion.py -- \
   --action staff_light_thrust \
   --contract linear_thrust \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
@@ -117,7 +119,7 @@ Alongside AI-video custom hero skills (`retarget_coupled_ik.py`), **BYOMocap** i
 ### Usage Examples
 ```bash
 # Single FBX clip (locomotion with 30-bone fingers, Root Motion on DEF-root, stance plant lock):
-blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/hero_rigged.blend \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
   --fbx path/to/walking_forward.fbx \
@@ -126,7 +128,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --anims-out ./exported_glbs/anim_hero_locomotion.glb
 
 # Batch JSON recipe (locomotion + weapon-carry + two-handed combat + unarmed IK in one .glb):
-blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/hero_rigged.blend \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
   --config configs/examples/fbx_locomotion_combat.example.json \

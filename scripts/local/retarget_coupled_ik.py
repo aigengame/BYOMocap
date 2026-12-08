@@ -35,18 +35,7 @@ import validate_motion as g4
 
 def build_timing_sample_grid(src_len: int, target_frames: int, timing_knots=None) -> np.ndarray:
     """Map target frame indices `[0..target_frames-1]` -> continuous source indices `[0..src_len-1]`."""
-    dst_u = np.linspace(0.0, 1.0, target_frames)
-    if not timing_knots or len(timing_knots) < 2:
-        src_u = dst_u
-    else:
-        kd = np.array([k[0] for k in timing_knots], dtype=np.float64)
-        ks = np.array([k[1] for k in timing_knots], dtype=np.float64)
-        src_u = np.interp(dst_u, kd, ks)
-        if target_frames >= 12:
-            s_sm = strat.gaussian_smooth_1d(src_u[:, None], sigma=1.4)[:, 0]
-            s_sm[0] = src_u[0]
-            s_sm[-1] = src_u[-1]
-            src_u = np.maximum.accumulate(np.clip(s_sm, 0.0, 1.0))
+    src_u = strat.build_normalized_timing_grid(target_frames, timing_knots)
     return src_u * max(src_len - 1, 1)
 
 
@@ -259,6 +248,7 @@ def retarget_decoupled_action(
 ):
     """Retarget a SMPL-H `.npz` clip using `StrategyRegistry`, `RigProfile["weapon_spec"]`, and `FrameSolverState`."""
     reg = registry if registry is not None else strat.create_default_registry()
+    cfg = strat.validate_action_recipe(cfg, solver="coupled_ik", registry=reg)
     weapon_spec = strat.resolve_weapon_spec(profile)
     action_name = cfg["action"]
 
@@ -916,6 +906,11 @@ def main():
     ap.add_argument("--eval-dir", default="/tmp/byomocap_gate4_eval")
     ap.add_argument("--tag", default="byomocap")
     ap.add_argument("--render", action="store_true")
+    ap.add_argument(
+        "--strict-gate4",
+        action="store_true",
+        help="Abort with exit code 1 before writing .glb/.blend outputs if any clip fails Gate-4 OVERALL_HARD_PASS",
+    )
     args = ap.parse_args(argv)
     anims_out = args.anims_out.strip()
     export_glb_dir = args.export_glb_dir.strip()
@@ -941,6 +936,7 @@ def main():
             c["npz"] = args.npz_override
             for key in ("f_start", "f_end", "t_start", "t_end"):
                 c.pop(key, None)
+    cfgs = [strat.validate_action_recipe(c, solver="coupled_ik", registry=registry) for c in cfgs]
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
@@ -977,6 +973,7 @@ def main():
     ]
 
     cfg_dir = Path(args.config).resolve().parent
+    failed_gate4: list[str] = []
     for cfg in cfgs:
         retarget_decoupled_action(
             arm,
@@ -1005,6 +1002,8 @@ def main():
             profile=profile,
             registry=registry,
         )
+        if not rep.get("OVERALL_HARD_PASS", False):
+            failed_gate4.append(cfg["action"])
         os.makedirs(args.eval_dir, exist_ok=True)
         rp = os.path.join(args.eval_dir, f"{args.tag}_{cfg['action']}_scorecard.json")
         with open(rp, "w", encoding="utf-8") as f:
@@ -1016,6 +1015,8 @@ def main():
                 arm, cfg["action"], rep["key_frames"], args.eval_dir, args.tag, profile=profile
             )
             print(f"GATE4_RENDER_MANIFEST={mp}", flush=True)
+
+    strat.enforce_gate4_strict(failed_gate4, strict=bool(args.strict_gate4))
 
     if args.save or args.blend_out or export_glb_dir or anims_out:
         all_acts = [a.name for a in bpy.data.actions]
