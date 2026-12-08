@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.1](https://github.com/aigengame/BYOMocap/compare/v0.6.0...v0.6.1) (2026-12-08)
+
+
+### Features
+
+* **retarget:** add 3-DOF IK-guided weapon carry & Mixamo locomotion showcase ([#31](https://github.com/aigengame/BYOMocap/issues/31)) ([ecd3574](https://github.com/aigengame/BYOMocap/commit/ecd35743c8809f4982defa15bfec75c7ad5dd4e5))
+
+
+### Bug Fixes
+
+* **ci:** Windows compatibility, Python 3.12 matrix & headless Blender 5.2 CI ([#29](https://github.com/aigengame/BYOMocap/issues/29)) ([86b8b59](https://github.com/aigengame/BYOMocap/commit/86b8b59c99ba9ebb8892db4ac60d26a00066d87f))
+
 ## [0.6.0](https://github.com/aigengame/BYOMocap/compare/v0.5.3...v0.6.0) (2026-12-08)
 
 
