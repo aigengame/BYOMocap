@@ -68,20 +68,54 @@ High-precision downstream 3D extraction depends on clean source video. First, ge
 
 See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for canonical prompt contracts, negative prompts, and two-stage FLF2V splicing recipes.
 
-### 3. `Jet` In Action — End-to-End 3D Motion Extraction & Retargeting
-Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clothing occlusion, camera drift, and prop warping at the source, downstream `FlowHMR` + `WiLoR-mini` + Coupled IK recover clean 3D motion and retarget it onto **any** target game character:
+### 3. In Action — Dual-Source 3D Motion Extraction & Retargeting
+**BYOMocap** unifies two complementary motion sources onto the exact same target character rig, `rig_profile.json`, Coupled IK solvers, and `--anims-out` glTF 2.0 export contract:
 
-#### 3.1 Staff Thrust (Low Bow-Stance Lunge)
+- **Source A — AI Video via `Jet` (Signature Custom Skills)**: Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clothing occlusion, camera drift, and prop warping at the source, downstream `FlowHMR` + `WiLoR-mini` + Coupled IK recover clean 3D motion and retarget it onto **any** target game character.
+- **Source B — Mixamo / Optical-Mocap FBX (Base Locomotion & Acrobatic Rolls)**: For standard locomotion and routine actions, `scripts/local/retarget_fbx.py` retargets external Mixamo / optical-mocap FBX clips onto the **same** character rig with weapon-carry lock, ground foot-clamping, seamless loop preservation, and automated Gate-4 QA.
+
+#### 3.1 Staff Thrust (Source A · `Jet` AI Video — Low Bow-Stance Lunge)
 ![Thrust Side-by-Side Hero](showcase/videos/hero_thrust.gif)
 
 - Videos: [1080p Input AI Video](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_thrust_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_thrust.mp4)
 - Keyframe A/B Sheet: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_thrust.png) · Sample Data: [`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz)
 
-#### 3.2 Leap Slam (Airborne Scissor-Tuck Overhead Cleave)
+#### 3.2 Leap Slam (Source A · `Jet` AI Video — Airborne Scissor-Tuck Overhead Cleave)
 ![Leap Slam Side-by-Side Hero](showcase/videos/hero_leap_slam.gif)
 
 - Videos: [1080p Input AI Video](showcase/videos/input_leap_slam_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_leap_slam_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_leap_slam.mp4)
 - Keyframe A/B Sheet: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_leap_slam.png) · Sample Data: [`leap_slam_flowhmr_wilor_fullbody.npz`](showcase/data/leap_slam_flowhmr_wilor_fullbody.npz)
+
+#### 3.3 Mixamo Optical-Mocap Locomotion (Source B · FBX — `Walking` · `Running` · `Dodging`)
+![Mixamo Optical-Mocap Locomotion Hero](showcase/videos/hero_mixamo_locomotion.gif)
+
+- Videos: [3-Panel Triptych MP4 (30fps)](showcase/videos/triptych_mixamo_locomotion.mp4) · [Walking (60fps)](showcase/videos/blender_mixamo_walking.mp4) · [Running (60fps)](showcase/videos/blender_mixamo_running.mp4) · [Dodging (60fps)](showcase/videos/blender_mixamo_dodging.mp4)
+- Config & Profile: [`configs/examples/fbx_locomotion_showcase.json`](configs/examples/fbx_locomotion_showcase.json) · [`configs/source_profiles/mixamo_humanoid.json`](configs/source_profiles/mixamo_humanoid.json)
+
+| Clip (Mixamo In-Place FBX → 60fps Retarget) | Frames / Loop Seam | Mode | Min Sole Z | Weapon Lock (R) | Max Wrist Bend (R / L) | Min Chest Clearance | Gate-4 QA |
+|---|---:|---|---:|---:|---:|---:|---|
+| **`walking`** | `75f` · `0.00 cm` seam | `weapon-carry` (`0°` yaw / `+16°` pitch IK) + `ground` | `0.2 cm` | **`0.09 cm`** | `30.2° / 25.9°` | `25.0 cm` | **PASS** (`single_hand_carry`) |
+| **`running`** | `43f` · `0.00 cm` seam | `weapon-carry` (`0°` yaw / `+22°` pitch IK) + `ground` | `0.2 cm` | **`0.47 cm`** | `32.3° / 20.1°` | `24.6 cm` | **PASS** (`single_hand_carry`) |
+| **`dodging`** (stand-to-roll) | `143f` · one-shot | `weapon-carry` (`hand-follow`) + `ground` | `0.2 cm` | **`0.00 cm`** | `30.0° / 55.3°`* | `32.0 cm` | **PASS** (`max_wb_deg: 60.0`*) |
+
+> \* `walking` and `running` use `retarget_fbx.py`'s universal 3-DOF IK-guided weapon carry (`carry_yaw_deg`, `carry_pitch_deg`, optional `carry_roll_deg` for oriented blades/axes, and `carry_min_lateral_m`) relative to smoothed pelvis heading to keep long weapons steady (`0.0°` horizontal yaw span) without forearm-across-chest crossing; `dodging` keeps default `hand-follow` so the staff tracks the acrobatic roll while its inline `gate4_contract` override (`{"preset": "single_hand_carry", "max_wb_deg": 60.0}`) accommodates unarmed left-hand floor-planting dorsiflexion (`55.3°`, armed right wrist `30.0° ≤ 35.0°` default `single_hand_carry` bound).
+>
+> **License Note**: Zero raw Mixamo `.fbx` files are distributed in this repository. Download your own clips from [Mixamo](https://www.mixamo.com/) and point `configs/examples/fbx_locomotion_showcase.json` to your local `.fbx` paths.
+
+<details>
+<summary><strong>Reproduce Source B Batch Retarget + Gate-4 QA via <code>scripts/local/retarget_fbx.py</code></strong></summary>
+
+```bash
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+  --blend-in path/to/your_rigged_character.blend \
+  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --config configs/examples/fbx_locomotion_showcase.json \
+  --run-gate4 --strict-gate4 \
+  --eval-dir ./mixamo_eval \
+  --anims-out ./exported_glbs/anim_hero_locomotion.glb
+```
+
+</details>
 
 ---
 

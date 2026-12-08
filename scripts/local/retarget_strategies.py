@@ -158,7 +158,11 @@ FBX_RECIPE_KEYS = frozenset(
         "carry_abduction_deg",
         "carry_flip_axis",
         "carry_hand",
+        "carry_min_lateral_m",
+        "carry_pitch_deg",
         "carry_rail_pos",
+        "carry_roll_deg",
+        "carry_yaw_deg",
         "f_end",
         "f_start",
         "fbx",
@@ -450,6 +454,76 @@ def stabilize_weapon_axis_planar(
         out[t, 1] = -ce * math.cos(az_sm[t])
         out[t, 2] = math.sin(el_clamped[t])
     return out
+
+
+def build_weapon_basis_with_roll(
+    s_ax: np.ndarray,
+    roll_deg: float = 0.0,
+    fallback_fwd: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build an orthonormal right-handed weapon basis `(x_st, s_ax_unit, z_st)` with axial roll around `+Y` (`s_ax`)."""
+    s_vec = np.asarray(s_ax, dtype=np.float64)
+    n_s = float(np.linalg.norm(s_vec))
+    s_unit = (s_vec / n_s) if n_s > 1e-8 else np.array([0.0, -1.0, 0.0], dtype=np.float64)
+
+    up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    if abs(float(s_unit[2])) < 0.92:
+        up_ref = up
+    elif fallback_fwd is not None and float(np.linalg.norm(fallback_fwd)) > 1e-6:
+        fb = np.asarray(fallback_fwd, dtype=np.float64)
+        # Keep x_0 = s_unit x up_ref continuous across BOTH +67 deg (s_z >= +0.92) and -67 deg (s_z <= -0.92)
+        up_ref = -fb if float(s_unit[2]) >= 0.0 else +fb
+    else:
+        up_ref = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+
+    x_0 = np.cross(s_unit, up_ref)
+    nx = float(np.linalg.norm(x_0))
+    if nx < 1e-8:
+        x_0 = np.cross(s_unit, np.array([1.0, 0.0, 0.0], dtype=np.float64))
+        nx = float(np.linalg.norm(x_0))
+    x_0 = x_0 / max(nx, 1e-8)
+    z_0 = np.cross(x_0, s_unit)
+    z_0 = z_0 / max(float(np.linalg.norm(z_0)), 1e-8)
+
+    r_rad = math.radians(float(roll_deg))
+    cr = math.cos(r_rad)
+    sr = math.sin(r_rad)
+    # Right-handed rotation by +roll around +s_unit (s_unit x x_0 = -z_0, s_unit x z_0 = +x_0)
+    x_st = x_0 * cr - z_0 * sr
+    z_st = z_0 * cr + x_0 * sr
+    return x_st, s_unit, z_st
+
+
+def compute_carry_weapon_frame(
+    heading_fwd_xy: np.ndarray,
+    *,
+    yaw_deg: float = 0.0,
+    pitch_deg: float = 0.0,
+    roll_deg: float = 0.0,
+    carry_hand: str = "R",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute weapon carry axis, orthonormal basis `(x_st, s_ax, z_st)`, and rolled preferred palm normal.
+
+    All angles are expressed relative to the character's smoothed horizontal pelvis heading:
+      - `yaw_deg`: azimuth around world +Z (0 = dead forward, + = left/CCW, - = right/CW)
+      - `pitch_deg`: elevation above horizontal (0 = level, + = forward-up, - = forward-down)
+      - `roll_deg`: right-handed axial roll around weapon +Y shaft (controls blade edge / palm roll)
+    """
+    fwd = np.array([float(heading_fwd_xy[0]), float(heading_fwd_xy[1]), 0.0], dtype=np.float64)
+    nf = float(np.linalg.norm(fwd))
+    fwd = (fwd / nf) if nf > 1e-6 else np.array([0.0, -1.0, 0.0], dtype=np.float64)
+    up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    left = np.cross(up, fwd)  # (+1, 0, 0) when fwd == (0, -1, 0)
+
+    y_rad = math.radians(float(yaw_deg))
+    p_rad = math.radians(float(pitch_deg))
+    horiz_dir = math.cos(y_rad) * fwd + math.sin(y_rad) * left
+    s_ax = math.cos(p_rad) * horiz_dir + math.sin(p_rad) * up
+
+    x_st, s_unit, z_st = build_weapon_basis_with_roll(s_ax, roll_deg=roll_deg, fallback_fwd=horiz_dir)
+    pref_palm = (-x_st if str(carry_hand).upper() == "R" else +x_st).copy()
+    pref_palm = pref_palm / max(float(np.linalg.norm(pref_palm)), 1e-8)
+    return s_unit, x_st, z_st, pref_palm
 
 
 def clamp_weapon_axis_floor_np(
@@ -1189,6 +1263,23 @@ def validate_action_recipe(
         out.setdefault("max_wrist_bend_deg", 30.0)
         out.setdefault("carry_rail_pos", -0.35)
         out.setdefault("carry_abduction_deg", 14.0)
+        for angle_key in ("carry_yaw_deg", "carry_pitch_deg", "carry_roll_deg"):
+            if out.get(angle_key) is not None:
+                raw_ang = out[angle_key]
+                if isinstance(raw_ang, bool) or not isinstance(raw_ang, (int, float)):
+                    raise ValueError(f"{angle_key} must be a finite number, got {raw_ang!r}")
+                val_ang = float(raw_ang)
+                if not math.isfinite(val_ang):
+                    raise ValueError(f"{angle_key} must be finite, got {raw_ang!r}")
+                out[angle_key] = val_ang
+        if out.get("carry_min_lateral_m") is not None:
+            raw_lat = out["carry_min_lateral_m"]
+            if isinstance(raw_lat, bool) or not isinstance(raw_lat, (int, float)):
+                raise ValueError(f"carry_min_lateral_m must be a finite number >= 0, got {raw_lat!r}")
+            val_lat = float(raw_lat)
+            if not math.isfinite(val_lat) or val_lat < 0.0:
+                raise ValueError(f"carry_min_lateral_m must be >= 0, got {raw_lat!r}")
+            out["carry_min_lateral_m"] = val_lat
         out.setdefault("s_r_rail", -0.52 if front_hand == "L" else +0.14)
         out.setdefault("min_sep", 0.26)
         out.setdefault("max_sep", 0.56)

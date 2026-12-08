@@ -293,6 +293,25 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
     assert cfgs_w2h[0]["r_preset"] == "Grip_Tight"
     assert cfgs_w2h[0]["l_preset"] == "Grip_ThumbSupport"
 
+    # Single-FBX CLI 3-DOF weapon-carry flags propagate into validated clip config
+    args_wc = ap.parse_args(
+        [
+            "--blend-in", "rig.blend",
+            "--fbx", "run.fbx",
+            "--arm-mode", "weapon-carry",
+            "--carry-hand", "R",
+            "--carry-yaw-deg", "0",
+            "--carry-pitch-deg", "22",
+            "--carry-roll-deg", "15",
+            "--carry-min-lateral-m", "0.33",
+        ]
+    )
+    cfgs_wc = rfbx._load_clip_configs_from_args(args_wc, ap)
+    assert cfgs_wc[0]["carry_yaw_deg"] == 0.0
+    assert cfgs_wc[0]["carry_pitch_deg"] == 22.0
+    assert cfgs_wc[0]["carry_roll_deg"] == 15.0
+    assert cfgs_wc[0]["carry_min_lateral_m"] == 0.33
+
     # Relative fbx inside --config resolves relative to config directory + --action-filter works
     rec_dir = tmp_path / "recipes"
     rec_dir.mkdir()

@@ -285,6 +285,76 @@ def test_clamp_weapon_axis_floor_np_prevents_tip_penetration() -> None:
     assert min(z_fwd, z_bck) >= 0.029
 
 
+def test_carry_weapon_frame_yaw_pitch_roll_orthonormality_and_validation() -> None:
+    # 0 yaw / +20 pitch / 0 roll along Blender forward (-Y)
+    s_ax, x_st, z_st, palm_r = strat.compute_carry_weapon_frame(
+        np.array([0.0, -1.0, 0.0]), yaw_deg=0.0, pitch_deg=20.0, roll_deg=0.0, carry_hand="R"
+    )
+    assert np.allclose(s_ax, [0.0, -math.cos(math.radians(20.0)), math.sin(math.radians(20.0))], atol=1e-6)
+    R0 = np.column_stack([x_st, s_ax, z_st])
+    assert np.allclose(R0.T @ R0, np.eye(3), atol=1e-6)
+    assert math.isclose(float(np.linalg.det(R0)), 1.0, abs_tol=1e-6)
+    assert palm_r[0] > 0.8  # R hand neutral palm faces inward (+X)
+
+    # +90 deg axial roll around weapon +Y shaft rotates x_st -> -z_0 and z_st -> +x_0 (det=+1)
+    s90, x90, z90, palm90 = strat.compute_carry_weapon_frame(
+        np.array([0.0, -1.0, 0.0]), yaw_deg=0.0, pitch_deg=0.0, roll_deg=90.0, carry_hand="R"
+    )
+    assert np.allclose(s90, [0.0, -1.0, 0.0], atol=1e-6)
+    assert np.allclose(x90, [0.0, 0.0, -1.0], atol=1e-6)
+    assert np.allclose(z90, [-1.0, 0.0, 0.0], atol=1e-6)
+    assert math.isclose(float(np.linalg.det(np.column_stack([x90, s90, z90]))), 1.0, abs_tol=1e-6)
+    assert palm90[2] > 0.8  # Rolled +90 deg shifts R palm upward (+Z)
+
+    # Left hand carry mirrors inward palm polarity (-X) & handles vertical (+90 pitch) without singularity
+    s_up, x_up, z_up, palm_l = strat.compute_carry_weapon_frame(
+        np.array([0.0, -1.0, 0.0]), yaw_deg=0.0, pitch_deg=90.0, roll_deg=0.0, carry_hand="L"
+    )
+    assert np.allclose(s_up, [0.0, 0.0, 1.0], atol=1e-6)
+    assert math.isclose(float(np.linalg.det(np.column_stack([x_up, s_up, z_up]))), 1.0, abs_tol=1e-6)
+    assert math.isclose(float(np.linalg.norm(palm_l)), 1.0, abs_tol=1e-6)
+
+    # REV-2 continuity guard: smooth basis across BOTH upward (+66->+68) AND downward (-66->-68) pole thresholds
+    # and across non-zero yaw (yaw=90, pitch=70)
+    for p_lo, p_hi in ((66.0, 68.0), (-66.0, -68.0)):
+        for yaw_test in (0.0, 90.0, 180.0):
+            _, x1, z1, _ = strat.compute_carry_weapon_frame(
+                np.array([0.0, -1.0, 0.0]), yaw_deg=yaw_test, pitch_deg=p_lo, roll_deg=0.0, carry_hand="R"
+            )
+            _, x2, z2, _ = strat.compute_carry_weapon_frame(
+                np.array([0.0, -1.0, 0.0]), yaw_deg=yaw_test, pitch_deg=p_hi, roll_deg=0.0, carry_hand="R"
+            )
+            assert float(np.dot(x1, x2)) > 0.99, f"180-deg flip at yaw={yaw_test}, pitch {p_lo}->{p_hi}"
+            assert float(np.dot(z1, z2)) > 0.99, f"z flip at yaw={yaw_test}, pitch {p_lo}->{p_hi}"
+
+    # Recipe validation accepts finite carry angles + non-negative lateral clearance, rejects invalid values
+    reg = strat.create_default_registry()
+    ok = strat.validate_action_recipe(
+        {
+            "fbx": "walk.fbx",
+            "arm_mode": "weapon-carry",
+            "carry_yaw_deg": 0.0,
+            "carry_pitch_deg": 18.0,
+            "carry_roll_deg": -15.0,
+            "carry_min_lateral_m": 0.32,
+        },
+        solver="fbx",
+        registry=reg,
+    )
+    assert ok["carry_yaw_deg"] == 0.0
+    assert ok["carry_pitch_deg"] == 18.0
+    assert ok["carry_roll_deg"] == -15.0
+    assert ok["carry_min_lateral_m"] == 0.32
+
+    for bad_key in ("carry_yaw_deg", "carry_pitch_deg", "carry_roll_deg"):
+        for bad_val in (True, float("nan"), float("inf")):
+            with pytest.raises(ValueError, match=bad_key):
+                strat.validate_action_recipe({"fbx": "walk.fbx", bad_key: bad_val}, solver="fbx", registry=reg)
+    for bad_lat in (True, -0.05, float("nan")):
+        with pytest.raises(ValueError, match="carry_min_lateral_m"):
+            strat.validate_action_recipe({"fbx": "walk.fbx", "carry_min_lateral_m": bad_lat}, solver="fbx", registry=reg)
+
+
 def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
     reg = strat.create_default_registry()
     showcase = json.loads((REPO_ROOT / "configs" / "examples" / "thrust_leap_slam.json").read_text(encoding="utf-8"))
@@ -294,12 +364,12 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
         validated = strat.validate_action_recipe(item, solver="coupled_ik", registry=reg)
         assert validated["arm_mode"] in strat.VALID_ARM_MODES
 
-    fbx_ex = json.loads(
-        (REPO_ROOT / "configs" / "examples" / "fbx_locomotion_combat.example.json").read_text(encoding="utf-8")
-    )
-    for item in fbx_ex:
-        assert "weapon_axis_source" not in item
-        rfbx.validate_clip_config(item, registry=reg)
+    for ex_name in ("fbx_locomotion_combat.example.json", "fbx_locomotion_showcase.json"):
+        fbx_ex = json.loads((REPO_ROOT / "configs" / "examples" / ex_name).read_text(encoding="utf-8"))
+        assert len(fbx_ex) >= 3
+        for item in fbx_ex:
+            assert "weapon_axis_source" not in item
+            rfbx.validate_clip_config(item, registry=reg)
 
     # Verify bundled RigProfiles use weapon_socket (zero weapon_bone drift)
     for prof_name in ("biped_byorig_staff.json", "biped_arp_staff.json", "biped_mixamo_template.json"):

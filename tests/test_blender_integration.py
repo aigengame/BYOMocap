@@ -366,6 +366,100 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "gate4_contract": "single_hand_carry",
                 },
                 {
+                    "tag": "ci_fbx_carry_guided",
+                    "action": "ci_fbx_carry_guided",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-carry",
+                    "carry_hand": "R",
+                    "carry_rail_pos": 0.0,
+                    "carry_yaw_deg": 0.0,
+                    "carry_pitch_deg": 18.0,
+                    "carry_min_lateral_m": 0.30,
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "loop_seamless": True,
+                    "fps_out": 60,
+                    "target_frames": 14,
+                    "posture_modifiers": ["weapon_floor_clamp"],
+                    "gate4_contract": "single_hand_carry",
+                },
+                {
+                    "tag": "ci_fbx_carry_roll0",
+                    "action": "ci_fbx_carry_roll0",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-carry",
+                    "carry_hand": "R",
+                    "carry_rail_pos": 0.0,
+                    "carry_yaw_deg": 0.0,
+                    "carry_pitch_deg": 18.0,
+                    "carry_roll_deg": 0.0,
+                    "carry_min_lateral_m": 0.30,
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "posture_modifiers": ["weapon_floor_clamp"],
+                    "gate4_contract": "single_hand_carry",
+                },
+                {
+                    "tag": "ci_fbx_carry_roll45",
+                    "action": "ci_fbx_carry_roll45",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-carry",
+                    "carry_hand": "R",
+                    "carry_rail_pos": 0.0,
+                    "carry_yaw_deg": 0.0,
+                    "carry_pitch_deg": 18.0,
+                    "carry_roll_deg": 45.0,
+                    "carry_min_lateral_m": 0.30,
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "posture_modifiers": ["weapon_floor_clamp"],
+                    "gate4_contract": "single_hand_carry",
+                },
+                {
+                    "tag": "ci_fbx_carry_left",
+                    "action": "ci_fbx_carry_left",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-carry",
+                    "carry_hand": "L",
+                    "carry_rail_pos": 0.0,
+                    "carry_yaw_deg": 0.0,
+                    "carry_pitch_deg": 18.0,
+                    "carry_min_lateral_m": 0.30,
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "posture_modifiers": ["weapon_floor_clamp"],
+                    "gate4_contract": {"preset": "single_hand_carry", "weapon_hands": "L"},
+                },
+                {
+                    "tag": "ci_fbx_carry_flip",
+                    "action": "ci_fbx_carry_flip",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-carry",
+                    "carry_hand": "R",
+                    "carry_rail_pos": 0.0,
+                    "carry_yaw_deg": 0.0,
+                    "carry_pitch_deg": 18.0,
+                    "carry_flip_axis": True,
+                    "carry_min_lateral_m": 0.30,
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "posture_modifiers": ["weapon_floor_clamp"],
+                    "gate4_contract": "single_hand_carry",
+                },
+                {
                     "tag": "ci_fbx_2hand",
                     "action": "ci_fbx_2hand",
                     "fbx": str(synth_fbx),
@@ -386,6 +480,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
         ),
         encoding="utf-8",
     )
+    fbx_blend = tmp_path / "fbx_out.blend"
     fbx_glb = tmp_path / "anim_fbx.glb"
     eval_fbx = tmp_path / "eval_fbx"
     _run_blender(
@@ -398,6 +493,9 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
             str(fbx_cfg),
             "--blend-in",
             str(test_rig),
+            "--blend-out",
+            str(fbx_blend),
+            "--save",
             "--rig-profile",
             str(rig_profile),
             "--source-profile",
@@ -411,10 +509,61 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
             str(fbx_glb),
         ],
     )
-    _assert_anims_only_glb(fbx_glb, {"ci_fbx_fk", "ci_fbx_carry", "ci_fbx_2hand"})
-    for act in ("ci_fbx_fk", "ci_fbx_carry", "ci_fbx_2hand"):
+    expected_fbx_actions = {
+        "ci_fbx_fk": 14,
+        "ci_fbx_carry": 14,
+        "ci_fbx_carry_guided": 14,
+        "ci_fbx_carry_roll0": 10,
+        "ci_fbx_carry_roll45": 10,
+        "ci_fbx_carry_left": 10,
+        "ci_fbx_carry_flip": 10,
+        "ci_fbx_2hand": 14,
+    }
+    _assert_anims_only_glb(fbx_glb, set(expected_fbx_actions.keys()))
+    for act, exp_f in expected_fbx_actions.items():
         rep_p = eval_fbx / f"ci_fbx_{act}_report.json"
         assert rep_p.is_file(), f"Missing FBX telemetry report: {rep_p}"
         rep = json.loads(rep_p.read_text(encoding="utf-8"))
         assert "gate4" in rep, rep
-        _assert_scorecard_valid(rep["gate4"], expected_action=act, expected_frames=14)
+        _assert_scorecard_valid(rep["gate4"], expected_action=act, expected_frames=exp_f)
+        if act == "ci_fbx_carry_guided":
+            assert rep["gate4"]["G1_gameplay_contract"]["sweep_az_span_deg"] < 3.0, rep["gate4"]
+            assert abs(rep["gate4"]["G1_gameplay_contract"]["mean_active_elev_deg"] - 18.0) < 1.5, rep["gate4"]
+            assert rep["gate4"]["G3_weapon_lock"]["pass"] is True, rep["gate4"]
+        elif act == "ci_fbx_carry_left":
+            assert rep["gate4"]["G3_weapon_lock"]["pass"] is True, rep["gate4"]
+            assert rep["metrics"]["max_wb_L_deg"] < 40.0, rep["metrics"]
+        elif act == "ci_fbx_carry_flip":
+            assert rep["gate4"]["G3_weapon_lock"]["pass"] is True, rep["gate4"]
+            assert rep["metrics"]["max_wb_R_deg"] < 45.0, rep["metrics"]
+
+    # REV-1 regression guard: verify carry_roll_deg=0 -> 45 rotates BOTH DEF-weapon_root +X and DEF-hand.R palm ~45 deg
+    roll_script = tmp_path / "check_roll.py"
+    roll_script.write_text(
+        f"""import math, sys, bpy
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+gr = base.measure_curled_grip_data(arm, "R")
+arm.animation_data.use_nla = False
+res = {{}}
+for an in ("ci_fbx_carry_roll0", "ci_fbx_carry_roll45"):
+    arm.animation_data.action = bpy.data.actions[an]
+    bpy.context.scene.frame_set(5)
+    bpy.context.view_layer.update()
+    wm = arm.matrix_world @ arm.pose.bones["DEF-weapon_root"].matrix
+    hm = arm.matrix_world @ arm.pose.bones["DEF-hand.R"].matrix
+    res[an] = (
+        wm.to_3x3().col[0].normalized(),
+        (hm.to_3x3() @ gr.get("true_palm_n_loc", gr["palm_n_loc"])).normalized(),
+    )
+w_deg = math.degrees(math.acos(max(-1.0, min(1.0, res["ci_fbx_carry_roll0"][0].dot(res["ci_fbx_carry_roll45"][0])))))
+p_deg = math.degrees(math.acos(max(-1.0, min(1.0, res["ci_fbx_carry_roll0"][1].dot(res["ci_fbx_carry_roll45"][1])))))
+print(f"ROLL_CHECK weapon_deg={{w_deg:.2f}} palm_deg={{p_deg:.2f}}", flush=True)
+assert 42.0 <= w_deg <= 48.0, f"weapon roll {{w_deg}}"
+assert 40.0 <= p_deg <= 50.0, f"palm roll {{p_deg}}"
+""",
+        encoding="utf-8",
+    )
+    roll_check = _run_blender(blender_bin, [str(fbx_blend), "--python", str(roll_script)])
+    assert "ROLL_CHECK" in roll_check.stdout

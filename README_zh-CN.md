@@ -68,20 +68,54 @@
 
 完整提示词契约、负向提示词与两段式 FLF2V 拼接配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。
 
-### 3. `Jet` 实战案例 — 端到端 3D 动作提取与游戏角色重定向
-正是因为 **Jet** 与关键帧锚定的 `0.5×` 慢放拍摄从源头清除了衣物遮挡、机位漂移与道具形变，下游 `FlowHMR` + `WiLoR-mini` + 手械耦合 IK 才能稳定恢复高保真 3D 动作，并直接重定向到不同风格的目标游戏角色：
+### 3. 实战案例 — 双源 3D 动作提取与游戏角色重定向
+**BYOMocap** 将两类互补的动作源统一收敛到同一套目标角色骨架、`rig_profile.json`、手械耦合 IK 求解器与 `--anims-out` glTF 2.0 导出契约之上：
 
-#### 3.1 弓步直刺（Staff Thrust · 低弓步爆发突刺）
+- **源 A — `Jet` AI 视频（定制核心招式）**：依靠 **Jet** 与关键帧锚定的 `0.5×` 慢放拍摄从源头消除衣物遮挡、机位漂移与道具形变，下游 `FlowHMR` + `WiLoR-mini` + 手械耦合 IK 稳定恢复高保真 3D 动作并重定向到任意目标角色。
+- **源 B — Mixamo / 光学动捕 FBX（基础移动与翻滚闪避）**：对于标准移动循环与常规闪避动作，`scripts/local/retarget_fbx.py` 将外部 Mixamo / 光学动捕 FBX 批量重定向至**同一个**目标角色，原生集成单手持械锁定、脚底贴地防穿模、无缝循环与 Gate-4 自动化门禁。
+
+#### 3.1 弓步直刺（源 A · `Jet` AI 视频 — 低弓步爆发突刺）
 ![弓步直刺同屏对比](showcase/videos/hero_thrust.gif)
 
 - 完整视频：[1080p 输入 AI 视频](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_thrust_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_thrust.mp4)
 - 关键帧 A/B 对比图：[FlowHMR vs. GVHMR（2×6 帧）](showcase/charts/ab_keyframes_thrust.png) · 示例姿态数据：[`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz)
 
-#### 3.2 腾空下劈（Leap Slam · 空中收腿剪刀跃过顶劈砍）
+#### 3.2 腾空下劈（源 A · `Jet` AI 视频 — 空中收腿剪刀跃过顶劈砍）
 ![腾空下劈同屏对比](showcase/videos/hero_leap_slam.gif)
 
 - 完整视频：[1080p 输入 AI 视频](showcase/videos/input_leap_slam_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_leap_slam_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_leap_slam.mp4)
 - 关键帧 A/B 对比图：[FlowHMR vs. GVHMR（2×6 帧）](showcase/charts/ab_keyframes_leap_slam.png) · 示例姿态数据：[`leap_slam_flowhmr_wilor_fullbody.npz`](showcase/data/leap_slam_flowhmr_wilor_fullbody.npz)
+
+#### 3.3 Mixamo 光学动捕基础移动与闪避（源 B · FBX — `Walking` · `Running` · `Dodging`）
+![Mixamo 光学动捕移动与闪避三联预览](showcase/videos/hero_mixamo_locomotion.gif)
+
+- 完整视频：[三联同屏对比 MP4（30fps）](showcase/videos/triptych_mixamo_locomotion.mp4) · [行走 Walking（60fps）](showcase/videos/blender_mixamo_walking.mp4) · [奔跑 Running（60fps）](showcase/videos/blender_mixamo_running.mp4) · [翻滚闪避 Dodging（60fps）](showcase/videos/blender_mixamo_dodging.mp4)
+- 声明式配方与骨骼映射：[`configs/examples/fbx_locomotion_showcase.json`](configs/examples/fbx_locomotion_showcase.json) · [`configs/source_profiles/mixamo_humanoid.json`](configs/source_profiles/mixamo_humanoid.json)
+
+| 动作（Mixamo 原地 FBX → 60fps 重定向） | 帧数 / 循环接缝误差 | 求解模式 | 最低脚底高度 | 武器锁定误差 (R) | 最大腕折角 (R / L) | 最小胸距 | Gate-4 门禁结果 |
+|---|---:|---|---:|---:|---:|---:|---|
+| **`walking`（行走）** | `75f` · `0.00 cm` 接缝 | `weapon-carry`（`0°` yaw / `+16°` pitch IK）+ `ground` | `0.2 cm` | **`0.09 cm`** | `30.2° / 25.9°` | `25.0 cm` | **PASS**（`single_hand_carry`） |
+| **`running`（奔跑）** | `43f` · `0.00 cm` 接缝 | `weapon-carry`（`0°` yaw / `+22°` pitch IK）+ `ground` | `0.2 cm` | **`0.47 cm`** | `32.3° / 20.1°` | `24.6 cm` | **PASS**（`single_hand_carry`） |
+| **`dodging`（站立前滚翻）** | `143f` · 单次动作 | `weapon-carry`（`hand-follow`）+ `ground` | `0.2 cm` | **`0.00 cm`** | `30.0° / 55.3°`* | `32.0 cm` | **PASS**（内联 `max_wb_deg: 60.0`*） |
+
+> \* `walking` 与 `running` 使用 `retarget_fbx.py` 原生通用的三轴（`carry_yaw_deg` / `carry_pitch_deg` / 刀斧等定向武器可选 `carry_roll_deg`）+ 侧向净空（`carry_min_lateral_m`）单手 IK 持械（相对平滑骨盆朝向），消除徒手摆臂内收导致的长柄武器斜穿胸前问题（水平 `yaw` 极差 `0.0°`）；`dodging` 保持默认 `hand-follow` 随翻滚贴手，并通过单条声明式 `gate4_contract` 覆写（`{"preset": "single_hand_carry", "max_wb_deg": 60.0}`）放行徒手左手撑地时的 `55.3°` 背伸（持械右腕保持 `30.0° ≤ 35.0°` 默认 `single_hand_carry` 阈值）。
+>
+> **合规说明**：本仓库**不分发任何原始 Mixamo `.fbx` 文件**。用户请自行从 [Mixamo](https://www.mixamo.com/) 下载对应动作，并在 `configs/examples/fbx_locomotion_showcase.json` 中填入本地 `.fbx` 路径。
+
+<details>
+<summary><strong>展开查看源 B 批量重定向与 Gate-4 校验命令（<code>scripts/local/retarget_fbx.py</code>）</strong></summary>
+
+```bash
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+  --blend-in path/to/your_rigged_character.blend \
+  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --config configs/examples/fbx_locomotion_showcase.json \
+  --run-gate4 --strict-gate4 \
+  --eval-dir ./mixamo_eval \
+  --anims-out ./exported_glbs/anim_hero_locomotion.glb
+```
+
+</details>
 
 ---
 
