@@ -10,6 +10,7 @@ Architecture:
 from __future__ import annotations
 
 import json
+import ntpath
 import shutil
 import subprocess
 from pathlib import Path
@@ -184,7 +185,7 @@ class BYOMocapSpliceVideos:
         ]
         run_cli(cmd, label="BYOMocapSpliceVideos")
 
-        meta_text = meta_path.read_text() if meta_path.exists() else "{}"
+        meta_text = meta_path.read_text(encoding="utf-8") if meta_path.exists() else "{}"
         meta_obj = json.loads(meta_text) if meta_text.strip() else {}
         total_frames = int(meta_obj.get("actual_frames", 0))
         return (str(out_mp4), total_frames, meta_text)
@@ -333,7 +334,7 @@ class BYOMocapFlowHMR:
         base_fk = (od / f"{tag}_flowhmr_base_static_fk.npz").resolve()
         latest_fk = (od / f"{tag}_flowhmr_latest_static_fk.npz").resolve()
         meta_path = (od / f"{tag}_flowhmr_meta.json").resolve()
-        meta_text = meta_path.read_text() if meta_path.exists() else "{}"
+        meta_text = meta_path.read_text(encoding="utf-8") if meta_path.exists() else "{}"
         return (
             str(base_fk),
             str(latest_fk) if (also_latest and latest_fk.exists()) else "",
@@ -474,7 +475,7 @@ def _validate_single_glb_name(export_names, key: str, default: str) -> str:
     name = raw.strip()
     if not name:
         return default
-    if Path(name).is_absolute() or "/" in name or "\\" in name or name in (".", ".."):
+    if Path(name).is_absolute() or ntpath.splitdrive(name)[0] or ":" in name or "/" in name or "\\" in name or name in (".", ".."):
         raise ValueError(
             f"rig_profile['export_names'][{key!r}] must be a single filename without path separators: {raw!r}"
         )
@@ -592,9 +593,9 @@ class BYOMocapBlenderCoupledIK:
         scorecards = sorted(eval_dir.glob(sc_pattern))
         qa_payload: dict | list = {}
         if len(scorecards) == 1:
-            qa_payload = json.loads(scorecards[0].read_text())
+            qa_payload = json.loads(scorecards[0].read_text(encoding="utf-8"))
         elif scorecards:
-            qa_payload = [json.loads(p.read_text()) for p in scorecards]
+            qa_payload = [json.loads(p.read_text(encoding="utf-8")) for p in scorecards]
         return (
             str(model_glb),
             str(anims_glb),

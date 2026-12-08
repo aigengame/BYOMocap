@@ -21,6 +21,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 import bpy
 from mathutils import Vector
 
@@ -378,7 +379,7 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profi
             tiles.append({"file": fn, "label": f"{tag} | {vname} f{fr:02d}"})
 
     man_path = os.path.join(out_dir, f"{tag}_{action_name}_manifest.json")
-    with open(man_path, "w") as f:
+    with open(man_path, "w", encoding="utf-8") as f:
         json.dump({"cols": 4, "rows": 4, "tiles": tiles}, f, indent=2)
     return man_path
 
@@ -390,7 +391,7 @@ def main():
     ap.add_argument("--contract", default="linear_thrust", help="Gate-4 contract preset name (horizontal_sweep, linear_thrust, vertical_cleave, guard_stance, single_hand_carry, unarmed, or plugin preset; inline dict overrides are supported inside ActionRecipe JSON)")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom Gate-4 contracts")
     ap.add_argument("--rig-profile", default="", help="Optional JSON rig profile")
-    ap.add_argument("--out-dir", default="/tmp/byomocap_gate4_eval")
+    ap.add_argument("--out-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
     ap.add_argument("--tag", default="eval")
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument(
@@ -406,7 +407,7 @@ def main():
     rep = evaluate_action(arm, args.action, contract=args.contract, profile=profile, registry=registry)
     os.makedirs(args.out_dir, exist_ok=True)
     rep_path = os.path.join(args.out_dir, f"{args.tag}_{args.action}_scorecard.json")
-    with open(rep_path, "w") as f:
+    with open(rep_path, "w", encoding="utf-8") as f:
         json.dump(rep, f, indent=2)
 
     print("\n=== GATE 4 DUAL-GATE SCORECARD ===", flush=True)

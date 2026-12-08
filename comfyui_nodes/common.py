@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gc
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,30 +35,46 @@ def resolve_python_exe(python_exe: str) -> str:
     return val if val else sys.executable
 
 
+def _blender_version_key(exe: Path) -> tuple[int, ...]:
+    nums = [int(n) for n in re.findall(r"\d+", exe.parent.name)]
+    return tuple(nums) if nums else (0,)
+
+
 def _windows_blender_candidates() -> list[Path]:
-    """Return standard Windows Blender 5.x install paths (newest first)."""
+    """Return standard Windows Blender install paths ordered newest version first."""
     roots: list[Path] = []
+    seen_roots: set[str] = set()
     for env_key in ("ProgramFiles", "ProgramW6432"):
         raw = os.environ.get(env_key, "").strip()
         if raw:
-            roots.append(Path(raw) / "Blender Foundation")
+            cand_root = Path(raw) / "Blender Foundation"
+            norm = os.path.normcase(str(cand_root))
+            if norm not in seen_roots:
+                seen_roots.add(norm)
+                roots.append(cand_root)
     if not roots:
         roots.append(Path(r"C:\Program Files") / "Blender Foundation")
     found: list[Path] = []
+    seen_exes: set[str] = set()
     for base in roots:
         if not base.is_dir():
             continue
-        for exe in sorted(base.glob("Blender */blender.exe"), reverse=True):
+        for exe in base.glob("Blender */blender.exe"):
             if exe.is_file():
-                found.append(exe)
+                norm_exe = os.path.normcase(str(exe))
+                if norm_exe not in seen_exes:
+                    seen_exes.add(norm_exe)
+                    found.append(exe)
+    found.sort(key=lambda p: (_blender_version_key(p), str(p)), reverse=True)
     return found
 
 
 def resolve_blender_exe(blender_exe: str) -> str:
     val = (blender_exe or "").strip() or os.environ.get("BLENDER_BIN", "").strip()
     if val:
-        found = shutil.which(val)
-        return found if found else val
+        expanded = str(Path(val).expanduser())
+        found = shutil.which(expanded)
+        return found if found else expanded
     for cand in (
         "blender",
         "/content/blender/blender",

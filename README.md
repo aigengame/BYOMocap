@@ -176,8 +176,10 @@ Every ComfyUI Custom Node delegates to the standalone scripts below — run any 
 ```bash
 git clone https://github.com/aigengame/BYOMocap.git && cd BYOMocap
 
-# Core cross-platform CLI + tests (zero GPU / zero torch; Python 3.12 via .python-version)
+# Core cross-platform CLI + tests (zero GPU / zero torch; CI verifies Python 3.12 on Linux & Windows while Ruff guards py310 syntax)
 uv sync
+# Optional local headless Blender 5.2+ dual-source integration smoke test (set BLENDER_BIN if Blender is not on PATH):
+# BYOMOCAP_RUN_BLENDER_TESTS=1 uv run --no-sync pytest -v tests/test_blender_integration.py
 
 # On-demand GPU stack for Steps 3 (SPAN SR), 4 (FlowHMR), and 5 (WiLoR-mini)
 uv sync --extra gpu --no-install-package torch --no-install-package torchvision

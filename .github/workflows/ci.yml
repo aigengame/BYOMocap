@@ -93,29 +93,33 @@ jobs:
     env:
       BLENDER_VERSION: "5.2.1"
       BLENDER_SERIES: "5.2"
+      BLENDER_SHA256: "a31f524fa99a527d3d52b7f5aaa68c34e1a19d5a1c9473f79c5cc610fd5b10e9"
     steps:
       - uses: actions/checkout@v4
 
       - name: Install minimal Linux runtime libraries for headless Blender
+        shell: bash
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             libgl1 libice6 libsm6 libx11-6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
 
-      - name: Cache Blender 5.2.1 LTS
+      - name: Cache Blender ${{ env.BLENDER_VERSION }} LTS
         id: cache-blender
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/blender-5.2.1-cache
-          key: blender-linux-x64-${{ env.BLENDER_VERSION }}
+          path: ${{ runner.temp }}/blender-${{ env.BLENDER_VERSION }}-cache
+          key: blender-linux-x64-${{ env.BLENDER_VERSION }}-${{ env.BLENDER_SHA256 }}
 
-      - name: Download & verify Blender 5.2.1 LTS from official mirrors (on cache miss)
+      - name: Download & verify Blender ${{ env.BLENDER_VERSION }} LTS from official mirrors (on cache miss)
         if: steps.cache-blender.outputs.cache-hit != 'true'
+        shell: bash
         run: |
-          CACHE_DIR="${RUNNER_TEMP}/blender-5.2.1-cache"
-          mkdir -p "${CACHE_DIR}"
+          CACHE_DIR="${RUNNER_TEMP}/blender-${BLENDER_VERSION}-cache"
+          STAGE_DIR="${CACHE_DIR}.tmp"
+          rm -rf "${CACHE_DIR}" "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
           TARBALL="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
-          SHA_FILE="blender-${BLENDER_VERSION}.sha256"
           MIRRORS=(
             "https://mirrors.ocf.berkeley.edu/blender/release/Blender${BLENDER_SERIES}"
             "https://ftp.nluug.nl/pub/graphics/blender/release/Blender${BLENDER_SERIES}"
@@ -124,23 +128,27 @@ jobs:
           DOWNLOADED=0
           for BASE_URL in "${MIRRORS[@]}"; do
             echo "Trying Blender mirror: ${BASE_URL}"
-            if curl -fsSL --retry 2 --retry-delay 3 -o "/tmp/${TARBALL}" "${BASE_URL}/${TARBALL}" \
-               && curl -fsSL --retry 2 --retry-delay 3 -o "/tmp/${SHA_FILE}" "${BASE_URL}/${SHA_FILE}"; then
-              DOWNLOADED=1
-              break
+            if curl -fsSL --retry 2 --retry-delay 3 -o "/tmp/${TARBALL}" "${BASE_URL}/${TARBALL}"; then
+              if printf '%s  /tmp/%s\n' "${BLENDER_SHA256}" "${TARBALL}" | sha256sum -c -; then
+                DOWNLOADED=1
+                break
+              fi
+              echo "SHA-256 mismatch from mirror ${BASE_URL}, trying next..." >&2
+              rm -f "/tmp/${TARBALL}"
             fi
           done
           if [ "${DOWNLOADED}" -ne 1 ]; then
-            echo "Failed to download ${TARBALL} from all official Blender mirrors" >&2
+            echo "Failed to download and verify ${TARBALL} from all official Blender mirrors" >&2
             exit 1
           fi
-          (cd /tmp && grep " ${TARBALL}\$" "${SHA_FILE}" | sha256sum -c -)
-          tar -xJf "/tmp/${TARBALL}" -C "${CACHE_DIR}" --strip-components=1
-          rm -f "/tmp/${TARBALL}" "/tmp/${SHA_FILE}"
+          tar -xJf "/tmp/${TARBALL}" -C "${STAGE_DIR}" --strip-components=1
+          mv "${STAGE_DIR}" "${CACHE_DIR}"
+          rm -f "/tmp/${TARBALL}"
 
       - name: Verify headless Blender binary
+        shell: bash
         run: |
-          "${RUNNER_TEMP}/blender-5.2.1-cache/blender" --version
+          "${RUNNER_TEMP}/blender-${BLENDER_VERSION}-cache/blender" --version
 
       - name: Set up uv (Python 3.12)
         uses: astral-sh/setup-uv@v6
@@ -155,5 +163,5 @@ jobs:
       - name: Run headless Blender dual-source integration smoke tests
         env:
           BYOMOCAP_RUN_BLENDER_TESTS: "1"
-          BLENDER_BIN: ${{ runner.temp }}/blender-5.2.1-cache/blender
+          BLENDER_BIN: ${{ runner.temp }}/blender-${{ env.BLENDER_VERSION }}-cache/blender
         run: uv run --no-sync pytest -v tests/test_blender_integration.py

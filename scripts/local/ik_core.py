@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import ntpath
 import os
 import numpy as np
 import bpy
@@ -833,7 +834,7 @@ def _resolve_export_filename(export_names, key: str, default: str) -> str:
     name = raw.strip()
     if not name:
         return default
-    if os.path.isabs(name) or "/" in name or "\\" in name or name in (".", ".."):
+    if os.path.isabs(name) or ntpath.splitdrive(name)[0] or ":" in name or "/" in name or "\\" in name or name in (".", ".."):
         raise ValueError(
             f"profile['export_names'][{key!r}] must be a single filename without path separators: {raw!r}"
         )

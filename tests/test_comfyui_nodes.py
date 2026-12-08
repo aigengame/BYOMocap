@@ -588,12 +588,19 @@ class TestThinWrapperDelegation(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             fake_prog = Path(td)
-            win_bl = fake_prog / "Blender Foundation" / "Blender 5.2" / "blender.exe"
-            win_bl.parent.mkdir(parents=True)
-            win_bl.write_bytes(b"")
+            win_bl_52 = fake_prog / "Blender Foundation" / "Blender 5.2" / "blender.exe"
+            win_bl_510 = fake_prog / "Blender Foundation" / "Blender 5.10" / "blender.exe"
+            win_bl_52.parent.mkdir(parents=True)
+            win_bl_510.parent.mkdir(parents=True)
+            win_bl_52.write_bytes(b"")
+            win_bl_510.write_bytes(b"")
 
             with (
-                mock.patch.dict("os.environ", {"BLENDER_BIN": "", "ProgramFiles": str(fake_prog)}, clear=False),
+                mock.patch.dict(
+                    "os.environ",
+                    {"BLENDER_BIN": "", "ProgramFiles": str(fake_prog), "ProgramW6432": str(fake_prog)},
+                    clear=False,
+                ),
                 mock.patch.object(cmod.shutil, "which", return_value=None),
                 mock.patch.object(cmod.sys, "platform", "win32"),
             ):
@@ -606,10 +613,15 @@ class TestThinWrapperDelegation(unittest.TestCase):
                     return real_is_file(p)
 
                 with mock.patch.object(Path, "is_file", autospec=True, side_effect=_is_file_win):
-                    self.assertEqual(Path(cmod.resolve_blender_exe("")), win_bl)
+                    # Numeric version sorting must prefer 5.10 over 5.2 (and deduplicate ProgramFiles/ProgramW6432)
+                    cands = cmod._windows_blender_candidates()
+                    self.assertEqual(cands, [win_bl_510, win_bl_52])
+                    self.assertEqual(Path(cmod.resolve_blender_exe("")), win_bl_510)
 
-            with mock.patch.dict("os.environ", {"BLENDER_BIN": str(win_bl)}, clear=False):
-                self.assertEqual(Path(cmod.resolve_blender_exe("")), win_bl)
+            with mock.patch.dict("os.environ", {"BLENDER_BIN": str(win_bl_52)}, clear=False):
+                self.assertEqual(Path(cmod.resolve_blender_exe("")), win_bl_52)
+            with mock.patch.dict("os.environ", {"BLENDER_BIN": "~/custom_blender"}, clear=False):
+                self.assertEqual(Path(cmod.resolve_blender_exe("")), Path("~/custom_blender").expanduser())
 
 
 if __name__ == "__main__":

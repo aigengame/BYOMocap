@@ -213,6 +213,7 @@ def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: P
         {"model": "../escape.glb"},
         {"anims": "/tmp/evil.glb"},
         {"anims": r"C:\temp\evil.glb"},
+        {"anims": "C:evil.glb"},
         {"anims": "sub/dir.glb"},
         {"anims": r"sub\dir.glb"},
         {"model": ".."},
@@ -445,7 +446,8 @@ def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:
     )
     assert nmod._resolve_profile_export_names(str(prof_p)) == ("chr_hero_base.glb", "anim_hero_combat.glb")
 
-    bad_prof_p = tmp_path / "bad_profile.json"
-    bad_prof_p.write_text(json.dumps({"export_names": {"anims": "../escape.glb"}}), encoding="utf-8")
-    with pytest.raises(ValueError):
-        nmod._resolve_profile_export_names(str(bad_prof_p))
+    for bad_anims in ("../escape.glb", "C:evil.glb", r"sub\dir.glb"):
+        bad_prof_p = tmp_path / "bad_profile.json"
+        bad_prof_p.write_text(json.dumps({"export_names": {"anims": bad_anims}}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            nmod._resolve_profile_export_names(str(bad_prof_p))

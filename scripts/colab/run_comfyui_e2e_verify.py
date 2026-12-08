@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -669,7 +670,9 @@ def main() -> None:
             length_s2=args.length_s2,
             seed_s2=args.seed_s2,
         )
-        (out_root / f"{args.tag}_verified_api_prompt.json").write_text(json.dumps(wf, indent=2) + "\n")
+        (out_root / f"{args.tag}_verified_api_prompt.json").write_text(
+            json.dumps(wf, indent=2) + "\n", encoding="utf-8"
+        )
 
         t_run = time.time()
         pid = http_json(f"{base_url}/prompt", {"prompt": wf})["prompt_id"]
@@ -682,17 +685,21 @@ def main() -> None:
                 st = entry.get("status", {})
                 if st.get("status_str") == "error":
                     print(json.dumps(st, indent=2), flush=True)
-                    log_p = Path(f"/tmp/comfy_h3_{args.port}.log")
+                    log_p = Path(tempfile.gettempdir()) / f"comfy_h3_{args.port}.log"
                     if log_p.exists():
-                        print(log_p.read_text()[-4000:], flush=True)
+                        print(log_p.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
                     raise RuntimeError("Full ComfyUI E2E Pipeline failed")
                 print(f"[E2E] ComfyUI graph completed in {time.time() - t_run:.1f}s!", flush=True)
                 break
             if time.time() - last_log > 25.0:
-                log_p = Path(f"/tmp/comfy_h3_{args.port}.log")
+                log_p = Path(tempfile.gettempdir()) / f"comfy_h3_{args.port}.log"
                 hint = ""
                 if log_p.exists():
-                    lines = [ln.strip() for ln in log_p.read_text().splitlines() if ln.strip()][-3:]
+                    lines = [
+                        ln.strip()
+                        for ln in log_p.read_text(encoding="utf-8", errors="replace").splitlines()
+                        if ln.strip()
+                    ][-3:]
                     hint = " | ".join(lines)[-180:]
                 print(f"  [E2E] {time.time() - t_run:.0f}s elapsed :: {hint}", flush=True)
                 last_log = time.time()

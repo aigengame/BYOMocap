@@ -176,8 +176,10 @@ cd /path/to/ComfyUI && /path/to/comfyui-venv/bin/python main.py --listen 127.0.0
 ```bash
 git clone https://github.com/aigengame/BYOMocap.git && cd BYOMocap
 
-# 核心跨平台 CLI 与单测环境（零 GPU / 零 torch；按 .python-version 自动使用 Python 3.12）
+# 核心跨平台 CLI 与单测环境（零 GPU / 零 torch；CI 在 Linux & Windows 验证 Python 3.12，Ruff 持续守卫 py310 语法）
 uv sync
+# 可选本地无头 Blender 5.2+ 双源集成烟雾测试（若 Blender 不在 PATH 中可设置 BLENDER_BIN）：
+# BYOMOCAP_RUN_BLENDER_TESTS=1 uv run --no-sync pytest -v tests/test_blender_integration.py
 
 # 按需安装 GPU 视觉依赖（统一覆盖第 3 步 SPAN、第 4 步 FlowHMR 与第 5 步 WiLoR）
 uv sync --extra gpu --no-install-package torch --no-install-package torchvision

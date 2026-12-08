@@ -12,15 +12,21 @@ Blender 5.2 LTS installed) verify real `bpy` execution across BOTH motion source
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from comfyui_nodes.common import resolve_blender_exe  # noqa: E402
+
 SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
 RUN_BLENDER = os.environ.get("BYOMOCAP_RUN_BLENDER_TESTS", "").strip().lower() in {"1", "true", "yes"}
 
@@ -31,21 +37,15 @@ pytestmark = pytest.mark.skipif(
 
 
 def _resolve_blender() -> str:
+    resolved = resolve_blender_exe("")
+    if Path(resolved).is_file():
+        return resolved
+    found = shutil.which(resolved)
+    if found:
+        return found
     env_bin = os.environ.get("BLENDER_BIN", "").strip()
     if env_bin:
-        p = Path(env_bin).expanduser()
-        if p.is_file():
-            return str(p)
-        found = shutil.which(env_bin)
-        if found:
-            return found
         pytest.fail(f"BLENDER_BIN={env_bin!r} does not exist.")
-    for cand in ("blender", "/Applications/Blender.app/Contents/MacOS/Blender"):
-        found = shutil.which(cand)
-        if found:
-            return found
-        if Path(cand).is_file():
-            return cand
     pytest.fail("Blender 5.2+ not found. Set BLENDER_BIN or add blender to PATH.")
 
 
@@ -86,19 +86,57 @@ def _assert_anims_only_glb(glb_path: Path, expected_anims: set[str]) -> None:
     gltf = _parse_glb_json(glb_path)
     assert len(gltf.get("meshes", [])) == 0, f"Animation-only GLB must contain 0 meshes, got {len(gltf.get('meshes', []))}"
     nodes = gltf.get("nodes", [])
+    accessors = gltf.get("accessors", [])
     skins = gltf.get("skins", [])
+    animations = gltf.get("animations", [])
+
+    anim_by_name = {a.get("name", ""): a for a in animations}
+    missing = expected_anims - set(anim_by_name.keys())
+    assert not missing, f"Missing exported animation(s) {sorted(missing)}; got {sorted(anim_by_name.keys())}"
+
+    animated_node_indices: set[int] = set()
+    for name in sorted(expected_anims):
+        anim = anim_by_name[name]
+        channels = anim.get("channels", [])
+        samplers = anim.get("samplers", [])
+        assert channels and samplers, f"Exported animation {name!r} has empty channels/samplers"
+        max_keyframes = 0
+        for smp in samplers:
+            inp_idx = smp.get("input")
+            assert isinstance(inp_idx, int) and 0 <= inp_idx < len(accessors), f"Invalid sampler input in {name!r}"
+            max_keyframes = max(max_keyframes, int(accessors[inp_idx].get("count", 0)))
+        assert max_keyframes >= 2, f"Exported animation {name!r} has <2 keyframes (max={max_keyframes})"
+        for ch in channels:
+            tgt_node = (ch.get("target") or {}).get("node")
+            if isinstance(tgt_node, int):
+                animated_node_indices.add(tgt_node)
+
     joint_names: list[str] = []
     if skins:
         for j_idx in skins[0].get("joints", []):
             joint_names.append(nodes[j_idx].get("name", ""))
     else:
-        joint_names = [n.get("name", "") for n in nodes if str(n.get("name", "")).startswith(("DEF-", "CTRL-", "MCH-"))]
+        # Animation-only GLBs have no skins; verify every targeted node in animations is a DEF-* bone.
+        joint_names = [nodes[idx].get("name", "") for idx in sorted(animated_node_indices)]
     assert joint_names, "No skeleton joint nodes found in exported animation GLB"
     non_def = [jn for jn in joint_names if not jn.startswith("DEF-")]
     assert not non_def, f"Non-DEF bones leaked into animation GLB: {non_def}"
-    anim_names = {a.get("name", "") for a in gltf.get("animations", [])}
-    missing = expected_anims - anim_names
-    assert not missing, f"Missing exported animation(s) {sorted(missing)}; got {sorted(anim_names)}"
+
+
+def _assert_scorecard_valid(sc: dict, *, expected_action: str, expected_frames: int | None = None) -> None:
+    assert sc.get("action") == expected_action, sc
+    assert isinstance(sc.get("OVERALL_HARD_PASS"), bool), sc
+    frames = sc.get("frames")
+    assert isinstance(frames, list) and len(frames) == 2 and frames[1] >= frames[0], sc
+    if expected_frames is not None:
+        assert frames[1] - frames[0] + 1 == expected_frames, sc
+    for section in ("G1_gameplay_contract", "G2_biomechanics", "G3_weapon_lock"):
+        assert isinstance(sc.get(section), dict) and isinstance(sc[section].get("pass"), bool), (section, sc)
+    min_sole = sc["G2_biomechanics"].get("min_sole_cm")
+    assert min_sole is None or math.isfinite(float(min_sole)), sc
+    for ge_key in ("max_ge_R_cm", "max_ge_L_cm"):
+        val = sc["G3_weapon_lock"].get(ge_key)
+        assert val is None or math.isfinite(float(val)), sc
 
 
 _SYNTH_MIXAMO_FBX_SCRIPT = """
@@ -287,8 +325,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
         ],
     )
     val_sc = json.loads((eval_val / "ci_val_ci_thrust_scorecard.json").read_text(encoding="utf-8"))
-    for key in ("OVERALL_HARD_PASS", "G1_gameplay_contract", "G2_biomechanics", "G3_weapon_lock"):
-        assert key in val_sc, f"Scorecard missing key {key!r}: {val_sc}"
+    _assert_scorecard_valid(val_sc, expected_action="ci_thrust", expected_frames=12)
 
     # 3. Source B: Synthesize Mixamo-style FBX inside Blender and retarget across fk / weapon-carry / weapon-2hand
     synth_script = tmp_path / "make_synth_fbx.py"
@@ -379,4 +416,5 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
         rep_p = eval_fbx / f"ci_fbx_{act}_report.json"
         assert rep_p.is_file(), f"Missing FBX telemetry report: {rep_p}"
         rep = json.loads(rep_p.read_text(encoding="utf-8"))
-        assert "gate4" in rep and "OVERALL_HARD_PASS" in rep["gate4"], rep
+        assert "gate4" in rep, rep
+        _assert_scorecard_valid(rep["gate4"], expected_action=act, expected_frames=14)
