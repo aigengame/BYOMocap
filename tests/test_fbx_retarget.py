@@ -118,9 +118,11 @@ def test_build_fbx_sample_times_resamples_30fps_to_60fps_cleanly() -> None:
     # Midpoint must be well ahead of linear midpoint (16.0)
     assert times_warped[12] > 22.0
 
-    # Invalid non-monotonic / out-of-range timing_knots must fail closed
+    # Invalid empty / None-element / non-monotonic / out-of-range timing_knots must fail closed
     for bad_knots in (
+        [],
         [[0.0, 0.0]],
+        [[None, 0.0], [1.0, 1.0]],
         [[0.1, 0.0], [1.0, 1.0]],
         [[0.0, 0.0], [0.6, 0.8], [0.5, 0.9], [1.0, 1.0]],
         [[0.0, 0.0], [0.5, 0.8], [0.8, 0.4], [1.0, 1.0]],

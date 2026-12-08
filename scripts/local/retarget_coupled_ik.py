@@ -252,13 +252,11 @@ def retarget_decoupled_action(
     weapon_spec = strat.resolve_weapon_spec(profile)
     action_name = cfg["action"]
 
-    arm_mode = str(cfg.get("arm_mode", "weapon-2hand")).strip()
-    if arm_mode not in strat.VALID_ARM_MODES:
-        raise ValueError(f"Invalid arm_mode={arm_mode!r}; expected one of {strat.VALID_ARM_MODES}")
+    arm_mode = cfg["arm_mode"]
     if arm_mode in ("weapon-carry", "weapon-2hand") and not weapon_spec.enabled:
         raise ValueError(f"arm_mode={arm_mode!r} is disabled by RigProfile weapon_spec.enabled=False.")
 
-    carry_hand = str(cfg.get("carry_hand", "R")).upper()
+    carry_hand = cfg["carry_hand"]
     if arm_mode in ("weapon-carry", "weapon-2hand"):
         required_bones = [weapon_spec.ctrl_weapon_bone]
         if arm_mode == "weapon-2hand":
@@ -275,20 +273,12 @@ def retarget_decoupled_action(
         if arm_mode == "weapon-2hand" and (grip_r is None or grip_l is None):
             raise RuntimeError("arm_mode='weapon-2hand' requires curled finger grip measurements for both hands.")
 
-    weapon_strategy_name = str(cfg.get("weapon_strategy", "planar_fit")).strip()
-    if arm_mode == "weapon-2hand":
-        strategy_fn = reg.get_weapon_strategy(weapon_strategy_name)
-    else:
-        strategy_fn = None
+    weapon_strategy_name = cfg["weapon_strategy"]
+    strategy_fn = reg.get_weapon_strategy(weapon_strategy_name) if arm_mode == "weapon-2hand" else None
 
-    posture_mods = strat.resolve_posture_modifiers(cfg, reg, default_modifiers=("weapon_floor_clamp",))
+    posture_mods = list(cfg["posture_modifiers"])
     posture_set = set(posture_mods)
-
-    default_r_pre, default_l_pre = strat.resolve_default_hand_presets(arm_mode, carry_hand)
-    r_preset, l_preset = strat.validate_hand_presets(
-        cfg.get("r_preset") or default_r_pre,
-        cfg.get("l_preset") or default_l_pre,
-    )
+    r_preset, l_preset = cfg["r_preset"], cfg["l_preset"]
 
     npz_path = _resolve_npz_path(cfg["npz"], config_dir=config_dir)
     data = np.load(npz_path)

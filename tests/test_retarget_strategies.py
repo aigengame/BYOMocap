@@ -89,6 +89,24 @@ def test_weapon_spec_resolution_and_validation() -> None:
     with pytest.raises(ValueError, match="weapon_socket"):
         strat.resolve_weapon_spec({"weapon_spec": {"weapon_bone": "DEF-weapon_root"}})
 
+    # Sole read path: engine_contract.weapon_socket is passthrough metadata and does not override weapon_spec
+    ws_ec_only = strat.resolve_weapon_spec({"engine_contract": {"weapon_socket": "DEF-ignored_ec"}})
+    assert ws_ec_only.weapon_socket == "DEF-weapon_root"
+
+    # Defensive validation: non-dict weapon_spec, whitespace strip, bool/NaN dimensions
+    with pytest.raises(ValueError, match="dict"):
+        strat.resolve_weapon_spec({"weapon_spec": "invalid"})
+    assert strat.resolve_weapon_spec({"weapon_spec": {"weapon_socket": "   "}}).weapon_socket == "DEF-weapon_root"
+    assert strat.resolve_weapon_spec({"weapon_spec": {"weapon_socket": " DEF-axe "}}).weapon_socket == "DEF-axe"
+    for bad_ws in (
+        {"length_m": True},
+        {"length_m": float("nan")},
+        {"grip_radius_m": True},
+        {"grip_radius_m": float("inf")},
+    ):
+        with pytest.raises(ValueError):
+            strat.resolve_weapon_spec({"weapon_spec": bad_ws})
+
     with pytest.raises(ValueError, match="length_m"):
         strat.resolve_weapon_spec({"weapon_spec": {"length_m": 0.0}})
     with pytest.raises(ValueError, match="grip_radius_m"):
@@ -283,17 +301,31 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
         assert "weapon_axis_source" not in item
         rfbx.validate_clip_config(item, registry=reg)
 
-    # Verify bundled RigProfile uses weapon_socket (zero weapon_bone drift)
-    byorig_prof = json.loads(
-        (REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig_staff.json").read_text(encoding="utf-8")
-    )
-    assert "weapon_bone" not in byorig_prof["weapon_spec"]
-    ws = strat.resolve_weapon_spec(byorig_prof)
-    assert ws.weapon_socket == "DEF-weapon_root"
+    # Verify bundled RigProfiles use weapon_socket (zero weapon_bone drift)
+    for prof_name in ("biped_byorig_staff.json", "biped_arp_staff.json", "biped_mixamo_template.json"):
+        p_data = json.loads((REPO_ROOT / "configs" / "rig_profiles" / prof_name).read_text(encoding="utf-8"))
+        assert "weapon_bone" not in p_data["weapon_spec"]
+        assert strat.resolve_weapon_spec(p_data).weapon_socket == "DEF-weapon_root"
 
 
 def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4_strict() -> None:
     reg = strat.create_default_registry()
+
+    # REV-1 regression guard: omitted front_hand MUST default to "L" on both coupled_ik and fbx
+    default_ik = strat.validate_action_recipe({"action": "a", "npz": "x.npz"}, solver="coupled_ik", registry=reg)
+    assert default_ik["front_hand"] == "L"
+    default_fbx = strat.validate_action_recipe({"fbx": "x.fbx"}, solver="fbx", registry=reg)
+    assert default_fbx["front_hand"] == "L"
+
+    # REV-4 defensive checks: float target_frames, bool/NaN fps_out & smooth_sigma
+    with pytest.raises(ValueError, match="target_frames"):
+        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "target_frames": 25.9}, solver="coupled_ik", registry=reg)
+    for bad_fps in (True, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="fps_out"):
+            strat.validate_action_recipe({"fbx": "x.fbx", "fps_out": bad_fps}, solver="fbx", registry=reg)
+    for bad_sig in (True, float("nan"), -0.1):
+        with pytest.raises(ValueError, match="smooth_sigma"):
+            strat.validate_action_recipe({"action": "a", "npz": "x.npz", "smooth_sigma": bad_sig}, solver="coupled_ik", registry=reg)
 
     # Valid coupled_ik recipe with non-functional metadata annotations
     ok_ik = strat.validate_action_recipe(

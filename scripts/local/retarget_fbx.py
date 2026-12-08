@@ -30,7 +30,7 @@ stance-foot plant lock, finger local-frame delta math, CLI validation) are impor
 without `bpy` for headless CI unit tests.
 
 Usage (single FBX):
-    blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
+    blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
         --blend-in hero_rigged.blend \\
         --rig-profile configs/rig_profiles/biped_byorig_staff.json \\
         --fbx walk.fbx --action-name walk_fwd \\
@@ -38,10 +38,11 @@ Usage (single FBX):
         --anims-out outputs/anim_locomotion.glb
 
 Usage (batch JSON recipe):
-    blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
+    blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
         --blend-in hero_rigged.blend \\
         --rig-profile configs/rig_profiles/biped_byorig_staff.json \\
         --config configs/examples/fbx_locomotion_combat.example.json \\
+        --strict-gate4 \\
         --anims-out outputs/anim_pack.glb
 """
 from __future__ import annotations
@@ -1514,7 +1515,7 @@ def retarget_fbx_action(
                 ctrl_names.append(f_bn)
 
         solver_state = strat.FrameSolverState()
-        posture_mods = strat.resolve_posture_modifiers(cfg, reg, default_modifiers=("weapon_floor_clamp",))
+        posture_mods = list(cfg["posture_modifiers"])
         posture_set = set(posture_mods)
         custom_posture_mods = [
             (m_name, reg.get_posture_modifier(m_name))

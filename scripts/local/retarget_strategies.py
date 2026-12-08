@@ -350,29 +350,37 @@ class WeaponTrajectoryPlan:
 
 def resolve_weapon_spec(rig_profile: dict | None) -> WeaponSpec:
     """Extract canonical `WeaponSpec` from a `RigProfile` dict without hardcoded magic literals."""
-    ws = (rig_profile or {}).get("weapon_spec") or {}
-    if isinstance(ws, dict) and "weapon_bone" in ws:
+    ws_raw = (rig_profile or {}).get("weapon_spec")
+    if ws_raw is not None and not isinstance(ws_raw, dict):
+        raise ValueError(f"weapon_spec must be a dict, got {type(ws_raw).__name__}")
+    ws = ws_raw or {}
+    if "weapon_bone" in ws:
         raise ValueError(
             "Legacy key 'weapon_spec.weapon_bone' is no longer supported; use 'weapon_spec.weapon_socket'."
         )
-    ec = (rig_profile or {}).get("engine_contract") or {}
     enabled = bool(ws.get("enabled", True))
-    length_m = float(ws.get("length_m", 2.14))
-    grip_radius_m = float(ws.get("grip_radius_m", 0.019))
-    if length_m <= 0.0:
+    raw_len = ws.get("length_m", 2.14)
+    raw_rad = ws.get("grip_radius_m", 0.019)
+    if isinstance(raw_len, bool) or not isinstance(raw_len, (int, float)):
+        raise ValueError(f"weapon_spec.length_m must be positive finite number, got {raw_len!r}")
+    if isinstance(raw_rad, bool) or not isinstance(raw_rad, (int, float)):
+        raise ValueError(f"weapon_spec.grip_radius_m must be positive finite number, got {raw_rad!r}")
+    length_m = float(raw_len)
+    grip_radius_m = float(raw_rad)
+    if not math.isfinite(length_m) or length_m <= 0.0:
         raise ValueError(f"weapon_spec.length_m must be positive, got {length_m}")
-    if grip_radius_m <= 0.0:
+    if not math.isfinite(grip_radius_m) or grip_radius_m <= 0.0:
         raise ValueError(f"weapon_spec.grip_radius_m must be positive, got {grip_radius_m}")
-    weapon_socket = str(ws.get("weapon_socket") or ec.get("weapon_socket") or "DEF-weapon_root")
+    weapon_socket = str(ws.get("weapon_socket") or "").strip() or "DEF-weapon_root"
     return WeaponSpec(
         enabled=enabled,
         length_m=length_m,
         grip_radius_m=grip_radius_m,
         grip_l_rest_offset_y=float(ws.get("grip_l_rest_offset_y", 0.28)),
         weapon_socket=weapon_socket,
-        ctrl_weapon_bone=str(ws.get("ctrl_weapon_bone") or "CTRL-weapon"),
-        mch_grip_r_bone=str(ws.get("mch_grip_r_bone") or "MCH-grip.R"),
-        mch_grip_l_bone=str(ws.get("mch_grip_l_bone") or "MCH-grip.L"),
+        ctrl_weapon_bone=str(ws.get("ctrl_weapon_bone") or "").strip() or "CTRL-weapon",
+        mch_grip_r_bone=str(ws.get("mch_grip_r_bone") or "").strip() or "MCH-grip.R",
+        mch_grip_l_bone=str(ws.get("mch_grip_l_bone") or "").strip() or "MCH-grip.L",
     )
 
 
@@ -1019,8 +1027,11 @@ def validate_timing_knots(timing_knots: Any) -> list[tuple[float, float]]:
             raise ValueError(f"timing_knots[{idx}] must be a [u_out, u_src] pair, got {knot!r}")
         if isinstance(knot[0], bool) or isinstance(knot[1], bool):
             raise ValueError(f"timing_knots[{idx}] values must be numeric, got {knot!r}")
-        u_out = float(knot[0])
-        u_src = float(knot[1])
+        try:
+            u_out = float(knot[0])
+            u_src = float(knot[1])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"timing_knots[{idx}] values must be numeric, got {knot!r}") from exc
         if not (math.isfinite(u_out) and math.isfinite(u_src)):
             raise ValueError(f"timing_knots[{idx}] must be finite, got {knot!r}")
         if not (0.0 <= u_out <= 1.0 and 0.0 <= u_src <= 1.0):
@@ -1048,7 +1059,7 @@ def build_normalized_timing_grid(n_out: int, timing_knots: Any = None) -> np.nda
     """Build monotonic normalized source-time samples `u_src` in `[0.0, 1.0]` of length `n_out`."""
     n = max(2, int(n_out))
     dst_u = np.linspace(0.0, 1.0, n, dtype=np.float64)
-    if not timing_knots:
+    if timing_knots is None:
         return dst_u
     pairs = validate_timing_knots(timing_knots)
     kd = np.array([k[0] for k in pairs], dtype=np.float64)
@@ -1116,17 +1127,16 @@ def validate_action_recipe(
         raise ValueError(f"Invalid carry_hand={carry_hand!r}; expected 'L' or 'R'")
     out["carry_hand"] = carry_hand
 
-    default_front = "R" if solver == "coupled_ik" else "L"
-    front_hand = str(out.get("front_hand", default_front)).upper()
+    front_hand = str(out.get("front_hand", "L")).upper()
     if front_hand not in ("L", "R"):
         raise ValueError(f"Invalid front_hand={front_hand!r}; expected 'L' or 'R'")
     out["front_hand"] = front_hand
 
     if out.get("target_frames") is not None:
         tf = out["target_frames"]
-        if isinstance(tf, bool) or int(tf) < 2:
+        if isinstance(tf, bool) or not isinstance(tf, int) or tf < 2:
             raise ValueError(f"target_frames must be an integer >= 2, got {tf!r}")
-        out["target_frames"] = int(tf)
+        out["target_frames"] = tf
 
     if out.get("timing_knots") is not None:
         validate_timing_knots(out["timing_knots"])
@@ -1162,8 +1172,11 @@ def validate_action_recipe(
             raise ValueError(f"Invalid foot_ik={foot_ik!r}; expected one of {VALID_FOOT_IK_MODES}")
         out["foot_ik"] = foot_ik
 
-        fps_out = float(out.get("fps_out", 60.0))
-        if fps_out <= 0.0:
+        raw_fps = out.get("fps_out", 60.0)
+        if isinstance(raw_fps, bool) or not isinstance(raw_fps, (int, float)):
+            raise ValueError(f"fps_out must be a finite positive number, got {raw_fps!r}")
+        fps_out = float(raw_fps)
+        if not math.isfinite(fps_out) or fps_out <= 0.0:
             raise ValueError(f"fps_out must be positive, got {fps_out}")
         out["fps_out"] = fps_out
 
@@ -1184,8 +1197,13 @@ def validate_action_recipe(
         out.setdefault("plant_min_frames", 3)
         out.setdefault("plant_blend_frames", 2)
     else:
-        if out.get("smooth_sigma") is not None and float(out["smooth_sigma"]) < 0.0:
-            raise ValueError(f"smooth_sigma must be >= 0, got {out['smooth_sigma']}")
+        if out.get("smooth_sigma") is not None:
+            raw_sig = out["smooth_sigma"]
+            if isinstance(raw_sig, bool) or not isinstance(raw_sig, (int, float)):
+                raise ValueError(f"smooth_sigma must be a finite number >= 0, got {raw_sig!r}")
+            sig_val = float(raw_sig)
+            if not math.isfinite(sig_val) or sig_val < 0.0:
+                raise ValueError(f"smooth_sigma must be >= 0, got {sig_val}")
 
     return out
 

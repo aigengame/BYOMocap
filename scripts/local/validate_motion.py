@@ -11,7 +11,7 @@ Enforces BOTH:
     selected phase frames via headless Blender EEVEE.
 
 Usage:
-  blender --background character.blend --python scripts/local/validate_motion.py -- \
+  blender -b --factory-startup --python-exit-code 1 character.blend --python scripts/local/validate_motion.py -- \
       --action staff_light_thrust --contract linear_thrust \
       --rig-profile configs/rig_profiles/biped_byorig_staff.json \
       --out-dir /tmp/gate4_eval --tag thrust
