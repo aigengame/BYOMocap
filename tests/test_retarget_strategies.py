@@ -294,12 +294,12 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
         validated = strat.validate_action_recipe(item, solver="coupled_ik", registry=reg)
         assert validated["arm_mode"] in strat.VALID_ARM_MODES
 
-    fbx_ex = json.loads(
-        (REPO_ROOT / "configs" / "examples" / "fbx_locomotion_combat.example.json").read_text(encoding="utf-8")
-    )
-    for item in fbx_ex:
-        assert "weapon_axis_source" not in item
-        rfbx.validate_clip_config(item, registry=reg)
+    for ex_name in ("fbx_locomotion_combat.example.json", "fbx_locomotion_showcase.json"):
+        fbx_ex = json.loads((REPO_ROOT / "configs" / "examples" / ex_name).read_text(encoding="utf-8"))
+        assert len(fbx_ex) >= 3
+        for item in fbx_ex:
+            assert "weapon_axis_source" not in item
+            rfbx.validate_clip_config(item, registry=reg)
 
     # Verify bundled RigProfiles use weapon_socket (zero weapon_bone drift)
     for prof_name in ("biped_byorig_staff.json", "biped_arp_staff.json", "biped_mixamo_template.json"):

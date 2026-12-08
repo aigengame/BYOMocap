@@ -1,0 +1,59 @@
+[
+  {
+    "action": "walking",
+    "tag": "locomotion",
+    "fbx": "path/to/mixamo_walking_inplace.fbx",
+    "source_profile": "configs/source_profiles/mixamo_humanoid.json",
+    "arm_mode": "weapon-carry",
+    "carry_hand": "R",
+    "carry_rail_pos": -0.35,
+    "finger_mode": "preset",
+    "r_preset": "Grip_Tight",
+    "l_preset": "Grip_Open",
+    "root_motion": "in-place",
+    "foot_ik": "ground",
+    "loop_seamless": true,
+    "gate4_contract": "single_hand_carry",
+    "fps_out": 60,
+    "notes": "Mixamo in-place walking cycle retargeted with right-hand single-weapon carry and ground foot clamp."
+  },
+  {
+    "action": "running",
+    "tag": "locomotion",
+    "fbx": "path/to/mixamo_running_inplace.fbx",
+    "source_profile": "configs/source_profiles/mixamo_humanoid.json",
+    "arm_mode": "weapon-carry",
+    "carry_hand": "R",
+    "carry_rail_pos": -0.35,
+    "finger_mode": "preset",
+    "r_preset": "Grip_Tight",
+    "l_preset": "Grip_Open",
+    "root_motion": "in-place",
+    "foot_ik": "ground",
+    "loop_seamless": true,
+    "gate4_contract": "single_hand_carry",
+    "fps_out": 60,
+    "notes": "Mixamo in-place sprint/running cycle retargeted with right-hand single-weapon carry and ground foot clamp."
+  },
+  {
+    "action": "dodging",
+    "tag": "locomotion",
+    "fbx": "path/to/mixamo_stand_to_roll_inplace.fbx",
+    "source_profile": "configs/source_profiles/mixamo_humanoid.json",
+    "arm_mode": "weapon-carry",
+    "carry_hand": "R",
+    "carry_rail_pos": -0.35,
+    "finger_mode": "preset",
+    "r_preset": "Grip_Tight",
+    "l_preset": "Grip_Open",
+    "root_motion": "in-place",
+    "foot_ik": "ground",
+    "loop_seamless": false,
+    "gate4_contract": {
+      "preset": "single_hand_carry",
+      "max_wb_deg": 60.0
+    },
+    "fps_out": 60,
+    "notes": "Mixamo stand-to-roll acrobatic dodge; inline max_wb_deg=60.0 accommodates unarmed left-hand floor-planting dorsiflexion (55.3 deg) while weapon-bearing right wrist remains <=30.0 deg."
+  }
+]

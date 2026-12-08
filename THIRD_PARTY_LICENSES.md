@@ -17,7 +17,8 @@
 | **MiniMax-H3 (Open-Source 33B)** | HuggingFace [`Comfy-Org/MiniMax-H3`](https://huggingface.co/Comfy-Org/MiniMax-H3) (`1280×704@24fps`, INT8 / BF16) | Upstream model license (default E2E reference via native ComfyUI `MiniMaxH3ImageToVideo`; swappable for any `720p+` I2V/FLF2V model) |
 | **Wan 2.1 / Wan 2.2** | [`Wan-Video/Wan2.1`](https://github.com/Wan-Video/Wan2.1) / [`Wan2.2`](https://github.com/Wan-Video/Wan2.2) | Apache-2.0 (optional video generator) |
 | **Blender** | Blender Foundation (`Blender 5.2 LTS`) | GPL-3.0 (executed externally via CLI; standalone Python scripts in this repo remain MIT) |
+| **Mixamo** *(optional Source B)* | Adobe Mixamo (`https://www.mixamo.com/`) | External user-supplied optical-mocap FBX source — **zero raw Mixamo `.fbx` files are distributed in this repository**; users must obtain clips directly under Adobe / Mixamo terms |
 
 ## Showcase Media Notice
-- `showcase/actor_ref/`, `showcase/keyframes/`, and `showcase/videos/input_*.mp4` are synthetic virtual mocap actor (`Jet`) references, keyframe anchors, and generated studio-style videos produced to verify and demonstrate this pipeline.
-- `showcase/videos/blender_*.mp4`, `showcase/videos/hero_*.gif`, and `showcase/charts/ab_keyframes_*.png` demonstrate retargeting output on a demo martial-arts character rig. The character mesh and `.blend` project file are not redistributed in this repository.
+- `showcase/actor_ref/`, `showcase/keyframes/`, and `showcase/videos/input_*.mp4` are synthetic virtual mocap actor (`Jet`) references, keyframe anchors, and generated studio-style videos produced to verify and demonstrate the Source A (AI video) pipeline.
+- `showcase/videos/blender_*.mp4`, `showcase/videos/sidebyside_*.mp4`, `showcase/videos/triptych_*.mp4`, `showcase/videos/hero_*.gif`, and `showcase/charts/ab_keyframes_*.png` demonstrate retargeting output on a demo martial-arts character rig for both Source A (AI video) and Source B (external Mixamo FBX retargeted via `scripts/local/retarget_fbx.py`). Neither raw Mixamo `.fbx` files nor the demo character mesh / `.blend` project file are redistributed in this repository.
