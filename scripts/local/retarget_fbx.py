@@ -30,7 +30,7 @@ stance-foot plant lock, finger local-frame delta math, CLI validation) are impor
 without `bpy` for headless CI unit tests.
 
 Usage (single FBX):
-    blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
+    blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
         --blend-in hero_rigged.blend \\
         --rig-profile configs/rig_profiles/biped_byorig_staff.json \\
         --fbx walk.fbx --action-name walk_fwd \\
@@ -38,10 +38,11 @@ Usage (single FBX):
         --anims-out outputs/anim_locomotion.glb
 
 Usage (batch JSON recipe):
-    blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
+    blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
         --blend-in hero_rigged.blend \\
         --rig-profile configs/rig_profiles/biped_byorig_staff.json \\
         --config configs/examples/fbx_locomotion_combat.example.json \\
+        --strict-gate4 \\
         --anims-out outputs/anim_pack.glb
 """
 from __future__ import annotations
@@ -342,6 +343,7 @@ def build_fbx_sample_times(
     src_fps: float,
     fps_out: float,
     target_frames: int | None = None,
+    timing_knots: list[list[float]] | list[tuple[float, float]] | None = None,
 ) -> np.ndarray:
     """Build continuous source frame timestamps mapping `[src_f0, src_f1]` at `src_fps` to `fps_out`."""
     if src_fps <= 0.0 or fps_out <= 0.0:
@@ -354,7 +356,8 @@ def build_fbx_sample_times(
     else:
         duration_sec = span / float(src_fps)
         n_out = max(2, int(round(duration_sec * float(fps_out))) + 1)
-    return np.linspace(float(src_f0), float(src_f1), n_out, dtype=np.float64)
+    src_u = strat.build_normalized_timing_grid(n_out, timing_knots)
+    return float(src_f0) + src_u * span
 
 
 def compute_root_motion_split(
@@ -535,87 +538,8 @@ def resolve_config_relative_path(raw_path: str, config_dir: Path | None = None) 
 
 
 def validate_clip_config(cfg: dict, registry: strat.StrategyRegistry | None = None) -> dict:
-    """Validate and normalize a single FBX clip ActionRecipe dictionary."""
-    if not isinstance(cfg, dict):
-        raise ValueError(f"Clip config must be a dict, got {type(cfg).__name__}")
-    out = dict(cfg)
-    if not out.get("fbx"):
-        raise ValueError("Clip config requires a non-empty 'fbx' path.")
-    if not out.get("action"):
-        out["action"] = Path(str(out["fbx"])).stem
-
-    arm_mode = str(out.get("arm_mode", "fk")).strip()
-    if arm_mode not in VALID_ARM_MODES:
-        raise ValueError(f"Invalid arm_mode={arm_mode!r}; expected one of {VALID_ARM_MODES}")
-    out["arm_mode"] = arm_mode
-
-    finger_mode = str(out.get("finger_mode", "retarget")).strip()
-    if finger_mode not in VALID_FINGER_MODES:
-        raise ValueError(f"Invalid finger_mode={finger_mode!r}; expected one of {VALID_FINGER_MODES}")
-    out["finger_mode"] = finger_mode
-
-    root_motion = str(out.get("root_motion", "in-place")).strip()
-    if root_motion not in VALID_ROOT_MOTION_MODES:
-        raise ValueError(f"Invalid root_motion={root_motion!r}; expected one of {VALID_ROOT_MOTION_MODES}")
-    out["root_motion"] = root_motion
-
-    foot_ik = str(out.get("foot_ik", "ground")).strip()
-    if foot_ik not in VALID_FOOT_IK_MODES:
-        raise ValueError(f"Invalid foot_ik={foot_ik!r}; expected one of {VALID_FOOT_IK_MODES}")
-    out["foot_ik"] = foot_ik
-
-    weapon_strategy = str(out.get("weapon_strategy", "wrist_diff")).strip()
-    reg = registry if registry is not None else strat.create_default_registry()
-    reg.get_weapon_strategy(weapon_strategy)
-    out["weapon_strategy"] = weapon_strategy
-
-    carry_hand = str(out.get("carry_hand", "R")).upper()
-    if carry_hand not in ("L", "R"):
-        raise ValueError(f"Invalid carry_hand={carry_hand!r}; expected 'L' or 'R'")
-    out["carry_hand"] = carry_hand
-
-    front_hand = str(out.get("front_hand", "L")).upper()
-    if front_hand not in ("L", "R"):
-        raise ValueError(f"Invalid front_hand={front_hand!r}; expected 'L' or 'R'")
-    out["front_hand"] = front_hand
-
-    fps_out = float(out.get("fps_out", 60.0))
-    if fps_out <= 0.0:
-        raise ValueError(f"fps_out must be positive, got {fps_out}")
-    out["fps_out"] = fps_out
-
-    out.setdefault("root_xy_scale", 1.0)
-    out.setdefault("floor_z", 0.002)
-    out.setdefault("loop_seamless", False)
-    out.setdefault("loop_blend_frames", 4)
-    out.setdefault("retarget_clavicles", False)
-    out.setdefault("plant_both_feet", False)
-    out.setdefault("max_wrist_bend_deg", 30.0)
-    out.setdefault("carry_rail_pos", -0.35)
-    out.setdefault("carry_abduction_deg", 14.0)
-    out.setdefault("s_r_rail", -0.52 if front_hand == "L" else +0.14)
-    out.setdefault("min_sep", 0.26)
-    out.setdefault("max_sep", 0.56)
-
-    default_r_preset, default_l_preset = strat.resolve_default_hand_presets(arm_mode, carry_hand)
-    r_preset, l_preset = strat.validate_hand_presets(
-        out.get("r_preset") or default_r_preset,
-        out.get("l_preset") or default_l_preset,
-    )
-    out["r_preset"] = r_preset
-    out["l_preset"] = l_preset
-
-    out["posture_modifiers"] = strat.resolve_posture_modifiers(
-        out, reg, default_modifiers=("weapon_floor_clamp",)
-    )
-    if out.get("gate4_contract") is not None:
-        reg.resolve_gate4_contract(out["gate4_contract"])
-
-    out.setdefault("plant_height_thresh_m", 0.045)
-    out.setdefault("plant_speed_thresh_mps", 0.28)
-    out.setdefault("plant_min_frames", 3)
-    out.setdefault("plant_blend_frames", 2)
-    return out
+    """Validate and normalize a single FBX clip ActionRecipe dictionary via shared `validate_action_recipe`."""
+    return strat.validate_action_recipe(cfg, solver="fbx", registry=registry)
 
 
 # ---------------------------------------------------------------------------
@@ -965,8 +889,7 @@ def evaluate_fbx_action(
     hips_def = def_bones.get("hips", "DEF-hips")
     foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
     foot_r_def = def_bones.get("foot.R", "DEF-foot.R")
-    ws = rig_profile.get("weapon_spec") or {}
-    weapon_def = ws.get("weapon_bone", "DEF-weapon_root")
+    weapon_def = strat.resolve_weapon_spec(rig_profile).weapon_socket
 
     arm.animation_data.use_nla = False
     arm.animation_data.action = act
@@ -1192,6 +1115,7 @@ def retarget_fbx_action(
             src_fps=src_fps,
             fps_out=fps_out,
             target_frames=cfg.get("target_frames"),
+            timing_knots=cfg.get("timing_knots"),
         )
         T = len(sample_times)
 
@@ -1591,7 +1515,7 @@ def retarget_fbx_action(
                 ctrl_names.append(f_bn)
 
         solver_state = strat.FrameSolverState()
-        posture_mods = strat.resolve_posture_modifiers(cfg, reg, default_modifiers=("weapon_floor_clamp",))
+        posture_mods = list(cfg["posture_modifiers"])
         posture_set = set(posture_mods)
         custom_posture_mods = [
             (m_name, reg.get_posture_modifier(m_name))
@@ -1972,6 +1896,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--export-glb-dir", default="", help="Optional output dir exporting both model and animation .glb files")
     ap.add_argument("--eval-dir", default="", help="Optional directory to write per-action JSON telemetry reports")
     ap.add_argument("--run-gate4", action="store_true", help="Also run validate_motion.evaluate_action with the recipe's Gate4Contract (or mode-aware default)")
+    ap.add_argument(
+        "--strict-gate4",
+        action="store_true",
+        help="Implies --run-gate4; abort with exit code 1 before writing .glb/.blend outputs if any clip fails Gate-4 OVERALL_HARD_PASS",
+    )
     ap.add_argument("--tag", default="fbx", help="Telemetry file prefix tag")
     return ap
 
@@ -2079,12 +2008,14 @@ def main() -> None:
         pass
 
     built_actions: list[str] = []
+    failed_gate4: list[str] = []
+    run_gate4 = bool(args.run_gate4 or args.strict_gate4)
     for cfg in cfgs:
         sp = load_source_profile(cfg["source_profile"]) if cfg.get("source_profile") else default_src_profile
         _, rep = retarget_fbx_action(arm, cfg, rig_profile, sp, sole_offsets, grip_r, grip_l, registry=registry)
         built_actions.append(cfg["action"])
 
-        if args.run_gate4:
+        if run_gate4:
             import validate_motion as g4
 
             if cfg["arm_mode"] in ("fk", "ik-hand"):
@@ -2101,6 +2032,8 @@ def main() -> None:
                 profile=rig_profile,
                 registry=registry,
             )
+            if not rep["gate4"].get("OVERALL_HARD_PASS", False):
+                failed_gate4.append(cfg["action"])
 
         if args.eval_dir.strip():
             os.makedirs(args.eval_dir, exist_ok=True)
@@ -2109,6 +2042,8 @@ def main() -> None:
                 json.dump(rep, f, indent=2)
         print(f"\n=== FBX TELEMETRY [{args.tag} / {cfg['action']}] ===", flush=True)
         print(json.dumps(rep, indent=2), flush=True)
+
+    strat.enforce_gate4_strict(failed_gate4, strict=bool(args.strict_gate4))
 
     anims_out = args.anims_out.strip()
     export_glb_dir = args.export_glb_dir.strip()

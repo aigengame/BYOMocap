@@ -263,19 +263,21 @@ uv run --no-sync python scripts/local/extract_wilor_hands.py \
 #### 6. FlowHMR 全身 + WiLoR 手部融合（基于圆均值的世界水平朝向对齐）
 ```bash
 uv run --no-sync python scripts/local/fuse_body_hands.py \
-  --flowhmr-fk my_thrust_flowhmr_base_static_fk.npz \
-  --wilor-fullbody my_thrust_wilor.npz \
+  --body-npz my_thrust_flowhmr_base_static_fk.npz \
+  --hands-npz my_thrust_wilor.npz \
   --out-npz my_thrust_fullbody.npz
+# （兼容别名 --flowhmr-fk / --wilor-fullbody 继续可用）
 ```
 
 #### 7. headless Blender 手械耦合 IK 重定向、自动门禁与网格/动画解耦 glTF 2.0（GLB）导出
 ```bash
 # 还没有绑定角色 .blend？可先用 MIT 协议程序化脚本生成测试骨架：
-# blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --out test_rig.blend
+# blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --out test_rig.blend
 
 # 推荐 SSOT 导出模式：仅导出纯骨骼动画库 .glb（0 网格、纯 DEF-* 60fps NLA 轨道），
 # 不重复导出由 BYORig 维护的角色网格；如需同时导出模型与动画，改用 --export-glb-dir。
-blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
+# 传入 --strict-gate4 可在任意动作未过 Gate-4 时于写出 .glb/.blend 之前失败中止。
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_arp_staff.json \
   --config configs/examples/thrust_leap_slam.json \
@@ -283,6 +285,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
   --npz-override my_thrust_fullbody.npz \
   --blend-out output_animated.blend \
   --save \
+  --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_combat.glb
 ```
 
@@ -290,7 +293,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 ```bash
 # 单条 FBX 模式：通过 CLI 参数指定 --arm-mode fk|ik-hand|weapon-carry|weapon-2hand、
 # --finger-mode retarget|preset、--root-motion in-place|root-xy|root-xyz|hips 与 --foot-ik none|ground|plant-lock：
-blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
   --fbx path/to/walking_forward.fbx \
@@ -298,11 +301,12 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \
   --anims-out ./exported_glbs/anim_hero_locomotion.glb
 
-# 批量 JSON 配方模式（在配方中按条配置模式与本地 .fbx 路径，参考 configs/examples/fbx_locomotion_combat.example.json）：
-blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+# 批量 JSON 配方模式（在配方中按条配置模式与本地 .fbx 路径，参考 configs/examples/fbx_locomotion_combat.example.json；传 --strict-gate4 启门禁阻断）：
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
   --config path/to/your_fbx_recipe.json \
+  --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_pack.glb
 ```
 

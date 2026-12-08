@@ -71,7 +71,7 @@ def test_weapon_spec_resolution_and_validation() -> None:
             "length_m": 1.60,
             "grip_radius_m": 0.022,
             "grip_l_rest_offset_y": 0.24,
-            "weapon_bone": "DEF-spear_root",
+            "weapon_socket": "DEF-spear_root",
             "ctrl_weapon_bone": "CTRL-spear",
             "mch_grip_r_bone": "MCH-spear_r",
             "mch_grip_l_bone": "MCH-spear_l",
@@ -82,8 +82,30 @@ def test_weapon_spec_resolution_and_validation() -> None:
     assert math.isclose(ws.length_m, 1.60)
     assert math.isclose(ws.half_length_m, 0.80)
     assert math.isclose(ws.grip_radius_m, 0.022)
-    assert ws.weapon_bone == "DEF-spear_root"
+    assert ws.weapon_socket == "DEF-spear_root"
     assert ws.ctrl_weapon_bone == "CTRL-spear"
+
+    # Legacy weapon_bone must fail closed (direct contract switch)
+    with pytest.raises(ValueError, match="weapon_socket"):
+        strat.resolve_weapon_spec({"weapon_spec": {"weapon_bone": "DEF-weapon_root"}})
+
+    # Sole read path: engine_contract.weapon_socket is passthrough metadata and does not override weapon_spec
+    ws_ec_only = strat.resolve_weapon_spec({"engine_contract": {"weapon_socket": "DEF-ignored_ec"}})
+    assert ws_ec_only.weapon_socket == "DEF-weapon_root"
+
+    # Defensive validation: non-dict weapon_spec, whitespace strip, bool/NaN dimensions
+    with pytest.raises(ValueError, match="dict"):
+        strat.resolve_weapon_spec({"weapon_spec": "invalid"})
+    assert strat.resolve_weapon_spec({"weapon_spec": {"weapon_socket": "   "}}).weapon_socket == "DEF-weapon_root"
+    assert strat.resolve_weapon_spec({"weapon_spec": {"weapon_socket": " DEF-axe "}}).weapon_socket == "DEF-axe"
+    for bad_ws in (
+        {"length_m": True},
+        {"length_m": float("nan")},
+        {"grip_radius_m": True},
+        {"grip_radius_m": float("inf")},
+    ):
+        with pytest.raises(ValueError):
+            strat.resolve_weapon_spec({"weapon_spec": bad_ws})
 
     with pytest.raises(ValueError, match="length_m"):
         strat.resolve_weapon_spec({"weapon_spec": {"length_m": 0.0}})
@@ -269,10 +291,8 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
     assert len(showcase) == 2
     for item in showcase:
         assert "weapon_mode" not in item
-        assert item["arm_mode"] in strat.VALID_ARM_MODES
-        reg.get_weapon_strategy(item["weapon_strategy"])
-        strat.resolve_posture_modifiers(item, reg)
-        reg.resolve_gate4_contract(item["gate4_contract"])
+        validated = strat.validate_action_recipe(item, solver="coupled_ik", registry=reg)
+        assert validated["arm_mode"] in strat.VALID_ARM_MODES
 
     fbx_ex = json.loads(
         (REPO_ROOT / "configs" / "examples" / "fbx_locomotion_combat.example.json").read_text(encoding="utf-8")
@@ -280,3 +300,115 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
     for item in fbx_ex:
         assert "weapon_axis_source" not in item
         rfbx.validate_clip_config(item, registry=reg)
+
+    # Verify bundled RigProfiles use weapon_socket (zero weapon_bone drift)
+    for prof_name in ("biped_byorig_staff.json", "biped_arp_staff.json", "biped_mixamo_template.json"):
+        p_data = json.loads((REPO_ROOT / "configs" / "rig_profiles" / prof_name).read_text(encoding="utf-8"))
+        assert "weapon_bone" not in p_data["weapon_spec"]
+        assert strat.resolve_weapon_spec(p_data).weapon_socket == "DEF-weapon_root"
+
+
+def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4_strict() -> None:
+    reg = strat.create_default_registry()
+
+    # REV-1 regression guard: omitted front_hand MUST default to "L" on both coupled_ik and fbx
+    default_ik = strat.validate_action_recipe({"action": "a", "npz": "x.npz"}, solver="coupled_ik", registry=reg)
+    assert default_ik["front_hand"] == "L"
+    default_fbx = strat.validate_action_recipe({"fbx": "x.fbx"}, solver="fbx", registry=reg)
+    assert default_fbx["front_hand"] == "L"
+
+    # REV-4 defensive checks: float target_frames, bool/NaN fps_out & smooth_sigma
+    with pytest.raises(ValueError, match="target_frames"):
+        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "target_frames": 25.9}, solver="coupled_ik", registry=reg)
+    for bad_fps in (True, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="fps_out"):
+            strat.validate_action_recipe({"fbx": "x.fbx", "fps_out": bad_fps}, solver="fbx", registry=reg)
+    for bad_sig in (True, float("nan"), -0.1):
+        with pytest.raises(ValueError, match="smooth_sigma"):
+            strat.validate_action_recipe({"action": "a", "npz": "x.npz", "smooth_sigma": bad_sig}, solver="coupled_ik", registry=reg)
+
+    # Valid coupled_ik recipe with non-functional metadata annotations
+    ok_ik = strat.validate_action_recipe(
+        {
+            "action": "staff_thrust",
+            "npz": "clip.npz",
+            "weapon_strategy": "linear_thrust",
+            "posture_modifiers": ["clavicle_shrug", "overhead_torso_align", "weapon_floor_clamp"],
+            "timing_knots": [[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]],
+            "notes": "tuning run",
+            "status": "production",
+            "tuning_notes": "verified",
+            "_meta": {"author": "ci"},
+        },
+        solver="coupled_ik",
+        registry=reg,
+    )
+    assert ok_ik["arm_mode"] == "weapon-2hand"
+
+    # Legacy keys must fail closed with migration hint
+    for bad_key in (
+        "weapon_mode",
+        "axis_source",
+        "staff_chest_angle_deg",
+        "staff_elev_deg",
+        "stabilize_clavicles",
+        "overhead_cleave_align",
+        "head_forward_align",
+    ):
+        with pytest.raises(ValueError, match="Deprecated legacy"):
+            strat.validate_action_recipe({"action": "a", "npz": "x.npz", bad_key: 1}, solver="coupled_ik", registry=reg)
+
+    # Unknown typo keys must fail closed
+    with pytest.raises(ValueError, match="Unknown or unsupported"):
+        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "weapn_strategy": "planar_fit"}, solver="coupled_ik", registry=reg)
+    with pytest.raises(ValueError, match="Unknown or unsupported"):
+        strat.validate_action_recipe({"fbx": "a.fbx", "typo_field": 123}, solver="fbx", registry=reg)
+
+    # FBX rejects built-in posture_modifiers unsupported by FBX solver, while accepting timing_knots & metadata
+    with pytest.raises(ValueError, match="not supported by solver='fbx'"):
+        strat.validate_action_recipe(
+            {"fbx": "a.fbx", "posture_modifiers": ["clavicle_shrug"]},
+            solver="fbx",
+            registry=reg,
+        )
+    with pytest.raises(ValueError, match="not supported by solver='fbx'"):
+        strat.validate_action_recipe(
+            {"fbx": "a.fbx", "posture_modifiers": ["overhead_torso_align"]},
+            solver="fbx",
+            registry=reg,
+        )
+    ok_fbx = strat.validate_action_recipe(
+        {
+            "fbx": "sweep.fbx",
+            "arm_mode": "weapon-2hand",
+            "weapon_strategy": "torso_whip",
+            "timing_knots": [[0.0, 0.0], [0.55, 0.92], [1.0, 1.0]],
+            "posture_modifiers": ["head_forward_gaze", "weapon_floor_clamp"],
+            "notes": "heavy sweep charge curve",
+        },
+        solver="fbx",
+        registry=reg,
+    )
+    assert ok_fbx["action"] == "sweep"
+
+    # enforce_gate4_strict raises SystemExit(1) when strict=True and failed list is non-empty
+    strat.enforce_gate4_strict([], strict=True)
+    strat.enforce_gate4_strict(["bad_clip"], strict=False)
+    with pytest.raises(SystemExit) as exc_info:
+        strat.enforce_gate4_strict(["bad_clip"], strict=True)
+    assert exc_info.value.code == 1
+
+
+def test_fuse_body_hands_cli_accepts_generic_and_legacy_flags() -> None:
+    import fuse_body_hands as fbh
+
+    ap = fbh.build_arg_parser()
+    a_generic = ap.parse_args(["--body-npz", "body.npz", "--hands-npz", "hands.npz", "--out-npz", "out.npz"])
+    assert a_generic.flowhmr_fk == "body.npz"
+    assert a_generic.wilor_fullbody == "hands.npz"
+    assert a_generic.out_npz == "out.npz"
+
+    a_legacy = ap.parse_args(["--flowhmr-fk", "fk.npz", "--wilor-fullbody", "w.npz", "--out-npz", "o.npz"])
+    assert a_legacy.flowhmr_fk == "fk.npz"
+    assert a_legacy.wilor_fullbody == "w.npz"
+    assert a_legacy.out_npz == "o.npz"

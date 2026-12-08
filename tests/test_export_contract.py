@@ -292,6 +292,144 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
             mod.main()
         assert exc.value.code == 2
 
+        # 3. --strict-gate4 aborts with exit 1 BEFORE exporting .glb or saving .blend, while preserving scorecard JSON
+        anims_exported.clear()
+        decoupled_exported.clear()
+        saved_blends.clear()
+        strict_eval = tmp_path / "strict_eval"
+        strict_glb = tmp_path / "should_not_export.glb"
+        strict_blend = tmp_path / "should_not_save.blend"
+        fake_vm.evaluate_action = lambda a, name, **kw: {
+            "action": name,
+            "key_frames": [1],
+            "OVERALL_HARD_PASS": False,
+        }
+        argv_strict = [
+            "blender", "--",
+            "--config", str(cfg_path),
+            "--blend-in", str(tmp_path / "rig.blend"),
+            "--blend-out", str(strict_blend),
+            "--save",
+            "--eval-dir", str(strict_eval),
+            "--anims-out", str(strict_glb),
+            "--strict-gate4",
+        ]
+        with mock.patch.object(sys, "argv", argv_strict), pytest.raises(SystemExit) as exc:
+            mod.main()
+        assert exc.value.code == 1
+        assert (strict_eval / "byomocap_staff_light_thrust_scorecard.json").is_file()
+        assert anims_exported == []
+        assert decoupled_exported == []
+        assert saved_blends == []
+
+
+def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(tmp_path: Path) -> None:
+    arm = _FakeArmature("Hero_Rig")
+    calls: list[dict] = []
+    updates: list[int] = []
+    saved_blends: list[str] = []
+    fake_bpy = _make_fake_bpy([arm], calls, updates, saved_blends)
+    fake_mathutils = _make_fake_mathutils()
+
+    fake_ik = types.ModuleType("ik_core")
+    fake_ik.load_rig_profile = lambda p: {"name": "hero", "character_mesh_prefix": "Hero_"}
+    fake_ik.resolve_armature = lambda p: arm
+    fake_ik.measure_rest_sole_offsets = lambda a, f, **kw: {}
+    fake_ik.measure_curled_grip_data = lambda a, s, **kw: {}
+    fake_ik.push_all_actions_to_nla = lambda a, acts: None
+    anims_exported: list[str] = []
+    fake_ik.export_anims_only_glb = lambda a, p: (anims_exported.append(p) or p)
+    fake_ik.export_decoupled_gltf_files = lambda a, d, profile=None: anims_exported.append(d)
+
+    fake_vm = types.ModuleType("validate_motion")
+    gate4_called: list[str] = []
+
+    def _fail_eval(a, name, **kw):
+        gate4_called.append(name)
+        return {"action": name, "OVERALL_HARD_PASS": False}
+
+    fake_vm.evaluate_action = _fail_eval
+
+    scripts_local = str(REPO_ROOT / "scripts" / "local")
+    if scripts_local not in sys.path:
+        sys.path.insert(0, scripts_local)
+    import retarget_fbx as rfbx
+
+    eval_dir = tmp_path / "fbx_eval"
+    out_glb = tmp_path / "fbx_blocked.glb"
+    out_blend = tmp_path / "fbx_blocked.blend"
+    argv = [
+        "blender", "--",
+        "--blend-in", str(tmp_path / "rig.blend"),
+        "--fbx", str(tmp_path / "clip.fbx"),
+        "--action-name", "walk_bad",
+        "--eval-dir", str(eval_dir),
+        "--anims-out", str(out_glb),
+        "--blend-out", str(out_blend),
+        "--save",
+        "--strict-gate4",
+    ]
+    with (
+        mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik, "validate_motion": fake_vm}),
+        mock.patch.object(rfbx, "_import_blender_deps", return_value=(fake_bpy, None, None, None, None, fake_ik)),
+        mock.patch.object(rfbx, "retarget_fbx_action", return_value=(None, {"action": "walk_bad", "metrics": {}})),
+        mock.patch.object(sys, "argv", argv),
+        pytest.raises(SystemExit) as exc,
+    ):
+        rfbx.main()
+
+    assert exc.value.code == 1
+    assert gate4_called == ["walk_bad"]
+    assert (eval_dir / "fbx_walk_bad_report.json").is_file()
+    assert anims_exported == []
+    assert saved_blends == []
+
+
+def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrough(tmp_path: Path) -> None:
+    arm = _FakeArmature("Hero_Rig")
+    fake_bpy = _make_fake_bpy([arm], [], [])
+    fake_mathutils = _make_fake_mathutils()
+
+    expected_profile = {"name": "custom_hero", "def_bones": {"chest": "DEF-custom_chest"}}
+    fake_ik = types.ModuleType("ik_core")
+    fake_ik.load_rig_profile = lambda p: expected_profile
+    fake_ik.resolve_armature = lambda p: arm
+
+    vm_path = REPO_ROOT / "scripts" / "local" / "validate_motion.py"
+    spec = importlib.util.spec_from_file_location("validate_motion_cli_test_mod", vm_path)
+    assert spec and spec.loader
+    vm_mod = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik}):
+        spec.loader.exec_module(vm_mod)
+        render_profiles: list[dict | None] = []
+        vm_mod.evaluate_action = lambda a, act, **kw: {
+            "action": act,
+            "key_frames": [1, 10],
+            "OVERALL_HARD_PASS": False,
+        }
+        vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, profile=None: (
+            render_profiles.append(profile) or str(tmp_path / "manifest.json")
+        )
+
+        # 1. Default fail-closed exits 1 AND passes loaded profile to render_4view_contact_sheet
+        argv_strict = [
+            "blender", "--",
+            "--action", "bad_clip",
+            "--contract", "linear_thrust",
+            "--out-dir", str(tmp_path / "vm_strict"),
+            "--tag", "t1",
+        ]
+        with mock.patch.object(sys, "argv", argv_strict), pytest.raises(SystemExit) as exc:
+            vm_mod.main()
+        assert exc.value.code == 1
+        assert render_profiles == [expected_profile]
+        assert (tmp_path / "vm_strict" / "t1_bad_clip_scorecard.json").is_file()
+
+        # 2. --no-strict exits 0 on the same failing clip
+        argv_nostrict = argv_strict + ["--no-strict", "--no-render"]
+        with mock.patch.object(sys, "argv", argv_nostrict):
+            vm_mod.main()
+
 
 def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:
     if str(REPO_ROOT) not in sys.path:

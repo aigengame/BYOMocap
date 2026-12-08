@@ -11,7 +11,7 @@ Enforces BOTH:
     selected phase frames via headless Blender EEVEE.
 
 Usage:
-  blender --background character.blend --python scripts/local/validate_motion.py -- \
+  blender -b --factory-startup --python-exit-code 1 character.blend --python scripts/local/validate_motion.py -- \
       --action staff_light_thrust --contract linear_thrust \
       --rig-profile configs/rig_profiles/biped_byorig_staff.json \
       --out-dir /tmp/gate4_eval --tag thrust
@@ -60,7 +60,7 @@ def evaluate_action(
     chest_def = def_bones.get("chest", "DEF-spine.002")
     foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
     foot_r_def = def_bones.get("foot.R", "DEF-foot.R")
-    weapon_def = weapon_spec.weapon_bone
+    weapon_def = weapon_spec.weapon_socket
 
     require_weapon = bool(resolved_contract.get("require_weapon", True))
     has_weapon = require_weapon and (weapon_def in arm.pose.bones)
@@ -393,6 +393,11 @@ def main():
     ap.add_argument("--out-dir", default="/tmp/byomocap_gate4_eval")
     ap.add_argument("--tag", default="eval")
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument(
+        "--no-strict",
+        action="store_true",
+        help="Exit 0 even if Gate-4 OVERALL_HARD_PASS is False (default: fail closed with exit code 1)",
+    )
     args = ap.parse_args(argv)
 
     registry = strat.create_default_registry(plugins=args.plugin)
@@ -408,11 +413,15 @@ def main():
     print(json.dumps(rep, indent=2), flush=True)
 
     if not args.no_render:
-        man_path = render_4view_contact_sheet(arm, args.action, rep["key_frames"], args.out_dir, args.tag)
+        man_path = render_4view_contact_sheet(
+            arm, args.action, rep["key_frames"], args.out_dir, args.tag, profile=profile
+        )
         print(f"GATE4_RENDER_MANIFEST={man_path}", flush=True)
 
     print(f"GATE4_SCORECARD_JSON={rep_path}", flush=True)
     print(f"GATE4_OVERALL_PASS={rep['OVERALL_HARD_PASS']}", flush=True)
+    if not rep.get("OVERALL_HARD_PASS", False):
+        strat.enforce_gate4_strict([args.action], strict=not args.no_strict)
 
 
 if __name__ == "__main__":

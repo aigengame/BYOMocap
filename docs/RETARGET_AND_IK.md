@@ -25,6 +25,8 @@ Create a JSON rig profile matching your Blender armature (no Python edits requir
   "character_mesh_prefix": "Hero_",
   "footwear_meshes": { "L": "Hero_Boot_L", "R": "Hero_Boot_R" },
   "weapon_spec": {
+    "enabled": true,
+    "weapon_socket": "DEF-weapon_root",
     "length_m": 2.14,
     "grip_radius_m": 0.019,
     "grip_l_rest_offset_y": 0.28,
@@ -60,22 +62,23 @@ Create a JSON rig profile matching your Blender armature (no Python edits requir
 
 ---
 
-## 3. Slow-Mo to Game-Feel Timing Compression (`timing_knots`)
+## 3. Non-Linear Timing Curves (`timing_knots`)
 
-Because Stage 2 generates `0.5x` slow-motion video (`73–93 frames @ 24fps`), `retarget_coupled_ik.py` remaps time non-linearly into 60fps game animations via `timing_knots: [[dst_norm, src_norm], ...]`:
-- Example (`thrust`, `38 frames @ 60fps = 0.63s`):
+Both `retarget_coupled_ik.py` and `retarget_fbx.py` share `retarget_strategies.build_normalized_timing_grid()` for monotonic piecewise-linear time remapping via `timing_knots: [[u_out, u_src], ...]` (normalized `0.0..1.0` output time → source time):
+- **AI-Video Slow-Mo Compression (`retarget_coupled_ik.py`)**: Compresses Stage 2 `0.5x` slow-motion clips (`73–93 frames @ 24fps`) into 60fps game animations (e.g., `thrust`, `38 frames @ 60fps = 0.63s`):
   ```json
   "timing_knots": [[0.00, 0.00], [0.22, 0.18], [0.46, 0.44], [0.68, 0.72], [1.00, 1.00]]
   ```
   Produces deliberate wind-up → explosive forward strike → crisp hold → snappy recovery.
+- **FBX Combat Rhythm Shaping (`retarget_fbx.py`)**: Shapes anticipation, charge holds, and release arcs across `[src_f0, src_f1]` on external Mixamo/optical FBX timelines.
 
 ---
 
 ## 4. Gate-4 Dual-Gate Automated Validator (`scripts/local/validate_motion.py`)
 
-Every retargeted action can be audited headlessly in Blender against a generic `Gate4Contract` preset (`horizontal_sweep`, `linear_thrust`, `vertical_cleave`, `guard_stance`, `single_hand_carry`, `unarmed`, or a custom `--plugin` contract):
+Every retargeted action can be audited headlessly in Blender against a generic `Gate4Contract` preset (`horizontal_sweep`, `linear_thrust`, `vertical_cleave`, `guard_stance`, `single_hand_carry`, `unarmed`, or a custom `--plugin` contract). `validate_motion.py` fails closed with exit code `1` whenever `OVERALL_HARD_PASS` is `False` (pass `--no-strict` for exploratory debugging). In batch retargeting, pass `--strict-gate4` to either `retarget_coupled_ik.py` or `retarget_fbx.py` (implies `--run-gate4` on FBX) to abort with exit code `1` **before** writing `--anims-out` / `--export-glb-dir` / `.blend` artifacts while still preserving diagnostic scorecard/telemetry JSONs:
 ```bash
-blender -b animated.blend --python scripts/local/validate_motion.py -- \
+blender -b --factory-startup --python-exit-code 1 animated.blend --python scripts/local/validate_motion.py -- \
   --action staff_light_thrust \
   --contract linear_thrust \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
@@ -117,7 +120,7 @@ Alongside AI-video custom hero skills (`retarget_coupled_ik.py`), **BYOMocap** i
 ### Usage Examples
 ```bash
 # Single FBX clip (locomotion with 30-bone fingers, Root Motion on DEF-root, stance plant lock):
-blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/hero_rigged.blend \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
   --fbx path/to/walking_forward.fbx \
@@ -125,11 +128,12 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \
   --anims-out ./exported_glbs/anim_hero_locomotion.glb
 
-# Batch JSON recipe (locomotion + weapon-carry + two-handed combat + unarmed IK in one .glb):
-blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+# Batch JSON recipe (locomotion + weapon-carry + two-handed combat + unarmed IK in one .glb; pass --strict-gate4 to gate export):
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/hero_rigged.blend \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
   --config configs/examples/fbx_locomotion_combat.example.json \
+  --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_pack.glb
 ```
 
@@ -196,5 +200,8 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
 | `finger_mode` | Preset + optional WiLoR `finger_curl` modulation (`r_preset`/`l_preset`) | `retarget` (30-bone FBX fingers, default) or `preset` (`r_preset`/`l_preset`) |
 | `root_motion` | SMPL hips translation (`xy_motion_scale` + optional `use_video_jump`) | `in-place` (default), `root-xy`, `root-xyz`, `hips` |
 | `foot_ik` | Dual-foot grounding (`plant_both_feet` + airborne C1 blend) | `none`, `ground` (default, optional `plant_both_feet`), `plant-lock` |
-| `posture_modifiers` | `weapon_floor_clamp` (default), `head_forward_gaze`, `clavicle_shrug` (`weapon-2hand`), `overhead_torso_align`, + `--plugin` (`pre_arm`/`post_arm`) | `weapon_floor_clamp` (default), `head_forward_gaze`, + `--plugin` (`pre_arm`/`post_arm`) |
-| `gate4_contract` | Mode-aware default (`unarmed` / `single_hand_carry` / `linear_thrust`) or preset/dict override | Mode-aware default (`unarmed` / `single_hand_carry` / `linear_thrust`) or preset/dict override when `--run-gate4` is passed |
+| `timing_knots` | Monotonic `[[u_out, u_src], ...]` piecewise-linear remap over `[f_start, f_end]` | Monotonic `[[u_out, u_src], ...]` piecewise-linear remap over `[src_f0, src_f1]` |
+| `posture_modifiers` | `weapon_floor_clamp` (default), `head_forward_gaze`, `clavicle_shrug` (`weapon-2hand`), `overhead_torso_align`, + `--plugin` (`pre_arm`/`post_arm`) | `weapon_floor_clamp` (default), `head_forward_gaze`, + `--plugin` (`pre_arm`/`post_arm`); built-in `clavicle_shrug` / `overhead_torso_align` fail closed |
+| `gate4_contract` | Mode-aware default (`unarmed` / `single_hand_carry` / `linear_thrust`) or preset/dict override (`--strict-gate4` aborts pre-export on failure) | Mode-aware default (`unarmed` / `single_hand_carry` / `linear_thrust`) or preset/dict override when `--run-gate4` or `--strict-gate4` is passed |
+
+> **Pre-Blender Strict `ActionRecipe` Validation (`retarget_strategies.validate_action_recipe`)**: Both retargeters validate every recipe before solving (and downstream `doctor` checks can import `validate_action_recipe(cfg, solver="coupled_ik"|"fbx")` directly without `bpy`). Deprecated legacy keys (`weapon_mode`, `axis_source`, `staff_chest_angle_deg`, `staff_elev_deg`, `stabilize_clavicles`, `overhead_cleave_align`, `head_forward_align`), unknown typo keys, invalid `timing_knots`, and solver-unsupported built-in `posture_modifiers` fail closed with `ValueError`. Non-functional annotation fields (`tag`, `notes`, `status`, `tuning_notes`, `description`, `_meta`, `plugin_params`) are explicitly allowed.

@@ -263,19 +263,21 @@ uv run --no-sync python scripts/local/extract_wilor_hands.py \
 #### Step 6 — Fuse FlowHMR Body + WiLoR Hands (Circular-Mean World-Yaw Alignment)
 ```bash
 uv run --no-sync python scripts/local/fuse_body_hands.py \
-  --flowhmr-fk my_thrust_flowhmr_base_static_fk.npz \
-  --wilor-fullbody my_thrust_wilor.npz \
+  --body-npz my_thrust_flowhmr_base_static_fk.npz \
+  --hands-npz my_thrust_wilor.npz \
   --out-npz my_thrust_fullbody.npz
+# (Legacy aliases --flowhmr-fk / --wilor-fullbody remain supported)
 ```
 
 #### Step 7 — Headless Blender Retargeting with Coupled Weapon-Hand IK, QA & Decoupled glTF 2.0 Export
 ```bash
 # Don't have a rigged .blend yet? Generate an MIT-licensed procedural test rig first:
-# blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --out test_rig.blend
+# blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --out test_rig.blend
 
 # Recommended SSOT export: animation-only .glb (0 meshes, pure DEF-* 60fps NLA clips).
 # Character geometry/materials stay owned by BYORig; pass --export-glb-dir instead if you need both files.
-blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
+# Add --strict-gate4 in CI to abort before overwriting .glb/.blend if any clip fails Gate-4.
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_arp_staff.json \
   --config configs/examples/thrust_leap_slam.json \
@@ -283,6 +285,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
   --npz-override my_thrust_fullbody.npz \
   --blend-out output_animated.blend \
   --save \
+  --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_combat.glb
 ```
 
@@ -291,7 +294,7 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 # Single-clip mode: pass --arm-mode fk|ik-hand|weapon-carry|weapon-2hand,
 # --finger-mode retarget|preset, --root-motion in-place|root-xy|root-xyz|hips,
 # and --foot-ik none|ground|plant-lock directly via CLI flags:
-blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
   --fbx path/to/walking_forward.fbx \
@@ -300,11 +303,12 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --anims-out ./exported_glbs/anim_hero_locomotion.glb
 
 # Batch JSON recipe mode (per-clip modes/paths configured inside JSON; copy & fill local .fbx paths
-# from configs/examples/fbx_locomotion_combat.example.json):
-blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+# from configs/examples/fbx_locomotion_combat.example.json; pass --strict-gate4 to gate export):
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
   --config path/to/your_fbx_recipe.json \
+  --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_pack.glb
 ```
 

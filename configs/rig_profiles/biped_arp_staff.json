@@ -9,6 +9,8 @@
     "R": ""
   },
   "weapon_spec": {
+    "enabled": true,
+    "weapon_socket": "DEF-weapon_root",
     "length_m": 2.14,
     "grip_radius_m": 0.019,
     "grip_l_rest_offset_y": 0.28,
