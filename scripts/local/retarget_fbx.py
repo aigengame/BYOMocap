@@ -1525,6 +1525,11 @@ def retarget_fbx_action(
         carry_hand = cfg["carry_hand"]
         carry_rail_pos = float(cfg["carry_rail_pos"])
         carry_abduction_rad = math.radians(float(cfg["carry_abduction_deg"]))
+        carry_yaw_deg = cfg.get("carry_yaw_deg")
+        carry_pitch_deg = cfg.get("carry_pitch_deg")
+        carry_roll_deg = cfg.get("carry_roll_deg")
+        carry_min_lateral_m = cfg.get("carry_min_lateral_m")
+        prev_carry_palms: dict = {}
         max_wb_deg = float(cfg["max_wrist_bend_deg"])
         s_r_rail = float(cfg["s_r_rail"])
         half_w_len = weapon_spec.half_length_m
@@ -1639,55 +1644,233 @@ def retarget_fbx_action(
                 gd_c = grip_r if carry_hand == "R" else grip_l
                 if gd_c is None:
                     raise RuntimeError(f"Could not measure curled grip data for carry_hand={carry_hand!r}")
-                # Gentle outward abduction on carry shoulder around live torso forward so weapon clears thigh/hip
                 u_bn = resolve_target_ctrl_bone(f"upper_arm.{carry_hand}", rig_profile, avail_dst)
                 f_bn = resolve_target_ctrl_bone(f"forearm.{carry_hand}", rig_profile, avail_dst)
                 h_bn = resolve_target_ctrl_bone(f"hand.{carry_hand}", rig_profile, avail_dst)
                 u_def = def_bones.get(f"upper_arm.{carry_hand}", f"DEF-upper_arm.{carry_hand}")
                 f_def = def_bones.get(f"forearm.{carry_hand}", f"DEF-forearm.{carry_hand}")
                 h_def = def_bones.get(f"hand.{carry_hand}", f"DEF-hand.{carry_hand}")
+
+                s_l_live = dmw @ arm.pose.bones[def_bones.get("upper_arm.L", "DEF-upper_arm.L")].head
+                s_r_live = dmw @ arm.pose.bones[def_bones.get("upper_arm.R", "DEF-upper_arm.R")].head
+                v_lr_live = s_l_live - s_r_live
+                cf_live = Vector((v_lr_live.x, v_lr_live.y, 0.0)).cross(Vector((0.0, 0.0, 1.0)))
+                cf_live = cf_live.normalized() if cf_live.length > 1e-4 else Vector((0.0, -1.0, 0.0))
+
+                # Gentle outward abduction on carry shoulder around live torso forward so weapon clears thigh/hip
                 if abs(carry_abduction_rad) > 1e-5:
-                    s_l_live = dmw @ arm.pose.bones[def_bones.get("upper_arm.L", "DEF-upper_arm.L")].head
-                    s_r_live = dmw @ arm.pose.bones[def_bones.get("upper_arm.R", "DEF-upper_arm.R")].head
-                    v_lr_live = s_l_live - s_r_live
-                    cf_live = Vector((v_lr_live.x, v_lr_live.y, 0.0)).cross(Vector((0.0, 0.0, 1.0)))
-                    cf_live = cf_live.normalized() if cf_live.length > 1e-4 else Vector((0.0, -1.0, 0.0))
                     sgn_ab = +1.0 if carry_hand == "L" else -1.0
                     R_abd = Matrix.Rotation(carry_abduction_rad * sgn_ab, 3, cf_live)
                     R_u_cur = (dmw @ arm.pose.bones[u_def].matrix).to_3x3()
                     base.set_pose_bone_world_rot(arm, arm.pose.bones[u_bn], R_abd @ R_u_cur)
                     bpy.context.view_layer.update()
 
-                # Clamp carry wrist bend cleanly relative to forearm
-                R_f_cur = (dmw @ arm.pose.bones[f_def].matrix).to_3x3()
-                R_h_cur = (dmw @ arm.pose.bones[h_def].matrix).to_3x3()
-                R_h_safe = _clamp_wrist_world_rot(
-                    R_f_cur, R_h_cur, gd_c["R_hand_to_forearm_rest"], max_wb_deg, Quaternion
-                )
-                base.set_pose_bone_world_rot(arm, arm.pose.bones[h_bn], R_h_safe)
-                if f_bn:
-                    arm.pose.bones[f_bn].rotation_euler.y = 0.0
-                bpy.context.view_layer.update()
+                guided_axis = (carry_yaw_deg is not None) or (carry_pitch_deg is not None)
+                use_ik_carry = guided_axis or (carry_min_lateral_m is not None)
+                roll_val = float(carry_roll_deg) if carry_roll_deg is not None else 0.0
+                cf_np = np.array([cf_live.x, cf_live.y, 0.0], dtype=np.float64)
 
-                # Drive CTRL-weapon directly from live hand grip cavity (0.00mm grip error!)
-                hm_live = dmw @ arm.pose.bones[h_def].matrix
-                grip_ctr_w = hm_live @ gd_c["grip_ctr_loc"]
-                s_ax = (hm_live.to_3x3() @ gd_c["staff_ax_loc"]).normalized()
-                if cfg.get("carry_flip_axis", False):
-                    s_ax = -s_ax
-                if "weapon_floor_clamp" in posture_set:
-                    s_ax_np = strat.clamp_weapon_axis_floor_np(
-                        np.array([grip_ctr_w.x, grip_ctr_w.y, grip_ctr_w.z]),
-                        np.array([s_ax.x, s_ax.y, s_ax.z]),
-                        carry_rail_pos,
-                        half_w_len,
-                        float(cfg.get("weapon_floor_z", 0.028)),
+                if use_ik_carry:
+                    hm_live = dmw @ arm.pose.bones[h_def].matrix
+                    grip_tgt_w = (hm_live @ gd_c["grip_ctr_loc"]).copy()
+
+                    # Anchor carry orientation & lateral clearance to character root heading (not twisting shoulders!)
+                    up_v = Vector((0.0, 0.0, 1.0))
+                    root_bn_ref = def_bones.get("root", "DEF-root")
+                    if root_bn_ref in arm.pose.bones and root_bn_ref in arm.data.bones:
+                        R_root_pose = (dmw @ arm.pose.bones[root_bn_ref].matrix).to_3x3()
+                        R_root_rest = (dmw @ arm.data.bones[root_bn_ref].matrix_local).to_3x3()
+                        r_fwd_raw = (R_root_pose @ R_root_rest.transposed()) @ Vector((0.0, -1.0, 0.0))
+                        root_fwd = Vector((r_fwd_raw.x, r_fwd_raw.y, 0.0))
+                        root_fwd = root_fwd.normalized() if root_fwd.length > 1e-4 else Vector((0.0, -1.0, 0.0))
+                    else:
+                        root_fwd = Vector((0.0, -1.0, 0.0))
+                    root_fwd_np = np.array([root_fwd.x, root_fwd.y, 0.0], dtype=np.float64)
+
+                    side_out = root_fwd.cross(up_v).normalized() if carry_hand == "R" else up_v.cross(root_fwd).normalized()
+                    if carry_min_lateral_m is not None:
+                        th_l = dmw @ arm.pose.bones[def_bones.get("thigh.L", "DEF-thigh.L")].head
+                        th_r = dmw @ arm.pose.bones[def_bones.get("thigh.R", "DEF-thigh.R")].head
+                        pelv_ctr = 0.5 * (th_l + th_r)
+                        lat_cur = (grip_tgt_w - pelv_ctr).dot(side_out)
+                        if lat_cur < float(carry_min_lateral_m):
+                            grip_tgt_w = grip_tgt_w + side_out * (float(carry_min_lateral_m) - lat_cur)
+
+                    if guided_axis:
+                        s_ax_np, x_st_np, z_st_np, pref_palm_np = strat.compute_carry_weapon_frame(
+                            root_fwd_np,
+                            yaw_deg=float(carry_yaw_deg or 0.0),
+                            pitch_deg=float(carry_pitch_deg or 0.0),
+                            roll_deg=roll_val,
+                            carry_hand=carry_hand,
+                        )
+                    else:
+                        s_raw = (hm_live.to_3x3() @ gd_c["staff_ax_loc"]).normalized()
+                        s_ax_np = np.array([s_raw.x, s_raw.y, s_raw.z], dtype=np.float64)
+                        x_st_np, s_ax_np, z_st_np = strat.build_weapon_basis_with_roll(
+                            s_ax_np, roll_deg=roll_val, fallback_fwd=root_fwd_np
+                        )
+                        inw = -x_st_np if carry_hand == "R" else +x_st_np
+                        pref_palm_np = inw + 0.25 * z_st_np
+                        pref_palm_np = pref_palm_np / max(float(np.linalg.norm(pref_palm_np)), 1e-8)
+
+                    if cfg.get("carry_flip_axis", False):
+                        s_ax_np = -s_ax_np
+                        x_st_np, s_ax_np, z_st_np = strat.build_weapon_basis_with_roll(
+                            s_ax_np, roll_deg=roll_val, fallback_fwd=root_fwd_np
+                        )
+                        inw = -x_st_np if carry_hand == "R" else +x_st_np
+                        pref_palm_np = inw + 0.25 * z_st_np
+                        pref_palm_np = pref_palm_np / max(float(np.linalg.norm(pref_palm_np)), 1e-8)
+
+                    if "weapon_floor_clamp" in posture_set:
+                        s_ax_np = strat.clamp_weapon_axis_floor_np(
+                            np.array([grip_tgt_w.x, grip_tgt_w.y, grip_tgt_w.z]),
+                            s_ax_np,
+                            carry_rail_pos,
+                            half_w_len,
+                            float(cfg.get("weapon_floor_z", 0.028)),
+                        )
+                        x_st_np, s_ax_np, z_st_np = strat.build_weapon_basis_with_roll(
+                            s_ax_np, roll_deg=roll_val, fallback_fwd=root_fwd_np
+                        )
+                        inw = -x_st_np if carry_hand == "R" else +x_st_np
+                        pref_palm_np = inw + 0.25 * z_st_np
+                        pref_palm_np = pref_palm_np / max(float(np.linalg.norm(pref_palm_np)), 1e-8)
+
+                    s_ax = Vector((float(s_ax_np[0]), float(s_ax_np[1]), float(s_ax_np[2]))).normalized()
+                    x_st = Vector((float(x_st_np[0]), float(x_st_np[1]), float(x_st_np[2]))).normalized()
+                    z_st = Vector((float(z_st_np[0]), float(z_st_np[1]), float(z_st_np[2]))).normalized()
+                    pref_palm_w = Vector((float(pref_palm_np[0]), float(pref_palm_np[1]), float(pref_palm_np[2]))).normalized()
+                    pole_c = (side_out * 0.14 - root_fwd * 0.96 - up_v * 0.24).normalized()
+
+                    if f_bn:
+                        arm.pose.bones[f_bn].rotation_euler.y = 0.0
+                    carry_gs = float(cfg.get("r_grip_sign", 1.0) if carry_hand == "R" else cfg.get("l_grip_sign", 1.0))
+
+                    # Smooth biomechanical wrist-guard: if unarmed backswing/elevation violates max_wb_deg
+                    # for the requested weapon orientation, gently nudge grip in the sagittal (s_horiz, z) plane.
+                    s_horiz = Vector((s_ax.x, s_ax.y, 0.0))
+                    s_horiz = s_horiz.normalized() if s_horiz.length > 1e-4 else root_fwd
+                    prev_shift_h = float(prev_carry_palms.get("shift_h", 0.0))
+                    prev_shift_z = float(prev_carry_palms.get("shift_z", 0.0))
+                    cand_tgt = grip_tgt_w + s_horiz * prev_shift_h + up_v * prev_shift_z
+                    palm_out, pole_out, wb_out, _ = base.solve_arm_on_staff_closed_loop(
+                        arm,
+                        carry_hand,
+                        cand_tgt,
+                        s_ax,
+                        gd_c,
+                        pole_c,
+                        grip_sign=carry_gs,
+                        pref_palm_w=pref_palm_w,
+                        prev_palm_w=prev_carry_palms.get("palm"),
+                        prev_pole_w=prev_carry_palms.get("pole"),
+                        max_swivel_deg=26,
+                        palm_weight=16.0,
+                        tw_free_deg=110.0,
+                    )
+                    best_sh, best_sz = prev_shift_h, prev_shift_z
+                    if wb_out > max_wb_deg or abs(prev_shift_h) > 1e-3 or abs(prev_shift_z) > 1e-3:
+                        # Search minimal (dh, dz) adjustment (preferring returning toward 0) keeping wb <= max_wb_deg
+                        best_cand = (wb_out, math.hypot(prev_shift_h, prev_shift_z), prev_shift_h, prev_shift_z, palm_out, pole_out)
+                        cand_offsets = [
+                            (0.0, 0.0),
+                            (0.04, 0.0), (-0.04, 0.0), (0.08, 0.0), (-0.08, 0.0),
+                            (0.12, 0.0), (-0.12, 0.0), (0.16, 0.0), (0.20, 0.0), (0.26, 0.0),
+                            (0.0, -0.06), (0.0, -0.12), (0.0, -0.18),
+                            (0.08, -0.08), (0.16, -0.08), (0.08, -0.16), (0.16, -0.16),
+                            (-0.06, -0.10), (-0.10, -0.16),
+                        ]
+                        for dh, dz in cand_offsets:
+                            if abs(dh - prev_shift_h) < 1e-4 and abs(dz - prev_shift_z) < 1e-4:
+                                continue
+                            p_t, pl_t, wb_t, _ = base.solve_arm_on_staff_closed_loop(
+                                arm,
+                                carry_hand,
+                                grip_tgt_w + s_horiz * dh + up_v * dz,
+                                s_ax,
+                                gd_c,
+                                pole_c,
+                                grip_sign=carry_gs,
+                                pref_palm_w=pref_palm_w,
+                                prev_palm_w=prev_carry_palms.get("palm"),
+                                prev_pole_w=prev_carry_palms.get("pole"),
+                                max_swivel_deg=26,
+                                palm_weight=16.0,
+                                tw_free_deg=110.0,
+                            )
+                            mag = math.hypot(dh, dz)
+                            cand = (wb_t, mag, dh, dz, p_t, pl_t)
+                            cur_ok = best_cand[0] <= max_wb_deg
+                            new_ok = wb_t <= max_wb_deg
+                            if (new_ok and not cur_ok) or (new_ok and cur_ok and mag < best_cand[1]):
+                                best_cand = cand
+                            elif (not cur_ok) and (not new_ok) and wb_t < best_cand[0]:
+                                best_cand = cand
+                        # Smoothly track chosen shift to keep temporal motion fluid
+                        best_sh = prev_shift_h + max(-0.06, min(0.06, best_cand[2] - prev_shift_h))
+                        best_sz = prev_shift_z + max(-0.06, min(0.06, best_cand[3] - prev_shift_z))
+                        palm_out, pole_out, _, _ = base.solve_arm_on_staff_closed_loop(
+                            arm,
+                            carry_hand,
+                            grip_tgt_w + s_horiz * best_sh + up_v * best_sz,
+                            s_ax,
+                            gd_c,
+                            pole_c,
+                            grip_sign=carry_gs,
+                            pref_palm_w=pref_palm_w,
+                            prev_palm_w=prev_carry_palms.get("palm"),
+                            prev_pole_w=prev_carry_palms.get("pole"),
+                            max_swivel_deg=26,
+                            palm_weight=16.0,
+                            tw_free_deg=110.0,
+                        )
+                    prev_carry_palms["shift_h"] = best_sh
+                    prev_carry_palms["shift_z"] = best_sz
+                    prev_carry_palms["palm"] = palm_out
+                    prev_carry_palms["pole"] = pole_out
+                    if finger_mode == "preset":
+                        base.set_hand_pose_preset(arm, carry_hand, cfg["r_preset"] if carry_hand == "R" else cfg["l_preset"])
+                    bpy.context.view_layer.update()
+
+                    grip_ctr_w = (dmw @ arm.pose.bones[h_def].matrix) @ gd_c["grip_ctr_loc"]
+                    R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
+                else:
+                    # Default hand-follow carry: clamp carry wrist bend cleanly relative to forearm
+                    R_f_cur = (dmw @ arm.pose.bones[f_def].matrix).to_3x3()
+                    R_h_cur = (dmw @ arm.pose.bones[h_def].matrix).to_3x3()
+                    R_h_safe = _clamp_wrist_world_rot(
+                        R_f_cur, R_h_cur, gd_c["R_hand_to_forearm_rest"], max_wb_deg, Quaternion
+                    )
+                    base.set_pose_bone_world_rot(arm, arm.pose.bones[h_bn], R_h_safe)
+                    if f_bn:
+                        arm.pose.bones[f_bn].rotation_euler.y = 0.0
+                    bpy.context.view_layer.update()
+
+                    # Drive CTRL-weapon directly from live hand grip cavity (0.00mm grip error!)
+                    hm_live = dmw @ arm.pose.bones[h_def].matrix
+                    grip_ctr_w = hm_live @ gd_c["grip_ctr_loc"]
+                    s_ax = (hm_live.to_3x3() @ gd_c["staff_ax_loc"]).normalized()
+                    if cfg.get("carry_flip_axis", False):
+                        s_ax = -s_ax
+                    s_ax_np = np.array([s_ax.x, s_ax.y, s_ax.z], dtype=np.float64)
+                    if "weapon_floor_clamp" in posture_set:
+                        s_ax_np = strat.clamp_weapon_axis_floor_np(
+                            np.array([grip_ctr_w.x, grip_ctr_w.y, grip_ctr_w.z]),
+                            s_ax_np,
+                            carry_rail_pos,
+                            half_w_len,
+                            float(cfg.get("weapon_floor_z", 0.028)),
+                        )
+                    x_st_np, s_ax_np, z_st_np = strat.build_weapon_basis_with_roll(
+                        s_ax_np, roll_deg=roll_val, fallback_fwd=cf_np
                     )
                     s_ax = Vector((float(s_ax_np[0]), float(s_ax_np[1]), float(s_ax_np[2]))).normalized()
-                up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < 0.92 else Vector((1.0, 0.0, 0.0))
-                x_st = s_ax.cross(up_ref).normalized()
-                z_st = x_st.cross(s_ax).normalized()
-                R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
+                    x_st = Vector((float(x_st_np[0]), float(x_st_np[1]), float(x_st_np[2]))).normalized()
+                    z_st = Vector((float(z_st_np[0]), float(z_st_np[1]), float(z_st_np[2]))).normalized()
+                    R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
+
                 C_staff = grip_ctr_w - s_ax * carry_rail_pos
                 base.set_pose_bone_world_transform(arm, arm.pose.bones[ctrl_weapon_bn], C_staff, R_staff_w)
                 if carry_hand == "R":
@@ -1869,6 +2052,30 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fps-out", type=float, default=60.0, help="Target output frame rate (default: 60)")
     ap.add_argument("--yaw-deg", type=float, default=None, help="Optional manual Z-yaw override (degrees); auto-detected if omitted")
     ap.add_argument("--carry-hand", default="R", choices=("L", "R"), help="Hand carrying weapon in --arm-mode weapon-carry")
+    ap.add_argument(
+        "--carry-yaw-deg",
+        type=float,
+        default=None,
+        help="Optional target weapon carry yaw (deg relative to torso forward) for IK-guided weapon-carry",
+    )
+    ap.add_argument(
+        "--carry-pitch-deg",
+        type=float,
+        default=None,
+        help="Optional target weapon carry pitch (deg above horizontal) for IK-guided weapon-carry",
+    )
+    ap.add_argument(
+        "--carry-roll-deg",
+        type=float,
+        default=None,
+        help="Optional axial roll (deg around weapon +Y shaft) for blade-edge / palm orientation in weapon-carry",
+    )
+    ap.add_argument(
+        "--carry-min-lateral-m",
+        type=float,
+        default=None,
+        help="Optional minimum outward lateral clearance (meters) of carry grip from pelvis centerline",
+    )
     ap.add_argument("--front-hand", default="L", choices=("L", "R"), help="Front hand along weapon axis in --arm-mode weapon-2hand")
     ap.add_argument(
         "--weapon-strategy",
@@ -1959,6 +2166,14 @@ def _load_clip_configs_from_args(
         single["l_preset"] = args.l_preset.strip()
     if args.yaw_deg is not None:
         single["yaw_deg"] = args.yaw_deg
+    if args.carry_yaw_deg is not None:
+        single["carry_yaw_deg"] = args.carry_yaw_deg
+    if args.carry_pitch_deg is not None:
+        single["carry_pitch_deg"] = args.carry_pitch_deg
+    if args.carry_roll_deg is not None:
+        single["carry_roll_deg"] = args.carry_roll_deg
+    if args.carry_min_lateral_m is not None:
+        single["carry_min_lateral_m"] = args.carry_min_lateral_m
     if args.source_profile.strip():
         single["source_profile"] = args.source_profile.strip()
     return [validate_clip_config(single, registry=registry)]

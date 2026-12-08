@@ -94,11 +94,11 @@
 
 | 动作（Mixamo 原地 FBX → 60fps 重定向） | 帧数 / 循环性 | 求解模式 | 最低脚底高度 | 武器锁定误差 (R) | 最大腕折角 (R / L) | 最小胸距 | Gate-4 门禁结果 |
 |---|---:|---|---:|---:|---:|---:|---|
-| **`walking`（行走）** | `75f` · 无缝循环 | `weapon-carry (R)` + `ground` | `0.2 cm` | **`0.00 cm`** | `8.4° / 25.9°` | `25.0 cm` | **PASS**（`single_hand_carry`） |
-| **`running`（奔跑）** | `43f` · 无缝循环 | `weapon-carry (R)` + `ground` | `0.2 cm` | **`0.00 cm`** | `30.0° / 20.1°` | `24.6 cm` | **PASS**（`single_hand_carry`） |
-| **`dodging`（站立前滚翻）** | `143f` · 单次动作 | `weapon-carry (R)` + `ground` | `0.2 cm` | **`0.00 cm`** | `30.0° / 55.3°`* | `32.0 cm` | **G1/G3 PASS**（内联 `max_wb_deg: 60.0`*） |
+| **`walking`（行走）** | `75f` · 无缝循环 | `weapon-carry`（`0°` yaw / `+16°` pitch / `0°` roll IK） | `0.2 cm` | **`0.09 cm`** | `29.9° / 25.9°` | `25.0 cm` | **PASS**（`single_hand_carry`） |
+| **`running`（奔跑）** | `43f` · 无缝循环 | `weapon-carry`（`0°` yaw / `+22°` pitch / `0°` roll IK） | `0.2 cm` | **`0.00 cm`** | `31.3° / 20.1°` | `24.6 cm` | **PASS**（`single_hand_carry`） |
+| **`dodging`（站立前滚翻）** | `143f` · 单次动作 | `weapon-carry`（`hand-follow`）+ `ground` | `0.2 cm` | **`0.00 cm`** | `30.0° / 55.3°`* | `32.0 cm` | **PASS**（内联 `max_wb_deg: 60.0`*） |
 
-> \* 在前滚翻（`dodging`）过程中，持械右手腕折角保持在默认 `32°` 阈值内（`30.0°`），而徒手左手撑地发力时出现 `55.3°` 背伸。[`configs/examples/fbx_locomotion_showcase.json`](configs/examples/fbx_locomotion_showcase.json) 展示了 BYOMocap 的单条动作声明式 `gate4_contract` 覆写能力（`{"preset": "single_hand_carry", "max_wb_deg": 60.0}`），既无需放宽全局战斗阈值，又可精准放行特技撑地动作。
+> \* `walking` 与 `running` 使用 `retarget_fbx.py` 原生通用的三轴（`carry_yaw_deg` / `carry_pitch_deg` / `carry_roll_deg`）+ 侧向净空（`carry_min_lateral_m`）单手 IK 持械，消除徒手摆臂内收导致的长柄武器斜穿胸前问题（水平 `yaw` 极差 `0.0°`）；`dodging` 保持默认 `hand-follow` 随翻滚贴手，并通过单条声明式 `gate4_contract` 覆写（`{"preset": "single_hand_carry", "max_wb_deg": 60.0}`）放行徒手左手撑地时的 `55.3°` 背伸（持械右腕保持 `30.0° ≤ 32°`）。
 >
 > **合规说明**：本仓库**不分发任何原始 Mixamo `.fbx` 文件**。用户请自行从 [Mixamo](https://www.mixamo.com/) 下载对应动作，并在 `configs/examples/fbx_locomotion_showcase.json` 中填入本地 `.fbx` 路径。
 
@@ -111,7 +111,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
   --config configs/examples/fbx_locomotion_showcase.json \
   --run-gate4 --strict-gate4 \
-  --report-dir ./mixamo_eval \
+  --eval-dir ./mixamo_eval \
   --anims-out ./exported_glbs/anim_hero_locomotion.glb
 ```
 

@@ -366,6 +366,26 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "gate4_contract": "single_hand_carry",
                 },
                 {
+                    "tag": "ci_fbx_carry_guided",
+                    "action": "ci_fbx_carry_guided",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-carry",
+                    "carry_hand": "R",
+                    "carry_rail_pos": 0.0,
+                    "carry_yaw_deg": 0.0,
+                    "carry_pitch_deg": 18.0,
+                    "carry_roll_deg": 15.0,
+                    "carry_min_lateral_m": 0.30,
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "loop_seamless": True,
+                    "fps_out": 60,
+                    "target_frames": 14,
+                    "posture_modifiers": ["weapon_floor_clamp"],
+                    "gate4_contract": "single_hand_carry",
+                },
+                {
                     "tag": "ci_fbx_2hand",
                     "action": "ci_fbx_2hand",
                     "fbx": str(synth_fbx),
@@ -411,10 +431,13 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
             str(fbx_glb),
         ],
     )
-    _assert_anims_only_glb(fbx_glb, {"ci_fbx_fk", "ci_fbx_carry", "ci_fbx_2hand"})
-    for act in ("ci_fbx_fk", "ci_fbx_carry", "ci_fbx_2hand"):
+    _assert_anims_only_glb(fbx_glb, {"ci_fbx_fk", "ci_fbx_carry", "ci_fbx_carry_guided", "ci_fbx_2hand"})
+    for act in ("ci_fbx_fk", "ci_fbx_carry", "ci_fbx_carry_guided", "ci_fbx_2hand"):
         rep_p = eval_fbx / f"ci_fbx_{act}_report.json"
         assert rep_p.is_file(), f"Missing FBX telemetry report: {rep_p}"
         rep = json.loads(rep_p.read_text(encoding="utf-8"))
         assert "gate4" in rep, rep
         _assert_scorecard_valid(rep["gate4"], expected_action=act, expected_frames=14)
+        if act == "ci_fbx_carry_guided":
+            assert rep["gate4"]["G1_gameplay_contract"]["sweep_az_span_deg"] < 1.0, rep["gate4"]
+            assert rep["gate4"]["G3_weapon_lock"]["pass"] is True, rep["gate4"]
