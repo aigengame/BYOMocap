@@ -93,7 +93,6 @@ jobs:
     env:
       BLENDER_VERSION: "5.2.1"
       BLENDER_SERIES: "5.2"
-      BLENDER_CACHE_DIR: ${{ runner.temp }}/blender-5.2.1-cache
     steps:
       - uses: actions/checkout@v4
 
@@ -107,24 +106,25 @@ jobs:
         id: cache-blender
         uses: actions/cache@v4
         with:
-          path: ${{ env.BLENDER_CACHE_DIR }}
+          path: ${{ runner.temp }}/blender-5.2.1-cache
           key: blender-linux-x64-${{ env.BLENDER_VERSION }}
 
       - name: Download & verify Blender 5.2.1 LTS (on cache miss)
         if: steps.cache-blender.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "${BLENDER_CACHE_DIR}"
+          CACHE_DIR="${RUNNER_TEMP}/blender-5.2.1-cache"
+          mkdir -p "${CACHE_DIR}"
           TARBALL="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
           SHA_FILE="blender-${BLENDER_VERSION}.sha256"
           BASE_URL="https://download.blender.org/release/Blender${BLENDER_SERIES}"
           curl -fsSL --retry 3 --retry-delay 5 -o "/tmp/${TARBALL}" "${BASE_URL}/${TARBALL}"
           curl -fsSL --retry 3 --retry-delay 5 -o "/tmp/${SHA_FILE}" "${BASE_URL}/${SHA_FILE}"
           (cd /tmp && grep " ${TARBALL}\$" "${SHA_FILE}" | sha256sum -c -)
-          tar -xJf "/tmp/${TARBALL}" -C "${BLENDER_CACHE_DIR}" --strip-components=1
+          tar -xJf "/tmp/${TARBALL}" -C "${CACHE_DIR}" --strip-components=1
           rm -f "/tmp/${TARBALL}" "/tmp/${SHA_FILE}"
 
       - name: Verify headless Blender binary
-        run: "${BLENDER_CACHE_DIR}/blender" --version
+        run: "${RUNNER_TEMP}/blender-5.2.1-cache/blender" --version
 
       - name: Set up uv (Python 3.12)
         uses: astral-sh/setup-uv@v6
@@ -139,5 +139,5 @@ jobs:
       - name: Run headless Blender dual-source integration smoke tests
         env:
           BYOMOCAP_RUN_BLENDER_TESTS: "1"
-          BLENDER_BIN: ${{ env.BLENDER_CACHE_DIR }}/blender
+          BLENDER_BIN: ${{ runner.temp }}/blender-5.2.1-cache/blender
         run: uv run --no-sync pytest -v tests/test_blender_integration.py
