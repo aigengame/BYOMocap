@@ -1,6 +1,6 @@
 """BYOMocap Core Math, Rest Alignment, Closed-Loop 2-Bone Arm/Leg IK & Decoupled glTF Export.
 
-Rig-agnostic Blender helper library consumed by `retarget_coupled_ik.py` and `validate_motion.py`.
+Rig-agnostic Blender helper library consumed by `retarget_coupled_ik.py`, `retarget_fbx.py`, and `validate_motion.py`.
 Bone names and weapon specs are read from a JSON rig profile (`configs/rig_profiles/*.json`).
 """
 from __future__ import annotations
@@ -47,7 +47,7 @@ DEFAULT_BODY_MAP = [
 ]
 
 BODY_MAP = list(DEFAULT_BODY_MAP)
-STAFF_GRIP_RADIUS = 0.019  # Default Ø 3.8cm grip cylinder (overridden by rig profile)
+DEFAULT_GRIP_RADIUS_M = 0.019  # Default fallback grip radius when RigProfile omits weapon_spec.grip_radius_m
 
 HAND_PRESETS = {
     "Grip_Tight": {
@@ -82,8 +82,15 @@ HAND_PRESETS = {
 
 
 def load_rig_profile(path: str | None) -> dict:
-    if path and os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
+    if path:
+        resolved_path = path
+        if not os.path.isfile(resolved_path):
+            repo_alt = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", path))
+            if os.path.isfile(repo_alt):
+                resolved_path = repo_alt
+            else:
+                raise FileNotFoundError(f"Rig profile not found: {path}")
+        with open(resolved_path, "r", encoding="utf-8") as f:
             prof = json.load(f)
     else:
         prof = {
@@ -93,7 +100,7 @@ def load_rig_profile(path: str | None) -> dict:
             "footwear_meshes": {"L": "", "R": ""},
             "weapon_spec": {
                 "length_m": 2.14,
-                "grip_radius_m": 0.019,
+                "grip_radius_m": DEFAULT_GRIP_RADIUS_M,
                 "grip_l_rest_offset_y": 0.28,
                 "ctrl_weapon_bone": "CTRL-weapon",
                 "mch_grip_r_bone": "MCH-grip.R",
@@ -101,10 +108,9 @@ def load_rig_profile(path: str | None) -> dict:
             },
             "smpl_to_ctrl": {str(k): v for k, v in DEFAULT_BODY_MAP},
         }
-    global BODY_MAP, STAFF_GRIP_RADIUS
+    global BODY_MAP
     if "smpl_to_ctrl" in prof:
         BODY_MAP = [(int(k), v) for k, v in prof["smpl_to_ctrl"].items()]
-    STAFF_GRIP_RADIUS = float(prof.get("weapon_spec", {}).get("grip_radius_m", 0.019))
     return prof
 
 
@@ -259,7 +265,7 @@ def set_hand_pose_preset(arm, side, preset_a, preset_b=None, blend=0.0):
             pbn.rotation_euler = tuple(math.radians(v) for v in eul)
 
 
-def measure_curled_grip_data(arm, side="R"):
+def measure_curled_grip_data(arm, side="R", grip_radius_m: float | None = None):
     reset_all_ctrl_bones(arm)
     mw = arm.matrix_world
     R_fa_rest = (mw @ arm.data.bones[f"DEF-forearm.{side}"].matrix_local).to_3x3()
@@ -300,7 +306,8 @@ def measure_curled_grip_data(arm, side="R"):
     rel_mcp = grip_ctr_loc - m_mcp
     rel_perp = rel_mcp - staff_ax_loc * rel_mcp.dot(staff_ax_loc)
     cur_r = rel_perp.length
-    min_r = STAFF_GRIP_RADIUS + 0.0025
+    radius = float(grip_radius_m) if grip_radius_m is not None else DEFAULT_GRIP_RADIUS_M
+    min_r = radius + 0.0025
     if cur_r > 1e-4 and cur_r < min_r:
         grip_ctr_loc = grip_ctr_loc + rel_perp.normalized() * (min_r - cur_r)
 

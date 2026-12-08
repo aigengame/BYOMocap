@@ -32,7 +32,7 @@
     "fbx": "path/to/Great_Sword_Slash.fbx",
     "source_profile": "configs/source_profiles/mixamo_humanoid.json",
     "arm_mode": "weapon-2hand",
-    "weapon_axis_source": "torso_whip",
+    "weapon_strategy": "torso_whip",
     "front_hand": "L",
     "s_r_rail": -0.52,
     "finger_mode": "preset",
@@ -40,6 +40,7 @@
     "l_preset": "Grip_ThumbSupport",
     "root_motion": "in-place",
     "foot_ik": "ground",
+    "gate4_contract": "horizontal_sweep",
     "fps_out": 60
   },
   {

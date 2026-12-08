@@ -1,0 +1,847 @@
+#!/usr/bin/env python3
+"""BYOMocap — Pure-Python Strategy Registry, Plugin Loader & Ubiquitous Language Contracts.
+
+Zero `bpy` / `mathutils` dependencies so every strategy, schema, contract merger, and
+plugin loader runs identically inside headless Blender 5.2 LTS+ and pure-Python CI tests.
+
+DDD Ubiquitous Language (shared across AI-video & FBX retargeters):
+  - `RigProfile`        Target character skeleton + `weapon_spec` + export contract.
+  - `SourceProfile`     External FBX/mocap source skeleton mapping & facing reference.
+  - `ActionRecipe`      Declarative per-clip config (`arm_mode`, `weapon_strategy`,
+                        `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`,
+                        `gate4_contract`).
+  - `WeaponSpec`        Resolved weapon dimensions and control/deform bone names from
+                        `RigProfile["weapon_spec"]` (zero hardcoded staff constants).
+  - `StrategyRegistry`  Stateless-per-run registry of `weapon_strategy`,
+                        `posture_modifiers`, and `gate4_contract` entries, extensible via
+                        downstream `--plugin <module.py>` exporting `register(registry)`.
+  - `FrameSolverState`  Explicit per-action transient continuity state (`prev_palms`,
+                        `prev_eul`), scoped strictly to a single action solve.
+"""
+from __future__ import annotations
+
+import importlib.util
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+import numpy as np
+
+# ---------------------------------------------------------------------------
+# Canonical DDD Ubiquitous Language Enums (Single Source of Truth)
+# ---------------------------------------------------------------------------
+
+VALID_ARM_MODES: tuple[str, ...] = ("fk", "ik-hand", "weapon-carry", "weapon-2hand")
+VALID_FINGER_MODES: tuple[str, ...] = ("retarget", "preset")
+VALID_HAND_PRESETS: tuple[str, ...] = ("Grip_Tight", "Grip_Slide", "Grip_ThumbSupport", "Grip_Open")
+VALID_ROOT_MOTION_MODES: tuple[str, ...] = ("in-place", "root-xy", "root-xyz", "hips")
+VALID_FOOT_IK_MODES: tuple[str, ...] = ("none", "ground", "plant-lock")
+
+BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = (
+    "wrist_diff",
+    "planar_fit",
+    "hand_faithful",
+    "linear_thrust",
+    "torso_whip",
+    "body_radial_sweep",
+    "diagonal_guard",
+    "sagittal_cleave",
+    "parametric_arc",
+)
+
+BUILTIN_POSTURE_MODIFIERS: tuple[str, ...] = (
+    "clavicle_shrug",
+    "head_forward_gaze",
+    "overhead_torso_align",
+    "weapon_floor_clamp",
+)
+
+DEFAULT_GATE4_CONTRACTS: dict[str, dict[str, Any]] = {
+    "horizontal_sweep": {
+        "name": "horizontal_sweep",
+        "require_weapon": True,
+        "min_sweep_az_deg": 140.0,
+        "max_active_elev_deg": 20.0,
+        "min_peak_angvel_dps": 220.0,
+        "max_wb_deg": 32.0,
+        "max_ge_cm": 1.2,
+        "min_chest_cm": 22.0,
+        "min_sole_cm": -2.0,
+    },
+    "linear_thrust": {
+        "name": "linear_thrust",
+        "require_weapon": True,
+        "min_sweep_az_deg": 0.0,
+        "max_active_elev_deg": 25.0,
+        "min_peak_angvel_dps": 0.0,
+        "max_wb_deg": 32.0,
+        "max_ge_cm": 1.2,
+        "min_chest_cm": 22.0,
+        "min_sole_cm": -2.0,
+    },
+    "vertical_cleave": {
+        "name": "vertical_cleave",
+        "require_weapon": True,
+        "min_sweep_az_deg": 0.0,
+        "max_active_elev_deg": 90.0,
+        "min_peak_angvel_dps": 0.0,
+        "max_wb_deg": 36.0,
+        "max_ge_cm": 1.5,
+        "min_chest_cm": 18.0,
+        "min_sole_cm": -2.0,
+    },
+    "guard_stance": {
+        "name": "guard_stance",
+        "require_weapon": True,
+        "weapon_hands": "both",
+        "min_sweep_az_deg": 0.0,
+        "max_active_elev_deg": 60.0,
+        "min_peak_angvel_dps": 0.0,
+        "max_wb_deg": 32.0,
+        "max_ge_cm": 1.2,
+        "min_chest_cm": 20.0,
+        "min_sole_cm": -2.0,
+    },
+    "single_hand_carry": {
+        "name": "single_hand_carry",
+        "require_weapon": True,
+        "weapon_hands": "R",
+        "min_sweep_az_deg": 0.0,
+        "max_active_elev_deg": 90.0,
+        "min_peak_angvel_dps": 0.0,
+        "max_wb_deg": 35.0,
+        "max_ge_cm": 1.2,
+        "min_chest_cm": 18.0,
+        "min_sole_cm": -2.0,
+    },
+    "unarmed": {
+        "name": "unarmed",
+        "require_weapon": False,
+        "weapon_hands": "none",
+        "min_sweep_az_deg": 0.0,
+        "max_active_elev_deg": 90.0,
+        "min_peak_angvel_dps": 0.0,
+        "max_wb_deg": 35.0,
+        "max_ge_cm": 999.0,
+        "min_chest_cm": 18.0,
+        "min_sole_cm": -2.0,
+    },
+}
+
+BUILTIN_GATE4_CONTRACTS: tuple[str, ...] = tuple(DEFAULT_GATE4_CONTRACTS.keys())
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python Domain Value Objects & Scoped Solver State
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class WeaponSpec:
+    """Resolved weapon dimensions & rig bone names sourced strictly from `RigProfile["weapon_spec"]`."""
+
+    enabled: bool = True
+    length_m: float = 2.14
+    grip_radius_m: float = 0.019
+    grip_l_rest_offset_y: float = 0.28
+    weapon_bone: str = "DEF-weapon_root"
+    ctrl_weapon_bone: str = "CTRL-weapon"
+    mch_grip_r_bone: str = "MCH-grip.R"
+    mch_grip_l_bone: str = "MCH-grip.L"
+
+    @property
+    def half_length_m(self) -> float:
+        return self.length_m * 0.5
+
+
+@dataclass
+class FrameSolverState:
+    """Explicit transient per-action frame-continuity state (discarded after each action solve)."""
+
+    prev_palms: dict[str, Any] = field(default_factory=dict)
+    prev_eul: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class BodyKinematicsInput:
+    """Source-agnostic Pass-1 body kinematics arrays `(T, 3)` shared by AI-video and FBX strategies."""
+
+    C_ch: np.ndarray
+    S_l: np.ndarray
+    E_l: np.ndarray
+    W_l: np.ndarray
+    S_r: np.ndarray
+    E_r: np.ndarray
+    W_r: np.ndarray
+    j3_wrist_l: np.ndarray | None = None
+    j3_wrist_r: np.ndarray | None = None
+    video_weapon_pitch_deg: np.ndarray | None = None
+
+    @property
+    def num_frames(self) -> int:
+        return int(len(self.C_ch))
+
+
+@dataclass
+class WeaponTrajectoryPlan:
+    """Pure-NumPy weapon trajectory plan produced by a `WeaponTrajectoryStrategy`."""
+
+    dirs: np.ndarray
+    seps: np.ndarray
+    poles_r: np.ndarray
+    poles_l: np.ndarray
+    chest_fwds: np.ndarray
+    anchor_mode: str = "wrist_r"
+    custom_anchors: np.ndarray | None = None
+    body_yaws_rad: np.ndarray | None = None
+    defaults: dict[str, Any] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python Math & Profile Resolution Helpers
+# ---------------------------------------------------------------------------
+
+
+def resolve_weapon_spec(rig_profile: dict | None) -> WeaponSpec:
+    """Extract canonical `WeaponSpec` from a `RigProfile` dict without hardcoded magic literals."""
+    ws = (rig_profile or {}).get("weapon_spec") or {}
+    enabled = bool(ws.get("enabled", True))
+    length_m = float(ws.get("length_m", 2.14))
+    grip_radius_m = float(ws.get("grip_radius_m", 0.019))
+    if length_m <= 0.0:
+        raise ValueError(f"weapon_spec.length_m must be positive, got {length_m}")
+    if grip_radius_m <= 0.0:
+        raise ValueError(f"weapon_spec.grip_radius_m must be positive, got {grip_radius_m}")
+    return WeaponSpec(
+        enabled=enabled,
+        length_m=length_m,
+        grip_radius_m=grip_radius_m,
+        grip_l_rest_offset_y=float(ws.get("grip_l_rest_offset_y", 0.28)),
+        weapon_bone=str(ws.get("weapon_bone") or "DEF-weapon_root"),
+        ctrl_weapon_bone=str(ws.get("ctrl_weapon_bone") or "CTRL-weapon"),
+        mch_grip_r_bone=str(ws.get("mch_grip_r_bone") or "MCH-grip.R"),
+        mch_grip_l_bone=str(ws.get("mch_grip_l_bone") or "MCH-grip.L"),
+    )
+
+
+def resolve_default_hand_presets(arm_mode: str, carry_hand: str = "R") -> tuple[str, str]:
+    """Return canonical `(r_preset, l_preset)` defaults for a given `arm_mode` and `carry_hand`."""
+    if arm_mode == "weapon-2hand":
+        return "Grip_Tight", "Grip_ThumbSupport"
+    if arm_mode == "weapon-carry":
+        if str(carry_hand).upper() == "L":
+            return "Grip_Open", "Grip_Tight"
+        return "Grip_Tight", "Grip_Open"
+    return "Grip_Open", "Grip_Open"
+
+
+def validate_hand_presets(r_preset: str, l_preset: str) -> tuple[str, str]:
+    """Fail-fast validation of right/left hand preset names against `VALID_HAND_PRESETS`."""
+    rp = str(r_preset).strip()
+    lp = str(l_preset).strip()
+    if rp not in VALID_HAND_PRESETS:
+        raise ValueError(f"Invalid r_preset={rp!r}; expected one of {VALID_HAND_PRESETS}")
+    if lp not in VALID_HAND_PRESETS:
+        raise ValueError(f"Invalid l_preset={lp!r}; expected one of {VALID_HAND_PRESETS}")
+    return rp, lp
+
+
+def gaussian_smooth_1d(arr: np.ndarray, sigma: float = 1.2) -> np.ndarray:
+    """Edge-padded 1D Gaussian smoothing along axis 0 (pure NumPy)."""
+    arr_f = np.asarray(arr, dtype=np.float64)
+    if sigma <= 0.05 or len(arr_f) < 5:
+        return arr_f.copy()
+    rad = max(2, int(math.ceil(3.0 * sigma)))
+    x = np.arange(-rad, rad + 1, dtype=np.float64)
+    k = np.exp(-0.5 * (x / sigma) ** 2)
+    k /= k.sum()
+    pad_spec = [(rad, rad)] + [(0, 0)] * (arr_f.ndim - 1)
+    padded = np.pad(arr_f, pad_spec, mode="edge")
+    out = np.zeros_like(arr_f, dtype=np.float64)
+    for i, w in enumerate(k):
+        out += w * padded[i : i + len(arr_f)]
+    return out
+
+
+def stabilize_weapon_axis_planar(
+    raw_dirs: np.ndarray,
+    max_pitch_deg: float = 14.0,
+    smooth_sigma: float = 2.2,
+) -> np.ndarray:
+    """Unwrap horizontal azimuth, Gaussian-smooth, and soft-tanh clamp pitch within `±max_pitch_deg`."""
+    n = len(raw_dirs)
+    az = np.zeros(n, dtype=np.float64)
+    el = np.zeros(n, dtype=np.float64)
+    for t in range(n):
+        v = raw_dirs[t]
+        h = math.hypot(float(v[0]), float(v[1]))
+        az[t] = math.atan2(float(v[0]), -float(v[1])) if h > 1e-4 else (az[t - 1] if t > 0 else 0.0)
+        el[t] = math.atan2(float(v[2]), max(h, 1e-4))
+    az_unw = np.unwrap(az)
+    az_sm = gaussian_smooth_1d(az_unw, sigma=smooth_sigma)
+    el_sm = gaussian_smooth_1d(el, sigma=max(smooth_sigma, 2.5))
+    max_el = math.radians(max(1.0, float(max_pitch_deg)))
+    el_clamped = max_el * np.tanh(el_sm / max(max_el * 1.4, 1e-4))
+
+    out = np.zeros((n, 3), dtype=np.float64)
+    for t in range(n):
+        ce = math.cos(el_clamped[t])
+        out[t, 0] = ce * math.sin(az_sm[t])
+        out[t, 1] = -ce * math.cos(az_sm[t])
+        out[t, 2] = math.sin(el_clamped[t])
+    return out
+
+
+def clamp_weapon_axis_floor_np(
+    anchor_xyz: np.ndarray,
+    sdir: np.ndarray,
+    rail_pos: float,
+    half_weapon_len: float,
+    z_tip_min: float = 0.028,
+) -> np.ndarray:
+    """Minimally tilt unit axis `sdir` upward so neither weapon tip (`±half_weapon_len`) drops below `z_tip_min`."""
+    d = np.asarray(sdir, dtype=np.float64)
+    nrm = float(np.linalg.norm(d))
+    d = d / nrm if nrm > 1e-6 else np.array([0.0, -1.0, 0.0], dtype=np.float64)
+    az = float(anchor_xyz[2])
+    l_fwd = float(half_weapon_len) - float(rail_pos)
+    l_bck = -float(half_weapon_len) - float(rail_pos)
+    z_fwd = az + l_fwd * float(d[2])
+    z_bck = az + l_bck * float(d[2])
+    new_sz = None
+    if z_fwd < z_tip_min and l_fwd > 1e-3:
+        new_sz = max(-0.98, min(0.98, (z_tip_min - az) / l_fwd))
+    elif z_bck < z_tip_min and l_bck < -1e-3:
+        new_sz = max(-0.98, min(0.98, (z_tip_min - az) / l_bck))
+    if new_sz is None:
+        return d
+    h_xy = math.hypot(float(d[0]), float(d[1]))
+    new_h = math.sqrt(max(1e-6, 1.0 - new_sz * new_sz))
+    if h_xy > 1e-4:
+        out = np.array([d[0] * (new_h / h_xy), d[1] * (new_h / h_xy), new_sz], dtype=np.float64)
+    else:
+        out = np.array([0.0, -new_h, new_sz], dtype=np.float64)
+    return out / max(float(np.linalg.norm(out)), 1e-8)
+
+
+def _normalize_rows(arr: np.ndarray, fallback: Sequence[float] = (0.0, -1.0, 0.0)) -> np.ndarray:
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    out = np.empty_like(arr, dtype=np.float64)
+    fb = np.asarray(fallback, dtype=np.float64)
+    for t in range(len(arr)):
+        if norms[t, 0] > 1e-6:
+            out[t] = arr[t] / norms[t, 0]
+        else:
+            out[t] = fb
+    return out
+
+
+def _compute_chest_fwds_and_poles(kin: BodyKinematicsInput) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    T = kin.num_frames
+    ch_fwds = np.zeros((T, 3), dtype=np.float64)
+    poles_r = np.zeros((T, 3), dtype=np.float64)
+    poles_l = np.zeros((T, 3), dtype=np.float64)
+    for t in range(T):
+        v_lr = kin.S_l[t] - kin.S_r[t]
+        cf = np.array([v_lr[1], -v_lr[0], 0.0], dtype=np.float64)
+        cf_n = float(np.linalg.norm(cf))
+        ch_fwds[t] = (cf / cf_n) if cf_n > 1e-4 else np.array([0.0, -1.0, 0.0], dtype=np.float64)
+
+        pr = kin.E_r[t] - 0.5 * (kin.S_r[t] + kin.W_r[t])
+        pl = kin.E_l[t] - 0.5 * (kin.S_l[t] + kin.W_l[t])
+        poles_r[t] = pr if np.linalg.norm(pr) > 0.025 else (poles_r[t - 1] if t > 0 else np.array([-0.6, 0.3, -0.7]))
+        poles_l[t] = pl if np.linalg.norm(pl) > 0.025 else (poles_l[t - 1] if t > 0 else np.array([+0.6, 0.3, -0.7]))
+    return ch_fwds, poles_r, poles_l
+
+
+def _raw_wrist_diff_and_seps(kin: BodyKinematicsInput, cfg: dict) -> tuple[np.ndarray, np.ndarray]:
+    T = kin.num_frames
+    front_hand = str(cfg.get("front_hand", "L")).upper()
+    min_sep = float(cfg.get("min_sep", 0.28))
+    max_sep = float(cfg.get("max_sep", 0.56))
+    default_sep = float(cfg.get("hand_sep", 0.34))
+    raw_dirs = np.zeros((T, 3), dtype=np.float64)
+    raw_seps = np.zeros(T, dtype=np.float64)
+    for t in range(T):
+        d = (kin.W_l[t] - kin.W_r[t]) if front_hand == "L" else (kin.W_r[t] - kin.W_l[t])
+        d_len = float(np.linalg.norm(d))
+        raw_seps[t] = max(min_sep, min(max_sep, d_len if d_len > 0.12 else default_sep))
+        raw_dirs[t] = (d / d_len) if d_len > 0.05 else (raw_dirs[t - 1] if t > 0 else np.array([0.0, -1.0, 0.0]))
+    return raw_dirs, raw_seps
+
+
+def _rot_z_vec(yaw_rad: float, vec: Sequence[float]) -> np.ndarray:
+    c, s = math.cos(yaw_rad), math.sin(yaw_rad)
+    x, y, z = float(vec[0]), float(vec[1]), float(vec[2])
+    return np.array([c * x - s * y, s * x + c * y, z], dtype=np.float64)
+
+
+# ---------------------------------------------------------------------------
+# Built-in WeaponTrajectoryStrategy Implementations (Pure NumPy, Project-Agnostic)
+# ---------------------------------------------------------------------------
+
+
+def _strategy_wrist_diff(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
+    ch_fwds, raw_pr, raw_pl = _compute_chest_fwds_and_poles(kin)
+    raw_dirs, raw_seps = _raw_wrist_diff_and_seps(kin, cfg)
+    sm_dirs = _normalize_rows(gaussian_smooth_1d(raw_dirs, sigma=float(cfg.get("dir_smooth_sigma", 1.8))))
+    return WeaponTrajectoryPlan(
+        dirs=sm_dirs,
+        seps=gaussian_smooth_1d(raw_seps, sigma=1.8),
+        poles_r=gaussian_smooth_1d(raw_pr, sigma=2.0),
+        poles_l=gaussian_smooth_1d(raw_pl, sigma=2.0),
+        chest_fwds=gaussian_smooth_1d(ch_fwds, sigma=1.8),
+        anchor_mode="wrist_midpoint",
+        defaults={"l_reach_ratio": 0.89},
+    )
+
+
+def _strategy_planar_fit(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
+    ch_fwds, raw_pr, raw_pl = _compute_chest_fwds_and_poles(kin)
+    raw_dirs, raw_seps = _raw_wrist_diff_and_seps(kin, cfg)
+    sm_dirs = stabilize_weapon_axis_planar(
+        raw_dirs,
+        max_pitch_deg=float(cfg.get("max_pitch_deg", 14.0)),
+        smooth_sigma=float(cfg.get("dir_smooth_sigma", 2.2)),
+    )
+    return WeaponTrajectoryPlan(
+        dirs=sm_dirs,
+        seps=gaussian_smooth_1d(raw_seps, sigma=2.2),
+        poles_r=gaussian_smooth_1d(raw_pr, sigma=2.4),
+        poles_l=gaussian_smooth_1d(raw_pl, sigma=2.4),
+        chest_fwds=gaussian_smooth_1d(ch_fwds, sigma=1.8),
+        anchor_mode="wrist_r",
+        defaults={"l_reach_ratio": 0.89, "plane_z_blend": 0.35},
+    )
+
+
+def _strategy_hand_faithful(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
+    ch_fwds, raw_pr, raw_pl = _compute_chest_fwds_and_poles(kin)
+    raw_dirs, raw_seps = _raw_wrist_diff_and_seps(kin, cfg)
+    sm_dirs = stabilize_weapon_axis_planar(
+        raw_dirs,
+        max_pitch_deg=float(cfg.get("max_pitch_deg", 14.0)),
+        smooth_sigma=float(cfg.get("dir_smooth_sigma", 1.6)),
+    )
+    return WeaponTrajectoryPlan(
+        dirs=sm_dirs,
+        seps=gaussian_smooth_1d(raw_seps, sigma=1.8),
+        poles_r=gaussian_smooth_1d(raw_pr, sigma=2.0),
+        poles_l=gaussian_smooth_1d(raw_pl, sigma=2.0),
+        chest_fwds=gaussian_smooth_1d(ch_fwds, sigma=1.8),
+        anchor_mode="wrist_r",
+        defaults={"l_reach_ratio": 0.96, "plane_z_blend": 0.35},
+    )
+
+
+def _strategy_linear_thrust(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
+    T = kin.num_frames
+    ch_fwds, raw_pr, raw_pl = _compute_chest_fwds_and_poles(kin)
+    _, raw_seps = _raw_wrist_diff_and_seps(kin, cfg)
+    p_rad = math.radians(float(cfg.get("thrust_pitch_deg", -1.5)))
+    sm_dirs = np.tile(np.array([0.0, -math.cos(p_rad), math.sin(p_rad)], dtype=np.float64), (T, 1))
+    return WeaponTrajectoryPlan(
+        dirs=sm_dirs,
+        seps=gaussian_smooth_1d(raw_seps, sigma=2.2),
+        poles_r=gaussian_smooth_1d(raw_pr, sigma=2.4),
+        poles_l=gaussian_smooth_1d(raw_pl, sigma=2.4),
+        chest_fwds=gaussian_smooth_1d(ch_fwds, sigma=1.8),
+        anchor_mode="wrist_r",
+        defaults={"l_reach_ratio": 0.89, "plane_z_blend": 0.35},
+    )
+
+
+def _strategy_torso_whip(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
+    T = kin.num_frames
+    front_hand = str(cfg.get("front_hand", "L")).upper()
+    ch_fwds, _, _ = _compute_chest_fwds_and_poles(kin)
+    raw_dirs = np.zeros((T, 3), dtype=np.float64)
+    raw_pr = np.zeros((T, 3), dtype=np.float64)
+    raw_pl = np.zeros((T, 3), dtype=np.float64)
+    hand_sep = float(cfg.get("hand_sep", 0.38))
+    whip_gain = float(cfg.get("whip_gain", 0.50))
+    whip_max = math.radians(float(cfg.get("whip_max_deg", 22.0)))
+    base_ang = math.radians(float(cfg.get("weapon_chest_angle_deg", +65.0 if front_hand == "L" else -65.0)))
+    elev_rad = math.radians(float(cfg.get("weapon_elev_deg", -2.5)))
+    ce = math.cos(elev_rad)
+
+    for t in range(T):
+        cf = ch_fwds[t]
+        az_ch = math.atan2(float(cf[0]), -float(cf[1]))
+        h_mid = 0.5 * (kin.W_r[t] + kin.W_l[t])
+        rad_xy = np.array([h_mid[0] - kin.C_ch[t, 0], h_mid[1] - kin.C_ch[t, 1]], dtype=np.float64)
+        az_hand = math.atan2(float(rad_xy[0]), -float(rad_xy[1])) if np.linalg.norm(rad_xy) > 0.05 else az_ch
+        whip_raw = (az_hand - az_ch + math.pi) % (2.0 * math.pi) - math.pi
+        whip = max(-whip_max, min(whip_max, whip_raw * whip_gain))
+        az_w = az_ch + base_ang + whip
+        raw_dirs[t] = [ce * math.sin(az_w), -ce * math.cos(az_w), math.sin(elev_rad)]
+        raw_pr[t] = _rot_z_vec(az_ch, (-0.65, 0.40, -0.65))
+        raw_pl[t] = _rot_z_vec(az_ch, (+0.65, 0.40, -0.65))
+
+    sm_dirs = _normalize_rows(gaussian_smooth_1d(raw_dirs, sigma=float(cfg.get("dir_smooth_sigma", 2.0))))
+    return WeaponTrajectoryPlan(
+        dirs=sm_dirs,
+        seps=np.full(T, hand_sep, dtype=np.float64),
+        poles_r=gaussian_smooth_1d(raw_pr, sigma=2.2),
+        poles_l=gaussian_smooth_1d(raw_pl, sigma=2.2),
+        chest_fwds=gaussian_smooth_1d(ch_fwds, sigma=1.8),
+        anchor_mode="chest_arc",
+        defaults={"arc_radius": 0.41, "plane_z_blend": 0.60, "l_reach_ratio": 0.89},
+    )
+
+
+def _strategy_body_radial_sweep(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
+    T = kin.num_frames
+    ch_fwds, raw_pr, raw_pl = _compute_chest_fwds_and_poles(kin)
+    _, raw_seps = _raw_wrist_diff_and_seps(kin, cfg)
+    raw_dirs = np.zeros((T, 3), dtype=np.float64)
+    for t in range(T):
+        s_mid = 0.5 * (kin.S_r[t] + kin.S_l[t])
+        h_mid = 0.5 * (kin.W_r[t] + kin.W_l[t])
+        rad = np.array([h_mid[0] - s_mid[0], h_mid[1] - s_mid[1], (h_mid[2] - s_mid[2]) * 0.25], dtype=np.float64)
+        nrm = float(np.linalg.norm(rad))
+        raw_dirs[t] = (rad / nrm) if nrm > 0.05 else np.array([0.0, -1.0, 0.0], dtype=np.float64)
+    sm_dirs = _normalize_rows(gaussian_smooth_1d(raw_dirs, sigma=float(cfg.get("dir_smooth_sigma", 1.8))))
+    return WeaponTrajectoryPlan(
+        dirs=sm_dirs,
+        seps=gaussian_smooth_1d(raw_seps, sigma=1.8),
+        poles_r=gaussian_smooth_1d(raw_pr, sigma=2.0),
+        poles_l=gaussian_smooth_1d(raw_pl, sigma=2.0),
+        chest_fwds=gaussian_smooth_1d(ch_fwds, sigma=1.8),
+        anchor_mode="wrist_midpoint",
+        defaults={"l_reach_ratio": 0.89},
+    )
+
+
+def _strategy_diagonal_guard(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
+    T = kin.num_frames
+    front_hand = str(cfg.get("front_hand", "L")).upper()
+    min_sep = float(cfg.get("min_sep", 0.28))
+    max_sep = float(cfg.get("max_sep", 0.56))
+    sep_scale = float(cfg.get("sep_scale", 0.84))
+    ch_fwds, raw_pr, raw_pl = _compute_chest_fwds_and_poles(kin)
+    raw_dirs = np.zeros((T, 3), dtype=np.float64)
+    raw_seps = np.zeros(T, dtype=np.float64)
+
+    wl_src = kin.j3_wrist_l if kin.j3_wrist_l is not None else kin.W_l
+    wr_src = kin.j3_wrist_r if kin.j3_wrist_r is not None else kin.W_r
+    for t in range(T):
+        d = (wl_src[t] - wr_src[t]) if front_hand == "L" else (wr_src[t] - wl_src[t])
+        d_len = float(np.linalg.norm(d))
+        raw_dirs[t] = (d / d_len) if d_len > 0.05 else np.array([0.85, 0.0, 0.52], dtype=np.float64)
+        raw_seps[t] = max(min_sep, min(max_sep, d_len * sep_scale))
+
+    sm_dirs = _normalize_rows(gaussian_smooth_1d(raw_dirs, sigma=float(cfg.get("dir_smooth_sigma", 2.0))))
+    return WeaponTrajectoryPlan(
+        dirs=sm_dirs,
+        seps=gaussian_smooth_1d(raw_seps, sigma=2.2),
+        poles_r=gaussian_smooth_1d(raw_pr, sigma=2.4),
+        poles_l=gaussian_smooth_1d(raw_pl, sigma=2.4),
+        chest_fwds=gaussian_smooth_1d(ch_fwds, sigma=1.8),
+        anchor_mode="chest_guard",
+        defaults={"guard_dist_m": 0.33, "l_reach_ratio": 0.89},
+    )
+
+
+def _strategy_sagittal_cleave(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
+    T = kin.num_frames
+    ch_fwds, raw_pr, raw_pl = _compute_chest_fwds_and_poles(kin)
+    raw_dirs, raw_seps = _raw_wrist_diff_and_seps(kin, cfg)
+    if kin.video_weapon_pitch_deg is not None:
+        sm_dirs = np.zeros((T, 3), dtype=np.float64)
+        for t in range(T):
+            p_rad = math.radians(float(kin.video_weapon_pitch_deg[t]))
+            sm_dirs[t] = [0.0, -math.cos(p_rad), math.sin(p_rad)]
+    else:
+        sm_dirs = _normalize_rows(gaussian_smooth_1d(raw_dirs, sigma=float(cfg.get("dir_smooth_sigma", 1.8))))
+    return WeaponTrajectoryPlan(
+        dirs=sm_dirs,
+        seps=gaussian_smooth_1d(raw_seps, sigma=2.2),
+        poles_r=gaussian_smooth_1d(raw_pr, sigma=2.4),
+        poles_l=gaussian_smooth_1d(raw_pl, sigma=2.4),
+        chest_fwds=gaussian_smooth_1d(ch_fwds, sigma=1.8),
+        anchor_mode="wrist_midpoint",
+        defaults={"l_reach_ratio": 0.95},
+    )
+
+
+def _strategy_parametric_arc(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
+    T = kin.num_frames
+    arc_cfg = cfg.get("weapon_arc") or {}
+    az0 = math.radians(float(arc_cfg.get("az_start_deg", -100.0)))
+    az1 = math.radians(float(arc_cfg.get("az_end_deg", +80.0)))
+    el0 = math.radians(float(arc_cfg.get("elev_start_deg", -4.0)))
+    el1 = math.radians(float(arc_cfg.get("elev_end_deg", +4.0)))
+    u_arr = np.linspace(0.0, 1.0, T, dtype=np.float64)
+    s_phase = np.clip((u_arr - 0.14) / 0.64, 0.0, 1.0)
+    s_phase = s_phase * s_phase * (3.0 - 2.0 * s_phase)
+    s_phase = s_phase - 0.06 * np.sin(np.clip(u_arr / 0.25, 0.0, 1.0) * math.pi)
+
+    sm_dirs = np.zeros((T, 3), dtype=np.float64)
+    body_yaws = np.zeros(T, dtype=np.float64)
+    ch_fwds = np.zeros((T, 3), dtype=np.float64)
+    poles_r = np.zeros((T, 3), dtype=np.float64)
+    poles_l = np.zeros((T, 3), dtype=np.float64)
+    body_lag_rad = math.radians(float(arc_cfg.get("body_lag_deg", 60.0)))
+
+    for t in range(T):
+        az_t = az0 + (az1 - az0) * float(s_phase[t])
+        el_t = el0 + (el1 - el0) * float(s_phase[t])
+        ce = math.cos(el_t)
+        sm_dirs[t] = [ce * math.sin(az_t), -ce * math.cos(az_t), math.sin(el_t)]
+        by = max(math.radians(-105.0), min(math.radians(105.0), az_t - body_lag_rad))
+        body_yaws[t] = by
+        ch_fwds[t] = _rot_z_vec(by, (0.0, -1.0, 0.0))
+        poles_r[t] = _rot_z_vec(by, (-0.65, 0.40, -0.65))
+        poles_l[t] = _rot_z_vec(by, (+0.65, 0.40, -0.65))
+
+    return WeaponTrajectoryPlan(
+        dirs=sm_dirs,
+        seps=np.full(T, float(arc_cfg.get("hand_sep", 0.36)), dtype=np.float64),
+        poles_r=poles_r,
+        poles_l=poles_l,
+        chest_fwds=ch_fwds,
+        anchor_mode="chest_arc",
+        body_yaws_rad=body_yaws,
+        defaults={
+            "arc_radius": float(arc_cfg.get("arc_radius", 0.42)),
+            "pelvis_share": float(arc_cfg.get("pelvis_share", 0.45)),
+            "plane_z_blend": 1.0,
+            "l_reach_ratio": 0.89,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# StrategyRegistry & External `--plugin` Loader
+# ---------------------------------------------------------------------------
+
+
+WeaponStrategyFn = Callable[[BodyKinematicsInput, dict, WeaponSpec], WeaponTrajectoryPlan]
+PostureModifierFn = Callable[[Any, dict[str, Any]], Any]
+
+
+def validate_weapon_trajectory_plan(
+    plan: Any,
+    expected_frames: int,
+    strategy_name: str,
+) -> WeaponTrajectoryPlan:
+    """Fail-fast shape and type validation for any built-in or `--plugin` `WeaponTrajectoryPlan`."""
+    if not isinstance(plan, WeaponTrajectoryPlan):
+        raise TypeError(
+            f"weapon_strategy {strategy_name!r} must return a WeaponTrajectoryPlan, got {type(plan).__name__}"
+        )
+    T = int(expected_frames)
+    for field_name, exp_shape in (
+        ("dirs", (T, 3)),
+        ("poles_r", (T, 3)),
+        ("poles_l", (T, 3)),
+        ("chest_fwds", (T, 3)),
+        ("seps", (T,)),
+    ):
+        arr = np.asarray(getattr(plan, field_name), dtype=np.float64)
+        if arr.shape != exp_shape:
+            raise ValueError(
+                f"weapon_strategy {strategy_name!r} returned {field_name} with shape {arr.shape}, expected {exp_shape}"
+            )
+    if plan.anchor_mode == "custom" and plan.custom_anchors is None:
+        raise ValueError(
+            f"weapon_strategy {strategy_name!r} uses anchor_mode='custom' but returned custom_anchors=None"
+        )
+    if plan.custom_anchors is not None:
+        ca = np.asarray(plan.custom_anchors, dtype=np.float64)
+        if ca.shape != (T, 3):
+            raise ValueError(
+                f"weapon_strategy {strategy_name!r} returned custom_anchors with shape {ca.shape}, expected {(T, 3)}"
+            )
+    if plan.body_yaws_rad is not None:
+        by = np.asarray(plan.body_yaws_rad, dtype=np.float64)
+        if by.shape != (T,):
+            raise ValueError(
+                f"weapon_strategy {strategy_name!r} returned body_yaws_rad with shape {by.shape}, expected {(T,)}"
+            )
+    return plan
+
+
+class StrategyRegistry:
+    """Stateless-per-run registry of weapon strategies, posture modifiers, and Gate-4 contracts."""
+
+    def __init__(self) -> None:
+        self._weapon_strategies: dict[str, WeaponStrategyFn] = {}
+        self._posture_modifiers: dict[str, PostureModifierFn] = {}
+        self._gate4_contracts: dict[str, dict[str, Any]] = {}
+        self._loaded_plugins: set[Path] = set()
+
+    def register_weapon_strategy(self, name: str, fn: WeaponStrategyFn, *, overwrite: bool = False) -> None:
+        key = str(name).strip()
+        if not key:
+            raise ValueError("weapon_strategy name must be a non-empty string.")
+        if not callable(fn):
+            raise ValueError(f"weapon_strategy {key!r} must be callable.")
+        if key in self._weapon_strategies and not overwrite:
+            raise ValueError(f"weapon_strategy {key!r} is already registered (pass overwrite=True to replace).")
+        self._weapon_strategies[key] = fn
+
+    def get_weapon_strategy(self, name: str) -> WeaponStrategyFn:
+        key = str(name).strip()
+        if key not in self._weapon_strategies:
+            avail = ", ".join(sorted(self._weapon_strategies))
+            raise ValueError(f"Unknown weapon_strategy={key!r}; available: [{avail}]")
+        return self._weapon_strategies[key]
+
+    def list_weapon_strategies(self) -> tuple[str, ...]:
+        return tuple(self._weapon_strategies.keys())
+
+    def register_posture_modifier(self, name: str, fn: PostureModifierFn, *, overwrite: bool = False) -> None:
+        key = str(name).strip()
+        if not key:
+            raise ValueError("posture_modifier name must be a non-empty string.")
+        if not callable(fn):
+            raise ValueError(f"posture_modifier {key!r} must be callable.")
+        if key in self._posture_modifiers and not overwrite:
+            raise ValueError(f"posture_modifier {key!r} is already registered (pass overwrite=True to replace).")
+        self._posture_modifiers[key] = fn
+
+    def get_posture_modifier(self, name: str) -> PostureModifierFn:
+        key = str(name).strip()
+        if key not in self._posture_modifiers:
+            avail = ", ".join(sorted(self._posture_modifiers))
+            raise ValueError(f"Unknown posture_modifier={key!r}; available: [{avail}]")
+        return self._posture_modifiers[key]
+
+    def list_posture_modifiers(self) -> tuple[str, ...]:
+        return tuple(self._posture_modifiers.keys())
+
+    def register_gate4_contract(self, name: str, contract: dict[str, Any], *, overwrite: bool = False) -> None:
+        key = str(name).strip()
+        if not key:
+            raise ValueError("gate4_contract name must be a non-empty string.")
+        if not isinstance(contract, dict):
+            raise ValueError(f"gate4_contract {key!r} must be a dict.")
+        if key in self._gate4_contracts and not overwrite:
+            raise ValueError(f"gate4_contract {key!r} is already registered (pass overwrite=True to replace).")
+        merged = dict(DEFAULT_GATE4_CONTRACTS["linear_thrust"])
+        merged.update(contract)
+        merged["name"] = key
+        self._gate4_contracts[key] = merged
+
+    def list_gate4_contracts(self) -> tuple[str, ...]:
+        return tuple(self._gate4_contracts.keys())
+
+    def resolve_gate4_contract(
+        self,
+        spec: str | dict[str, Any] | None,
+        *,
+        default_name: str = "linear_thrust",
+    ) -> dict[str, Any]:
+        """Resolve a Gate-4 contract from a preset name, inline override dict, or default preset."""
+        if spec is None or (isinstance(spec, str) and not spec.strip()):
+            if default_name not in self._gate4_contracts:
+                avail = ", ".join(sorted(self._gate4_contracts))
+                raise ValueError(f"Unknown default gate4_contract={default_name!r}; available: [{avail}]")
+            return dict(self._gate4_contracts[default_name])
+        if isinstance(spec, str):
+            key = spec.strip()
+            if key not in self._gate4_contracts:
+                avail = ", ".join(sorted(self._gate4_contracts))
+                raise ValueError(f"Unknown gate4_contract={key!r}; available: [{avail}]")
+            return dict(self._gate4_contracts[key])
+        if isinstance(spec, dict):
+            if spec.get("preset"):
+                base_name = str(spec["preset"]).strip()
+            elif spec.get("name") and str(spec["name"]).strip() in self._gate4_contracts:
+                base_name = str(spec["name"]).strip()
+            else:
+                base_name = default_name
+            if base_name not in self._gate4_contracts:
+                avail = ", ".join(sorted(self._gate4_contracts))
+                raise ValueError(f"Unknown base gate4_contract={base_name!r}; available: [{avail}]")
+            merged = dict(self._gate4_contracts[base_name])
+            for k, v in spec.items():
+                if k != "preset":
+                    merged[k] = v
+            return merged
+        raise ValueError(f"gate4_contract must be a preset name or dict, got {type(spec).__name__}")
+
+    def load_plugin(self, plugin_path: str | Path) -> Path:
+        """Load a downstream StrategyPlugin `.py` module and invoke its `register(registry)` entry point."""
+        import sys
+
+        p = Path(plugin_path).expanduser().resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"StrategyPlugin file not found: {p}")
+        if p in self._loaded_plugins:
+            return p
+        local_dir = str(Path(__file__).resolve().parent)
+        if local_dir not in sys.path:
+            sys.path.insert(0, local_dir)
+        mod_name = f"byomocap_plugin_{p.stem}_{abs(hash(str(p)))}"
+        spec = importlib.util.spec_from_file_location(mod_name, p)
+        if spec is None or spec.loader is None:
+            raise ValueError(f"Could not create module spec for StrategyPlugin: {p}")
+        mod = importlib.util.module_from_spec(spec)
+        # Register module before exec_module so @dataclass + `from __future__ import annotations` works cleanly
+        sys.modules[mod_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+            register_fn = getattr(mod, "register", None)
+            if not callable(register_fn):
+                raise ValueError(f"StrategyPlugin {p} must define a callable `register(registry)` function.")
+            register_fn(self)
+        except Exception:
+            sys.modules.pop(mod_name, None)
+            raise
+        self._loaded_plugins.add(p)
+        return p
+
+
+def _noop_posture_modifier(*args, **kwargs):
+    """Sentinel registration for built-in Blender posture modifiers dispatched by name."""
+    return None
+
+
+def create_default_registry(plugins: Sequence[str | Path] = ()) -> StrategyRegistry:
+    """Create a fresh `StrategyRegistry` populated with all built-ins and optional `--plugin` modules."""
+    reg = StrategyRegistry()
+    builtin_strategies: dict[str, WeaponStrategyFn] = {
+        "wrist_diff": _strategy_wrist_diff,
+        "planar_fit": _strategy_planar_fit,
+        "hand_faithful": _strategy_hand_faithful,
+        "linear_thrust": _strategy_linear_thrust,
+        "torso_whip": _strategy_torso_whip,
+        "body_radial_sweep": _strategy_body_radial_sweep,
+        "diagonal_guard": _strategy_diagonal_guard,
+        "sagittal_cleave": _strategy_sagittal_cleave,
+        "parametric_arc": _strategy_parametric_arc,
+    }
+    for name, fn in builtin_strategies.items():
+        reg.register_weapon_strategy(name, fn)
+    for mod_name in BUILTIN_POSTURE_MODIFIERS:
+        reg.register_posture_modifier(mod_name, _noop_posture_modifier)
+    for cname, cdict in DEFAULT_GATE4_CONTRACTS.items():
+        reg.register_gate4_contract(cname, cdict)
+    for plugin_path in plugins:
+        if str(plugin_path).strip():
+            reg.load_plugin(plugin_path)
+    return reg
+
+
+def resolve_posture_modifiers(
+    cfg: dict,
+    registry: StrategyRegistry | None = None,
+    *,
+    default_modifiers: Sequence[str] = ("weapon_floor_clamp",),
+) -> list[str]:
+    """Validate and return the ordered list of `posture_modifiers` for an `ActionRecipe`."""
+    raw = cfg.get("posture_modifiers")
+    if raw is None:
+        mods = list(default_modifiers)
+    elif isinstance(raw, list):
+        mods = [str(m).strip() for m in raw if str(m).strip()]
+    else:
+        raise ValueError(f"posture_modifiers must be a list of modifier names, got {type(raw).__name__}")
+    if registry is not None:
+        for m in mods:
+            registry.get_posture_modifier(m)
+    return mods
