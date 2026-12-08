@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0](https://github.com/aigengame/BYOMocap/compare/v0.5.3...v0.6.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **contracts:** fail-closed Gate-4, unified ActionRecipe validation, FBX timing_knots & WeaponSocket ([#24](https://github.com/aigengame/BYOMocap/issues/24))
+
+### Features
+
+* **contracts:** fail-closed Gate-4, unified ActionRecipe validation, FBX timing_knots & WeaponSocket ([#24](https://github.com/aigengame/BYOMocap/issues/24)) ([2c73d0d](https://github.com/aigengame/BYOMocap/commit/2c73d0db9da631bfb97f07e3d6238b2c825c46ed))
+
 ## [0.5.3](https://github.com/aigengame/BYOMocap/compare/v0.5.2...v0.5.3) (2026-12-08)
 
 
