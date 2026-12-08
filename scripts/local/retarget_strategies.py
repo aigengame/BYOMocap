@@ -94,6 +94,7 @@ DEFAULT_GATE4_CONTRACTS: dict[str, dict[str, Any]] = {
     "guard_stance": {
         "name": "guard_stance",
         "require_weapon": True,
+        "weapon_hands": "both",
         "min_sweep_az_deg": 0.0,
         "max_active_elev_deg": 60.0,
         "min_peak_angvel_dps": 0.0,
@@ -102,9 +103,22 @@ DEFAULT_GATE4_CONTRACTS: dict[str, dict[str, Any]] = {
         "min_chest_cm": 20.0,
         "min_sole_cm": -2.0,
     },
+    "single_hand_carry": {
+        "name": "single_hand_carry",
+        "require_weapon": True,
+        "weapon_hands": "R",
+        "min_sweep_az_deg": 0.0,
+        "max_active_elev_deg": 90.0,
+        "min_peak_angvel_dps": 0.0,
+        "max_wb_deg": 35.0,
+        "max_ge_cm": 1.2,
+        "min_chest_cm": 18.0,
+        "min_sole_cm": -2.0,
+    },
     "unarmed": {
         "name": "unarmed",
         "require_weapon": False,
+        "weapon_hands": "none",
         "min_sweep_az_deg": 0.0,
         "max_active_elev_deg": 90.0,
         "min_peak_angvel_dps": 0.0,
@@ -605,7 +619,49 @@ def _strategy_parametric_arc(kin: BodyKinematicsInput, cfg: dict, weapon_spec: W
 
 
 WeaponStrategyFn = Callable[[BodyKinematicsInput, dict, WeaponSpec], WeaponTrajectoryPlan]
-PostureModifierFn = Callable[..., Any]
+PostureModifierFn = Callable[[Any, dict[str, Any]], Any]
+
+
+def validate_weapon_trajectory_plan(
+    plan: Any,
+    expected_frames: int,
+    strategy_name: str,
+) -> WeaponTrajectoryPlan:
+    """Fail-fast shape and type validation for any built-in or `--plugin` `WeaponTrajectoryPlan`."""
+    if not isinstance(plan, WeaponTrajectoryPlan):
+        raise TypeError(
+            f"weapon_strategy {strategy_name!r} must return a WeaponTrajectoryPlan, got {type(plan).__name__}"
+        )
+    T = int(expected_frames)
+    for field_name, exp_shape in (
+        ("dirs", (T, 3)),
+        ("poles_r", (T, 3)),
+        ("poles_l", (T, 3)),
+        ("chest_fwds", (T, 3)),
+        ("seps", (T,)),
+    ):
+        arr = np.asarray(getattr(plan, field_name), dtype=np.float64)
+        if arr.shape != exp_shape:
+            raise ValueError(
+                f"weapon_strategy {strategy_name!r} returned {field_name} with shape {arr.shape}, expected {exp_shape}"
+            )
+    if plan.anchor_mode == "custom" and plan.custom_anchors is None:
+        raise ValueError(
+            f"weapon_strategy {strategy_name!r} uses anchor_mode='custom' but returned custom_anchors=None"
+        )
+    if plan.custom_anchors is not None:
+        ca = np.asarray(plan.custom_anchors, dtype=np.float64)
+        if ca.shape != (T, 3):
+            raise ValueError(
+                f"weapon_strategy {strategy_name!r} returned custom_anchors with shape {ca.shape}, expected {(T, 3)}"
+            )
+    if plan.body_yaws_rad is not None:
+        by = np.asarray(plan.body_yaws_rad, dtype=np.float64)
+        if by.shape != (T,):
+            raise ValueError(
+                f"weapon_strategy {strategy_name!r} returned body_yaws_rad with shape {by.shape}, expected {(T,)}"
+            )
+    return plan
 
 
 class StrategyRegistry:
@@ -615,6 +671,7 @@ class StrategyRegistry:
         self._weapon_strategies: dict[str, WeaponStrategyFn] = {}
         self._posture_modifiers: dict[str, PostureModifierFn] = {}
         self._gate4_contracts: dict[str, dict[str, Any]] = {}
+        self._loaded_plugins: set[Path] = set()
 
     def register_weapon_strategy(self, name: str, fn: WeaponStrategyFn, *, overwrite: bool = False) -> None:
         key = str(name).strip()
@@ -691,7 +748,12 @@ class StrategyRegistry:
                 raise ValueError(f"Unknown gate4_contract={key!r}; available: [{avail}]")
             return dict(self._gate4_contracts[key])
         if isinstance(spec, dict):
-            base_name = str(spec.get("preset") or spec.get("name") or default_name).strip()
+            if spec.get("preset"):
+                base_name = str(spec["preset"]).strip()
+            elif spec.get("name") and str(spec["name"]).strip() in self._gate4_contracts:
+                base_name = str(spec["name"]).strip()
+            else:
+                base_name = default_name
             if base_name not in self._gate4_contracts:
                 avail = ", ".join(sorted(self._gate4_contracts))
                 raise ValueError(f"Unknown base gate4_contract={base_name!r}; available: [{avail}]")
@@ -704,19 +766,33 @@ class StrategyRegistry:
 
     def load_plugin(self, plugin_path: str | Path) -> Path:
         """Load a downstream StrategyPlugin `.py` module and invoke its `register(registry)` entry point."""
+        import sys
+
         p = Path(plugin_path).expanduser().resolve()
         if not p.is_file():
             raise FileNotFoundError(f"StrategyPlugin file not found: {p}")
+        if p in self._loaded_plugins:
+            return p
+        local_dir = str(Path(__file__).resolve().parent)
+        if local_dir not in sys.path:
+            sys.path.insert(0, local_dir)
         mod_name = f"byomocap_plugin_{p.stem}_{abs(hash(str(p)))}"
         spec = importlib.util.spec_from_file_location(mod_name, p)
         if spec is None or spec.loader is None:
             raise ValueError(f"Could not create module spec for StrategyPlugin: {p}")
         mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        register_fn = getattr(mod, "register", None)
-        if not callable(register_fn):
-            raise ValueError(f"StrategyPlugin {p} must define a callable `register(registry)` function.")
-        register_fn(self)
+        # Register module before exec_module so @dataclass + `from __future__ import annotations` works cleanly
+        sys.modules[mod_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+            register_fn = getattr(mod, "register", None)
+            if not callable(register_fn):
+                raise ValueError(f"StrategyPlugin {p} must define a callable `register(registry)` function.")
+            register_fn(self)
+        except Exception:
+            sys.modules.pop(mod_name, None)
+            raise
+        self._loaded_plugins.add(p)
         return p
 
 

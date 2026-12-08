@@ -1,6 +1,6 @@
 """BYOMocap Core Math, Rest Alignment, Closed-Loop 2-Bone Arm/Leg IK & Decoupled glTF Export.
 
-Rig-agnostic Blender helper library consumed by `retarget_coupled_ik.py` and `validate_motion.py`.
+Rig-agnostic Blender helper library consumed by `retarget_coupled_ik.py`, `retarget_fbx.py`, and `validate_motion.py`.
 Bone names and weapon specs are read from a JSON rig profile (`configs/rig_profiles/*.json`).
 """
 from __future__ import annotations
@@ -82,8 +82,15 @@ HAND_PRESETS = {
 
 
 def load_rig_profile(path: str | None) -> dict:
-    if path and os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
+    if path:
+        resolved_path = path
+        if not os.path.isfile(resolved_path):
+            repo_alt = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", path))
+            if os.path.isfile(repo_alt):
+                resolved_path = repo_alt
+            else:
+                raise FileNotFoundError(f"Rig profile not found: {path}")
+        with open(resolved_path, "r", encoding="utf-8") as f:
             prof = json.load(f)
     else:
         prof = {
@@ -93,7 +100,7 @@ def load_rig_profile(path: str | None) -> dict:
             "footwear_meshes": {"L": "", "R": ""},
             "weapon_spec": {
                 "length_m": 2.14,
-                "grip_radius_m": 0.019,
+                "grip_radius_m": DEFAULT_GRIP_RADIUS_M,
                 "grip_l_rest_offset_y": 0.28,
                 "ctrl_weapon_bone": "CTRL-weapon",
                 "mch_grip_r_bone": "MCH-grip.R",
@@ -101,10 +108,9 @@ def load_rig_profile(path: str | None) -> dict:
             },
             "smpl_to_ctrl": {str(k): v for k, v in DEFAULT_BODY_MAP},
         }
-    global BODY_MAP, STAFF_GRIP_RADIUS
+    global BODY_MAP
     if "smpl_to_ctrl" in prof:
         BODY_MAP = [(int(k), v) for k, v in prof["smpl_to_ctrl"].items()]
-    STAFF_GRIP_RADIUS = float(prof.get("weapon_spec", {}).get("grip_radius_m", 0.019))
     return prof
 
 

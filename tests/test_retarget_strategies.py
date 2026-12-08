@@ -97,11 +97,21 @@ def test_gate4_contract_presets_and_inline_overrides() -> None:
 
     unarmed = reg.resolve_gate4_contract("unarmed")
     assert unarmed["require_weapon"] is False
+    assert unarmed["weapon_hands"] == "none"
+
+    carry = reg.resolve_gate4_contract("single_hand_carry")
+    assert carry["require_weapon"] is True
+    assert carry["weapon_hands"] == "R"
 
     custom = reg.resolve_gate4_contract({"preset": "horizontal_sweep", "min_sweep_az_deg": 110.0, "max_wb_deg": 35.0})
     assert custom["min_sweep_az_deg"] == 110.0
     assert custom["max_wb_deg"] == 35.0
     assert custom["min_peak_angvel_dps"] == 220.0
+
+    inline_only = reg.resolve_gate4_contract({"name": "inline_custom", "max_wb_deg": 40.0, "require_weapon": False})
+    assert inline_only["name"] == "inline_custom"
+    assert inline_only["max_wb_deg"] == 40.0
+    assert inline_only["require_weapon"] is False
 
     with pytest.raises(ValueError, match="Unknown gate4_contract"):
         reg.resolve_gate4_contract("nonexistent_contract")
@@ -146,12 +156,90 @@ def register(registry):
     assert c["min_sweep_az_deg"] == 90.0
     assert c["max_active_elev_deg"] == 45.0
 
-    # Custom strategy also validates cleanly inside retarget_fbx ActionRecipe!
+    # Custom strategy, posture modifier & gate4 contract all validate cleanly inside retarget_fbx ActionRecipe!
     norm = rfbx.validate_clip_config(
-        {"fbx": "slash.fbx", "arm_mode": "weapon-2hand", "weapon_strategy": "game:fixed_forward"},
+        {
+            "fbx": "slash.fbx",
+            "arm_mode": "weapon-2hand",
+            "weapon_strategy": "game:fixed_forward",
+            "posture_modifiers": ["weapon_floor_clamp", "game:custom_mod"],
+            "gate4_contract": "game:boss_cleave",
+        },
         registry=reg,
     )
     assert norm["weapon_strategy"] == "game:fixed_forward"
+    assert norm["posture_modifiers"] == ["weapon_floor_clamp", "game:custom_mod"]
+    assert "clamp_weapon_floor" not in norm
+
+    with pytest.raises(ValueError, match="Unknown posture_modifier"):
+        rfbx.validate_clip_config({"fbx": "slash.fbx", "posture_modifiers": ["nonexistent_mod"]}, registry=reg)
+    with pytest.raises(ValueError, match="Unknown gate4_contract"):
+        rfbx.validate_clip_config({"fbx": "slash.fbx", "gate4_contract": "nonexistent_contract"}, registry=reg)
+
+
+def test_plugin_loader_supports_future_annotations_dataclass_and_deduplicates(tmp_path: Path) -> None:
+    plugin_file = tmp_path / "dc_plugin.py"
+    plugin_file.write_text(
+        """from __future__ import annotations
+from dataclasses import dataclass
+import numpy as np
+import retarget_strategies as strat
+
+@dataclass
+class CustomCfg:
+    sep: float = 0.36
+
+def _dc_strategy(kin, cfg, weapon_spec):
+    T = kin.num_frames
+    cc = CustomCfg()
+    return strat.WeaponTrajectoryPlan(
+        dirs=np.tile(np.array([0.0, -1.0, 0.0]), (T, 1)),
+        seps=np.full(T, cc.sep),
+        poles_r=np.tile(np.array([-0.6, 0.3, -0.7]), (T, 1)),
+        poles_l=np.tile(np.array([+0.6, 0.3, -0.7]), (T, 1)),
+        chest_fwds=np.tile(np.array([0.0, -1.0, 0.0]), (T, 1)),
+        anchor_mode="wrist_r",
+    )
+
+def register(registry):
+    registry.register_weapon_strategy("dc:strat", _dc_strategy)
+""",
+        encoding="utf-8",
+    )
+    # Passing the same plugin path twice must deduplicate cleanly instead of failing on duplicate key
+    reg = strat.create_default_registry(plugins=[plugin_file, plugin_file])
+    plan = reg.get_weapon_strategy("dc:strat")(_make_sample_kinematics(6), {}, strat.WeaponSpec())
+    strat.validate_weapon_trajectory_plan(plan, 6, strategy_name="dc:strat")
+    assert np.allclose(plan.seps, 0.36)
+
+
+def test_validate_weapon_trajectory_plan_fails_fast_on_malformed_outputs() -> None:
+    with pytest.raises(TypeError, match="WeaponTrajectoryPlan"):
+        strat.validate_weapon_trajectory_plan({"dirs": []}, 4, strategy_name="bad_type")
+
+    good = strat.WeaponTrajectoryPlan(
+        dirs=np.tile(np.array([0.0, -1.0, 0.0]), (4, 1)),
+        seps=np.full(4, 0.32),
+        poles_r=np.tile(np.array([-0.6, 0.3, -0.7]), (4, 1)),
+        poles_l=np.tile(np.array([+0.6, 0.3, -0.7]), (4, 1)),
+        chest_fwds=np.tile(np.array([0.0, -1.0, 0.0]), (4, 1)),
+    )
+    strat.validate_weapon_trajectory_plan(good, 4, strategy_name="good")
+
+    with pytest.raises(ValueError, match="shape"):
+        strat.validate_weapon_trajectory_plan(good, 8, strategy_name="wrong_len")
+
+    bad_custom = strat.WeaponTrajectoryPlan(
+        dirs=good.dirs,
+        seps=good.seps,
+        poles_r=good.poles_r,
+        poles_l=good.poles_l,
+        chest_fwds=good.chest_fwds,
+        anchor_mode="custom",
+        custom_anchors=None,
+    )
+    with pytest.raises(ValueError, match="custom_anchors"):
+        strat.validate_weapon_trajectory_plan(bad_custom, 4, strategy_name="bad_custom")
 
 
 def test_plugin_loader_fails_fast_on_missing_or_invalid_plugin(tmp_path: Path) -> None:

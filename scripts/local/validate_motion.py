@@ -72,8 +72,26 @@ def evaluate_action(
 
     mw = arm.matrix_world
     fps = bpy.context.scene.render.fps / bpy.context.scene.render.fps_base
-    grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
-    grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
+    grip_r = grip_l = None
+    try:
+        grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
+        grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
+    except KeyError:
+        if has_weapon:
+            raise
+    hand_rest = {}
+    for side, gd in (("R", grip_r), ("L", grip_l)):
+        if gd is not None:
+            hand_rest[side] = gd["R_hand_to_forearm_rest"]
+        else:
+            f_def = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
+            h_def = def_bones.get(f"hand.{side}", f"DEF-hand.{side}")
+            if f_def in arm.data.bones and h_def in arm.data.bones:
+                R_fa_r = (mw @ arm.data.bones[f_def].matrix_local).to_3x3()
+                R_h_r = (mw @ arm.data.bones[h_def].matrix_local).to_3x3()
+                hand_rest[side] = R_fa_r.transposed() @ R_h_r
+            else:
+                hand_rest[side] = None
     sole_off = base.measure_rest_sole_offsets(
         arm,
         profile.get("footwear_meshes") if profile else None,
@@ -127,6 +145,7 @@ def evaluate_action(
         min_sole_cm = min(min_sole_cm, zl, zr)
 
         fr_rec = {"frame": fr, "az_deg": round(az_deg, 1), "elev_deg": round(elev_deg, 1)}
+        weapon_hands = str(resolved_contract.get("weapon_hands", "both" if has_weapon else "none"))
         for side, gd in (("R", grip_r), ("L", grip_l)):
             f_def = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
             h_def = def_bones.get(f"hand.{side}", f"DEF-hand.{side}")
@@ -134,8 +153,10 @@ def evaluate_action(
             W = mw @ arm.pose.bones[h_def].head
             Rf = (mw @ arm.pose.bones[f_def].matrix).to_3x3()
             Rh = (mw @ arm.pose.bones[h_def].matrix).to_3x3()
-            wb, tw = base.decompose_forearm_hand_angles(Rf, Rh, gd["R_hand_to_forearm_rest"])
-            if has_weapon:
+            r_h2f = hand_rest.get(side)
+            wb, tw = base.decompose_forearm_hand_angles(Rf, Rh, r_h2f) if r_h2f is not None else (0.0, 0.0)
+            check_side_ge = has_weapon and gd is not None and (weapon_hands == "both" or weapon_hands == side)
+            if check_side_ge:
                 g_w = (mw @ arm.pose.bones[h_def].matrix) @ gd["grip_ctr_loc"]
                 ge = ((g_w - w0) - s_ax * (g_w - w0).dot(s_ax)).length * 100.0
             else:
@@ -145,7 +166,7 @@ def evaluate_action(
                 min_ch = min(min_ch, math.hypot(mid_f.x - C_chest.x, mid_f.y - C_chest.y) * 100.0)
             fr_rec[f"wb_{side}"] = round(wb, 1)
             fr_rec[f"ge_{side}"] = round(ge, 2)
-            live_palm = (Rh @ gd.get("true_palm_n_loc", gd["palm_n_loc"])).normalized()
+            live_palm = (Rh @ gd.get("true_palm_n_loc", gd["palm_n_loc"])).normalized() if gd is not None else Vector((0.0, 0.0, 1.0))
             if side == "R":
                 max_wb_r = max(max_wb_r, wb); max_tw_r = max(max_tw_r, tw); max_ge_r = max(max_ge_r, ge)
                 palm_z_r_list.append(live_palm.z)
@@ -156,8 +177,12 @@ def evaluate_action(
                 palm_z_l_list.append(live_palm.z)
                 if obs_palm_bl is not None and (fr - f0) < len(obs_palm_bl):
                     palm_cos_l_list.append(live_palm.dot(Vector(obs_palm_bl[fr - f0, 0]).normalized()))
-        g_wr = (mw @ arm.pose.bones[def_bones.get("hand.R", "DEF-hand.R")].matrix) @ grip_r["grip_ctr_loc"]
-        g_wl = (mw @ arm.pose.bones[def_bones.get("hand.L", "DEF-hand.L")].matrix) @ grip_l["grip_ctr_loc"]
+        if grip_r is not None and grip_l is not None:
+            g_wr = (mw @ arm.pose.bones[def_bones.get("hand.R", "DEF-hand.R")].matrix) @ grip_r["grip_ctr_loc"]
+            g_wl = (mw @ arm.pose.bones[def_bones.get("hand.L", "DEF-hand.L")].matrix) @ grip_l["grip_ctr_loc"]
+        else:
+            g_wr = mw @ arm.pose.bones[def_bones.get("hand.R", "DEF-hand.R")].head
+            g_wl = mw @ arm.pose.bones[def_bones.get("hand.L", "DEF-hand.L")].head
         hand_sep_cm_list.append((g_wl - g_wr).length * 100.0)
         per_frame.append(fr_rec)
 
@@ -185,16 +210,19 @@ def evaluate_action(
     f_pre = frames[max(0, min(n - 1, active_idxs[0]))]
     f_apex = frames[apex_idx]
     f_follow = frames[min(n - 1, max(active_idxs[-1], int(n * 0.88)))]
-    # Deduplicate / spread if too close
-    key_frames = sorted(set([f0, f_pre, f_apex, f_follow]))
-    while len(key_frames) < 4:
-        for cand in [frames[n // 3], frames[(2 * n) // 3], f1, f_windup]:
+    # Deduplicate / spread without infinite-looping on short (<4 frame) clips
+    if n <= 4:
+        key_frames = list(frames)
+    else:
+        key_frames = sorted(set([f0, f_pre, f_apex, f_follow]))
+        for cand in [frames[n // 3], frames[(2 * n) // 3], f1, f_windup, *frames]:
+            if len(key_frames) >= 4:
+                break
             if cand not in key_frames:
                 key_frames.append(cand)
-                if len(key_frames) == 4:
-                    break
-    key_frames = sorted(key_frames[:4])
+        key_frames = sorted(key_frames[:4])
 
+    weapon_hands = str(resolved_contract.get("weapon_hands", "both" if has_weapon else "none"))
     g1_pass = (not has_weapon) or (
         sweep_az_span >= resolved_contract["min_sweep_az_deg"]
         and max_active_elev <= resolved_contract["max_active_elev_deg"]
@@ -205,12 +233,20 @@ def evaluate_action(
         and min_ch >= resolved_contract["min_chest_cm"]
         and min_sole_cm >= resolved_contract["min_sole_cm"]
     )
-    g3_pass = (not has_weapon) or (max(max_ge_r, max_ge_l) <= resolved_contract["max_ge_cm"])
+    if not has_weapon:
+        g3_pass = True
+    elif weapon_hands == "R":
+        g3_pass = max_ge_r <= resolved_contract["max_ge_cm"]
+    elif weapon_hands == "L":
+        g3_pass = max_ge_l <= resolved_contract["max_ge_cm"]
+    else:
+        g3_pass = max(max_ge_r, max_ge_l) <= resolved_contract["max_ge_cm"]
 
     report = {
         "action": action_name,
         "contract": resolved_contract["name"],
         "weapon_required": has_weapon,
+        "weapon_hands": weapon_hands,
         "frames": [f0, f1],
         "fps": fps,
         "key_frames": key_frames,
@@ -237,8 +273,8 @@ def evaluate_action(
         },
         "G3_weapon_lock": {
             "pass": g3_pass,
-            "max_ge_R_cm": round(max_ge_r, 2) if has_weapon else None,
-            "max_ge_L_cm": round(max_ge_l, 2) if has_weapon else None,
+            "max_ge_R_cm": round(max_ge_r, 2) if has_weapon and weapon_hands in ("both", "R") else None,
+            "max_ge_L_cm": round(max_ge_l, 2) if has_weapon and weapon_hands in ("both", "L") else None,
             "mean_hand_sep_cm": round(sum(hand_sep_cm_list) / max(1, len(hand_sep_cm_list)), 1),
             "mean_palm_Z_R": round(sum(palm_z_r_list) / max(1, len(palm_z_r_list)), 2),
             "mean_palm_Z_L": round(sum(palm_z_l_list) / max(1, len(palm_z_l_list)), 2),
@@ -250,7 +286,7 @@ def evaluate_action(
     return report
 
 
-def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag):
+def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profile=None):
     """Render 4x4 grid: rows = [Front, Right-Side, Top-Down, Godot-3rd-Person-Behind], cols = 4 key frames."""
     scene = bpy.context.scene
     scene.render.engine = 'BLENDER_EEVEE'
@@ -319,11 +355,16 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag):
         ("GameCam",  lambda p: (Vector((p.x - 0.55, p.y + 3.25, 2.05)), Vector((p.x, p.y - 0.65, 1.00)), 34.0)),
     ]
 
+    def_bones = (profile or {}).get("def_bones") or {}
+    focus_bone = next(
+        (bn for bn in ("DEF-spine.001", def_bones.get("chest", ""), def_bones.get("hips", "DEF-hips")) if bn and bn in arm.pose.bones),
+        arm.pose.bones[0].name,
+    )
     tiles = []
     for vname, cam_fn in views:
         for fr in key_frames:
             scene.frame_set(fr); bpy.context.view_layer.update()
-            p = arm.matrix_world @ arm.pose.bones["DEF-spine.001"].head
+            p = arm.matrix_world @ arm.pose.bones[focus_bone].head
             loc, tgt, lens = cam_fn(p)
             cam_o.location = loc
             if vname == "TopDown":
@@ -346,7 +387,7 @@ def main():
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="BYOMocap Gate-4 Motion Validator")
     ap.add_argument("--action", default="staff_light_thrust")
-    ap.add_argument("--contract", default="linear_thrust", help="Gate-4 contract preset name (horizontal_sweep, linear_thrust, vertical_cleave, guard_stance, unarmed, or plugin contract)")
+    ap.add_argument("--contract", default="linear_thrust", help="Gate-4 contract preset name (horizontal_sweep, linear_thrust, vertical_cleave, guard_stance, single_hand_carry, unarmed, or plugin preset; inline dict overrides are supported inside ActionRecipe JSON)")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom Gate-4 contracts")
     ap.add_argument("--rig-profile", default="", help="Optional JSON rig profile")
     ap.add_argument("--out-dir", default="/tmp/byomocap_gate4_eval")
