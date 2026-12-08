@@ -470,7 +470,9 @@ def build_weapon_basis_with_roll(
     if abs(float(s_unit[2])) < 0.92:
         up_ref = up
     elif fallback_fwd is not None and float(np.linalg.norm(fallback_fwd)) > 1e-6:
-        up_ref = -np.asarray(fallback_fwd, dtype=np.float64)
+        fb = np.asarray(fallback_fwd, dtype=np.float64)
+        # Keep x_0 = s_unit x up_ref continuous across BOTH +67 deg (s_z >= +0.92) and -67 deg (s_z <= -0.92)
+        up_ref = -fb if float(s_unit[2]) >= 0.0 else +fb
     else:
         up_ref = np.array([1.0, 0.0, 0.0], dtype=np.float64)
 
@@ -493,7 +495,7 @@ def build_weapon_basis_with_roll(
 
 
 def compute_carry_weapon_frame(
-    torso_fwd_xy: np.ndarray,
+    heading_fwd_xy: np.ndarray,
     *,
     yaw_deg: float = 0.0,
     pitch_deg: float = 0.0,
@@ -502,12 +504,12 @@ def compute_carry_weapon_frame(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Compute weapon carry axis, orthonormal basis `(x_st, s_ax, z_st)`, and rolled preferred palm normal.
 
-    All angles are expressed relative to the character's live horizontal torso forward vector:
+    All angles are expressed relative to the character's smoothed horizontal pelvis heading:
       - `yaw_deg`: azimuth around world +Z (0 = dead forward, + = left/CCW, - = right/CW)
       - `pitch_deg`: elevation above horizontal (0 = level, + = forward-up, - = forward-down)
       - `roll_deg`: right-handed axial roll around weapon +Y shaft (controls blade edge / palm roll)
     """
-    fwd = np.array([float(torso_fwd_xy[0]), float(torso_fwd_xy[1]), 0.0], dtype=np.float64)
+    fwd = np.array([float(heading_fwd_xy[0]), float(heading_fwd_xy[1]), 0.0], dtype=np.float64)
     nf = float(np.linalg.norm(fwd))
     fwd = (fwd / nf) if nf > 1e-6 else np.array([0.0, -1.0, 0.0], dtype=np.float64)
     up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
@@ -519,8 +521,7 @@ def compute_carry_weapon_frame(
     s_ax = math.cos(p_rad) * horiz_dir + math.sin(p_rad) * up
 
     x_st, s_unit, z_st = build_weapon_basis_with_roll(s_ax, roll_deg=roll_deg, fallback_fwd=horiz_dir)
-    inward = -x_st if str(carry_hand).upper() == "R" else +x_st
-    pref_palm = inward + 0.25 * z_st
+    pref_palm = (-x_st if str(carry_hand).upper() == "R" else +x_st).copy()
     pref_palm = pref_palm / max(float(np.linalg.norm(pref_palm)), 1e-8)
     return s_unit, x_st, z_st, pref_palm
 

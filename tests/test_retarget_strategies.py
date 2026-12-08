@@ -314,6 +314,19 @@ def test_carry_weapon_frame_yaw_pitch_roll_orthonormality_and_validation() -> No
     assert math.isclose(float(np.linalg.det(np.column_stack([x_up, s_up, z_up]))), 1.0, abs_tol=1e-6)
     assert math.isclose(float(np.linalg.norm(palm_l)), 1.0, abs_tol=1e-6)
 
+    # REV-2 continuity guard: smooth basis across BOTH upward (+66->+68) AND downward (-66->-68) pole thresholds
+    # and across non-zero yaw (yaw=90, pitch=70)
+    for p_lo, p_hi in ((66.0, 68.0), (-66.0, -68.0)):
+        for yaw_test in (0.0, 90.0, 180.0):
+            _, x1, z1, _ = strat.compute_carry_weapon_frame(
+                np.array([0.0, -1.0, 0.0]), yaw_deg=yaw_test, pitch_deg=p_lo, roll_deg=0.0, carry_hand="R"
+            )
+            _, x2, z2, _ = strat.compute_carry_weapon_frame(
+                np.array([0.0, -1.0, 0.0]), yaw_deg=yaw_test, pitch_deg=p_hi, roll_deg=0.0, carry_hand="R"
+            )
+            assert float(np.dot(x1, x2)) > 0.99, f"180-deg flip at yaw={yaw_test}, pitch {p_lo}->{p_hi}"
+            assert float(np.dot(z1, z2)) > 0.99, f"z flip at yaw={yaw_test}, pitch {p_lo}->{p_hi}"
+
     # Recipe validation accepts finite carry angles + non-negative lateral clearance, rejects invalid values
     reg = strat.create_default_registry()
     ok = strat.validate_action_recipe(

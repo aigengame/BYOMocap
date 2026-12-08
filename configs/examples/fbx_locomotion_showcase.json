@@ -10,7 +10,6 @@
     "carry_abduction_deg": 14.0,
     "carry_yaw_deg": 0.0,
     "carry_pitch_deg": 16.0,
-    "carry_roll_deg": 0.0,
     "carry_min_lateral_m": 0.32,
     "finger_mode": "preset",
     "r_preset": "Grip_Tight",
@@ -21,7 +20,7 @@
     "posture_modifiers": ["weapon_floor_clamp"],
     "gate4_contract": "single_hand_carry",
     "fps_out": 60,
-    "notes": "Mixamo in-place walking cycle retargeted with 3-DOF IK-guided single-hand weapon carry (0 deg yaw, +16 deg pitch, 0 deg roll, 0.32m lateral clearance)."
+    "notes": "Mixamo in-place walking cycle retargeted with IK-guided single-hand weapon carry (0 deg yaw, +16 deg pitch, 0.32m lateral clearance; omit carry_roll_deg for radially symmetric staves, or set carry_roll_deg for oriented blades/axes)."
   },
   {
     "action": "running",
@@ -34,7 +33,6 @@
     "carry_abduction_deg": 14.0,
     "carry_yaw_deg": 0.0,
     "carry_pitch_deg": 22.0,
-    "carry_roll_deg": 0.0,
     "carry_min_lateral_m": 0.33,
     "finger_mode": "preset",
     "r_preset": "Grip_Tight",
@@ -45,7 +43,7 @@
     "posture_modifiers": ["weapon_floor_clamp"],
     "gate4_contract": "single_hand_carry",
     "fps_out": 60,
-    "notes": "Mixamo in-place sprint/running cycle retargeted with 3-DOF IK-guided single-hand weapon carry (0 deg yaw, +22 deg pitch, 0 deg roll, 0.33m lateral clearance)."
+    "notes": "Mixamo in-place sprint/running cycle retargeted with IK-guided single-hand weapon carry (0 deg yaw, +22 deg pitch, 0.33m lateral clearance; omit carry_roll_deg for radially symmetric staves, or set carry_roll_deg for oriented blades/axes)."
   },
   {
     "action": "dodging",
@@ -68,6 +66,6 @@
       "max_wb_deg": 60.0
     },
     "fps_out": 60,
-    "notes": "Mixamo stand-to-roll acrobatic dodge using default hand-follow carry; inline max_wb_deg=60.0 accommodates unarmed left-hand floor-planting dorsiflexion (55.3 deg) while weapon-bearing right wrist remains <=30.0 deg."
+    "notes": "Mixamo stand-to-roll acrobatic dodge using default hand-follow carry; inline max_wb_deg=60.0 accommodates unarmed left-hand floor-planting dorsiflexion (55.3 deg) while weapon-bearing right wrist remains <=30.0 deg (single_hand_carry default bound is 35.0 deg)."
   }
 ]

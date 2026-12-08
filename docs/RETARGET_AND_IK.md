@@ -114,7 +114,7 @@ Alongside AI-video custom hero skills (`retarget_coupled_ik.py`), **BYOMocap** i
 - **Four Arm Modes (`--arm-mode`)**:
   - `fk`: Rest-aligned FK + `0°` forearm axial twist + `MCH-clavicle_auto` protection (`--retarget-clavicles` to override).
   - `ik-hand`: Proportional torso-relative 2-bone arm IK + chest clearance + safe wrist-bend clamping for unarmed actions across differing shoulder/arm proportions.
-  - `weapon-carry`: Single-hand weapon carry with live torso-forward thigh-clearance abduction (`--carry-hand` CLI flag; JSON recipe keys `carry_rail_pos`, `carry_abduction_deg`) and floor-penetration clamping (`posture_modifiers` including `"weapon_floor_clamp"`, enabled by default), driving `CTRL-weapon` directly (`0.00 mm` grip sync).
+  - `weapon-carry`: Single-hand weapon carry with live torso-forward thigh-clearance abduction (`--carry-hand` CLI flag; JSON recipe keys `carry_rail_pos`, `carry_abduction_deg`, `carry_flip_axis`), optional 3-DOF IK-guided carry orientation relative to smoothed pelvis heading (`--carry-yaw-deg`, `--carry-pitch-deg`, `--carry-roll-deg`, `--carry-min-lateral-m` / matching JSON keys — omitting all four retains default `hand-follow`), and floor-penetration clamping (`posture_modifiers` including `"weapon_floor_clamp"`, enabled by default), driving `CTRL-weapon` directly (`0.00 mm` grip sync).
   - `weapon-2hand`: Two-handed weapon-first coupled IK reusing `ik_core.place_weapon_and_solve_hands()`, dispatched through the shared `StrategyRegistry` via `--weapon-strategy` (`wrist_diff`, `planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, or a `--plugin` strategy; use `torso_whip` or `body_radial_sweep` for tight-hilt sword/axe clips; `sagittal_cleave` uses optional `video_weapon_pitch_deg` when present on AI-video `.npz` clips and falls back cleanly to smoothed wrist axes on FBX clips).
 
 ### Usage Examples
@@ -195,7 +195,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 | `ActionRecipe` Field | `retarget_coupled_ik.py` (AI Video / SMPL-H `.npz`) | `retarget_fbx.py` (FBX / Mixamo) |
 |---|---|---|
-| `arm_mode` | `fk`, `ik-hand`, `weapon-carry`, `weapon-2hand` (default: `weapon-2hand`) | `fk`, `ik-hand`, `weapon-carry`, `weapon-2hand` (default: `fk`) |
+| `arm_mode` | `fk`, `ik-hand`, `weapon-carry`, `weapon-2hand` (default: `weapon-2hand`) | `fk`, `ik-hand`, `weapon-carry` (optional `carry_yaw_deg` / `carry_pitch_deg` / `carry_roll_deg` / `carry_min_lateral_m` 3-DOF IK carry), `weapon-2hand` (default: `fk`) |
 | `weapon_strategy` | All 9 built-ins + `--plugin` (default: `planar_fit`) | All 9 built-ins + `--plugin` (default: `wrist_diff`; `sagittal_cleave` falls back to smoothed wrist axis when `video_weapon_pitch_deg` is absent) |
 | `finger_mode` | Preset + optional WiLoR `finger_curl` modulation (`r_preset`/`l_preset`) | `retarget` (30-bone FBX fingers, default) or `preset` (`r_preset`/`l_preset`) |
 | `root_motion` | SMPL hips translation (`xy_motion_scale` + optional `use_video_jump`) | `in-place` (default), `root-xy`, `root-xyz`, `hips` |
