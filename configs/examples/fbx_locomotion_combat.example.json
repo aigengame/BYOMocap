@@ -21,7 +21,7 @@
     "carry_rail_pos": -0.35,
     "finger_mode": "preset",
     "r_preset": "Grip_Tight",
-    "l_preset": "Open_Relaxed",
+    "l_preset": "Grip_Open",
     "root_motion": "root-xy",
     "foot_ik": "plant-lock",
     "fps_out": 60

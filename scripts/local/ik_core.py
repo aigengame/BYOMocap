@@ -320,15 +320,19 @@ def measure_curled_grip_data(arm, side="R"):
     }
 
 
-def measure_rest_sole_offsets(arm, footwear_meshes: dict | None = None) -> dict:
+def measure_rest_sole_offsets(arm, footwear_meshes: dict | None = None, def_bones: dict | None = None) -> dict:
     """Measure exact ankle-to-sole vertical offset at rest pose (profile mesh or auto-fallback)."""
     reset_all_ctrl_bones(arm)
     mw = arm.matrix_world
     deps = bpy.context.evaluated_depsgraph_get()
     fm = footwear_meshes or {}
+    db = def_bones or {}
     info = {}
     for side in ("L", "R"):
-        ankle_z = (mw @ arm.pose.bones[f"DEF-foot.{side}"].head).z
+        foot_bn = db.get(f"foot.{side}", f"DEF-foot.{side}")
+        if foot_bn not in arm.pose.bones:
+            raise KeyError(f"Foot bone {foot_bn!r} not found in armature {arm.name!r}")
+        ankle_z = (mw @ arm.pose.bones[foot_bn].head).z
         mesh_name = fm.get(side, "")
         min_z = None
         if mesh_name and mesh_name in bpy.data.objects:
@@ -582,6 +586,8 @@ def place_weapon_and_solve_hands(
     two_handed=True, pref_r_palm=None, pref_l_palm=None, prev_palms=None,
     r_grip_sign=+1.0, l_grip_sign=+1.0, lock_r_palm=False, lock_l_palm=False,
     l_free_wrist=None, max_swivel_deg=32, palm_weight=4.0, tw_free_deg=95.0, l_reach_ratio=0.89,
+    ctrl_weapon_bone="CTRL-weapon", mch_grip_r_bone="MCH-grip.R", mch_grip_l_bone="MCH-grip.L",
+    grip_l_rest_offset_y=0.28,
 ):
     mw = arm.matrix_world
     s_ax = staff_dir_w.normalized()
@@ -591,13 +597,13 @@ def place_weapon_and_solve_hands(
     R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
 
     C_staff = r_grip_world - s_ax * float(s_R)
-    pb_w = arm.pose.bones["CTRL-weapon"]
+    pb_w = arm.pose.bones[ctrl_weapon_bone]
     set_pose_bone_world_transform(arm, pb_w, C_staff, R_staff_w)
 
-    pb_gr = arm.pose.bones["MCH-grip.R"]
-    pb_gl = arm.pose.bones["MCH-grip.L"]
+    pb_gr = arm.pose.bones[mch_grip_r_bone]
+    pb_gl = arm.pose.bones[mch_grip_l_bone]
     pb_gr.location = Vector((0.0, float(s_R), 0.0))
-    pb_gl.location = Vector((0.0, float(s_L) - 0.28, 0.0))
+    pb_gl.location = Vector((0.0, float(s_L) - float(grip_l_rest_offset_y), 0.0))
     bpy.context.view_layer.update()
 
     prev_r = prev_palms.get("R") if prev_palms is not None else None
@@ -643,7 +649,7 @@ def place_weapon_and_solve_hands(
                     best_sep = sgn_sep * sc
             s_sep = best_sep
             l_tgt = live_r_grip + s_ax * s_sep
-            pb_gl.location = Vector((0.0, float(s_R + s_sep) - 0.28, 0.0))
+            pb_gl.location = Vector((0.0, float(s_R + s_sep) - float(grip_l_rest_offset_y), 0.0))
             bpy.context.view_layer.update()
 
         prev_l = prev_palms.get("L") if prev_palms is not None else None

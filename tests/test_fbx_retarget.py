@@ -71,11 +71,18 @@ def test_rig_profiles_resolve_byorig_and_arp_native_ctrl_bones() -> None:
     arp_prof = json.loads(
         (REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_native.json").read_text(encoding="utf-8")
     )
-    arp_bones = ["c_traj", "c_root_master.x", "c_arm_fk.l", "c_shoulder.r"]
+    arp_bones = ["c_traj", "c_root_master.x", "c_arm_fk.l", "c_shoulder.r"] + list(arp_prof["finger_bones"].values())
     assert rfbx.resolve_target_ctrl_bone("root", arp_prof, arp_bones) == "c_traj"
     assert rfbx.resolve_target_ctrl_bone("hips", arp_prof, arp_bones) == "c_root_master.x"
     assert rfbx.resolve_target_ctrl_bone("upper_arm.L", arp_prof, arp_bones) == "c_arm_fk.l"
     assert rfbx.resolve_target_ctrl_bone("clavicle.R", arp_prof, arp_bones) == "c_shoulder.r"
+    resolved_arp_fingers = [
+        rfbx.resolve_target_ctrl_bone(fk, arp_prof, arp_bones) for fk in rfbx.CANONICAL_FINGER_KEYS
+    ]
+    assert all(bn is not None for bn in resolved_arp_fingers)
+    assert len(resolved_arp_fingers) == 30
+    assert rfbx.resolve_target_ctrl_bone("index.01.L", arp_prof, arp_bones) == "c_index1.l"
+    assert rfbx.resolve_target_ctrl_bone("thumb.03.R", arp_prof, arp_bones) == "c_thumb3.r"
 
 
 def test_compute_facing_yaw_deg_handles_all_cardinal_directions_and_toe_out() -> None:
@@ -102,7 +109,8 @@ def test_build_fbx_sample_times_resamples_30fps_to_60fps_cleanly() -> None:
 
 def test_compute_root_motion_split_invariants() -> None:
     t = np.linspace(0.0, 1.0, 21)
-    hips = np.stack([0.2 * t, -1.8 * t, 0.05 * np.sin(2.0 * math.pi * t)], axis=1)
+    # Non-zero frame-0 XY origin + negative crouch and positive jump in Z
+    hips = np.stack([0.35 + 0.2 * t, -0.40 - 1.8 * t, 0.20 * np.sin(2.0 * math.pi * t)], axis=1)
 
     r_ip, h_ip = rfbx.compute_root_motion_split(hips, "in-place")
     assert np.allclose(r_ip, 0.0)
@@ -111,19 +119,35 @@ def test_compute_root_motion_split_invariants() -> None:
 
     r_xy, h_xy = rfbx.compute_root_motion_split(hips, "root-xy", xy_scale=1.0)
     assert np.allclose(r_xy[0], 0.0)
+    assert math.isclose(r_xy[-1, 0], 0.2)
     assert math.isclose(r_xy[-1, 1], -1.8)
     assert np.allclose(r_xy[:, 2], 0.0)
     assert np.allclose(h_xy[:, :2], 0.0)
-    assert np.allclose(r_xy + h_xy, hips)
+    assert np.allclose(r_xy[:, :2] + hips[0:1, :2], hips[:, :2])
+    assert np.allclose(h_xy[:, 2], hips[:, 2])
 
     r_xyz, h_xyz = rfbx.compute_root_motion_split(hips, "root-xyz", xy_scale=1.0)
     assert np.allclose(r_xyz[0], 0.0)
-    assert np.allclose(r_xyz + h_xyz, hips)
+    assert np.all(r_xyz[:, 2] >= 0.0)  # grounded crouch never sinks DEF-root underground
+    assert np.max(r_xyz[:, 2]) > 0.15  # airborne jump lifts DEF-root above Z=0
+    assert np.allclose(r_xyz[:, 2] + h_xyz[:, 2], hips[:, 2])
     assert np.allclose(h_xyz[:, :2], 0.0)
 
     r_hp, h_hp = rfbx.compute_root_motion_split(hips, "hips", xy_scale=0.5)
     assert np.allclose(r_hp, 0.0)
     assert math.isclose(h_hp[-1, 1], -0.9)
+
+
+def test_wrap_angle_diff_rad_eliminates_360_degree_loop_snaps() -> None:
+    # -4.4° vs +355.6° are identical orientations -> wrapped delta must be ~0.0°
+    d_same = rfbx.wrap_angle_diff_rad(math.radians(-4.4), math.radians(355.6))
+    assert math.isclose(d_same, 0.0, abs_tol=1e-9)
+    # +10° vs +350° -> shortest arc is +20°, not -340°
+    d_short = rfbx.wrap_angle_diff_rad(math.radians(10.0), math.radians(350.0))
+    assert math.isclose(math.degrees(d_short), 20.0, abs_tol=1e-9)
+    # -170° vs +170° -> shortest arc is +20°
+    d_cross = rfbx.wrap_angle_diff_rad(math.radians(-170.0), math.radians(170.0))
+    assert math.isclose(math.degrees(d_cross), 20.0, abs_tol=1e-9)
 
 
 def test_compute_foot_plant_xy_targets_pins_stance_and_leaves_swing_free() -> None:
@@ -205,6 +229,68 @@ def test_validate_clip_config_and_example_recipe_schema() -> None:
         rfbx.validate_clip_config({"fbx": "a.fbx", "foot_ik": "invalid"})
     with pytest.raises(ValueError, match="weapon_axis_source"):
         rfbx.validate_clip_config({"fbx": "a.fbx", "weapon_axis_source": "invalid"})
+    with pytest.raises(ValueError, match="r_preset"):
+        rfbx.validate_clip_config({"fbx": "a.fbx", "r_preset": "Open_Relaxed"})
+    with pytest.raises(ValueError, match="l_preset"):
+        rfbx.validate_clip_config({"fbx": "a.fbx", "l_preset": "Open_Relaxed"})
+
+    # Mode-aware hand preset defaults (weapon-2hand vs weapon-carry L/R)
+    w2h = rfbx.validate_clip_config({"fbx": "a.fbx", "arm_mode": "weapon-2hand"})
+    assert (w2h["r_preset"], w2h["l_preset"]) == ("Grip_Tight", "Grip_ThumbSupport")
+    wc_l = rfbx.validate_clip_config({"fbx": "a.fbx", "arm_mode": "weapon-carry", "carry_hand": "L"})
+    assert (wc_l["r_preset"], wc_l["l_preset"]) == ("Grip_Open", "Grip_Tight")
+    wc_r = rfbx.validate_clip_config({"fbx": "a.fbx", "arm_mode": "weapon-carry", "carry_hand": "R"})
+    assert (wc_r["r_preset"], wc_r["l_preset"]) == ("Grip_Tight", "Grip_Open")
+
+
+def test_load_source_profile_error_paths(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        rfbx.load_source_profile(tmp_path / "does_not_exist.json")
+    bad_json = tmp_path / "bad_profile.json"
+    bad_json.write_text(json.dumps({"name": "broken"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="body_map"):
+        rfbx.load_source_profile(bad_json)
+
+
+def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(tmp_path: Path) -> None:
+    ap = rfbx.build_arg_parser()
+
+    # Single-FBX CLI --arm-mode weapon-2hand preserves mode-aware l_preset=Grip_ThumbSupport
+    args_w2h = ap.parse_args(
+        ["--blend-in", "rig.blend", "--fbx", "slash.fbx", "--arm-mode", "weapon-2hand", "--finger-mode", "preset"]
+    )
+    cfgs_w2h = rfbx._load_clip_configs_from_args(args_w2h, ap)
+    assert cfgs_w2h[0]["r_preset"] == "Grip_Tight"
+    assert cfgs_w2h[0]["l_preset"] == "Grip_ThumbSupport"
+
+    # Relative fbx inside --config resolves relative to config directory + --action-filter works
+    rec_dir = tmp_path / "recipes"
+    rec_dir.mkdir()
+    rel_fbx = rec_dir / "walk_local.fbx"
+    rel_fbx.write_bytes(b"FBX")
+    cfg_file = rec_dir / "pack.json"
+    cfg_file.write_text(
+        json.dumps(
+            [
+                {"action": "walk_a", "tag": "loco", "fbx": "walk_local.fbx", "fps_out": 60},
+                {"action": "slash_b", "tag": "combat", "fbx": "walk_local.fbx", "fps_out": 30},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    args_flt = ap.parse_args(["--blend-in", "rig.blend", "--config", str(cfg_file), "--action-filter", "loco"])
+    cfgs_flt = rfbx._load_clip_configs_from_args(args_flt, ap)
+    assert len(cfgs_flt) == 1
+    assert cfgs_flt[0]["action"] == "walk_a"
+    assert Path(cfgs_flt[0]["fbx"]) == rel_fbx.resolve()
+
+    # Mixed fps_out in a single batch GLB export is rejected cleanly
+    args_mixed_fps = ap.parse_args(
+        ["--blend-in", "rig.blend", "--config", str(cfg_file), "--anims-out", str(tmp_path / "out.glb")]
+    )
+    with pytest.raises(SystemExit) as exc:
+        rfbx._load_clip_configs_from_args(args_mixed_fps, ap)
+    assert exc.value.code == 2
 
 
 def test_cli_mutual_exclusivity_rejects_bad_combinations(tmp_path: Path) -> None:

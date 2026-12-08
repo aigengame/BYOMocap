@@ -1,7 +1,7 @@
 {
   "name": "biped_byorig_staff",
   "archetype": "biped_weapon",
-  "description": "Canonical BYORig 64-bone Pure-LBS humanoid rig (`DEF-*` deformation tree + `CTRL-*`/`MCH-*` control and two-handed weapon IK rail). Matches `BYORig` auto-emitted `rig_profile.json` and `scripts/local/generate_test_rig.py`.",
+  "description": "Canonical BYORig 64-bone Pure-LBS humanoid rig (`DEF-*` deformation tree + `CTRL-*`/`MCH-*` control and two-handed weapon IK rail). Matches BYORig auto-emitted `rig_profile.json` and is also compatible with `scripts/local/generate_test_rig.py`'s 54-DEF-bone smoke-test rig (which shares core `CTRL-*`/`DEF-*` names without the 10 twist/helper bones).",
   "armature_name": "Character_Rig",
   "weapon_mesh_name": "Weapon_Staff",
   "character_mesh_prefix": "Character_",

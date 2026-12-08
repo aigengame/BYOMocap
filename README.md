@@ -96,7 +96,7 @@ Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clot
   - **Mode B — Standalone Modular CLI (Single Source of Truth)**: Every Custom Node is a thin wrapper over the decoupled atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, so you can invoke, script, or re-run any individual step without ComfyUI.
 - **Default 3D Body Recovery (`flowhmr_base` + `--static_camera`)**: Preserves explosive martial poses (airborne tucks, deep bow-stance lunges) with `0.1–1.9 cm` floor drift; matches `--camera pi4` within `< 0.2 cm` on a fixed 35° studio rig while fitting cleanly in 16 GB VRAM.
 - **Smooth flat-ground moves (`--also-latest`)**: For blocks, idles, or grounded transitions, append `--also-latest` to `scripts/colab/run_flowhmr_extract.py` (reusing FlowHMR's cached detection & SAM features in only `~+1.3 s` for `~26%` less full-body jitter) and choose the better fit per move.
-- **Dual-Source Motion Closed Loop (AI Video Custom Skills + Mixamo / Commercial Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_coupled_ik.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative source profiles (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, and unarmed/single-hand/two-handed Coupled IK, all sharing `--rig-profile` and `--anims-out` with zero Auto-Rig Pro runtime dependency.
+- **Dual-Source Motion Loop (AI Video Custom Skills + Mixamo / Commercial Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_coupled_ik.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative source profiles (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, unarmed 2-bone arm IK, single-hand weapon carry, and two-handed Coupled IK, all sharing `--rig-profile` and `--anims-out` with zero Auto-Rig Pro runtime dependency.
 
 ---
 
@@ -288,14 +288,24 @@ blender -b --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py --
 
 #### Step 7b (Optional) — Dual-Source FBX / Mixamo Retargeting (Base Locomotion & Routine Combat)
 ```bash
-# Retarget Mixamo / commercial optical-mocap FBX clips onto the exact same rig & SSOT --anims-out contract:
-# Supports --arm-mode fk|ik-hand|weapon-carry|weapon-2hand, --finger-mode retarget|preset,
-# --root-motion in-place|root-xy|root-xyz|hips, and --foot-ik none|ground|plant-lock.
+# Single-clip mode: pass --arm-mode fk|ik-hand|weapon-carry|weapon-2hand,
+# --finger-mode retarget|preset, --root-motion in-place|root-xy|root-xyz|hips,
+# and --foot-ik none|ground|plant-lock directly via CLI flags:
 blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/rig_profiles/biped_byorig_staff.json \
-  --config configs/examples/fbx_locomotion_combat.example.json \
+  --fbx path/to/walking_forward.fbx \
+  --action-name walk_fwd \
+  --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \
   --anims-out ./exported_glbs/anim_hero_locomotion.glb
+
+# Batch JSON recipe mode (per-clip modes/paths configured inside JSON; copy & fill local .fbx paths
+# from configs/examples/fbx_locomotion_combat.example.json):
+blender -b --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
+  --blend-in path/to/your_rigged_character.blend \
+  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --config path/to/your_fbx_recipe.json \
+  --anims-out ./exported_glbs/anim_hero_pack.glb
 ```
 
 ---
@@ -307,7 +317,7 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 | Pipeline / Layer | Sole Ownership (SSOT) | Recommended Output (`snake_case`) |
 |---|---|---|
 | **[BYORig](https://github.com/aigengame/BYORig)** | Character/creature meshes, PBR materials, `DEF-*` rig, weapons & props | `chr_<name>_base.glb`, `wpn_<name>.glb`, `--rig-profile` JSON |
-| **BYOMocap** (this repo) | Video → 3D motion recovery, Coupled Weapon-Hand IK, pure-skeleton 60fps clips | `anim_<name>_<set>.glb` (via `--anims-out`, `0` meshes) |
+| **BYOMocap** (this repo) | Video → 3D motion recovery, FBX / Mixamo retargeting, Coupled Weapon-Hand IK, pure-skeleton 60fps clips | `anim_<name>_<set>.glb` (via `--anims-out`, `0` meshes) |
 | **Game Engine (Godot 4)** | Scene composition, `BoneAttachment3D` weapon attachment, `AnimationPlayer` / `AnimationTree` | Imports `anim_*.glb` as standalone `AnimationLibrary` (`.res`) |
 
 ### Godot 4 `AnimationLibrary` Import Guidelines
@@ -320,8 +330,8 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 ## Roadmap
 - [x] **ComfyUI Domain 1 Workflows (Steps 2–3)**: Generator-agnostic video wiring contract + deterministic `2xNomosUni SPAN` 1080p super-resolution ([`workflows/comfyui/`](workflows/comfyui/README.md)).
 - [x] **End-to-End ComfyUI Custom Node Wrapper (Steps 2–7)**: Dual-mode subprocess-isolated `BYOMocap` Custom Nodes (`comfyui_nodes/`) + live-verified Colab L4 E2E workflows with open-source 33B MiniMax-H3 ([`workflows/comfyui/README.md`](workflows/comfyui/README.md)).
-- [x] **Dual-Source Motion Closed Loop (AI Video + Mixamo / Commercial Optical-Mocap FBX)**: Headless project-agnostic `scripts/local/retarget_fbx.py` + declarative `configs/source_profiles/mixamo_humanoid.json` with 30-bone fingers, Root Motion extraction, stance-foot plant lock, and unarmed/armed IK ([`docs/RETARGET_AND_IK.md`](docs/RETARGET_AND_IK.md)).
-- [ ] **Expanded Rig Profiles**: Production-tested profiles for Rigify, Unreal Mannequin (UE5), and Unity Humanoid in addition to BYORig, Auto-Rig Pro, and Mixamo.
+- [x] **Dual-Source Motion Loop (AI Video + Mixamo / Commercial Optical-Mocap FBX)**: Headless project-agnostic `scripts/local/retarget_fbx.py` + declarative `configs/source_profiles/mixamo_humanoid.json` with 30-bone fingers, Root Motion extraction, stance-foot plant lock, and unarmed/armed IK ([`docs/RETARGET_AND_IK.md`](docs/RETARGET_AND_IK.md)).
+- [ ] **Expanded Target Rig Profiles**: Full coupled-IK & production-tested target profiles for native Auto-Rig Pro, Rigify, Unreal Mannequin (UE5), and Unity Humanoid in addition to verified `CTRL+DEF` / BYORig rigs.
 
 ---
 

@@ -1,6 +1,6 @@
 {
   "name": "mixamo_humanoid",
-  "description": "Declarative Mixamo / standard humanoid FBX source skeleton profile (supports mixamorig:, mixamorigN:, and unprefixed bone names, 20 core body bones + 30 finger bones).",
+  "description": "Declarative Mixamo / standard humanoid FBX source skeleton profile (supports mixamorig:, mixamorigN:, and unprefixed bone names, 22 body bones + 30 finger bones).",
   "optional_prefixes": [
     "mixamorig:",
     "mixamorig1:",
