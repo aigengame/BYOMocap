@@ -809,7 +809,7 @@ def _normalize_glb_path(raw_path: str) -> str:
     cleaned = raw_path.strip() if isinstance(raw_path, str) else ""
     if not cleaned:
         raise ValueError("GLB output path must be a non-empty string.")
-    if cleaned.endswith((os.sep, "/")) or (os.altsep and cleaned.endswith(os.altsep)):
+    if cleaned.endswith((os.sep, "/", "\\")) or (os.altsep and cleaned.endswith(os.altsep)):
         raise ValueError(f"GLB output path must be a file path, not a directory: {raw_path!r}")
     abs_path = os.path.abspath(cleaned)
     if os.path.isdir(abs_path):

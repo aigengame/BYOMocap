@@ -155,8 +155,8 @@ def test_export_anims_only_glb_rejects_bad_paths_and_missing_animation_data(tmp_
     calls: list[dict] = []
     ik_core, _ = _load_ik_core_with_mock_bpy([arm], calls)
 
-    # Empty, whitespace, trailing slash, and existing directory must fail closed
-    for bad in ("", "   ", str(tmp_path) + "/", str(tmp_path)):
+    # Empty, whitespace, trailing slash/backslash, and existing directory must fail closed
+    for bad in ("", "   ", str(tmp_path) + "/", str(tmp_path) + "\\", str(tmp_path)):
         with pytest.raises(ValueError):
             ik_core.export_anims_only_glb(arm, bad)
 
@@ -212,7 +212,9 @@ def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: P
         ["not", "a", "dict"],
         {"model": "../escape.glb"},
         {"anims": "/tmp/evil.glb"},
+        {"anims": r"C:\temp\evil.glb"},
         {"anims": "sub/dir.glb"},
+        {"anims": r"sub\dir.glb"},
         {"model": ".."},
         {"model": 123},
     ):

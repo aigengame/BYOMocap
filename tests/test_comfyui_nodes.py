@@ -78,7 +78,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
     def test_flowhmr_node_releases_vram_and_calls_cli(self):
         with tempfile.TemporaryDirectory() as td:
             od = Path(td)
-            (od / "demo_flowhmr_meta.json").write_text('{"T": 73}\n')
+            (od / "demo_flowhmr_meta.json").write_text('{"T": 73}\n', encoding="utf-8")
             (od / "demo_flowhmr_latest_static_fk.npz").write_bytes(b"")
             with (
                 mock.patch("comfyui_nodes.nodes.release_comfy_vram") as m_vram,
@@ -97,7 +97,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 m_vram.assert_called_once()
                 cmd = m_cli.call_args[0][0]
                 self.assertEqual(cmd[0], "/custom/python")
-                self.assertTrue(cmd[1].endswith("scripts/colab/run_flowhmr_extract.py"))
+                self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/colab/run_flowhmr_extract.py"))
                 self.assertIn("--also-latest", cmd)
                 self.assertIn("--smplh-npz", cmd)
                 self.assertTrue(fk.endswith("demo_flowhmr_base_static_fk.npz"))
@@ -124,7 +124,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 )
                 m_vram.assert_called_once()
                 cmd = m_cli.call_args[0][0]
-                self.assertTrue(cmd[1].endswith("scripts/local/extract_wilor_hands.py"))
+                self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/local/extract_wilor_hands.py"))
                 self.assertIn("--out-qc", cmd)
                 self.assertIn("--wrist-roi", cmd)
                 self.assertIs(img, fake_tensor)
@@ -138,7 +138,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 node = BYOMocapFuseBodyHands()
                 out_npz, log = node.run_fuse("/tmp/fh.npz", "/tmp/wl.npz", "demo", td)
                 cmd = m_cli.call_args[0][0]
-                self.assertTrue(cmd[1].endswith("scripts/local/fuse_body_hands.py"))
+                self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/local/fuse_body_hands.py"))
                 self.assertTrue(out_npz.endswith("demo_fullbody.npz"))
                 self.assertEqual(log, "FUSED OK")
 
@@ -148,11 +148,13 @@ class TestThinWrapperDelegation(unittest.TestCase):
             eval_dir = od / "eval"
             eval_dir.mkdir(parents=True)
             # Pre-existing stale scorecard from another action must not pollute results
-            (eval_dir / "demo_stale_action_scorecard.json").write_text('{"stale": true}')
+            (eval_dir / "demo_stale_action_scorecard.json").write_text('{"stale": true}', encoding="utf-8")
 
             def _fake_cli(cmd, label=""):
                 if label == "BYOMocapBlenderCoupledIK":
-                    (eval_dir / "demo_staff_light_thrust_scorecard.json").write_text('{"OVERALL_HARD_PASS": true}')
+                    (eval_dir / "demo_staff_light_thrust_scorecard.json").write_text(
+                        '{"OVERALL_HARD_PASS": true}', encoding="utf-8"
+                    )
                 return "OK"
 
             with mock.patch("comfyui_nodes.nodes.run_cli", side_effect=_fake_cli) as m_cli:
@@ -190,7 +192,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 out = node.run_span_sr("/tmp/in.mp4", td, "demo", 1920, 1080, 15)
                 m_vram.assert_called_once()
                 cmd = m_cli.call_args[0][0]
-                self.assertTrue(cmd[1].endswith("scripts/colab/run_span_sr_1080p.py"))
+                self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/colab/run_span_sr_1080p.py"))
                 self.assertTrue(out[0].endswith("demo_1080p.mp4"))
 
     def test_save_video_node_crops_even_flushes_vram_and_validates_shape(self):
@@ -239,7 +241,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
             "byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json",
             "byomocap_steps3_to_7_api.json",
         ):
-            wf = json.loads((wf_dir / name).read_text())
+            wf = json.loads((wf_dir / name).read_text(encoding="utf-8"))
             for nid, spec in wf.items():
                 # Every [src_id, slot_idx] link across the entire graph must point to an existing node
                 for key, val in spec.get("inputs", {}).items():
@@ -263,7 +265,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
     def test_flowhmr_tar_archiving_excludes_self_and_tars(self):
         import tarfile
 
-        src = (REPO_ROOT / "scripts/colab/run_flowhmr_extract.py").read_text()
+        src = (REPO_ROOT / "scripts/colab/run_flowhmr_extract.py").read_text(encoding="utf-8")
         self.assertIn("p.resolve() != out_tar_resolved", src)
         self.assertIn('p.suffix != ".tar"', src)
         with tempfile.TemporaryDirectory() as td:
@@ -275,7 +277,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
             with tarfile.open(out_tar, "w") as tf:
                 for p in sorted(out_dir.rglob("*")):
                     if p.is_file() and p.resolve() != out_tar_resolved and p.suffix != ".tar":
-                        tf.add(p, arcname=str(p.relative_to(out_dir)))
+                        tf.add(p, arcname=p.relative_to(out_dir).as_posix())
             with tarfile.open(out_tar, "r") as tf:
                 self.assertEqual(tf.getnames(), ["a_base_static.npz"])
 
@@ -285,7 +287,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
 
             def _fake_cli(cmd, label=""):
                 meta_idx = cmd.index("--out-meta") + 1
-                Path(cmd[meta_idx]).write_text('{"actual_frames": 97, "seam_frame_indices": [57]}\n')
+                Path(cmd[meta_idx]).write_text('{"actual_frames": 97, "seam_frame_indices": [57]}\n', encoding="utf-8")
                 return "OK"
 
             with (
@@ -298,7 +300,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 )
                 m_vram.assert_called_once()
                 cmd = m_cli.call_args[0][0]
-                self.assertTrue(cmd[1].endswith("scripts/local/splice_video_segments.py"))
+                self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/local/splice_video_segments.py"))
                 self.assertTrue(any(x.endswith("s3.mp4") for x in cmd))
                 self.assertIn("--drop-seam-frames", cmd)
                 self.assertTrue(out_mp4.endswith("leap_720p_spliced.mp4"))
@@ -482,7 +484,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
         )
 
     def test_retarget_npz_override_clears_clip_frame_bounds(self):
-        src = (REPO_ROOT / "scripts/local/retarget_coupled_ik.py").read_text()
+        src = (REPO_ROOT / "scripts/local/retarget_coupled_ik.py").read_text(encoding="utf-8")
         self.assertIn('for key in ("f_start", "f_end", "t_start", "t_end"):', src)
         self.assertIn("c.pop(key, None)", src)
 
@@ -507,7 +509,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
             return {"system": "ok"}
 
         test_port = 18188
-        log_p = Path(f"/tmp/comfy_h3_{test_port}.log")
+        log_p = Path(tempfile.gettempdir()) / f"comfy_h3_{test_port}.log"
         try:
             with (
                 tempfile.TemporaryDirectory() as td,
@@ -580,6 +582,34 @@ class TestThinWrapperDelegation(unittest.TestCase):
             mod.ensure_huggingface_hub()
             cmd = m_run.call_args[0][0]
             self.assertEqual(cmd[:5], ["/usr/local/bin/uv", "pip", "install", "--python", sys.executable])
+
+    def test_resolve_blender_exe_supports_env_and_windows_default_paths(self):
+        from comfyui_nodes import common as cmod
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_prog = Path(td)
+            win_bl = fake_prog / "Blender Foundation" / "Blender 5.2" / "blender.exe"
+            win_bl.parent.mkdir(parents=True)
+            win_bl.write_bytes(b"")
+
+            with (
+                mock.patch.dict("os.environ", {"BLENDER_BIN": "", "ProgramFiles": str(fake_prog)}, clear=False),
+                mock.patch.object(cmod.shutil, "which", return_value=None),
+                mock.patch.object(cmod.sys, "platform", "win32"),
+            ):
+                # Avoid matching macOS /Applications/Blender.app on developer hosts
+                real_is_file = Path.is_file
+
+                def _is_file_win(p: Path) -> bool:
+                    if str(p).startswith(("/content/", "/Applications/")):
+                        return False
+                    return real_is_file(p)
+
+                with mock.patch.object(Path, "is_file", autospec=True, side_effect=_is_file_win):
+                    self.assertEqual(Path(cmod.resolve_blender_exe("")), win_bl)
+
+            with mock.patch.dict("os.environ", {"BLENDER_BIN": str(win_bl)}, clear=False):
+                self.assertEqual(Path(cmod.resolve_blender_exe("")), win_bl)
 
 
 if __name__ == "__main__":

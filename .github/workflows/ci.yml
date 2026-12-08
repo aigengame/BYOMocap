@@ -24,49 +24,58 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
         with:
+          python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Install Python & sync locked Core + dev dependencies
-        run: |
-          uv python install
-          uv sync --locked --group dev
+      - name: Sync locked Core + dev dependencies
+        run: uv sync --locked --group dev
 
-      - name: Run Ruff lint
+      - name: Run Ruff lint (guards py310 lower-bound syntax)
         run: uv run --no-sync ruff check .
 
       - name: Run static, link, PNG chunk, sanitization & version SSOT checks
         run: uv run --no-sync python scripts/ci/check_repo_hygiene.py
 
   unit-and-ffmpeg-tests:
-    name: Unit & FFmpeg Tests (Py ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Unit & FFmpeg Tests (${{ matrix.os }}, Py 3.12)
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify system ffmpeg
-        run: ffmpeg -version | head -n 2
-
-      - name: Set up uv
+      - name: Set up uv (Python 3.12)
         uses: astral-sh/setup-uv@v6
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Sync locked Core + dev dependencies (zero GPU / zero model weights)
         run: uv sync --locked --group dev
 
+      - name: Verify ffmpeg binary availability (system PATH or imageio-ffmpeg)
+        shell: bash
+        run: |
+          uv run --no-sync python -c "
+          import importlib.util
+          spec = importlib.util.spec_from_file_location('s', 'scripts/local/splice_video_segments.py')
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          ff, fp = mod.resolve_ffmpeg_binaries()
+          print('Resolved ffmpeg:', ff, '| ffprobe:', fp)
+          "
+
       - name: Run unit & real ffmpeg splice frame-accuracy tests
         run: uv run --no-sync pytest -v
 
       - name: Verify ComfyUI root __init__.py discovery requires zero third-party deps
+        shell: bash
         run: |
-          PY="$(uv python find ${{ matrix.python-version }})"
+          PY="$(uv python find 3.12)"
           "$PY" -I -c "
           import importlib.util, sys
           spec = importlib.util.spec_from_file_location('BYOMocap', '__init__.py', submodule_search_locations=['.'])
@@ -77,3 +86,58 @@ jobs:
           assert mod.__version__ and mod.__version__ != '0.0.0+unknown', mod.__version__
           print('ComfyUI root discovery OK:', mod.__version__, len(mod.NODE_CLASS_MAPPINGS))
           "
+
+  blender-integration:
+    name: Headless Blender 5.2 LTS Integration (ubuntu-latest)
+    runs-on: ubuntu-latest
+    env:
+      BLENDER_VERSION: "5.2.1"
+      BLENDER_SERIES: "5.2"
+      BLENDER_CACHE_DIR: ${{ runner.temp }}/blender-5.2.1-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install minimal Linux runtime libraries for headless Blender
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libgl1 libice6 libsm6 libx11-6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
+
+      - name: Cache Blender 5.2.1 LTS
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.BLENDER_CACHE_DIR }}
+          key: blender-linux-x64-${{ env.BLENDER_VERSION }}
+
+      - name: Download & verify Blender 5.2.1 LTS (on cache miss)
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${BLENDER_CACHE_DIR}"
+          TARBALL="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          SHA_FILE="blender-${BLENDER_VERSION}.sha256"
+          BASE_URL="https://download.blender.org/release/Blender${BLENDER_SERIES}"
+          curl -fsSL --retry 3 --retry-delay 5 -o "/tmp/${TARBALL}" "${BASE_URL}/${TARBALL}"
+          curl -fsSL --retry 3 --retry-delay 5 -o "/tmp/${SHA_FILE}" "${BASE_URL}/${SHA_FILE}"
+          (cd /tmp && grep " ${TARBALL}\$" "${SHA_FILE}" | sha256sum -c -)
+          tar -xJf "/tmp/${TARBALL}" -C "${BLENDER_CACHE_DIR}" --strip-components=1
+          rm -f "/tmp/${TARBALL}" "/tmp/${SHA_FILE}"
+
+      - name: Verify headless Blender binary
+        run: "${BLENDER_CACHE_DIR}/blender" --version
+
+      - name: Set up uv (Python 3.12)
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync locked Core + dev dependencies
+        run: uv sync --locked --group dev
+
+      - name: Run headless Blender dual-source integration smoke tests
+        env:
+          BYOMOCAP_RUN_BLENDER_TESTS: "1"
+          BLENDER_BIN: ${{ env.BLENDER_CACHE_DIR }}/blender
+        run: uv run --no-sync pytest -v tests/test_blender_integration.py

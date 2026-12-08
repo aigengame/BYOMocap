@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -186,8 +187,8 @@ def ensure_comfy_server(
         # so host anon-rss never exceeds 52 GiB during VAEDecode / downstream mocap nodes.
         cmd.extend(["--fast-disk", "--cache-none"])
     print(f"[COMFY] Starting: {' '.join(cmd)}", flush=True)
-    log_path = Path(f"/tmp/comfy_h3_{port}.log")
-    with open(log_path, "w") as log_f:
+    log_path = Path(tempfile.gettempdir()) / f"comfy_h3_{port}.log"
+    with open(log_path, "w", encoding="utf-8") as log_f:
         proc = subprocess.Popen(cmd, cwd=str(comfy_dir), stdout=log_f, stderr=subprocess.STDOUT)
     for i in range(90):
         if proc.poll() is not None:
@@ -198,7 +199,7 @@ def ensure_comfy_server(
             return proc
         except Exception:
             time.sleep(1.0)
-    print(log_path.read_text()[-3000:], flush=True)
+    print(log_path.read_text(encoding="utf-8", errors="replace")[-3000:], flush=True)
     raise RuntimeError("ComfyUI failed to start")
 
 
