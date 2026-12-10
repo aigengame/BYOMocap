@@ -406,3 +406,95 @@ def register(registry):
     )
     assert p_blocked.returncode != 0
     assert "commercial-only" in (p_blocked.stderr + p_blocked.stdout)
+
+
+def test_gem_soma_runner_cli_and_fk_alignment_guard() -> None:
+    colab_dir = REPO_ROOT / "scripts" / "colab"
+    if str(colab_dir) not in sys.path:
+        sys.path.insert(0, str(colab_dir))
+    import run_gem_soma_extract as gem_runner  # noqa: E402
+
+    ap = gem_runner.build_arg_parser()
+    args_def = ap.parse_args(["--video", "clip.mp4"])
+    assert args_def.camera_mode == "static"
+    assert args_def.postprocess is True
+    args_raw = ap.parse_args(["--video", "clip.mp4", "--no-postprocess", "--camera-mode", "dynamic"])
+    assert args_raw.camera_mode == "dynamic"
+    assert args_raw.postprocess is False
+
+    # Verify SOMA-X 0.3.3 78->77 alignment (index 0 = internal root, 1..77 = public SOMA joints)
+    T, J = 5, 77
+    rng = np.random.default_rng(42)
+    joints = rng.normal(size=(T, J, 3))
+    tf78 = np.broadcast_to(np.eye(4), (T, J + 1, 4, 4)).copy()
+    tf78[:, 0, :3, 3] = np.array([9.0, -9.0, 9.0])
+    tf78[:, 1:, :3, 3] = joints
+    rest78 = np.broadcast_to(np.eye(4), (J + 1, 4, 4)).copy()
+
+    tf_al, rest_al, err = gem_runner.align_soma_fk_transforms(tf78, rest78, joints)
+    assert tf_al.shape == (T, J, 4, 4)
+    assert rest_al.shape == (J, 4, 4)
+    assert err < 1e-12
+
+    # Direct 77-joint input also passes
+    tf_al77, rest_al77, err77 = gem_runner.align_soma_fk_transforms(tf78[:, 1:], rest78[1:], joints)
+    assert tf_al77.shape == (T, J, 4, 4)
+    assert rest_al77.shape == (J, 4, 4)
+    assert err77 < 1e-12
+
+    # Shifted / corrupted joint order must fail loudly
+    tf_bad = tf78.copy()
+    tf_bad[:, 1:, :3, 3] += 0.05
+    with pytest.raises(RuntimeError, match="does not match"):
+        gem_runner.align_soma_fk_transforms(tf_bad, rest78, joints)
+
+
+def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -> None:
+    thrust_gem = REPO_ROOT / "showcase" / "data" / "thrust_gem_soma_canonical_v3.npz"
+    leap_gem = REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz"
+    thrust_fh = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    assert thrust_gem.is_file() and leap_gem.is_file() and thrust_fh.is_file()
+
+    for p, expected_t in ((thrust_gem, 91), (leap_gem, 116)):
+        m = mc.load_canonical_motion(p)
+        assert m.schema_version == mc.SCHEMA_VERSION_V3
+        assert m.backend == "gem_soma"
+        assert m.source_skeleton == "somaskel77"
+        assert m.license_tier == "commercial_clean"
+        assert m.num_frames == expected_t
+        assert m.hand_conf is not None and float(np.mean(m.hand_conf > 0.5)) == 1.0
+
+    # Run compare_extractions.py end-to-end CLI on real bundled clips
+    out_json = tmp_path / "ab_report.json"
+    out_md = tmp_path / "ab_report.md"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "compare_extractions.py"),
+            "--clip-name", "Staff Thrust (1080p)",
+            "--entry", f"flowhmr_wilor={thrust_fh}",
+            "--entry", f"gem_soma={thrust_gem}",
+            "--out-json", str(out_json),
+            "--out-md", str(out_md),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "gem_soma" in proc.stdout and "commercial_clean" in proc.stdout
+    rep = json.loads(out_json.read_text(encoding="utf-8"))
+    assert len(rep["rows"]) == 2
+    assert rep["rows"][0]["license_tier"] == "research_noncommercial"
+    assert rep["rows"][1]["license_tier"] == "commercial_clean"
+    assert rep["rows"][1]["planted_skate_p95_cm_f"] < rep["rows"][0]["planted_skate_p95_cm_f"]
+    assert out_md.is_file() and "| `gem_soma`" in out_md.read_text(encoding="utf-8")
+
+    # Verify bundled summary JSON and GEM-SOMA example recipes parse cleanly
+    ab_summary = json.loads((REPO_ROOT / "showcase" / "data" / "extraction_ab_summary.json").read_text(encoding="utf-8"))
+    assert "staff_thrust_1080p" in ab_summary["clips"]
+    assert "leap_slam_1080p_pure3d" in ab_summary["clips"]
+    gem_recipes = json.loads((REPO_ROOT / "configs" / "examples" / "thrust_leap_slam_gem_soma.json").read_text(encoding="utf-8"))
+    assert len(gem_recipes) == 2
+    for rec in gem_recipes:
+        assert (REPO_ROOT / rec["npz"]).is_file()
+

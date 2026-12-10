@@ -792,3 +792,55 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     sc_soma = json.loads((eval_soma / "ci_soma_ci_soma_thrust_scorecard.json").read_text(encoding="utf-8"))
     _assert_scorecard_valid(sc_soma, expected_action="ci_soma_thrust", expected_frames=10)
 
+    # 6. Real Colab L4 GEM-SOMA v3 clip (`showcase/data/thrust_gem_soma_canonical_v3.npz`) -> Blender Coupled IK + GLB
+    real_gem_npz = REPO_ROOT / "showcase" / "data" / "thrust_gem_soma_canonical_v3.npz"
+    assert real_gem_npz.is_file(), f"Missing bundled GEM-SOMA sample: {real_gem_npz}"
+    gem_cfg = tmp_path / "real_gem_smoke.json"
+    gem_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "tag": "ci_real_gem_thrust",
+                    "action": "ci_real_gem_thrust",
+                    "npz": str(real_gem_npz),
+                    "f_start": 0,
+                    "f_end": 30,
+                    "target_frames": 12,
+                    "yaw_deg": -95.0,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "front_hand": "R",
+                    "gate4_contract": "linear_thrust",
+                }
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    gem_glb = tmp_path / "anim_real_gem.glb"
+    eval_gem = tmp_path / "eval_real_gem"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(gem_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(canonical_profile),
+            "--anims-out",
+            str(gem_glb),
+            "--eval-dir",
+            str(eval_gem),
+            "--tag",
+            "ci_real_gem",
+        ],
+    )
+    _assert_anims_only_glb(gem_glb, {"ci_real_gem_thrust"})
+    sc_gem = json.loads((eval_gem / "ci_real_gem_ci_real_gem_thrust_scorecard.json").read_text(encoding="utf-8"))
+    _assert_scorecard_valid(sc_gem, expected_action="ci_real_gem_thrust", expected_frames=12)
+
+
