@@ -9,8 +9,11 @@
 | **FlowHMR** | [`flowhmr/flowhmr`](https://github.com/flowhmr/flowhmr) / HuggingFace `fafsaf1/flowhmr-0.46B` | Upstream project license — check before commercial deployment |
 | **SAM 3D Body (DINOv3)** | Meta [`facebook/sam-3d-body-dinov3`](https://huggingface.co/facebook/sam-3d-body-dinov3) | Gated Meta license — requires explicit HuggingFace access approval |
 | **AMASS Extended SMPL-H / MANO** | Max Planck Institute (`https://mano.is.tue.mpg.de/`) | Non-commercial research license by default; commercial use requires a license from MPI / Meshcapade |
-| **WiLoR-mini** | [`warmshao/WiLoR-mini`](https://github.com/warmshao/WiLoR-mini) | Upstream MIT / research weights (depends on MANO hand model) |
+| **WiLoR-mini** | [`warmshao/WiLoR-mini`](https://github.com/warmshao/WiLoR-mini) | **CC-BY-NC-ND 4.0** (non-commercial research license; depends on MANO hand model) |
 | **YOLO26m** | Ultralytics [`Ultralytics/YOLO26`](https://huggingface.co/Ultralytics/YOLO26) | AGPL-3.0 / Ultralytics Enterprise license |
+| **NVIDIA GEM-X (`GEM-SOMA`)** *(optional commercial-clean backend)* | [`NVlabs/GEM-X`](https://github.com/NVlabs/GEM-X) / HuggingFace [`nvidia/GEM-X`](https://huggingface.co/nvidia/GEM-X) | Code: Apache-2.0 (+ per-file `OpenMDW-1.1`, MIT, BSD-3, Meta `SAM License` notices); weights & ViTPose: NVIDIA Open Model License; DINOv3 backbone: Meta DINOv3 License. See [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) |
+| **NVIDIA SOMA-X 0.3.3** *(optional)* | [`NVlabs/SOMA-X`](https://github.com/NVlabs/SOMA-X) | Apache-2.0 (SMPL-free parametric body model & assets) |
+| **YOLOX-X HumanArt ONNX** *(optional)* | OpenMMLab MMPose | Apache-2.0 (person detector used by `GEM-X`) |
 | **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | CC BY 4.0 (attribution required) |
 | **ComfyUI** | [`comfyanonymous/ComfyUI`](https://github.com/comfyanonymous/ComfyUI) | GPL-3.0 (external visual orchestration framework; workflow JSON templates in this repo remain MIT) |
 | **ComfyUI-VideoHelperSuite** *(optional)* | [`Kosinkadink/ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) | GPL-3.0 (only required for legacy `VHS_*` workflow templates; built-in `BYOMocap` Custom Nodes have zero external ComfyUI extension dependencies) |

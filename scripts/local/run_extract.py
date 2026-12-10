@@ -22,6 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from extraction_backends import (  # noqa: E402
+    VALID_CAMERA_MODES,
     ExtractionRequest,
     create_default_registry,
     load_extractor_plugin,
@@ -37,9 +38,16 @@ def load_extraction_config(config_path: str | None) -> dict[str, Any]:
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"Expected YAML mapping in {p}, got {type(raw).__name__}")
-    section = raw.get("extraction") or {}
+    section = raw.get("extraction")
+    if section is None:
+        return {}
     if not isinstance(section, dict):
-        raise ValueError(f"Expected YAML mapping under `extraction:` in {p}")
+        raise ValueError(f"Expected YAML mapping under `extraction:` in {p}, got {type(section).__name__}")
+    backends = section.get("backends")
+    if backends is not None and not isinstance(backends, dict):
+        raise ValueError(
+            f"Expected YAML mapping under `extraction.backends:` in {p}, got {type(backends).__name__}"
+        )
     return section
 
 
@@ -51,7 +59,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--backend", default=None, help="Extraction backend name (overrides config `extraction.backend`)")
     ap.add_argument("--config", default=None, help="Optional pipeline YAML config (reads `extraction:` section)")
     ap.add_argument("--plugin", action="append", default=[], help="Optional Python extractor plugin (`register(registry)`)")
-    ap.add_argument("--camera-mode", default=None, choices=("static", "dynamic", "vipe"), help="Camera motion mode")
+    ap.add_argument(
+        "--camera-mode",
+        default=None,
+        choices=tuple(sorted(VALID_CAMERA_MODES)),
+        help="Camera motion mode ('static' for fixed tripod/Jet studio rig, 'dynamic' for moving camera)",
+    )
     ap.add_argument("--work-dir", default="", help="Optional backend working directory")
     ap.add_argument("--python-exe", default="", help="Optional isolated Python executable for backend subprocesses")
     ap.add_argument(
@@ -93,9 +106,37 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--video is required unless --list-backends is specified.")
 
     cfg_ext = load_extraction_config(args.config)
-    backend_name = args.backend or str(cfg_ext.get("backend", "flowhmr_wilor"))
-    camera_mode = args.camera_mode or str(cfg_ext.get("camera_mode", "static"))
-    backend_opts = dict((cfg_ext.get("backends") or {}).get(backend_name) or {})
+    raw_backend = args.backend if args.backend is not None else cfg_ext.get("backend")
+    if raw_backend is None or (isinstance(raw_backend, str) and not raw_backend.strip()):
+        backend_name = "flowhmr_wilor"
+    elif isinstance(raw_backend, str):
+        backend_name = raw_backend.strip()
+    else:
+        raise ValueError(f"`extraction.backend` must be a string, got {type(raw_backend).__name__}")
+
+    raw_cam = args.camera_mode if args.camera_mode is not None else cfg_ext.get("camera_mode")
+    if raw_cam is None or (isinstance(raw_cam, str) and not raw_cam.strip()):
+        camera_mode = "static"
+    elif isinstance(raw_cam, str):
+        camera_mode = raw_cam.strip()
+    else:
+        raise ValueError(f"`extraction.camera_mode` must be a string, got {type(raw_cam).__name__}")
+    if camera_mode not in VALID_CAMERA_MODES:
+        raise ValueError(
+            f"Unsupported camera_mode={camera_mode!r}; expected one of {sorted(VALID_CAMERA_MODES)}."
+        )
+
+    backends_cfg = cfg_ext.get("backends") or {}
+    raw_backend_opts = backends_cfg.get(backend_name)
+    if raw_backend_opts is None:
+        backend_opts: dict[str, Any] = {}
+    elif isinstance(raw_backend_opts, dict):
+        backend_opts = dict(raw_backend_opts)
+    else:
+        raise ValueError(
+            f"Expected YAML mapping under `extraction.backends.{backend_name}:`, "
+            f"got {type(raw_backend_opts).__name__}"
+        )
 
     backend = registry.get(backend_name, commercial_only=args.commercial_only)
     req = ExtractionRequest(

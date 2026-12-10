@@ -389,7 +389,12 @@ def retarget_decoupled_action(
     xy_origin = Vector((root_bl[0].x, root_bl[0].y, 0.0))
     xy_scale = float(cfg.get("xy_motion_scale", 0.35))
     z_base_src = float(np.percentile([p.z for p in root_bl], 12))
-    hips_rest_pos = mw @ arm.data.bones["CTRL-hips"].head_local
+    hips_ctrl = dict(base.CANONICAL_BODY_MAP).get("hips", "CTRL-hips")
+    non_hip_body_map = [(cj, bn) for cj, bn in base.CANONICAL_BODY_MAP if cj != "hips"]
+    arm_canonical_joints = frozenset(
+        {"upper_arm.L", "forearm.L", "hand.L", "upper_arm.R", "forearm.R", "hand.R"}
+    )
+    hips_rest_pos = mw @ arm.data.bones[hips_ctrl].head_local
 
     # Pass 1: Apply real-human body prior to measure grounding + live shoulders, elbows & wrists
     if arm.animation_data is None:
@@ -406,8 +411,8 @@ def retarget_decoupled_action(
         dp_xy = (Vector((root_bl[t].x, root_bl[t].y, 0.0)) - xy_origin) * leg_ratio * xy_scale
         dp_z = (root_bl[t].z - z_base_src) * leg_ratio
         h_world = hips_rest_pos + Vector((dp_xy.x, dp_xy.y, dp_z))
-        base.set_pose_bone_world_transform(arm, arm.pose.bones["CTRL-hips"], h_world, R_bl["hips"] @ M_align["CTRL-hips"])
-        for cj, bn in base.CANONICAL_BODY_MAP[1:]:
+        base.set_pose_bone_world_transform(arm, arm.pose.bones[hips_ctrl], h_world, R_bl["hips"] @ M_align[hips_ctrl])
+        for cj, bn in non_hip_body_map:
             if cj in R_bl and bn in arm.pose.bones and bn in M_align:
                 base.set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_bl[cj] @ M_align[bn])
         for side in ("L", "R"):
@@ -472,11 +477,15 @@ def retarget_decoupled_action(
                 Rs3 = Matrix.Rotation(sp * 0.35, 3, "Z")
                 mf = mocap_frames[t]
                 R_bl = dict(mf["R_bl"])
-                R_bl["hips"] = Rp @ R_bl["hips"]
-                R_bl["spine.001"] = Rs1 @ Rp @ R_bl["spine.001"]
-                R_bl["spine.002"] = Rs2 @ Rs1 @ Rp @ R_bl["spine.002"]
-                R_bl["spine.003"] = Rs3 @ Rs2 @ Rs1 @ Rp @ R_bl["spine.003"]
-                R_bl["neck"] = Rs3 @ Rs2 @ Rs1 @ Rp @ R_bl["neck"]
+                for cj_k, R_delta in (
+                    ("hips", Rp),
+                    ("spine.001", Rs1 @ Rp),
+                    ("spine.002", Rs2 @ Rs1 @ Rp),
+                    ("spine.003", Rs3 @ Rs2 @ Rs1 @ Rp),
+                    ("neck", Rs3 @ Rs2 @ Rs1 @ Rp),
+                ):
+                    if cj_k in R_bl:
+                        R_bl[cj_k] = R_delta @ R_bl[cj_k]
                 mf["R_bl"] = R_bl
 
     # Transform WiLoR hand observation vectors into Blender Z-up world
@@ -594,10 +603,10 @@ def retarget_decoupled_action(
         mf = mocap_frames[t]
         R_bl = mf["R_bl"]
         h_world = mf["h_world"] + Vector((0.0, 0.0, dz_gnd))
-        base.set_pose_bone_world_transform(arm, arm.pose.bones["CTRL-hips"], h_world, R_bl["hips"] @ M_align["CTRL-hips"])
+        base.set_pose_bone_world_transform(arm, arm.pose.bones[hips_ctrl], h_world, R_bl["hips"] @ M_align[hips_ctrl])
         skip_arm_fk = arm_mode in ("ik-hand", "weapon-2hand")
-        for cj, bn in base.CANONICAL_BODY_MAP[1:]:
-            if skip_arm_fk and ("upper_arm" in bn or "forearm" in bn or "hand" in bn):
+        for cj, bn in non_hip_body_map:
+            if skip_arm_fk and cj in arm_canonical_joints:
                 continue
             if cj in R_bl and bn in arm.pose.bones and bn in M_align:
                 base.set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_bl[cj] @ M_align[bn])

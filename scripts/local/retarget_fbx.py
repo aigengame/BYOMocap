@@ -299,10 +299,6 @@ def resolve_target_ctrl_bone(
     if canon_key in finger_bones and finger_bones[canon_key] in avail_set:
         return finger_bones[canon_key]
 
-    canonical_map = rig_profile.get("canonical_to_ctrl") or {}
-    if canon_key in canonical_map and canonical_map[canon_key] in avail_set:
-        return canonical_map[canon_key]
-
     smpl_idx = SMPL_KEY_TO_INDEX.get(canon_key)
     smpl_map = rig_profile.get("smpl_to_ctrl") or {}
     if smpl_idx and smpl_idx in smpl_map and smpl_map[smpl_idx] in avail_set:

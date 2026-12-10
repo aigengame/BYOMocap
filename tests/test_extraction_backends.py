@@ -19,12 +19,11 @@ import extraction_backends as eb  # noqa: E402
 import motion_contract as mc  # noqa: E402
 
 
-def _make_synthetic_soma77_clip(num_frames: int = 16) -> tuple[np.ndarray, np.ndarray]:
+def _make_synthetic_soma77_clip(num_frames: int = 16, *, straight_fingers: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Build a valid canonical Y-up T-pose SOMA-77 motion sequence with realistic hand geometry."""
     J = len(mc.SOMA77_JOINT_NAMES)
     idx = mc.SOMA77_JOINT_INDEX
 
-    # Identity world rotations with gentle yaw swing on hips/spine
     R = np.broadcast_to(np.eye(3, dtype=np.float64), (num_frames, J, 3, 3)).copy()
     P = np.zeros((num_frames, J, 3), dtype=np.float64)
 
@@ -54,22 +53,33 @@ def _make_synthetic_soma77_clip(num_frames: int = 16) -> tuple[np.ndarray, np.nd
     for name, xyz in base_pos.items():
         P[:, idx[name], :] = np.asarray(xyz, dtype=np.float64)
 
-    # Populate Left/Right hand landmarks with palms facing -Y (down) and thumbs pointing +Z (forward)
+    # Populate Left/Right hand landmarks with palms facing -Y (down) and index->pinky along +Z -> -Z
     for side, sgn in (("Left", +1.0), ("Right", -1.0)):
         wx = 0.72 * sgn
         wy = 1.42
-        # Thumb points forward (+Z) and slightly outward
-        P[:, idx[f"{side}HandThumb1"]] = (wx + 0.02 * sgn, wy, 0.03)
-        P[:, idx[f"{side}HandThumb2"]] = (wx + 0.04 * sgn, wy, 0.06)
-        P[:, idx[f"{side}HandThumb3"]] = (wx + 0.06 * sgn, wy - 0.02, 0.08)
-        # Fingers fan along Z (+Z=Index, -Z=Pinky) and curl downward (-Y)
-        for fname, z_off in (("Index", 0.035), ("Middle", 0.010), ("Ring", -0.015), ("Pinky", -0.035)):
+        if straight_fingers:
+            P[:, idx[f"{side}HandThumb1"]] = (wx + 0.02 * sgn, wy, 0.03)
+            P[:, idx[f"{side}HandThumb2"]] = (wx + 0.04 * sgn, wy, 0.05)
+            P[:, idx[f"{side}HandThumb3"]] = (wx + 0.06 * sgn, wy, 0.07)
+            P[:, idx[f"{side}HandThumbEnd"]] = (wx + 0.08 * sgn, wy, 0.09)
+        else:
+            P[:, idx[f"{side}HandThumb1"]] = (wx + 0.02 * sgn, wy, 0.03)
+            P[:, idx[f"{side}HandThumb2"]] = (wx + 0.05 * sgn, wy, 0.05)
+            P[:, idx[f"{side}HandThumb3"]] = (wx + 0.05 * sgn, wy - 0.03, 0.05)
+            P[:, idx[f"{side}HandThumbEnd"]] = (wx + 0.03 * sgn, wy - 0.05, 0.03)
+
+        for fname, z_off in (("Index", 0.035), ("Middle", 0.000), ("Ring", -0.018), ("Pinky", -0.035)):
             P[:, idx[f"{side}Hand{fname}1"]] = (wx + 0.04 * sgn, wy, z_off)
             P[:, idx[f"{side}Hand{fname}2"]] = (wx + 0.08 * sgn, wy, z_off)
-            P[:, idx[f"{side}Hand{fname}3"]] = (wx + 0.11 * sgn, wy - 0.03, z_off)
-            P[:, idx[f"{side}Hand{fname}4"]] = (wx + 0.11 * sgn, wy - 0.06, z_off)
+            if straight_fingers:
+                P[:, idx[f"{side}Hand{fname}3"]] = (wx + 0.11 * sgn, wy, z_off)
+                P[:, idx[f"{side}Hand{fname}4"]] = (wx + 0.14 * sgn, wy, z_off)
+                P[:, idx[f"{side}Hand{fname}End"]] = (wx + 0.16 * sgn, wy, z_off)
+            else:
+                P[:, idx[f"{side}Hand{fname}3"]] = (wx + 0.11 * sgn, wy, z_off)
+                P[:, idx[f"{side}Hand{fname}4"]] = (wx + 0.11 * sgn, wy - 0.03, z_off)
+                P[:, idx[f"{side}Hand{fname}End"]] = (wx + 0.08 * sgn, wy - 0.04, z_off)
 
-    # Gentle forward lunge translation and yaw on torso
     for t in range(num_frames):
         u = t / max(1, num_frames - 1)
         P[t, :, 2] += 0.20 * u
@@ -98,51 +108,120 @@ def test_load_legacy_v2_showcase_npz_lifts_to_canonical() -> None:
     assert motion.hand_conf is not None and motion.hand_conf.shape == (motion.num_frames, 2)
 
 
-def test_canonical_v3_roundtrip_and_validation(tmp_path: Path) -> None:
-    R_soma, P_soma = _make_synthetic_soma77_clip(14)
-    motion = mc.soma77_to_canonical_v3(
-        R_soma,
-        P_soma,
+def test_legacy_v2_flattened_body_pose_and_missing_transl(tmp_path: Path) -> None:
+    T = 5
+    p_flat = tmp_path / "v2_flat63.npz"
+    np.savez(
+        p_flat,
+        global_orient=np.zeros((T, 3), dtype=np.float32),
+        body_pose=np.zeros((T, 63), dtype=np.float32),
+        trans=np.zeros((T, 3), dtype=np.float32),
+        joints_3d=np.zeros((T, 24, 3), dtype=np.float32),
+        mocap_framerate=np.array([30.0], dtype=np.float32),
+    )
+    m = mc.load_canonical_motion(p_flat)
+    assert m.num_frames == T and m.num_joints == 20
+
+    p_no_tr = tmp_path / "v2_missing_tr.npz"
+    np.savez(
+        p_no_tr,
+        global_orient=np.zeros((T, 3), dtype=np.float32),
+        body_pose=np.zeros((T, 21, 3), dtype=np.float32),
+        joints_3d=np.zeros((T, 24, 3), dtype=np.float32),
+    )
+    with pytest.raises(ValueError, match="missing both `transl` and `trans`"):
+        mc.load_canonical_motion(p_no_tr)
+
+
+def test_soma77_hand_contract_orthogonality_and_curl(tmp_path: Path) -> None:
+    R_curled, P_curled = _make_synthetic_soma77_clip(14, straight_fingers=False)
+    m_curled = mc.soma77_to_canonical_v3(
+        R_curled,
+        P_curled,
         fps=30.0,
         backend="gem_soma",
         license_tier="commercial_clean",
         native_sidecar_path="clip_gem_soma_raw.npz",
     )
 
-    # Verify SOMA-77 hand derivation chirality (palms face -Y, thumbs face +Z, curls in [0, 1])
-    assert motion.palm_normal_world is not None
-    assert np.all(motion.palm_normal_world[:, 0, 1] < -0.95)  # Left palm -Y
-    assert np.all(motion.palm_normal_world[:, 1, 1] < -0.95)  # Right palm -Y
-    assert motion.thumb_axis_world is not None
-    assert np.all(motion.thumb_axis_world[:, :, 2] > 0.7)  # Both thumbs +Z
-    assert motion.finger_curl is not None
-    assert float(motion.finger_curl.min()) >= 0.0 and float(motion.finger_curl.max()) <= 1.0
-    assert float(motion.finger_curl[:, :, 1:].mean()) > 0.2  # Curled fingers > 0
+    assert m_curled.palm_normal_world is not None
+    assert m_curled.thumb_axis_world is not None
+    assert m_curled.finger_curl is not None
+
+    # Exact WiLoR contract parity: thumb_axis = unit(index_MCP - pinky_MCP) = (0, 0, +1),
+    # palm_normal = (0, -1, 0), and |dot(palm_normal, thumb_axis)| == 0
+    assert np.allclose(m_curled.thumb_axis_world, np.array([0.0, 0.0, 1.0]), atol=1e-3)
+    assert np.allclose(m_curled.palm_normal_world, np.array([0.0, -1.0, 0.0]), atol=1e-3)
+    dots = np.abs(np.sum(m_curled.palm_normal_world * m_curled.thumb_axis_world, axis=-1))
+    assert float(dots.max()) < 1e-6
+
+    # Curled 2-joint bend vs straight fingers
+    R_str, P_str = _make_synthetic_soma77_clip(6, straight_fingers=True)
+    m_str = mc.soma77_to_canonical_v3(R_str, P_str, fps=30.0)
+    assert m_str.finger_curl is not None
+    assert float(m_str.finger_curl.max()) == 0.0
+    assert float(m_curled.finger_curl[:, :, 1:].mean()) > 0.7
 
     out_npz = tmp_path / "gem_soma_v3.npz"
-    mc.save_canonical_motion_v3(motion, out_npz)
+    mc.save_canonical_motion_v3(m_curled, out_npz)
     reloaded = mc.load_canonical_motion(out_npz)
-
     assert reloaded.schema_version == mc.SCHEMA_VERSION_V3
     assert reloaded.backend == "gem_soma"
     assert reloaded.source_skeleton == "somaskel77"
     assert reloaded.license_tier == "commercial_clean"
     assert reloaded.native_sidecar_path == "clip_gem_soma_raw.npz"
-    assert np.allclose(reloaded.joint_rot_world, motion.joint_rot_world, atol=1e-5)
-    assert np.allclose(reloaded.joint_pos_world, motion.joint_pos_world, atol=1e-5)
-    assert np.allclose(reloaded.root_transl, motion.root_transl, atol=1e-5)
+    assert np.allclose(reloaded.joint_rot_world, m_curled.joint_rot_world, atol=1e-5)
+    assert np.allclose(reloaded.joint_pos_world, m_curled.joint_pos_world, atol=1e-5)
+    assert np.allclose(reloaded.root_transl, m_curled.root_transl, atol=1e-5)
 
-    # Improper reflection matrix (det = -1) must be rejected
-    bad_rot = reloaded.joint_rot_world.copy()
-    bad_rot[0, 0] = np.diag([1.0, 1.0, -1.0])
-    reloaded.joint_rot_world = bad_rot
+
+def test_validate_canonical_motion_strict_guards() -> None:
+    R_soma, P_soma = _make_synthetic_soma77_clip(50)
+    m = mc.soma77_to_canonical_v3(R_soma, P_soma, fps=30.0)
+
+    # Non-finite fps rejected
+    for bad_fps in (float("nan"), float("inf"), -1.0):
+        m_bad = mc.CanonicalMotion(**{**m.__dict__, "fps": bad_fps})
+        with pytest.raises(ValueError, match="finite and positive"):
+            mc.validate_canonical_motion(m_bad)
+
+    # Missing required core joints rejected
+    m_missing = mc.CanonicalMotion(
+        joint_names=("hips",),
+        joint_rot_world=m.joint_rot_world[:, :1],
+        joint_pos_world=m.joint_pos_world[:, :1],
+        root_transl=m.root_transl,
+        fps=30.0,
+    )
+    with pytest.raises(ValueError, match="missing required core joint"):
+        mc.validate_canonical_motion(m_missing)
+
+    # Duplicate joint names rejected
+    m_dup = mc.CanonicalMotion(**{**m.__dict__, "joint_names": ("hips",) * m.num_joints})
+    with pytest.raises(ValueError, match="duplicate joint_names"):
+        mc.validate_canonical_motion(m_dup)
+
+    # Optional array shape & NaN guards
+    m_bad_opt = mc.CanonicalMotion(**{**m.__dict__, "palm_normal_world": np.zeros((3, 2, 3))})
+    with pytest.raises(ValueError, match="palm_normal_world"):
+        mc.validate_canonical_motion(m_bad_opt)
+
+    bad_conf = m.hand_conf.copy()
+    bad_conf[4, 0] = float("nan")
+    m_nan_opt = mc.CanonicalMotion(**{**m.__dict__, "hand_conf": bad_conf})
+    with pytest.raises(ValueError, match="NaN or Inf"):
+        mc.validate_canonical_motion(m_nan_opt)
+
+    # Reflection matrix on a non-sampled interior frame (frame 5 of 50) must still be caught!
+    bad_rot = m.joint_rot_world.copy()
+    bad_rot[5, 0] = np.diag([1.0, 1.0, -1.0])
+    m_refl = mc.CanonicalMotion(**{**m.__dict__, "joint_rot_world": bad_rot})
     with pytest.raises(ValueError, match="improper reflection"):
-        mc.validate_canonical_motion(reloaded)
+        mc.validate_canonical_motion(m_refl)
 
 
-def test_soma77_rest_rotation_normalization() -> None:
+def test_soma77_rest_rotation_normalization_and_shape_guards() -> None:
     R_soma, P_soma = _make_synthetic_soma77_clip(6)
-    # Apply a fixed arbitrary rest rotation to every SOMA joint; normalizing by R_rest must recover identity delta!
     R_rest_single = mc.rodrigues_batch(np.array([0.4, -0.7, 0.3]))
     R_rest_all = np.broadcast_to(R_rest_single, (len(mc.SOMA77_JOINT_NAMES), 3, 3)).copy()
     R_world_with_rest = np.matmul(R_soma, R_rest_all[None, :, :, :])
@@ -150,6 +229,11 @@ def test_soma77_rest_rotation_normalization() -> None:
     m_norm = mc.soma77_to_canonical_v3(R_world_with_rest, P_soma, soma_rest_rot_world=R_rest_all)
     m_ref = mc.soma77_to_canonical_v3(R_soma, P_soma)
     assert np.allclose(m_norm.joint_rot_world, m_ref.joint_rot_world, atol=1e-6)
+
+    with pytest.raises(ValueError, match="joint_names length"):
+        mc.soma77_to_canonical_v3(R_soma, P_soma, joint_names=("Hips",))
+    with pytest.raises(ValueError, match="soma_rest_rot_world"):
+        mc.soma77_to_canonical_v3(R_soma, P_soma, soma_rest_rot_world=np.eye(3)[None, :, :])
 
 
 def test_smooth_and_resample_rotations_preserves_so3_across_wrap() -> None:
@@ -168,50 +252,64 @@ def test_smooth_and_resample_rotations_preserves_so3_across_wrap() -> None:
     assert float(np.min(np.linalg.det(R_out))) > 0.999
 
 
-def test_extraction_backend_registry_and_commercial_guard(tmp_path: Path) -> None:
+def test_extraction_backend_registry_and_flowhmr_config_preservation(tmp_path: Path) -> None:
     reg = eb.create_default_registry()
-    all_names = [c.name for c in reg.list_backends()]
-    assert all_names == ["flowhmr_wilor", "gem_soma"]
+    assert [c.name for c in reg.list_backends()] == ["flowhmr_wilor", "gem_soma"]
+    assert [c.name for c in reg.list_backends(commercial_only=True)] == ["gem_soma"]
 
-    comm_names = [c.name for c in reg.list_backends(commercial_only=True)]
-    assert comm_names == ["gem_soma"]
-
-    # Non-commercial backend must be blocked when commercial_only=True
     with pytest.raises(PermissionError, match="commercial-only"):
         reg.get("flowhmr_wilor", commercial_only=True)
 
-    gem = reg.get("gem_soma", commercial_only=True)
-    req = eb.ExtractionRequest(
-        video_path=tmp_path / "dummy.mp4",
-        out_dir=tmp_path / "out",
-        tag="thrust",
-        camera_mode="static",
+    # FlowHMRWiLoRBackend must reject dynamic camera_mode
+    fh = reg.get("flowhmr_wilor")
+    with pytest.raises(ValueError, match="only supports camera_mode='static'"):
+        fh.build_commands(eb.ExtractionRequest(video_path=tmp_path / "v.mp4", out_dir=tmp_path, camera_mode="dynamic"))
+
+    # When --config is provided and extra_options does not override WiLoR flags, do NOT emit CLI overrides!
+    cmds_cfg = fh.build_commands(
+        eb.ExtractionRequest(
+            video_path=tmp_path / "v.mp4",
+            out_dir=tmp_path / "out",
+            tag="thrust",
+            config_path=str(REPO_ROOT / "configs" / "pipeline.example.yaml"),
+            extra_options={"use_latest": True},
+        )
     )
-    cmds = gem.build_commands(req)
-    assert len(cmds) == 1
-    assert "--camera-mode" in cmds[0] and "static" in cmds[0]
-    res = gem.extract(req, dry_run=True)
-    assert res.backend == "gem_soma"
-    assert res.license_tier == "commercial_clean"
-    assert res.canonical_npz.name == "thrust_gem_soma_canonical_v3.npz"
+    assert "--also-latest" in cmds_cfg[0]
+    assert "--config" in cmds_cfg[1]
+    assert "--det-imgsz-max" not in cmds_cfg[1]
+    assert "--wrist-roi" not in cmds_cfg[1]
+    assert cmds_cfg[1][cmds_cfg[1].index("--gvhmr-npz") + 1].endswith("thrust_flowhmr_latest_static_fk.npz")
+
+    # GemSomaBackend must reject non-bool string "false" for postprocess
+    gem = reg.get("gem_soma", commercial_only=True)
+    with pytest.raises(ValueError, match="Expected boolean"):
+        gem.build_commands(
+            eb.ExtractionRequest(
+                video_path=tmp_path / "v.mp4",
+                out_dir=tmp_path / "out",
+                extra_options={"postprocess": "false"},
+            )
+        )
 
 
-def test_extractor_plugin_loading_and_cli_dry_run(tmp_path: Path) -> None:
+def test_dataclass_plugin_loading_idempotency_and_cli_validation(tmp_path: Path) -> None:
     plugin_file = tmp_path / "custom_mhr_plugin.py"
     plugin_file.write_text(
-        """
-from pathlib import Path
+        """from __future__ import annotations
+from dataclasses import dataclass
 from extraction_backends import BackendCapabilities, ExtractionRequest, ExtractionResult
 
+@dataclass
 class CustomMHRBackend:
-    capabilities = BackendCapabilities(
+    capabilities: BackendCapabilities = BackendCapabilities(
         name="custom_mhr",
         display_name="Custom MHR Test Plugin",
         license_tier="commercial_clean",
         source_skeleton="mhr",
         includes_native_hands=True,
         supports_static_camera=True,
-        summary="Test plugin",
+        summary="Test dataclass plugin",
         upstream_license_notes="Apache-2.0",
     )
     def build_commands(self, request: ExtractionRequest) -> list[list[str]]:
@@ -229,10 +327,15 @@ def register(registry):
         encoding="utf-8",
     )
 
+    # Idempotent loading of @dataclass + `from __future__ import annotations` plugin
+    reg = eb.create_default_registry()
+    reg.load_plugin(plugin_file)
+    reg.load_plugin(plugin_file)  # Second call is a clean no-op
+    assert "custom_mhr" in [c.name for c in reg.list_backends(commercial_only=True)]
+
     dummy_video = tmp_path / "clip.mp4"
     dummy_video.write_bytes(b"")
 
-    # CLI --list-backends --commercial-only with plugin
     p_list = subprocess.run(
         [
             sys.executable,
@@ -244,8 +347,7 @@ def register(registry):
         text=True,
         check=True,
     )
-    listed = json.loads(p_list.stdout)
-    assert [item["name"] for item in listed] == ["custom_mhr", "gem_soma"]
+    assert [item["name"] for item in json.loads(p_list.stdout)] == ["custom_mhr", "gem_soma"]
 
     # CLI --dry-run using pipeline.example.yaml + --backend gem_soma + --commercial-only
     p_dry = subprocess.run(
@@ -269,7 +371,25 @@ def register(registry):
     assert dry_info["license_tier"] == "commercial_clean"
     assert dry_info["canonical_npz"].endswith("thrust_gem_soma_canonical_v3.npz")
 
-    # CLI --commercial-only must reject default flowhmr_wilor from pipeline.example.yaml
+    # Malformed YAML configs fail cleanly with ValueError instead of AttributeError
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("extraction:\n  backends: not_a_dict\n", encoding="utf-8")
+    p_bad = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "run_extract.py"),
+            "--config", str(bad_yaml),
+            "--dry-run",
+            "--video", str(dummy_video),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_bad.returncode != 0
+    assert "Expected YAML mapping under `extraction.backends:`" in (p_bad.stderr + p_bad.stdout)
+
+    # CLI --commercial-only blocks default flowhmr_wilor
     p_blocked = subprocess.run(
         [
             sys.executable,

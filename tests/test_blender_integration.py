@@ -570,7 +570,7 @@ assert 40.0 <= p_deg <= 50.0, f"palm roll {{p_deg}}"
 
 
 def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> None:
-    """Verify SMPL-free CanonicalMotion v3 (.npz) + canonical_to_ctrl rig profile end-to-end in Blender."""
+    """Verify SMPL-free CanonicalMotion v3 (.npz) + established `ctrl_bones` rig profile end-to-end in Blender."""
     if str(SCRIPTS_LOCAL) not in sys.path:
         sys.path.insert(0, str(SCRIPTS_LOCAL))
     import motion_contract as mc
@@ -580,15 +580,18 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     sample_v2 = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
     assert sample_v2.is_file(), f"Missing bundled showcase sample: {sample_v2}"
 
-    # 1. Build a pure canonical_to_ctrl RigProfile (zero smpl_to_ctrl key!)
+    # 1. Build a pure `ctrl_bones` RigProfile (zero `smpl_to_ctrl` key) with alphabetical key order
+    #    (so "hips" is NOT at index 0, verifying REV-4 order-independence!)
     prof_data = json.loads(base_profile_path.read_text(encoding="utf-8"))
     smpl_map = prof_data.pop("smpl_to_ctrl")
-    prof_data["canonical_to_ctrl"] = {
-        mc.SMPL_INDEX_TO_CANONICAL[int(k)]: v
+    canonical_pairs = [
+        (mc.SMPL_INDEX_TO_CANONICAL[int(k)], v)
         for k, v in smpl_map.items()
         if int(k) in mc.SMPL_INDEX_TO_CANONICAL
-    }
-    canonical_profile = tmp_path / "canonical_profile.json"
+    ]
+    prof_data["ctrl_bones"] = dict(sorted(canonical_pairs, key=lambda kv: kv[0]))
+    assert next(iter(prof_data["ctrl_bones"])) != "hips"
+    canonical_profile = tmp_path / "ctrl_bones_profile.json"
     canonical_profile.write_text(json.dumps(prof_data, indent=2), encoding="utf-8")
 
     # 2. Emit a v3 CanonicalMotion NPZ (tagged as commercial_clean / gem_soma schema, zero SMPL keys on disk)
@@ -730,11 +733,13 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         P_soma[:, idx_s[f"{side}HandThumb1"]] = wxyz + np.array([0.02 * sgn, 0.0, 0.03])
         P_soma[:, idx_s[f"{side}HandThumb2"]] = wxyz + np.array([0.04 * sgn, 0.0, 0.06])
         P_soma[:, idx_s[f"{side}HandThumb3"]] = wxyz + np.array([0.06 * sgn, -0.02, 0.08])
-        for fname, z_off in (("Index", 0.035), ("Middle", 0.01), ("Ring", -0.015), ("Pinky", -0.035)):
+        P_soma[:, idx_s[f"{side}HandThumbEnd"]] = wxyz + np.array([0.06 * sgn, -0.04, 0.08])
+        for fname, z_off in (("Index", 0.035), ("Middle", 0.00), ("Ring", -0.018), ("Pinky", -0.035)):
             P_soma[:, idx_s[f"{side}Hand{fname}1"]] = wxyz + np.array([0.04 * sgn, 0.0, z_off])
             P_soma[:, idx_s[f"{side}Hand{fname}2"]] = wxyz + np.array([0.08 * sgn, 0.0, z_off])
-            P_soma[:, idx_s[f"{side}Hand{fname}3"]] = wxyz + np.array([0.11 * sgn, -0.03, z_off])
-            P_soma[:, idx_s[f"{side}Hand{fname}4"]] = wxyz + np.array([0.11 * sgn, -0.06, z_off])
+            P_soma[:, idx_s[f"{side}Hand{fname}3"]] = wxyz + np.array([0.11 * sgn, 0.0, z_off])
+            P_soma[:, idx_s[f"{side}Hand{fname}4"]] = wxyz + np.array([0.11 * sgn, -0.03, z_off])
+            P_soma[:, idx_s[f"{side}Hand{fname}End"]] = wxyz + np.array([0.09 * sgn, -0.04, z_off])
 
     soma_motion = mc.soma77_to_canonical_v3(R_soma, P_soma, fps=30.0)
     soma_v3_npz = tmp_path / "pure_soma77_v3.npz"

@@ -1,6 +1,8 @@
 # BYOMocap Pipeline Configuration Template
-# NOTE: `scripts/local/extract_wilor_hands.py --config` parses the `wilor_hands` section below.
-# All other sections serve as pipeline reference metadata documenting canonical parameters and paths.
+# NOTE:
+#   - `scripts/local/run_extract.py --config` parses the `extraction:` section below.
+#   - `scripts/local/extract_wilor_hands.py --config` parses the `wilor_hands:` section below.
+#   - All other sections serve as pipeline reference metadata documenting canonical parameters and paths.
 
 drive_cache:
   mount_root: "/content/drive/MyDrive/byomocap"
@@ -41,7 +43,7 @@ super_resolution:
   crf: 15
 
 # Pluggable Domain 2 3D extraction configuration (`scripts/local/run_extract.py --config`)
-# - "flowhmr_wilor": research_noncommercial default (SMPL-H + WiLoR-mini/MANO)
+# - "flowhmr_wilor": research_noncommercial default (SMPL-H + WiLoR-mini/MANO; WiLoR knobs owned by `wilor_hands:` below)
 # - "gem_soma": commercial_clean SMPL-free backend (NVIDIA GEM-X SOMA-77 whole-body)
 extraction:
   backend: "flowhmr_wilor"
@@ -49,8 +51,7 @@ extraction:
   backends:
     flowhmr_wilor:
       also_latest: false
-      det_imgsz_max: 1280
-      wrist_roi: "fallback"
+      use_latest: false
     gem_soma:
       postprocess: true
       device: "cuda"

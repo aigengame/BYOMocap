@@ -117,24 +117,38 @@ def load_rig_profile(path: str | None) -> dict:
                 "mch_grip_r_bone": "MCH-grip.R",
                 "mch_grip_l_bone": "MCH-grip.L",
             },
-            "canonical_to_ctrl": dict(DEFAULT_CANONICAL_BODY_MAP),
+            "ctrl_bones": dict(DEFAULT_CANONICAL_BODY_MAP),
             "smpl_to_ctrl": {str(k): v for k, v in DEFAULT_BODY_MAP},
         }
     global BODY_MAP, CANONICAL_BODY_MAP
-    if "canonical_to_ctrl" in prof and isinstance(prof["canonical_to_ctrl"], dict):
-        CANONICAL_BODY_MAP = [(str(k), str(v)) for k, v in prof["canonical_to_ctrl"].items()]
+    if "ctrl_bones" in prof and isinstance(prof["ctrl_bones"], dict):
+        # Always preserve topological parent-before-child order from CANONICAL_JOINT_NAMES
+        # regardless of JSON key order, because set_pose_bone_world_rot() reads parent world matrices.
+        raw_ctrl = prof["ctrl_bones"]
+        CANONICAL_BODY_MAP = [
+            (cj, str(raw_ctrl[cj]))
+            for cj in mc.CANONICAL_JOINT_NAMES
+            if cj in raw_ctrl
+        ]
         BODY_MAP = [
             (mc.CANONICAL_TO_SMPL_INDEX[cj], bn)
             for cj, bn in CANONICAL_BODY_MAP
             if cj in mc.CANONICAL_TO_SMPL_INDEX
         ]
     elif "smpl_to_ctrl" in prof and isinstance(prof["smpl_to_ctrl"], dict):
-        BODY_MAP = [(int(k), str(v)) for k, v in prof["smpl_to_ctrl"].items()]
+        smpl_by_int = {int(k): str(v) for k, v in prof["smpl_to_ctrl"].items()}
         CANONICAL_BODY_MAP = [
-            (mc.SMPL_INDEX_TO_CANONICAL[sj], bn)
-            for sj, bn in BODY_MAP
-            if sj in mc.SMPL_INDEX_TO_CANONICAL
+            (cj, smpl_by_int[mc.CANONICAL_TO_SMPL_INDEX[cj]])
+            for cj in mc.CANONICAL_JOINT_NAMES
+            if mc.CANONICAL_TO_SMPL_INDEX[cj] in smpl_by_int
         ]
+        BODY_MAP = [
+            (mc.CANONICAL_TO_SMPL_INDEX[cj], bn)
+            for cj, bn in CANONICAL_BODY_MAP
+        ]
+    else:
+        CANONICAL_BODY_MAP = list(DEFAULT_CANONICAL_BODY_MAP)
+        BODY_MAP = list(DEFAULT_BODY_MAP)
     return prof
 
 

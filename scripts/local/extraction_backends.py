@@ -9,6 +9,7 @@ Mirrors the `StrategyRegistry` pattern in `retarget_strategies.py`:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -16,8 +17,22 @@ import subprocess
 import sys
 from typing import Any, Callable, Protocol, runtime_checkable
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-VALID_LICENSE_TIERS = frozenset({"commercial_clean", "research_noncommercial"})
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent.parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from motion_contract import VALID_LICENSE_TIERS, load_canonical_motion  # noqa: E402
+
+VALID_CAMERA_MODES = frozenset({"static", "dynamic"})
+
+
+def _parse_strict_bool(value: Any, *, key: str, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"Expected boolean for extraction option `{key}`, got {type(value).__name__}: {value!r}")
 
 
 @dataclass(frozen=True)
@@ -78,7 +93,7 @@ class ExtractionBackend(Protocol):
         ...
 
     def extract(self, request: ExtractionRequest, *, dry_run: bool = False) -> ExtractionResult:
-        """Execute extraction and emit a validated `CanonicalMotion v3` (or compatible) NPZ."""
+        """Execute extraction and emit a validated `CanonicalMotion v3` (or compatible v2) NPZ."""
         ...
 
 
@@ -112,9 +127,11 @@ class FlowHMRWiLoRBackend:
 
     def _artifact_paths(self, req: ExtractionRequest) -> dict[str, Path]:
         od = req.out_dir.resolve()
+        use_latest = _parse_strict_bool(req.extra_options.get("use_latest"), key="use_latest", default=False)
+        body_variant = "latest" if use_latest else "base"
         return {
             "flowhmr_dir": od / "flowhmr",
-            "body_fk_npz": od / "flowhmr" / f"{req.tag}_flowhmr_base_static_fk.npz",
+            "body_fk_npz": od / "flowhmr" / f"{req.tag}_flowhmr_{body_variant}_static_fk.npz",
             "wilor_npz": od / "wilor" / f"{req.tag}_wilor.npz",
             "wilor_qc": od / "wilor" / f"{req.tag}_wilor_qc.png",
             "fused_npz": od / f"{req.tag}_flowhmr_wilor_fullbody.npz",
@@ -122,9 +139,16 @@ class FlowHMRWiLoRBackend:
         }
 
     def build_commands(self, request: ExtractionRequest) -> list[list[str]]:
+        if request.camera_mode != "static":
+            raise ValueError(
+                f"Backend 'flowhmr_wilor' only supports camera_mode='static' (got {request.camera_mode!r}); "
+                "`run_flowhmr_extract.py` executes FlowHMR in static-camera mode."
+            )
         py = _resolve_python(request.python_exe)
         paths = self._artifact_paths(request)
         opts = request.extra_options
+        also_latest = _parse_strict_bool(opts.get("also_latest"), key="also_latest", default=False)
+        use_latest = _parse_strict_bool(opts.get("use_latest"), key="use_latest", default=False)
 
         cmd_body = [
             py,
@@ -135,7 +159,7 @@ class FlowHMRWiLoRBackend:
         ]
         if request.work_dir:
             cmd_body.extend(["--work-dir", request.work_dir])
-        if opts.get("also_latest"):
+        if also_latest or use_latest:
             cmd_body.append("--also-latest")
         if opts.get("smplh_npz"):
             cmd_body.extend(["--smplh-npz", str(opts["smplh_npz"])])
@@ -149,12 +173,23 @@ class FlowHMRWiLoRBackend:
             "--gvhmr-npz", str(paths["body_fk_npz"]),
             "--out-npz", str(paths["wilor_npz"]),
             "--out-qc", str(paths["wilor_qc"]),
-            "--det-imgsz", "auto",
-            "--det-imgsz-max", str(int(opts.get("det_imgsz_max", 1280))),
-            "--wrist-roi", str(opts.get("wrist_roi", "fallback")),
         ]
         if request.config_path:
             cmd_hands.extend(["--config", request.config_path])
+        # Only forward CLI overrides when explicitly specified in extra_options (or when no --config is given)
+        # so `--config`'s `wilor_hands:` section is never silently clobbered.
+        if "det_imgsz" in opts:
+            cmd_hands.extend(["--det-imgsz", str(opts["det_imgsz"])])
+        elif not request.config_path:
+            cmd_hands.extend(["--det-imgsz", "auto"])
+        if "det_imgsz_max" in opts:
+            cmd_hands.extend(["--det-imgsz-max", str(int(opts["det_imgsz_max"]))])
+        elif not request.config_path:
+            cmd_hands.extend(["--det-imgsz-max", "1280"])
+        if "wrist_roi" in opts:
+            cmd_hands.extend(["--wrist-roi", str(opts["wrist_roi"])])
+        elif not request.config_path:
+            cmd_hands.extend(["--wrist-roi", "fallback"])
 
         cmd_fuse = [
             py,
@@ -173,6 +208,7 @@ class FlowHMRWiLoRBackend:
             paths["wilor_npz"].parent.mkdir(parents=True, exist_ok=True)
             for idx, cmd in enumerate(cmds, start=1):
                 _run_subprocess(cmd, label=f"flowhmr_wilor:{idx}/{len(cmds)}")
+            load_canonical_motion(paths["fused_npz"])
 
         metrics: dict[str, Any] = {}
         if not dry_run and paths["meta_json"].is_file():
@@ -199,13 +235,15 @@ class GemSomaBackend:
         includes_native_hands=True,
         supports_static_camera=True,
         summary=(
-            "Single-stage temporal whole-body 3D motion recovery on NVIDIA SOMA-77 "
+            "Temporal whole-body 3D motion recovery on NVIDIA SOMA-77 "
             "(body + hands, --camera-mode static, optional Contact/IK postprocessing)."
         ),
         upstream_license_notes=(
-            "Commercial-friendly SMPL-free stack: NVlabs/GEM-X (Apache-2.0 + OpenMDW-1.1/MIT/BSD-3/SAM notices), "
-            "SOMA-X 0.3.3 (Apache-2.0), nvidia/GEM-X weights (NVIDIA Open Model License), "
-            "YOLOX HumanArt detector (Apache-2.0). Zero SMPL-H, zero MANO, zero AGPL."
+            "Conditional commercial-clean SMPL-free stack (zero SMPL-H, MANO, or AGPL): "
+            "NVlabs/GEM-X (Apache-2.0 + OpenMDW-1.1/MIT/BSD-3/Meta SAM License notices), "
+            "SOMA-X 0.3.3 (Apache-2.0), nvidia/GEM-X & ViTPose77 weights (NVIDIA Open Model License), "
+            "DINOv3 backbone (Meta DINOv3 License), and YOLOX-X HumanArt detector (Apache-2.0). "
+            "Commercial use is permitted subject to respective upstream terms/notices."
         ),
     )
 
@@ -219,9 +257,14 @@ class GemSomaBackend:
         }
 
     def build_commands(self, request: ExtractionRequest) -> list[list[str]]:
+        if request.camera_mode not in VALID_CAMERA_MODES:
+            raise ValueError(
+                f"Unsupported camera_mode={request.camera_mode!r}; expected one of {sorted(VALID_CAMERA_MODES)}."
+            )
         py = _resolve_python(request.python_exe)
         paths = self._artifact_paths(request)
         opts = request.extra_options
+        postprocess = _parse_strict_bool(opts.get("postprocess"), key="postprocess", default=True)
 
         runner = REPO_ROOT / "scripts/colab/run_gem_soma_extract.py"
         cmd = [
@@ -238,10 +281,7 @@ class GemSomaBackend:
             cmd.extend(["--soma-assets", str(opts["soma_assets"])])
         if opts.get("gem_config"):
             cmd.extend(["--gem-config", str(opts["gem_config"])])
-        if opts.get("postprocess", True):
-            cmd.append("--postprocess")
-        else:
-            cmd.append("--no-postprocess")
+        cmd.append("--postprocess" if postprocess else "--no-postprocess")
         if opts.get("device"):
             cmd.extend(["--device", str(opts["device"])])
         return [cmd]
@@ -260,6 +300,7 @@ class GemSomaBackend:
             paths["out_dir"].mkdir(parents=True, exist_ok=True)
             for cmd in cmds:
                 _run_subprocess(cmd, label="gem_soma")
+            load_canonical_motion(paths["canonical_npz"])
 
         metrics: dict[str, Any] = {}
         if not dry_run and paths["meta_json"].is_file():
@@ -280,6 +321,7 @@ class ExtractionBackendRegistry:
 
     def __init__(self) -> None:
         self._backends: dict[str, ExtractionBackend] = {}
+        self._loaded_plugins: set[Path] = set()
 
     def register_backend(self, backend: ExtractionBackend, *, overwrite: bool = False) -> None:
         if not isinstance(backend, ExtractionBackend):
@@ -310,6 +352,36 @@ class ExtractionBackendRegistry:
             caps = [c for c in caps if c.license_tier == "commercial_clean"]
         return sorted(caps, key=lambda c: c.name)
 
+    def load_plugin(self, plugin_path: str | Path) -> Path:
+        """Load a third-party extractor plugin `.py` exposing `register(registry)` safely and idempotently."""
+        p = Path(plugin_path).expanduser().resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"Extractor plugin not found: {p}")
+        if p in self._loaded_plugins:
+            return p
+        local_dir = str(SCRIPT_DIR)
+        if local_dir not in sys.path:
+            sys.path.insert(0, local_dir)
+        digest = hashlib.sha256(str(p).encode("utf-8")).hexdigest()[:12]
+        mod_name = f"byomocap_extractor_plugin_{p.stem}_{digest}"
+        spec = importlib.util.spec_from_file_location(mod_name, str(p))
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Unable to load plugin spec from {p}")
+        mod = importlib.util.module_from_spec(spec)
+        # Register before exec_module so @dataclass + `from __future__ import annotations` resolves cleanly.
+        sys.modules[mod_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+            register_fn: Callable[[ExtractionBackendRegistry], Any] | None = getattr(mod, "register", None)
+            if not callable(register_fn):
+                raise AttributeError(f"Extractor plugin {p} must define a callable `register(registry)` function.")
+            register_fn(self)
+        except Exception:
+            sys.modules.pop(mod_name, None)
+            raise
+        self._loaded_plugins.add(p)
+        return p
+
 
 def create_default_registry() -> ExtractionBackendRegistry:
     """Create the default registry containing built-in Domain 2 extractors."""
@@ -319,17 +391,6 @@ def create_default_registry() -> ExtractionBackendRegistry:
     return reg
 
 
-def load_extractor_plugin(plugin_path: str | Path, registry: ExtractionBackendRegistry) -> None:
-    """Dynamically load a third-party extractor plugin exposing `register(registry)`."""
-    p = Path(plugin_path).resolve()
-    if not p.is_file():
-        raise FileNotFoundError(f"Extractor plugin not found: {p}")
-    spec = importlib.util.spec_from_file_location(f"byomocap_extractor_plugin_{p.stem}", str(p))
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Unable to load plugin spec from {p}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    register_fn: Callable[[ExtractionBackendRegistry], Any] | None = getattr(mod, "register", None)
-    if not callable(register_fn):
-        raise AttributeError(f"Extractor plugin {p} must define a callable `register(registry)` function.")
-    register_fn(registry)
+def load_extractor_plugin(plugin_path: str | Path, registry: ExtractionBackendRegistry) -> Path:
+    """Convenience wrapper delegating to `registry.load_plugin(plugin_path)`."""
+    return registry.load_plugin(plugin_path)
