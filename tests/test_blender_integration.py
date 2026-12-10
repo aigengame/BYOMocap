@@ -567,3 +567,223 @@ assert 40.0 <= p_deg <= 50.0, f"palm roll {{p_deg}}"
     )
     roll_check = _run_blender(blender_bin, [str(fbx_blend), "--python", str(roll_script)])
     assert "ROLL_CHECK" in roll_check.stdout
+
+
+def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> None:
+    """Verify SMPL-free CanonicalMotion v3 (.npz) + canonical_to_ctrl rig profile end-to-end in Blender."""
+    if str(SCRIPTS_LOCAL) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_LOCAL))
+    import motion_contract as mc
+
+    blender_bin = _resolve_blender()
+    base_profile_path = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
+    sample_v2 = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    assert sample_v2.is_file(), f"Missing bundled showcase sample: {sample_v2}"
+
+    # 1. Build a pure canonical_to_ctrl RigProfile (zero smpl_to_ctrl key!)
+    prof_data = json.loads(base_profile_path.read_text(encoding="utf-8"))
+    smpl_map = prof_data.pop("smpl_to_ctrl")
+    prof_data["canonical_to_ctrl"] = {
+        mc.SMPL_INDEX_TO_CANONICAL[int(k)]: v
+        for k, v in smpl_map.items()
+        if int(k) in mc.SMPL_INDEX_TO_CANONICAL
+    }
+    canonical_profile = tmp_path / "canonical_profile.json"
+    canonical_profile.write_text(json.dumps(prof_data, indent=2), encoding="utf-8")
+
+    # 2. Emit a v3 CanonicalMotion NPZ (tagged as commercial_clean / gem_soma schema, zero SMPL keys on disk)
+    lifted = mc.load_canonical_motion(sample_v2)
+    lifted.backend = "gem_soma"
+    lifted.source_skeleton = "somaskel77"
+    lifted.license_tier = "commercial_clean"
+    v3_npz = tmp_path / "thrust_canonical_v3.npz"
+    mc.save_canonical_motion_v3(lifted, v3_npz)
+
+    # 3. Generate MIT procedural rig and run retarget_coupled_ik.py strictly on v3 NPZ + canonical_to_ctrl
+    test_rig = tmp_path / "test_rig_v3.blend"
+    _run_blender(
+        blender_bin,
+        ["--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--", "--out", str(test_rig)],
+    )
+
+    ik_cfg = tmp_path / "v3_smoke.json"
+    ik_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "tag": "ci_v3_thrust",
+                    "action": "ci_v3_thrust",
+                    "npz": str(v3_npz),
+                    "f_start": 0,
+                    "f_end": 20,
+                    "target_frames": 12,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "front_hand": "R",
+                    "gate4_contract": "linear_thrust",
+                }
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    out_blend = tmp_path / "v3_out.blend"
+    out_glb = tmp_path / "anim_v3.glb"
+    eval_dir = tmp_path / "eval_v3"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(ik_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(canonical_profile),
+            "--blend-out",
+            str(out_blend),
+            "--anims-out",
+            str(out_glb),
+            "--eval-dir",
+            str(eval_dir),
+            "--tag",
+            "ci_v3",
+        ],
+    )
+    assert out_blend.is_file()
+    _assert_anims_only_glb(out_glb, {"ci_v3_thrust"})
+
+    sc_path = eval_dir / "ci_v3_ci_v3_thrust_scorecard.json"
+    assert sc_path.is_file(), f"Missing v3 scorecard: {sc_path}"
+    sc_v3 = json.loads(sc_path.read_text(encoding="utf-8"))
+    _assert_scorecard_valid(sc_v3, expected_action="ci_v3_thrust", expected_frames=12)
+
+    # 4. Run legacy v2 on the exact same rig and verify v2 vs v3 numerical parity
+    ik_v2_cfg = tmp_path / "v2_parity.json"
+    ik_v2_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "tag": "ci_v2_thrust",
+                    "action": "ci_v2_thrust",
+                    "npz": str(sample_v2),
+                    "f_start": 0,
+                    "f_end": 20,
+                    "target_frames": 12,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "front_hand": "R",
+                    "gate4_contract": "linear_thrust",
+                }
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    eval_v2 = tmp_path / "eval_v2"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(ik_v2_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(base_profile_path),
+            "--eval-dir",
+            str(eval_v2),
+            "--tag",
+            "ci_v2",
+        ],
+    )
+    sc_v2 = json.loads((eval_v2 / "ci_v2_ci_v2_thrust_scorecard.json").read_text(encoding="utf-8"))
+    assert abs(sc_v3["G3_weapon_lock"]["max_ge_R_cm"] - sc_v2["G3_weapon_lock"]["max_ge_R_cm"]) < 0.05
+    assert abs(sc_v3["G3_weapon_lock"]["max_ge_L_cm"] - sc_v2["G3_weapon_lock"]["max_ge_L_cm"]) < 0.05
+    assert abs(sc_v3["G2_biomechanics"]["min_sole_cm"] - sc_v2["G2_biomechanics"]["min_sole_cm"]) < 0.05
+    assert abs(sc_v3["G2_biomechanics"]["max_wb_R_deg"] - sc_v2["G2_biomechanics"]["max_wb_R_deg"]) < 0.5
+    assert abs(sc_v3["G1_gameplay_contract"]["max_tip_forward_m"] - sc_v2["G1_gameplay_contract"]["max_tip_forward_m"]) < 0.02
+
+    # 5. Pure SOMA-77 synthetic clip (zero SMPL origin) through soma77_to_canonical_v3 -> Blender Coupled IK
+    import numpy as np
+
+    T_s = 14
+    J_s = len(mc.SOMA77_JOINT_NAMES)
+    idx_s = mc.SOMA77_JOINT_INDEX
+    R_soma = np.broadcast_to(np.eye(3, dtype=np.float64), (T_s, J_s, 3, 3)).copy()
+    P_soma = np.zeros((T_s, J_s, 3), dtype=np.float64)
+    for jname, xyz in {
+        "Hips": (0.0, 0.95, 0.0), "Spine1": (0.0, 1.08, 0.0), "Spine2": (0.0, 1.22, 0.0),
+        "Chest": (0.0, 1.38, 0.0), "Neck1": (0.0, 1.50, 0.0), "Head": (0.0, 1.65, 0.0),
+        "LeftLeg": (0.10, 0.92, 0.0), "LeftShin": (0.10, 0.50, 0.0), "LeftFoot": (0.10, 0.08, 0.0), "LeftToeBase": (0.10, 0.02, 0.14),
+        "RightLeg": (-0.10, 0.92, 0.0), "RightShin": (-0.10, 0.50, 0.0), "RightFoot": (-0.10, 0.08, 0.0), "RightToeBase": (-0.10, 0.02, 0.14),
+        "LeftArm": (0.18, 1.42, 0.0), "LeftForeArm": (0.46, 1.42, 0.0), "LeftHand": (0.30, 1.15, 0.45),
+        "RightArm": (-0.18, 1.42, 0.0), "RightForeArm": (-0.46, 1.42, 0.0), "RightHand": (-0.15, 1.12, 0.25),
+    }.items():
+        P_soma[:, idx_s[jname], :] = np.asarray(xyz, dtype=np.float64)
+    for side, sgn in (("Left", +1.0), ("Right", -1.0)):
+        wxyz = P_soma[0, idx_s[f"{side}Hand"]]
+        P_soma[:, idx_s[f"{side}HandThumb1"]] = wxyz + np.array([0.02 * sgn, 0.0, 0.03])
+        P_soma[:, idx_s[f"{side}HandThumb2"]] = wxyz + np.array([0.04 * sgn, 0.0, 0.06])
+        P_soma[:, idx_s[f"{side}HandThumb3"]] = wxyz + np.array([0.06 * sgn, -0.02, 0.08])
+        for fname, z_off in (("Index", 0.035), ("Middle", 0.01), ("Ring", -0.015), ("Pinky", -0.035)):
+            P_soma[:, idx_s[f"{side}Hand{fname}1"]] = wxyz + np.array([0.04 * sgn, 0.0, z_off])
+            P_soma[:, idx_s[f"{side}Hand{fname}2"]] = wxyz + np.array([0.08 * sgn, 0.0, z_off])
+            P_soma[:, idx_s[f"{side}Hand{fname}3"]] = wxyz + np.array([0.11 * sgn, -0.03, z_off])
+            P_soma[:, idx_s[f"{side}Hand{fname}4"]] = wxyz + np.array([0.11 * sgn, -0.06, z_off])
+
+    soma_motion = mc.soma77_to_canonical_v3(R_soma, P_soma, fps=30.0)
+    soma_v3_npz = tmp_path / "pure_soma77_v3.npz"
+    mc.save_canonical_motion_v3(soma_motion, soma_v3_npz)
+
+    soma_cfg = tmp_path / "soma_smoke.json"
+    soma_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "tag": "ci_soma_thrust",
+                    "action": "ci_soma_thrust",
+                    "npz": str(soma_v3_npz),
+                    "f_start": 0,
+                    "f_end": 13,
+                    "target_frames": 10,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "front_hand": "L",
+                    "gate4_contract": "linear_thrust",
+                }
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    soma_glb = tmp_path / "anim_soma.glb"
+    eval_soma = tmp_path / "eval_soma"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(soma_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(canonical_profile),
+            "--anims-out",
+            str(soma_glb),
+            "--eval-dir",
+            str(eval_soma),
+            "--tag",
+            "ci_soma",
+        ],
+    )
+    _assert_anims_only_glb(soma_glb, {"ci_soma_thrust"})
+    sc_soma = json.loads((eval_soma / "ci_soma_ci_soma_thrust_scorecard.json").read_text(encoding="utf-8"))
+    _assert_scorecard_valid(sc_soma, expected_action="ci_soma_thrust", expected_frames=10)
+

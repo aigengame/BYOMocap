@@ -40,6 +40,21 @@ super_resolution:
   target_resolution: "1920x1080"
   crf: 15
 
+# Pluggable Domain 2 3D extraction configuration (`scripts/local/run_extract.py --config`)
+# - "flowhmr_wilor": research_noncommercial default (SMPL-H + WiLoR-mini/MANO)
+# - "gem_soma": commercial_clean SMPL-free backend (NVIDIA GEM-X SOMA-77 whole-body)
+extraction:
+  backend: "flowhmr_wilor"
+  camera_mode: "static"
+  backends:
+    flowhmr_wilor:
+      also_latest: false
+      det_imgsz_max: 1280
+      wrist_roi: "fallback"
+    gem_soma:
+      postprocess: true
+      device: "cuda"
+
 body_mocap:
   engine: "FlowHMR"
   default_checkpoint: "flowhmr_base"

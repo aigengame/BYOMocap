@@ -30,6 +30,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import ik_core as base
+import motion_contract as mc
 import retarget_strategies as strat
 import validate_motion as g4
 
@@ -247,7 +248,7 @@ def retarget_decoupled_action(
     registry: strat.StrategyRegistry | None = None,
     config_dir: Path | None = None,
 ):
-    """Retarget a SMPL-H `.npz` clip using `StrategyRegistry`, `RigProfile["weapon_spec"]`, and `FrameSolverState`."""
+    """Retarget a `CanonicalMotion v3` or legacy SMPL-H `v2` `.npz` clip via `StrategyRegistry` & `FrameSolverState`."""
     reg = registry if registry is not None else strat.create_default_registry()
     cfg = strat.validate_action_recipe(cfg, solver="coupled_ik", registry=reg)
     weapon_spec = strat.resolve_weapon_spec(profile)
@@ -282,14 +283,19 @@ def retarget_decoupled_action(
     r_preset, l_preset = cfg["r_preset"], cfg["l_preset"]
 
     npz_path = _resolve_npz_path(cfg["npz"], config_dir=config_dir)
-    data = np.load(npz_path)
+    motion = mc.load_canonical_motion(npz_path)
 
-    src_fps = float(data["fps"][0])
-    go_all = data["global_orient"]
-    bp_all = data["body_pose"]
-    tr_all = data["transl"]
-    j3_all = data["joints_3d"]
-    N_all = len(go_all)
+    src_fps = float(motion.fps)
+    rot_all = motion.joint_rot_world  # (N_all, J, 3, 3)
+    tr_all = motion.root_transl  # (N_all, 3)
+    j3_all = motion.joint_pos_world  # (N_all, J, 3)
+    N_all = motion.num_frames
+
+    idx_hips = motion.joint_index("hips")
+    idx_foot_l = motion.joint_index("foot.L")
+    idx_foot_r = motion.joint_index("foot.R")
+    idx_hand_l = motion.joint_index("hand.L")
+    idx_hand_r = motion.joint_index("hand.R")
 
     if "t_start" in cfg and "t_end" in cfg:
         i0 = max(0, min(N_all - 2, int(round(cfg["t_start"] * src_fps))))
@@ -299,53 +305,53 @@ def retarget_decoupled_action(
         i1 = min(N_all - 1, int(cfg.get("f_end", N_all - 1)))
 
     sigma = float(cfg.get("smooth_sigma", 1.2))
-    go_w = strat.gaussian_smooth_1d(go_all[i0 : i1 + 1], sigma=sigma)
-    bp_w = strat.gaussian_smooth_1d(bp_all[i0 : i1 + 1], sigma=sigma)
     tr_w = strat.gaussian_smooth_1d(tr_all[i0 : i1 + 1], sigma=sigma)
 
     target_frames = int(cfg.get("target_frames", 47))
     if bool(cfg.get("ping_pong_loop", False)):
         u = np.linspace(0.0, 1.0, target_frames, dtype=np.float64)
         src_u = 0.5 * (1.0 - np.cos(2.0 * math.pi * u))
-        grid = src_u * max(len(go_w) - 1, 1)
+        grid = src_u * max(len(tr_w) - 1, 1)
     else:
-        grid = build_timing_sample_grid(len(go_w), target_frames, cfg.get("timing_knots"))
-    go = resample_array_at_grid(go_w, grid)
-    bp = resample_array_at_grid(bp_w, grid)
+        grid = build_timing_sample_grid(len(tr_w), target_frames, cfg.get("timing_knots"))
+    rot_w = mc.smooth_and_resample_rotations(rot_all[i0 : i1 + 1], grid, sigma=sigma)
     tr = resample_array_at_grid(tr_w, grid)
     j3_w = strat.gaussian_smooth_1d(j3_all[i0 : i1 + 1], sigma=sigma)
     j3 = resample_array_at_grid(j3_w, grid)
 
-    # Optional hand-pose observation stream (WiLoR)
-    has_hands = ("palm_normal_world" in data) and ("thumb_axis_world" in data) and bool(cfg.get("use_hand_obs", True))
+    # Optional hand-pose observation stream (WiLoR or SOMA-77 derived)
+    has_hands = (
+        motion.palm_normal_world is not None
+        and motion.thumb_axis_world is not None
+        and motion.hand_conf is not None
+        and bool(cfg.get("use_hand_obs", True))
+    )
     if has_hands:
-        h_palm_gv = resample_array_at_grid(data["palm_normal_world"][i0 : i1 + 1], grid)
-        h_thumb_gv = resample_array_at_grid(data["thumb_axis_world"][i0 : i1 + 1], grid)
-        h_conf = resample_array_at_grid(data["hand_conf"][i0 : i1 + 1], grid)
-        h_curl = resample_array_at_grid(data["finger_curl"][i0 : i1 + 1], grid) if "finger_curl" in data else None
+        h_palm_gv = resample_array_at_grid(motion.palm_normal_world[i0 : i1 + 1], grid)
+        h_thumb_gv = resample_array_at_grid(motion.thumb_axis_world[i0 : i1 + 1], grid)
+        h_conf = resample_array_at_grid(motion.hand_conf[i0 : i1 + 1], grid)
+        h_curl = (
+            resample_array_at_grid(motion.finger_curl[i0 : i1 + 1], grid)
+            if motion.finger_curl is not None
+            else None
+        )
     else:
         h_palm_gv = h_thumb_gv = h_conf = h_curl = None
 
     # Optional external video priors (canonical names with legacy npz key support for showcase data)
-    jump_key = "jump_z_m" if "jump_z_m" in data else ("video_jump_z_m" if "video_jump_z_m" in data else None)
-    pitch_key = (
-        "weapon_pitch_deg"
-        if "weapon_pitch_deg" in data
-        else ("video_staff_pitch_deg" if "video_staff_pitch_deg" in data else None)
-    )
     vid_jump_z = (
-        resample_array_at_grid(data[jump_key][i0 : i1 + 1], grid)
-        if jump_key is not None and bool(cfg.get("use_video_jump", False))
+        resample_array_at_grid(motion.jump_z_m[i0 : i1 + 1], grid)
+        if motion.jump_z_m is not None and bool(cfg.get("use_video_jump", False))
         else None
     )
     vid_pitch_deg = (
-        resample_array_at_grid(data[pitch_key][i0 : i1 + 1], grid)
-        if pitch_key is not None and bool(cfg.get("use_video_pitch", False))
+        resample_array_at_grid(motion.weapon_pitch_deg[i0 : i1 + 1], grid)
+        if motion.weapon_pitch_deg is not None and bool(cfg.get("use_video_pitch", False))
         else None
     )
 
-    smpl_hip_y = float(np.median(j3_all[:, 0, 1]))
-    smpl_ank_y = float(np.median(np.minimum(j3_all[:, 7, 1], j3_all[:, 8, 1])))
+    src_hip_y = float(np.median(j3_all[:, idx_hips, 1]))
+    src_ank_y = float(np.median(np.minimum(j3_all[:, idx_foot_l, 1], j3_all[:, idx_foot_r, 1])))
     mw = arm.matrix_world
     def_bones = (profile or {}).get("def_bones") or {}
     hips_def = def_bones.get("hips", "DEF-hips")
@@ -356,13 +362,19 @@ def retarget_decoupled_action(
     ws_hip_z = (mw @ arm.data.bones[hips_def].head_local).z
     ws_ank_z = (mw @ arm.data.bones[foot_l_def].head_local).z
     default_chest_z = (mw @ arm.data.bones[chest_def].head_local).z
-    leg_ratio = (ws_hip_z - ws_ank_z) / max(smpl_hip_y - smpl_ank_y, 0.35)
+    leg_ratio = (ws_hip_z - ws_ank_z) / max(src_hip_y - src_ank_y, 0.35)
 
     yaw_deg = cfg.get("yaw_deg", None)
     if yaw_deg is None:
         fwd_acc = Vector((0.0, 0.0, 0.0))
         for t in range(target_frames // 5, max(target_frames // 5 + 1, (4 * target_frames) // 5)):
-            R0 = base.R_GV2BL @ base.axis_angle_to_mat3(go[t]) @ base.R_GV2BL_T
+            m0 = rot_w[t, idx_hips]
+            R_h_yup = Matrix((
+                (float(m0[0, 0]), float(m0[0, 1]), float(m0[0, 2])),
+                (float(m0[1, 0]), float(m0[1, 1]), float(m0[1, 2])),
+                (float(m0[2, 0]), float(m0[2, 1]), float(m0[2, 2])),
+            ))
+            R0 = base.R_GV2BL @ R_h_yup @ base.R_GV2BL_T
             fwd = R0 @ Vector((0.0, -1.0, 0.0))
             fwd.z = 0.0
             if fwd.length > 1e-4:
@@ -376,7 +388,7 @@ def retarget_decoupled_action(
     ]
     xy_origin = Vector((root_bl[0].x, root_bl[0].y, 0.0))
     xy_scale = float(cfg.get("xy_motion_scale", 0.35))
-    z_base_smpl = float(np.percentile([p.z for p in root_bl], 12))
+    z_base_src = float(np.percentile([p.z for p in root_bl], 12))
     hips_rest_pos = mw @ arm.data.bones["CTRL-hips"].head_local
 
     # Pass 1: Apply real-human body prior to measure grounding + live shoulders, elbows & wrists
@@ -390,13 +402,14 @@ def retarget_decoupled_action(
     j3_wr_arr = np.zeros((target_frames, 3), dtype=np.float64)
 
     for t in range(target_frames):
-        R_bl = base.build_smpl_global_rots_bl(go[t], bp[t], R_yaw)
+        R_bl = base.build_canonical_global_rots_bl(rot_w[t], motion.joint_names, R_yaw)
         dp_xy = (Vector((root_bl[t].x, root_bl[t].y, 0.0)) - xy_origin) * leg_ratio * xy_scale
-        dp_z = (root_bl[t].z - z_base_smpl) * leg_ratio
+        dp_z = (root_bl[t].z - z_base_src) * leg_ratio
         h_world = hips_rest_pos + Vector((dp_xy.x, dp_xy.y, dp_z))
-        base.set_pose_bone_world_transform(arm, arm.pose.bones["CTRL-hips"], h_world, R_bl[0] @ M_align["CTRL-hips"])
-        for sj, bn in base.BODY_MAP[1:]:
-            base.set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_bl[sj] @ M_align[bn])
+        base.set_pose_bone_world_transform(arm, arm.pose.bones["CTRL-hips"], h_world, R_bl["hips"] @ M_align["CTRL-hips"])
+        for cj, bn in base.CANONICAL_BODY_MAP[1:]:
+            if cj in R_bl and bn in arm.pose.bones and bn in M_align:
+                base.set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_bl[cj] @ M_align[bn])
         for side in ("L", "R"):
             arm.pose.bones[f"CTRL-forearm.{side}"].rotation_euler.y = 0.0
             arm.pose.bones[f"CTRL-clavicle.{side}"].rotation_euler = (0.0, 0.0, 0.0)
@@ -406,8 +419,8 @@ def retarget_decoupled_action(
         zr = (mw @ arm.pose.bones[foot_r_def].head).z - sole_offsets["R"]
         sole_zs.append(min(zl, zr))
 
-        wl_gv = R_yaw @ (base.R_GV2BL @ Vector((float(j3[t, 20, 0]), float(j3[t, 20, 1]), float(j3[t, 20, 2]))))
-        wr_gv = R_yaw @ (base.R_GV2BL @ Vector((float(j3[t, 21, 0]), float(j3[t, 21, 1]), float(j3[t, 21, 2]))))
+        wl_gv = R_yaw @ (base.R_GV2BL @ Vector((float(j3[t, idx_hand_l, 0]), float(j3[t, idx_hand_l, 1]), float(j3[t, idx_hand_l, 2]))))
+        wr_gv = R_yaw @ (base.R_GV2BL @ Vector((float(j3[t, idx_hand_r, 0]), float(j3[t, idx_hand_r, 1]), float(j3[t, idx_hand_r, 2]))))
         j3_wl_arr[t] = (wl_gv.x, wl_gv.y, wl_gv.z)
         j3_wr_arr[t] = (wr_gv.x, wr_gv.y, wr_gv.z)
 
@@ -458,12 +471,12 @@ def retarget_decoupled_action(
                 Rs2 = Matrix.Rotation(sp * 0.35, 3, "Z")
                 Rs3 = Matrix.Rotation(sp * 0.35, 3, "Z")
                 mf = mocap_frames[t]
-                R_bl = list(mf["R_bl"])
-                R_bl[0] = Rp @ R_bl[0]
-                R_bl[3] = Rs1 @ Rp @ R_bl[3]
-                R_bl[6] = Rs2 @ Rs1 @ Rp @ R_bl[6]
-                R_bl[9] = Rs3 @ Rs2 @ Rs1 @ Rp @ R_bl[9]
-                R_bl[12] = Rs3 @ Rs2 @ Rs1 @ Rp @ R_bl[12]
+                R_bl = dict(mf["R_bl"])
+                R_bl["hips"] = Rp @ R_bl["hips"]
+                R_bl["spine.001"] = Rs1 @ Rp @ R_bl["spine.001"]
+                R_bl["spine.002"] = Rs2 @ Rs1 @ Rp @ R_bl["spine.002"]
+                R_bl["spine.003"] = Rs3 @ Rs2 @ Rs1 @ Rp @ R_bl["spine.003"]
+                R_bl["neck"] = Rs3 @ Rs2 @ Rs1 @ Rp @ R_bl["neck"]
                 mf["R_bl"] = R_bl
 
     # Transform WiLoR hand observation vectors into Blender Z-up world
@@ -581,12 +594,13 @@ def retarget_decoupled_action(
         mf = mocap_frames[t]
         R_bl = mf["R_bl"]
         h_world = mf["h_world"] + Vector((0.0, 0.0, dz_gnd))
-        base.set_pose_bone_world_transform(arm, arm.pose.bones["CTRL-hips"], h_world, R_bl[0] @ M_align["CTRL-hips"])
+        base.set_pose_bone_world_transform(arm, arm.pose.bones["CTRL-hips"], h_world, R_bl["hips"] @ M_align["CTRL-hips"])
         skip_arm_fk = arm_mode in ("ik-hand", "weapon-2hand")
-        for sj, bn in base.BODY_MAP[1:]:
+        for cj, bn in base.CANONICAL_BODY_MAP[1:]:
             if skip_arm_fk and ("upper_arm" in bn or "forearm" in bn or "hand" in bn):
                 continue
-            base.set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_bl[sj] @ M_align[bn])
+            if cj in R_bl and bn in arm.pose.bones and bn in M_align:
+                base.set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_bl[cj] @ M_align[bn])
         for side in ("L", "R"):
             if not skip_arm_fk:
                 arm.pose.bones[f"CTRL-forearm.{side}"].rotation_euler.y = 0.0
