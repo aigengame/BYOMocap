@@ -9,14 +9,21 @@ import json
 import math
 import ntpath
 import os
+import sys
 import numpy as np
 import bpy
 from mathutils import Euler, Matrix, Quaternion, Vector
 
-# SMPL 22-joint parent indices: 0=Pelvis, 1..21 correspond to body_pose[0..20]
-SMPL_PARENTS = [-1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 12, 13, 14, 16, 17, 18, 19]
+_IK_CORE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _IK_CORE_DIR not in sys.path:
+    sys.path.insert(0, _IK_CORE_DIR)
 
-# Proper rotation SMPL Y-up (+Y up, +Z facing, +X left) -> Blender Z-up (+Z up, -Y facing, +X left), det = +1
+import motion_contract as mc
+
+# SMPL 22-joint parent indices: 0=Pelvis, 1..21 correspond to body_pose[0..20]
+SMPL_PARENTS = list(mc.SMPL22_PARENTS)
+
+# Proper rotation canonical Y-up (+Y up, +Z facing, +X left) -> Blender Z-up (+Z up, -Y facing, +X left), det = +1
 R_GV2BL = Matrix((
     (1.0,  0.0,  0.0),
     (0.0,  0.0, -1.0),
@@ -24,29 +31,32 @@ R_GV2BL = Matrix((
 ))
 R_GV2BL_T = R_GV2BL.transposed()
 
-DEFAULT_BODY_MAP = [
-    (0,  "CTRL-hips"),
-    (3,  "CTRL-spine.001"),
-    (6,  "CTRL-spine.002"),
-    (9,  "CTRL-spine.003"),
-    (12, "CTRL-neck"),
-    (15, "CTRL-head"),
-    (1,  "CTRL-thigh.L"),
-    (4,  "CTRL-shin.L"),
-    (7,  "CTRL-foot.L"),
-    (10, "CTRL-toe.L"),
-    (2,  "CTRL-thigh.R"),
-    (5,  "CTRL-shin.R"),
-    (8,  "CTRL-foot.R"),
-    (11, "CTRL-toe.R"),
-    (16, "CTRL-upper_arm.L"),
-    (18, "CTRL-forearm.L"),
-    (20, "CTRL-hand.L"),
-    (17, "CTRL-upper_arm.R"),
-    (19, "CTRL-forearm.R"),
-    (21, "CTRL-hand.R"),
+DEFAULT_CANONICAL_BODY_MAP: list[tuple[str, str]] = [
+    ("hips", "CTRL-hips"),
+    ("spine.001", "CTRL-spine.001"),
+    ("spine.002", "CTRL-spine.002"),
+    ("spine.003", "CTRL-spine.003"),
+    ("neck", "CTRL-neck"),
+    ("head", "CTRL-head"),
+    ("thigh.L", "CTRL-thigh.L"),
+    ("shin.L", "CTRL-shin.L"),
+    ("foot.L", "CTRL-foot.L"),
+    ("toe.L", "CTRL-toe.L"),
+    ("thigh.R", "CTRL-thigh.R"),
+    ("shin.R", "CTRL-shin.R"),
+    ("foot.R", "CTRL-foot.R"),
+    ("toe.R", "CTRL-toe.R"),
+    ("upper_arm.L", "CTRL-upper_arm.L"),
+    ("forearm.L", "CTRL-forearm.L"),
+    ("hand.L", "CTRL-hand.L"),
+    ("upper_arm.R", "CTRL-upper_arm.R"),
+    ("forearm.R", "CTRL-forearm.R"),
+    ("hand.R", "CTRL-hand.R"),
 ]
 
+DEFAULT_BODY_MAP = [(mc.CANONICAL_TO_SMPL_INDEX[cj], bn) for cj, bn in DEFAULT_CANONICAL_BODY_MAP]
+
+CANONICAL_BODY_MAP: list[tuple[str, str]] = list(DEFAULT_CANONICAL_BODY_MAP)
 BODY_MAP = list(DEFAULT_BODY_MAP)
 DEFAULT_GRIP_RADIUS_M = 0.019  # Default fallback grip radius when RigProfile omits weapon_spec.grip_radius_m
 
@@ -107,11 +117,38 @@ def load_rig_profile(path: str | None) -> dict:
                 "mch_grip_r_bone": "MCH-grip.R",
                 "mch_grip_l_bone": "MCH-grip.L",
             },
+            "ctrl_bones": dict(DEFAULT_CANONICAL_BODY_MAP),
             "smpl_to_ctrl": {str(k): v for k, v in DEFAULT_BODY_MAP},
         }
-    global BODY_MAP
-    if "smpl_to_ctrl" in prof:
-        BODY_MAP = [(int(k), v) for k, v in prof["smpl_to_ctrl"].items()]
+    global BODY_MAP, CANONICAL_BODY_MAP
+    if "ctrl_bones" in prof and isinstance(prof["ctrl_bones"], dict):
+        # Always preserve topological parent-before-child order from CANONICAL_JOINT_NAMES
+        # regardless of JSON key order, because set_pose_bone_world_rot() reads parent world matrices.
+        raw_ctrl = prof["ctrl_bones"]
+        CANONICAL_BODY_MAP = [
+            (cj, str(raw_ctrl[cj]))
+            for cj in mc.CANONICAL_JOINT_NAMES
+            if cj in raw_ctrl
+        ]
+        BODY_MAP = [
+            (mc.CANONICAL_TO_SMPL_INDEX[cj], bn)
+            for cj, bn in CANONICAL_BODY_MAP
+            if cj in mc.CANONICAL_TO_SMPL_INDEX
+        ]
+    elif "smpl_to_ctrl" in prof and isinstance(prof["smpl_to_ctrl"], dict):
+        smpl_by_int = {int(k): str(v) for k, v in prof["smpl_to_ctrl"].items()}
+        CANONICAL_BODY_MAP = [
+            (cj, smpl_by_int[mc.CANONICAL_TO_SMPL_INDEX[cj]])
+            for cj in mc.CANONICAL_JOINT_NAMES
+            if mc.CANONICAL_TO_SMPL_INDEX[cj] in smpl_by_int
+        ]
+        BODY_MAP = [
+            (mc.CANONICAL_TO_SMPL_INDEX[cj], bn)
+            for cj, bn in CANONICAL_BODY_MAP
+        ]
+    else:
+        CANONICAL_BODY_MAP = list(DEFAULT_CANONICAL_BODY_MAP)
+        BODY_MAP = list(DEFAULT_BODY_MAP)
     return prof
 
 
@@ -157,31 +194,62 @@ def build_smpl_global_rots_bl(global_orient_t, body_pose_t, R_yaw: Matrix) -> li
     return [R_conv @ R @ R_GV2BL_T for R in R_smpl]
 
 
+def build_canonical_global_rots_bl(
+    joint_rot_world_t: np.ndarray,
+    joint_names: tuple[str, ...],
+    R_yaw: Matrix,
+) -> dict[str, Matrix]:
+    """Convert canonical Y-up world rotation matrices `(J, 3, 3)` to Blender Z-up `{joint_name: Matrix}`."""
+    R_conv = R_yaw @ R_GV2BL
+    out: dict[str, Matrix] = {}
+    for j, name in enumerate(joint_names):
+        m = joint_rot_world_t[j]
+        R_yup = Matrix((
+            (float(m[0, 0]), float(m[0, 1]), float(m[0, 2])),
+            (float(m[1, 0]), float(m[1, 1]), float(m[1, 2])),
+            (float(m[2, 0]), float(m[2, 1]), float(m[2, 2])),
+        ))
+        out[name] = R_conv @ R_yup @ R_GV2BL_T
+    return out
+
+
 def compute_rest_alignment(arm, body_map=None) -> dict:
-    """Compute exact rest-pose matrices mapping canonical SMPL T-pose to any A-pose/T-pose rig."""
+    """Compute exact rest-pose matrices mapping canonical T-pose to any A-pose/T-pose rig."""
     mw = arm.matrix_world
     R_mw = mw.to_3x3()
-    bmap = body_map or BODY_MAP
-    smpl_t_by_idx = {
-        0:  Vector((0.0,  0.0,  1.0)), 3:  Vector((0.0,  0.0,  1.0)),
-        6:  Vector((0.0,  0.0,  1.0)), 9:  Vector((0.0,  0.0,  1.0)),
-        12: Vector((0.0,  0.0,  1.0)), 15: Vector((0.0,  0.0,  1.0)),
-        1:  Vector((0.0,  0.0, -1.0)), 4:  Vector((0.0,  0.0, -1.0)),
-        7:  Vector((0.0, -1.0,  0.0)), 10: Vector((0.0, -1.0,  0.0)),
-        2:  Vector((0.0,  0.0, -1.0)), 5:  Vector((0.0,  0.0, -1.0)),
-        8:  Vector((0.0, -1.0,  0.0)), 11: Vector((0.0, -1.0,  0.0)),
-        16: Vector((+1.0, 0.0,  0.0)), 18: Vector((+1.0, 0.0,  0.0)), 20: Vector((+1.0, 0.0,  0.0)),
-        17: Vector((-1.0, 0.0,  0.0)), 19: Vector((-1.0, 0.0,  0.0)), 21: Vector((-1.0, 0.0,  0.0)),
+    bmap = body_map if body_map is not None else CANONICAL_BODY_MAP
+    canonical_t_by_name = {
+        "hips": Vector((0.0, 0.0, 1.0)),
+        "spine.001": Vector((0.0, 0.0, 1.0)),
+        "spine.002": Vector((0.0, 0.0, 1.0)),
+        "spine.003": Vector((0.0, 0.0, 1.0)),
+        "neck": Vector((0.0, 0.0, 1.0)),
+        "head": Vector((0.0, 0.0, 1.0)),
+        "thigh.L": Vector((0.0, 0.0, -1.0)),
+        "shin.L": Vector((0.0, 0.0, -1.0)),
+        "foot.L": Vector((0.0, -1.0, 0.0)),
+        "toe.L": Vector((0.0, -1.0, 0.0)),
+        "thigh.R": Vector((0.0, 0.0, -1.0)),
+        "shin.R": Vector((0.0, 0.0, -1.0)),
+        "foot.R": Vector((0.0, -1.0, 0.0)),
+        "toe.R": Vector((0.0, -1.0, 0.0)),
+        "upper_arm.L": Vector((+1.0, 0.0, 0.0)),
+        "forearm.L": Vector((+1.0, 0.0, 0.0)),
+        "hand.L": Vector((+1.0, 0.0, 0.0)),
+        "upper_arm.R": Vector((-1.0, 0.0, 0.0)),
+        "forearm.R": Vector((-1.0, 0.0, 0.0)),
+        "hand.R": Vector((-1.0, 0.0, 0.0)),
     }
-    arm_indices = {16, 17, 18, 19, 20, 21}
+    arm_names = {"upper_arm.L", "upper_arm.R", "forearm.L", "forearm.R", "hand.L", "hand.R"}
     M_align = {}
-    for sj, bn in bmap:
+    for key, bn in bmap:
         if bn not in arm.data.bones:
             continue
+        cname = mc.SMPL_INDEX_TO_CANONICAL.get(int(key)) if isinstance(key, int) else str(key)
         b = arm.data.bones[bn]
         R_rest = (mw @ b.matrix_local).to_3x3()
-        t_dir = smpl_t_by_idx.get(sj)
-        if sj in arm_indices and t_dir is not None:
+        t_dir = canonical_t_by_name.get(cname) if cname is not None else None
+        if cname in arm_names and t_dir is not None:
             ws_dir = (R_mw @ (b.tail_local - b.head_local)).normalized()
             R_t_to_ws = t_dir.rotation_difference(ws_dir).to_matrix()
             M_align[bn] = R_t_to_ws.transposed() @ R_rest
