@@ -24,7 +24,9 @@
 
 告别千篇一律的现成动作包与高成本棚拍：用**你自选**的 AI 视频模型（`MiniMax-H3`、`Wan` 等）与算力（本地 CUDA 或 Colab）“执导” **Jet**，将提取出的高精度 3D 动作直接重定向至**你自己的游戏角色**（`glTF 2.0`）——稳健贴地、`< 4 mm` 双手持械锁定、60fps 开箱即用。同时内置通用 FBX / Mixamo 重定向器（`scripts/local/retarget_fbx.py`），**打通双源动作闭环：AI 视频负责定制招式，Mixamo 或商业光学动捕 FBX 补齐基础移动与常规动作**，复用同一套 `rig_profile.json`、求解器与 `--anims-out` 导出契约。
 
-原生支持 **双模式运行**：既可将本仓库直接装入 `ComfyUI/custom_nodes/BYOMocap`，通过内置子进程隔离自定义节点实现 **第 2–7 步全链路 ComfyUI E2E 编排**（已在 Colab L4 上以参考工作流开源 33B **MiniMax-H3** → `1080p SPAN` → `FlowHMR + WiLoR` → headless `Blender 5.2` 耦合 IK 单次 prompt 实测跑通单段 I2V `13m55s` 与两段式 FLF2V + 拼接 `26m01s`），也可以 **独立模块化 CLI 模式** 按需单独调用、组合或重跑任意步骤。Domain 2 原生采用 **可插拔 3D HMR（3D 人体动作恢复）后端** 架构——按需切换商用合规（SMPL-free）的 **`GEM-SOMA`**（`NVIDIA GEM-X + SOMA-X` 单阶段全身+手部恢复）或研究默认的 **`FlowHMR + WiLoR`**，亦支持通过 `--plugin` 扩展自定义后端。下游 3D HMR 单条约 `2–3.5 分钟`（12 GB+ 显存可跑 `GEM-SOMA` / 16 GB+ 显存可跑 `FlowHMR`），配合 macOS / Linux / Windows headless Blender 导出。
+原生支持 **双模式运行** 与 **可插拔 3D HMR（3D 人体动作恢复）** 两大正交架构：
+- **双模式运行（编排层）**：既支持 **Full ComfyUI E2E 节点图**（第 2–7 步子进程隔离编排），也支持 **独立模块化 CLI**（按需单步调用或重跑），二者共享同一套脚本与 `.mp4` / `.npz` / `.glb` 契约。以开源 33B `MiniMax-H3` + `FlowHMR + WiLoR` 参考工作流为例，已在 Colab L4 上实测跑通单段 I2V（`13m55s`）与两段式 FLF2V + 拼接（`26m01s`）。
+- **可插拔 3D HMR（动作恢复层）**：按授权与精度需求自由切换后端，并支持 `--plugin` 扩展——内置 **商用合规（SMPL-free）** 的 **`GEM-SOMA`**（`NVIDIA GEM-X + SOMA-X` 单阶段全身+手部，12 GB+ 显存）与 **研究默认** 的 **`FlowHMR + WiLoR`**（16 GB+ 显存）；单条恢复约 `2–3.5 分钟`，配合 macOS / Linux / Windows headless `Blender 5.2` 耦合 IK 导出。
 
 ## 效果展示：`Jet` → 关键帧锚定视频生成 → 游戏级 3D 动作
 
