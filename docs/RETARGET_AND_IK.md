@@ -9,7 +9,7 @@ In monocular 3D human recovery, even a small `2–3 cm` relative Z-depth error b
    - Stabilizes `CTRL-weapon` via a registered `weapon_strategy` (`planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, `wrist_diff`, or a custom `--plugin` strategy) with weapon-direction smoothing (`dir_smooth_sigma`) and weapon dimensions read strictly from `RigProfile["weapon_spec"]`.
    - Slides grip targets (`MCH-grip.R` / `MCH-grip.L`) along the weapon's local `+Y` shaft rail with reachability clamping (`l_reach_ratio`).
    - Solves **3-iteration closed-loop analytical 2-bone arm IK** (0.0° elbow axial twist by construction, live clavicle lift convergence, WiLoR palm-normal guidance, cylindrical torso clearance, and temporal elbow/palm continuity).
-   - Solves **2-bone analytical leg IK** (`ground_both_feet_2bone_ik`) on grounded frames so both soles rest flush at `Z = +0.002 m` without toe burial or floating feet.
+   - Solves **2-bone analytical leg IK** (`ground_both_feet_2bone_ik`) on grounded frames so both soles rest flush at `Z = +0.002 m` without toe burial or floating feet. When `ActionRecipe` sets `"use_foot_contact_grounding": true` (default `false`) and `CanonicalMotion v3` carries optional `foot_contact_prob (T, 2)` (`[L, R]` in `[0, 1]`, e.g., exported from `GEM-X` `static_conf_logits`), `ground_feet_weighted_2bone_ik` applies C1-smoothstep per-foot grounding (`foot_contact_low = 0.25`, `foot_contact_high = 0.65`)—eliminating landing floor penetration while leaving airborne frames unpinned (degrades cleanly to legacy grounding when `foot_contact_prob` is absent).
 
 ---
 

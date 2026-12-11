@@ -522,6 +522,48 @@ def extract_camera_from_gem_saved(
     }
 
 
+def extract_foot_contact_from_gem_saved(
+    saved: dict[str, Any],
+    *,
+    expected_frames: int | None = None,
+) -> np.ndarray | None:
+    """Extract per-frame `[L, R]` foot-ground contact probability `(T, 2)` in `[0, 1]` from GEM-X `motion.pt`.
+
+    Reads upstream `NVlabs/GEM-X` `saved["static_conf_logits"]` (with `model_output` fallback),
+    whose channel order (`gem/motion/postprocess/api.py`) is:
+        `[0: left_ankle, 1: left_foot, 2: right_ankle, 3: right_foot, 4: left_wrist, 5: right_wrist]`.
+    Applies a numerically stable sigmoid and takes `max(ankle, foot)` per side so heel-strike,
+    flat-foot, and toe-off contact are all preserved. Returns `None` cleanly if absent or malformed.
+    """
+    raw = saved.get("static_conf_logits")
+    if raw is None and isinstance(saved.get("model_output"), dict):
+        raw = saved["model_output"].get("static_conf_logits")
+    if raw is None:
+        return None
+    if hasattr(raw, "detach"):
+        arr = raw.detach().cpu().numpy().astype(np.float64)
+    else:
+        arr = np.asarray(raw, dtype=np.float64)
+    if arr.size == 0:
+        return None
+    while arr.ndim > 2:
+        if arr.shape[0] == 0:
+            return None
+        arr = arr[0]
+    if arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] < 4:
+        return None
+    if expected_frames is not None and arr.shape[0] != int(expected_frames):
+        return None
+    feet_logits = arr[:, :4]
+    if not np.all(np.isfinite(feet_logits)):
+        return None
+    clipped = np.clip(feet_logits, -60.0, 60.0)
+    probs = 1.0 / (1.0 + np.exp(-clipped))
+    p_left = np.maximum(probs[:, 0], probs[:, 1])
+    p_right = np.maximum(probs[:, 2], probs[:, 3])
+    return np.clip(np.stack([p_left, p_right], axis=-1), 0.0, 1.0)
+
+
 def export_gem_motion_pt_to_canonical_v3(
     motion_pt: Path,
     *,
@@ -678,6 +720,10 @@ def export_gem_motion_pt_to_canonical_v3(
         joints_incam=joints_incam,
         video_wh=video_wh,
     )
+    foot_contact_prob = extract_foot_contact_from_gem_saved(
+        saved,
+        expected_frames=int(joints_w.shape[0]),
+    )
     motion_v3 = mc.soma77_to_canonical_v3(
         rot_w,
         joints_w,
@@ -687,6 +733,7 @@ def export_gem_motion_pt_to_canonical_v3(
         license_tier="commercial_clean",
         native_sidecar_path=out_raw_npz.name,
         derive_hands=True,
+        foot_contact_prob=foot_contact_prob,
         **(cam_meta or {}),
     )
     mc.save_canonical_motion_v3(motion_v3, out_canonical_npz)
@@ -695,6 +742,7 @@ def export_gem_motion_pt_to_canonical_v3(
     meta = ce.compute_domain2_metrics_from_motion(motion_v3, label="gem_soma")
     meta["postprocessed"] = bool(saved.get("postprocessing"))
     meta["has_camera"] = motion_v3.has_camera
+    meta["has_foot_contact"] = motion_v3.has_foot_contact
     meta["coordinate_check"] = coord_check
     if fk_peak_vram_gb is not None:
         meta["fk_peak_vram_gb"] = fk_peak_vram_gb

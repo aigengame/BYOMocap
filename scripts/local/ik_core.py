@@ -743,6 +743,99 @@ def place_weapon_and_solve_hands(
         solve_relaxed_free_arm_ik(arm, "L", l_free_wrist, grip_l, pole_l, forearm_roll_deg=0.0)
 
 
+def _measure_leg_ground_target(arm, side: str, sole_offsets: dict, floor_z: float):
+    mw = arm.matrix_world
+    H = (mw @ arm.pose.bones[f"DEF-thigh.{side}"].head).copy()
+    K = (mw @ arm.pose.bones[f"DEF-shin.{side}"].head).copy()
+    A = (mw @ arm.pose.bones[f"DEF-foot.{side}"].head).copy()
+    f_tail = (mw @ arm.pose.bones[f"DEF-foot.{side}"].tail).copy()
+    fwd_xy = Vector((f_tail.x - A.x, f_tail.y - A.y, 0.0))
+    fwd_xy = fwd_xy.normalized() if fwd_xy.length > 1e-4 else Vector((0.0, -1.0, 0.0))
+
+    L1 = (mw @ arm.data.bones[f"DEF-thigh.{side}"].tail_local - mw @ arm.data.bones[f"DEF-thigh.{side}"].head_local).length
+    L2 = (mw @ arm.data.bones[f"DEF-shin.{side}"].tail_local - mw @ arm.data.bones[f"DEF-shin.{side}"].head_local).length
+    max_r = (L1 + L2) * 0.978
+    min_r = abs(L1 - L2) + 0.06
+
+    A_tgt = Vector((A.x, A.y, sole_offsets[side] + floor_z))
+    pole = K - H.lerp(A, 0.5)
+    if pole.length < 0.03:
+        pole = fwd_xy
+    pole = pole.normalized()
+
+    drop_s = 0.0
+    lift_s = 0.0
+    d_xy = math.hypot(A_tgt.x - H.x, A_tgt.y - H.y)
+    if d_xy < max_r - 0.02:
+        max_dz = math.sqrt(max(0.0, max_r * max_r - d_xy * d_xy))
+        cur_dz = H.z - A_tgt.z
+        if cur_dz > max_dz:
+            drop_s = cur_dz - max_dz
+    else:
+        scale_xy = (max_r * 0.94) / max(d_xy, 1e-5)
+        A_tgt.x = H.x + (A_tgt.x - H.x) * scale_xy
+        A_tgt.y = H.y + (A_tgt.y - H.y) * scale_xy
+        max_dz = math.sqrt(max(0.0, max_r * max_r - ((max_r * 0.94) ** 2)))
+        cur_dz = H.z - A_tgt.z
+        if cur_dz > max_dz:
+            drop_s = cur_dz - max_dz
+
+    if A.z < A_tgt.z and d_xy < min_r:
+        min_dz = math.sqrt(max(0.0, min_r * min_r - d_xy * d_xy))
+        cur_dz = H.z - A_tgt.z
+        if cur_dz < min_dz:
+            lift_s = min_dz - cur_dz
+
+    return A_tgt, pole, fwd_xy, L1, L2, max_r, drop_s, lift_s
+
+
+def _solve_single_leg_ground_ik(arm, side: str, A_tgt, pole, fwd_xy, L1: float, L2: float, max_r: float) -> None:
+    mw = arm.matrix_world
+    H = (mw @ arm.pose.bones[f"DEF-thigh.{side}"].head).copy()
+    to_a = A_tgt - H
+    dist = to_a.length
+    d_c = max(abs(L1 - L2) + 0.04, min(max_r, dist))
+    dir_ha = to_a.normalized() if dist > 1e-5 else Vector((0.0, 0.0, -1.0))
+
+    cos_a = max(-1.0, min(1.0, (L1 * L1 + d_c * d_c - L2 * L2) / (2.0 * L1 * d_c)))
+    sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+    p_perp = pole - dir_ha * pole.dot(dir_ha)
+    if p_perp.length < 1e-4:
+        p_perp = fwd_xy - dir_ha * fwd_xy.dot(dir_ha)
+    p_perp.normalize()
+
+    K_ik = H + dir_ha * (L1 * cos_a) + p_perp * (L1 * sin_a)
+    A_ik = H + dir_ha * d_c
+    thigh_dir = (K_ik - H).normalized()
+    shin_dir = (A_ik - K_ik).normalized()
+
+    z_t = p_perp - thigh_dir * p_perp.dot(thigh_dir)
+    z_t.normalize()
+    x_t = thigh_dir.cross(z_t).normalized()
+    z_t = x_t.cross(thigh_dir).normalized()
+    R_thigh = Matrix((x_t, thigh_dir, z_t)).transposed()
+
+    z_s = x_t.cross(shin_dir)
+    z_s = z_s.normalized() if z_s.length > 1e-4 else z_t
+    if z_s.dot(p_perp) < 0.0:
+        z_s = -z_s
+    x_s = shin_dir.cross(z_s).normalized()
+    z_s = x_s.cross(shin_dir).normalized()
+    R_shin = Matrix((x_s, shin_dir, z_s)).transposed()
+
+    set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-thigh.{side}"], R_thigh)
+    set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-shin.{side}"], R_shin)
+    arm.pose.bones[f"CTRL-toe.{side}"].rotation_euler = (0.0, 0.0, 0.0)
+    rest_b = arm.data.bones[f"DEF-foot.{side}"]
+    rd = rest_b.tail_local - rest_b.head_local
+    rest_pitch = math.atan2(rd.z, math.hypot(rd.x, rd.y))
+    y_des = (fwd_xy * math.cos(rest_pitch) + Vector((0.0, 0.0, math.sin(rest_pitch)))).normalized()
+    z_des = Vector((0.0, 0.0, 1.0))
+    x_des = y_des.cross(z_des).normalized()
+    z_des = x_des.cross(y_des).normalized()
+    set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-foot.{side}"], Matrix((x_des, y_des, z_des)).transposed())
+
+
 def ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002):
     mw = arm.matrix_world
     bpy.context.view_layer.update()
@@ -750,38 +843,8 @@ def ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002):
     leg_info = {}
     max_drop = 0.0
     for side in ("L", "R"):
-        H = (mw @ arm.pose.bones[f"DEF-thigh.{side}"].head).copy()
-        K = (mw @ arm.pose.bones[f"DEF-shin.{side}"].head).copy()
-        A = (mw @ arm.pose.bones[f"DEF-foot.{side}"].head).copy()
-        f_tail = (mw @ arm.pose.bones[f"DEF-foot.{side}"].tail).copy()
-        fwd_xy = Vector((f_tail.x - A.x, f_tail.y - A.y, 0.0))
-        fwd_xy = fwd_xy.normalized() if fwd_xy.length > 1e-4 else Vector((0.0, -1.0, 0.0))
-
-        L1 = (mw @ arm.data.bones[f"DEF-thigh.{side}"].tail_local - mw @ arm.data.bones[f"DEF-thigh.{side}"].head_local).length
-        L2 = (mw @ arm.data.bones[f"DEF-shin.{side}"].tail_local - mw @ arm.data.bones[f"DEF-shin.{side}"].head_local).length
-        max_r = (L1 + L2) * 0.978
-
-        A_tgt = Vector((A.x, A.y, sole_offsets[side] + floor_z))
-        pole = K - H.lerp(A, 0.5)
-        if pole.length < 0.03:
-            pole = fwd_xy
-        pole = pole.normalized()
-
-        d_xy = math.hypot(A_tgt.x - H.x, A_tgt.y - H.y)
-        if d_xy < max_r - 0.02:
-            max_dz = math.sqrt(max(0.0, max_r * max_r - d_xy * d_xy))
-            cur_dz = H.z - A_tgt.z
-            if cur_dz > max_dz:
-                max_drop = max(max_drop, cur_dz - max_dz)
-        else:
-            scale_xy = (max_r * 0.94) / max(d_xy, 1e-5)
-            A_tgt.x = H.x + (A_tgt.x - H.x) * scale_xy
-            A_tgt.y = H.y + (A_tgt.y - H.y) * scale_xy
-            max_dz = math.sqrt(max(0.0, max_r * max_r - ((max_r * 0.94) ** 2)))
-            cur_dz = H.z - A_tgt.z
-            if cur_dz > max_dz:
-                max_drop = max(max_drop, cur_dz - max_dz)
-
+        A_tgt, pole, fwd_xy, L1, L2, max_r, drop_s, _ = _measure_leg_ground_target(arm, side, sole_offsets, floor_z)
+        max_drop = max(max_drop, drop_s)
         leg_info[side] = (A_tgt, pole, fwd_xy, L1, L2, max_r)
 
     if max_drop > 1e-4:
@@ -793,51 +856,67 @@ def ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002):
 
     for side in ("L", "R"):
         A_tgt, pole, fwd_xy, L1, L2, max_r = leg_info[side]
-        H = (mw @ arm.pose.bones[f"DEF-thigh.{side}"].head).copy()
-        to_a = A_tgt - H
-        dist = to_a.length
-        d_c = max(abs(L1 - L2) + 0.04, min(max_r, dist))
-        dir_ha = to_a.normalized() if dist > 1e-5 else Vector((0.0, 0.0, -1.0))
-
-        cos_a = max(-1.0, min(1.0, (L1 * L1 + d_c * d_c - L2 * L2) / (2.0 * L1 * d_c)))
-        sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
-        p_perp = pole - dir_ha * pole.dot(dir_ha)
-        if p_perp.length < 1e-4:
-            p_perp = fwd_xy - dir_ha * fwd_xy.dot(dir_ha)
-        p_perp.normalize()
-
-        K_ik = H + dir_ha * (L1 * cos_a) + p_perp * (L1 * sin_a)
-        A_ik = H + dir_ha * d_c
-        thigh_dir = (K_ik - H).normalized()
-        shin_dir = (A_ik - K_ik).normalized()
-
-        z_t = p_perp - thigh_dir * p_perp.dot(thigh_dir)
-        z_t.normalize()
-        x_t = thigh_dir.cross(z_t).normalized()
-        z_t = x_t.cross(thigh_dir).normalized()
-        R_thigh = Matrix((x_t, thigh_dir, z_t)).transposed()
-
-        z_s = x_t.cross(shin_dir)
-        z_s = z_s.normalized() if z_s.length > 1e-4 else z_t
-        if z_s.dot(p_perp) < 0.0:
-            z_s = -z_s
-        x_s = shin_dir.cross(z_s).normalized()
-        z_s = x_s.cross(shin_dir).normalized()
-        R_shin = Matrix((x_s, shin_dir, z_s)).transposed()
-
-        set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-thigh.{side}"], R_thigh)
-        set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-shin.{side}"], R_shin)
-        arm.pose.bones[f"CTRL-toe.{side}"].rotation_euler = (0.0, 0.0, 0.0)
-        rest_b = arm.data.bones[f"DEF-foot.{side}"]
-        rd = rest_b.tail_local - rest_b.head_local
-        rest_pitch = math.atan2(rd.z, math.hypot(rd.x, rd.y))
-        y_des = (fwd_xy * math.cos(rest_pitch) + Vector((0.0, 0.0, math.sin(rest_pitch)))).normalized()
-        z_des = Vector((0.0, 0.0, 1.0))
-        x_des = y_des.cross(z_des).normalized()
-        z_des = x_des.cross(y_des).normalized()
-        set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-foot.{side}"], Matrix((x_des, y_des, z_des)).transposed())
+        _solve_single_leg_ground_ik(arm, side, A_tgt, pole, fwd_xy, L1, L2, max_r)
     bpy.context.view_layer.update()
     return max_drop
+
+
+def ground_feet_weighted_2bone_ik(arm, sole_offsets, w_left: float, w_right: float, floor_z: float = 0.002) -> float:
+    """C1-blended per-foot 2-bone grounding driven by `[w_left, w_right]` in `[0.0, 1.0]`.
+
+    - `w_side == 0.0`: leaves that leg completely untouched (preserves airborne/swing motion).
+    - `w_side == 1.0`: plants that foot flat on `floor_z` (lifting penetrating feet and dropping hovering feet).
+    - `0 < w_side < 1`: slerps that leg's CTRL quaternions smoothly between free-flight and grounded poses.
+    Returns signed hip drop (`> 0` downward, `< 0` upward lift).
+    """
+    w_map = {
+        "L": max(0.0, min(1.0, float(w_left))),
+        "R": max(0.0, min(1.0, float(w_right))),
+    }
+    if w_map["L"] <= 1e-4 and w_map["R"] <= 1e-4:
+        return 0.0
+
+    mw = arm.matrix_world
+    bpy.context.view_layer.update()
+
+    air_quats: dict[str, Quaternion] = {}
+    leg_info = {}
+    hip_drop = 0.0
+    hip_lift = 0.0
+    for side in ("L", "R"):
+        w_s = w_map[side]
+        if w_s <= 1e-4:
+            continue
+        for p in ("thigh", "shin", "foot", "toe"):
+            bn = f"CTRL-{p}.{side}"
+            air_quats[bn] = arm.pose.bones[bn].rotation_euler.to_quaternion()
+        A_tgt, pole, fwd_xy, L1, L2, max_r, drop_s, lift_s = _measure_leg_ground_target(arm, side, sole_offsets, floor_z)
+        hip_drop = max(hip_drop, drop_s * w_s)
+        hip_lift = max(hip_lift, lift_s * w_s)
+        leg_info[side] = (A_tgt, pole, fwd_xy, L1, L2, max_r)
+
+    dz_hip = hip_lift - hip_drop
+    if abs(dz_hip) > 1e-4:
+        pb_h = arm.pose.bones["CTRL-hips"]
+        cur_hp = (mw @ pb_h.head).copy()
+        cur_hR = (mw @ pb_h.matrix).to_3x3()
+        set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, dz_hip)), cur_hR)
+        bpy.context.view_layer.update()
+
+    for side in ("L", "R"):
+        w_s = w_map[side]
+        if w_s <= 1e-4:
+            continue
+        A_tgt, pole, fwd_xy, L1, L2, max_r = leg_info[side]
+        _solve_single_leg_ground_ik(arm, side, A_tgt, pole, fwd_xy, L1, L2, max_r)
+        if w_s < 0.999:
+            for p in ("thigh", "shin", "foot", "toe"):
+                bn = f"CTRL-{p}.{side}"
+                q_gnd = arm.pose.bones[bn].rotation_euler.to_quaternion()
+                arm.pose.bones[bn].rotation_euler = air_quats[bn].slerp(q_gnd, w_s).to_euler("XYZ")
+
+    bpy.context.view_layer.update()
+    return -dz_hip
 
 
 def keyframe_ctrl_bones(arm, ctrl_names, frame, prev_eul):
