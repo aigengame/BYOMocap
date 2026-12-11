@@ -47,6 +47,13 @@ def _make_sample_camera() -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple[int
 def test_canonical_motion_v3_camera_roundtrip_and_validation(tmp_path: Path) -> None:
     K, R_w2c, t_w2c, wh = _make_sample_camera()
     src = mc.load_canonical_motion(REPO_ROOT / "showcase" / "data" / "thrust_gem_soma_canonical_v3.npz")
+    # Bundled live Colab L4 GEM-SOMA showcase NPZ carries real virtual camera metadata
+    assert src.has_camera is True
+    assert src.cam_wh == (1920, 1080)
+    assert src.cam_R_w2c is not None and float(np.linalg.det(src.cam_R_w2c)) == pytest.approx(1.0, abs=1e-4)
+
+    # Stripping camera metadata degrades has_camera cleanly to False
+    src.cam_K = src.cam_R_w2c = src.cam_t_w2c = src.cam_wh = None
     assert src.has_camera is False
 
     src.cam_K = K

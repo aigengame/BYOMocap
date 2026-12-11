@@ -21,6 +21,12 @@ import run_gem_soma_extract as gem_runner  # noqa: E402
 
 def test_canonical_motion_v3_foot_contact_roundtrip_and_validation(tmp_path: Path) -> None:
     src = mc.load_canonical_motion(REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz")
+    # Bundled live Colab L4 GEM-SOMA showcase NPZ carries real foot_contact_prob from GEM-X static_conf_logits
+    assert src.has_foot_contact is True
+    assert src.foot_contact_prob is not None and src.foot_contact_prob.shape == (src.num_frames, 2)
+    assert float(src.foot_contact_prob.min()) >= 0.0 and float(src.foot_contact_prob.max()) <= 1.0
+
+    src.foot_contact_prob = None
     assert src.has_foot_contact is False
 
     T = src.num_frames
