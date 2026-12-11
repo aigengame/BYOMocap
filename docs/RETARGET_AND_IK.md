@@ -62,7 +62,9 @@ Create a JSON rig profile matching your Blender armature (no Python edits requir
 
 ---
 
-## 3. Non-Linear Timing Curves (`timing_knots`)
+## 3. Non-Linear Timing Curves & 2D Weapon-Axis Prior
+
+### 3.1 Non-Linear Timing Curves (`timing_knots`)
 
 Both `retarget_coupled_ik.py` and `retarget_fbx.py` share `retarget_strategies.build_normalized_timing_grid()` for monotonic piecewise-linear time remapping via `timing_knots: [[u_out, u_src], ...]` (normalized `0.0..1.0` output time → source time):
 - **AI-Video Slow-Mo Compression (`retarget_coupled_ik.py`)**: Compresses Stage 2 `0.5x` slow-motion clips (`73–93 frames @ 24fps`) into 60fps game animations (e.g., `thrust`, `38 frames @ 60fps = 0.63s`):
@@ -71,6 +73,24 @@ Both `retarget_coupled_ik.py` and `retarget_fbx.py` share `retarget_strategies.b
   ```
   Produces deliberate wind-up → explosive forward strike → crisp hold → snappy recovery.
 - **FBX Combat Rhythm Shaping (`retarget_fbx.py`)**: Shapes anticipation, charge holds, and release arcs across `[src_f0, src_f1]` on external Mixamo/optical FBX timelines.
+
+### 3.2 2D Weapon-Axis Prior Injection (`scripts/local/extract_weapon_prior.py`)
+
+Monocular 3D human trackers do not observe weapons, so overhead cleaves (`sagittal_cleave`) benefit from tracking the prop directly in 2D video. `extract_weapon_prior.py` extracts `weapon_pitch_deg` and writes it into `CanonicalMotion v3`; `retarget_coupled_ik.py` consumes that field generically when `"use_video_pitch": true` is set in `ActionRecipe` (zero backend branching):
+
+```bash
+uv run --no-sync python scripts/local/extract_weapon_prior.py \
+  --video showcase/videos/input_leap_slam_1080p.mp4 \
+  --motion-npz showcase/data/leap_slam_gem_soma_canonical_v3.npz \
+  --out-npz outputs/leap_slam_gem_soma_with_prior_v3.npz \
+  --tracker color_line --facing left --pitch-offset-deg -12.0
+```
+
+- **Default non-ML tracker (`color_line`)**: Fits Jet's high-contrast orange-tip wooden prop via deterministic per-frame RANSAC + PCA, unwraps continuous pitch modulo 180°, and resamples by normalized clip duration across differing frame rates (e.g., `24 fps` video → `30 fps` `gem_soma`).
+- **Oblique-camera calibration (`--pitch-offset-deg`)**: Jet's fixed 35° studio camera looks slightly downward onto the floor grid (`~12°` oblique horizon offset on the showcase `Leap Slam` clip); passing `--pitch-offset-deg -12.0` aligns raw 2D image angles with the sagittal world plane so overhead apex reach stays inside `G3_weapon_lock` bounds.
+- **Custom `--plugin` trackers**: Pass `--plugin <module.py>` exporting `register(registry)` calling `registry.register_tracker(name, fn)`. Each tracker callable must follow:
+  - Signature: `fn(frame_rgb: np.ndarray, opts: dict[str, Any]) -> extract_weapon_prior.WeaponAxisFrame`
+  - Return contract: `WeaponAxisFrame(angle_mod180_deg: float, confidence: float, span_px: float = 0.0)` with `angle_mod180_deg` in `(-90, +90]` (`NaN` on miss; `+0°` along actor facing, `+90°` straight up), `confidence` in `[0, 1]`, and `span_px >= 0`.
 
 ---
 
