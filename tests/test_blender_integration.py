@@ -898,25 +898,50 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     )
     _assert_scorecard_valid(sc_gem_adp, expected_action="ci_real_gem_thrust_adp", expected_frames=12)
 
-    # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA Leap Slam) -> Blender Coupled IK + Gate-4 QA
+    # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA & 24 fps FlowHMR Leap Slam) -> Blender Coupled IK + Gate-4 QA
     import extract_weapon_prior as ewp
 
     leap_video = REPO_ROOT / "showcase" / "videos" / "input_leap_slam_1080p.mp4"
     leap_gem_npz = REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz"
-    assert leap_video.is_file() and leap_gem_npz.is_file()
+    leap_flow_npz = REPO_ROOT / "showcase" / "data" / "leap_slam_flowhmr_wilor_fullbody.npz"
+    assert leap_video.is_file() and leap_gem_npz.is_file() and leap_flow_npz.is_file()
     prior_res = ewp.extract_weapon_prior_from_video(leap_video, facing="left", pitch_offset_deg=-12.0)
     assert prior_res.detected_frames == 93
-    leap_prior_npz = tmp_path / "leap_slam_gem_soma_with_prior_v3.npz"
-    ewp.inject_weapon_pitch_into_motion(leap_gem_npz, prior_res.weapon_pitch_deg, leap_prior_npz)
 
-    leap_recipe = json.loads(
+    leap_gem_prior_npz = tmp_path / "leap_slam_gem_soma_with_prior_v3.npz"
+    ewp.inject_weapon_pitch_into_motion(leap_gem_npz, prior_res.weapon_pitch_deg, leap_gem_prior_npz)
+    leap_flow_prior_npz = tmp_path / "leap_slam_flowhmr_with_prior_v3.npz"
+    ewp.inject_weapon_pitch_into_motion(leap_flow_npz, prior_res.weapon_pitch_deg, leap_flow_prior_npz)
+
+    leap_gem_base = json.loads(
         (REPO_ROOT / "configs" / "examples" / "thrust_leap_slam_gem_soma.json").read_text(encoding="utf-8")
     )[1]
-    leap_recipe["action"] = "ci_gem_leap_prior"
-    leap_recipe["npz"] = str(leap_prior_npz)
-    leap_recipe["use_video_pitch"] = True
+    leap_gem_noprior = dict(
+        leap_gem_base,
+        action="ci_gem_leap_noprior",
+        npz=str(leap_gem_npz),
+        use_video_pitch=False,
+    )
+    leap_gem_prior = dict(
+        leap_gem_base,
+        action="ci_gem_leap_prior",
+        npz=str(leap_gem_prior_npz),
+        use_video_pitch=True,
+    )
+    leap_flow_base = json.loads(
+        (REPO_ROOT / "configs" / "examples" / "thrust_leap_slam.json").read_text(encoding="utf-8")
+    )[1]
+    leap_flow_prior = dict(
+        leap_flow_base,
+        action="ci_flow_leap_prior",
+        npz=str(leap_flow_prior_npz),
+        use_video_pitch=True,
+    )
     leap_prior_cfg = tmp_path / "leap_prior_smoke.json"
-    leap_prior_cfg.write_text(json.dumps([leap_recipe], indent=2), encoding="utf-8")
+    leap_prior_cfg.write_text(
+        json.dumps([leap_gem_noprior, leap_gem_prior, leap_flow_prior], indent=2),
+        encoding="utf-8",
+    )
 
     leap_prior_glb = tmp_path / "anim_leap_prior.glb"
     eval_leap_prior = tmp_path / "eval_leap_prior"
@@ -940,15 +965,33 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             "ci_leap_prior",
         ],
     )
-    _assert_anims_only_glb(leap_prior_glb, {"ci_gem_leap_prior"})
-    sc_leap = json.loads(
+    _assert_anims_only_glb(leap_prior_glb, {"ci_gem_leap_noprior", "ci_gem_leap_prior", "ci_flow_leap_prior"})
+    sc_gem_no = json.loads(
+        (eval_leap_prior / "ci_leap_prior_ci_gem_leap_noprior_scorecard.json").read_text(encoding="utf-8")
+    )
+    sc_gem_pr = json.loads(
         (eval_leap_prior / "ci_leap_prior_ci_gem_leap_prior_scorecard.json").read_text(encoding="utf-8")
     )
-    _assert_scorecard_valid(sc_leap, expected_action="ci_gem_leap_prior", expected_frames=60)
-    assert sc_leap["G1_gameplay_contract"]["pass"] is True
-    assert sc_leap["G1_gameplay_contract"]["max_active_elev_deg"] >= 75.0
-    assert sc_leap["G3_weapon_lock"]["pass"] is True
-    assert sc_leap["G3_weapon_lock"]["max_ge_R_cm"] <= 0.5
-    assert sc_leap["G3_weapon_lock"]["max_ge_L_cm"] <= 0.5
+    sc_flow_pr = json.loads(
+        (eval_leap_prior / "ci_leap_prior_ci_flow_leap_prior_scorecard.json").read_text(encoding="utf-8")
+    )
+    _assert_scorecard_valid(sc_gem_no, expected_action="ci_gem_leap_noprior", expected_frames=60)
+    _assert_scorecard_valid(sc_gem_pr, expected_action="ci_gem_leap_prior", expected_frames=60)
+    _assert_scorecard_valid(sc_flow_pr, expected_action="ci_flow_leap_prior", expected_frames=60)
+
+    # 30 fps GEM-SOMA A/B: 2D prior restores overhead cleave elevation (+40+ deg), reduces left forearm twist, keeps 0 cm grip lock
+    assert sc_gem_pr["G1_gameplay_contract"]["pass"] is True
+    assert sc_gem_pr["G1_gameplay_contract"]["max_active_elev_deg"] >= sc_gem_no["G1_gameplay_contract"]["max_active_elev_deg"] + 35.0
+    assert sc_gem_pr["G2_biomechanics"]["max_tw_L_deg"] < sc_gem_no["G2_biomechanics"]["max_tw_L_deg"]
+    assert sc_gem_pr["G3_weapon_lock"]["pass"] is True
+    assert sc_gem_pr["G3_weapon_lock"]["max_ge_R_cm"] <= 0.5
+    assert sc_gem_pr["G3_weapon_lock"]["max_ge_L_cm"] <= 0.5
+
+    # 24 fps FlowHMR (lifted v3 with injected prior): full overhead elevation + G3 grip lock pass
+    assert sc_flow_pr["G1_gameplay_contract"]["pass"] is True
+    assert sc_flow_pr["G1_gameplay_contract"]["max_active_elev_deg"] >= 75.0
+    assert sc_flow_pr["G3_weapon_lock"]["pass"] is True
+    assert sc_flow_pr["G3_weapon_lock"]["max_ge_R_cm"] <= 0.5
+    assert sc_flow_pr["G3_weapon_lock"]["max_ge_L_cm"] <= 0.5
 
 

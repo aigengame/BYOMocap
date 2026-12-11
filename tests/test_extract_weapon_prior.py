@@ -135,11 +135,74 @@ def test_color_line_matches_bundled_showcase_videos_and_injects_cross_fps(tmp_pa
     assert m_flow.schema_version == mc.SCHEMA_VERSION_V3
     assert m_flow.weapon_pitch_deg is not None and m_flow.weapon_pitch_deg.shape == (93,)
 
-    # Atomic in-place overwrite succeeds without corruption
+    # Atomic in-place overwrite on v3 succeeds without corruption
     ewp.inject_weapon_pitch_into_motion(out_gem, res_leap.weapon_pitch_deg - 12.0, out_gem)
     m_inplace = mc.load_canonical_motion(out_gem)
     assert m_inplace.weapon_pitch_deg is not None
     assert m_inplace.weapon_pitch_deg[0] == pytest.approx(res_leap.weapon_pitch_deg[0] - 12.0, abs=1e-3)
+
+    # REV-7: In-place overwrite of a legacy v2 NPZ clears self-referential native_sidecar_path
+    v2_copy = tmp_path / "legacy_v2_inplace.npz"
+    v2_copy.write_bytes(leap_v2.read_bytes())
+    ewp.inject_weapon_pitch_into_motion(v2_copy, res_leap.weapon_pitch_deg, v2_copy)
+    m_v2_inplace = mc.load_canonical_motion(v2_copy)
+    assert m_v2_inplace.schema_version == mc.SCHEMA_VERSION_V3
+    assert m_v2_inplace.native_sidecar_path == ""
+
+    # REV-1: Explicit caller fps override takes precedence over container metadata
+    res_fps_override = ewp.extract_weapon_prior_from_video(thrust_video, fps=30.0)
+    assert res_fps_override.video_fps == pytest.approx(30.0)
+
+
+def test_vertical_90deg_contract_and_edge_validation() -> None:
+    # REV-2: Exact vertical staff (+90 deg) must stay in (-90, +90] and not flip to -90 deg
+    for facing in ("left", "right"):
+        vert_frame = _render_synthetic_staff_frame(90.0, facing=facing, add_distractors=False)
+        obs = ewp._track_frame_color_line(vert_frame, {"facing": facing, "downsample": 1})
+        assert obs.confidence > 0.8
+        assert 88.0 <= obs.angle_mod180_deg <= 90.0
+
+    # REV-2: Starting upright at +90 deg unwraps forward to +90, +110, +130 (NOT -90, -70, -50)
+    upright = ewp.unwrap_and_smooth_weapon_pitch(
+        np.array([90.0, -70.0, -50.0]),
+        np.array([1.0, 1.0, 1.0]),
+        smooth_tau_s=0.0,
+    )
+    assert np.allclose(upright, [90.0, 110.0, 130.0], atol=1e-9)
+
+    # REV-2: -90 maps to +90 in (-90, +90]
+    neg90 = ewp.unwrap_and_smooth_weapon_pitch(np.array([-90.0]), np.array([1.0]), smooth_tau_s=0.0)
+    assert neg90[0] == pytest.approx(90.0)
+
+    # REV-4: smooth_tau_s cap & min_conf bounds
+    with pytest.raises(ValueError, match="smooth_tau_s"):
+        ewp.unwrap_and_smooth_weapon_pitch(np.array([0.0]), np.array([1.0]), smooth_tau_s=10.0)
+    with pytest.raises(ValueError, match="min_conf"):
+        ewp.unwrap_and_smooth_weapon_pitch(np.array([0.0]), np.array([1.0]), min_conf=-0.1)
+    with pytest.raises(ValueError, match="min_conf"):
+        ewp.unwrap_and_smooth_weapon_pitch(np.array([0.0]), np.array([1.0]), min_conf=1.5)
+
+    # REV-5: invalid downsample, facing, ransac_*, extra_opts override, and unpaired --out-npz fail closed
+    dummy = np.zeros((32, 32, 3), dtype=np.uint8)
+    with pytest.raises(ValueError, match="downsample"):
+        ewp.extract_weapon_prior_from_frames([dummy], downsample=0)
+    with pytest.raises(ValueError, match="facing"):
+        ewp.extract_weapon_prior_from_frames([dummy], extra_opts={"facing": "up"})
+    with pytest.raises(ValueError, match="ransac_iters"):
+        ewp._track_frame_color_line(dummy, {"ransac_iters": 0})
+    with pytest.raises(ValueError, match="ransac_sample_pts"):
+        ewp._track_frame_color_line(dummy, {"ransac_sample_pts": 1})
+    with pytest.raises(SystemExit) as exc_info:
+        ewp.main(["--video", str(REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"), "--out-npz", "/tmp/x.npz"])
+    assert exc_info.value.code == 2
+
+    # REV-6: per-frame deterministic RNG makes frame t invariant to prefix trimming
+    f0 = _render_synthetic_staff_frame(15.0, facing="left")
+    f1 = _render_synthetic_staff_frame(45.0, facing="left")
+    o_a = ewp._track_frame_color_line(f1, {"facing": "left", "downsample": 1, "seed": 42, "frame_index": 5})
+    o_b = ewp._track_frame_color_line(f1, {"facing": "left", "downsample": 1, "seed": 42, "frame_index": 5})
+    _ = ewp._track_frame_color_line(f0, {"facing": "left", "downsample": 1, "seed": 42, "frame_index": 0})
+    assert o_a == o_b
 
 
 def test_gap_interpolation_unwrapping_and_fail_closed_validation() -> None:

@@ -8,7 +8,7 @@ and injects `weapon_pitch_deg` into a `CanonicalMotion v3` `.npz` clip.
 
 Architecture:
   - Zero `bpy` / `torch` / `cv2` dependencies (pure NumPy + `imageio.v3`).
-  - Pluggable `WeaponTrackerRegistry` with built-in zero-DL `color_line` tracker
+  - Pluggable `WeaponTrackerRegistry` with built-in non-ML `color_line` tracker
     tailored to Jet's high-contrast orange-tip wooden prop, extensible via
     `--plugin <module.py>` exporting `register(registry)` and selectable via `--tracker`.
   - Streams frames lazily (`imageio.v3.imiter`) so peak RAM stays `O(H * W)`.
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import importlib.util
 import json
 import math
@@ -39,6 +40,7 @@ import motion_contract as mc
 import motion_filters as mf
 
 DEFAULT_TRACKER = "color_line"
+DEFAULT_MIN_CONF = 0.15
 VALID_FACING_MODES: tuple[str, ...] = ("left", "right")
 VALID_INIT_SIGNS: tuple[str, ...] = ("forward", "backward")
 
@@ -68,6 +70,12 @@ class WeaponPriorResult:
 WeaponTrackerFn = Callable[[np.ndarray, dict[str, Any]], WeaponAxisFrame]
 
 
+def _validate_positive_int(value: Any, key: str, *, minimum: int = 1) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(f"{key} must be an integer >= {minimum}, got {value!r}.")
+    return int(value)
+
+
 def _validate_tracker_frame(res: Any, tracker_name: str) -> WeaponAxisFrame:
     if not isinstance(res, WeaponAxisFrame):
         raise TypeError(
@@ -86,7 +94,7 @@ def _validate_tracker_frame(res: Any, tracker_name: str) -> WeaponAxisFrame:
 
 
 def _track_frame_color_line(frame_rgb: np.ndarray, opts: dict[str, Any]) -> WeaponAxisFrame:
-    """Zero-DL deterministic RANSAC + PCA line tracker for Jet's orange/wood rigid prop.
+    """Non-ML deterministic RANSAC + PCA line tracker for Jet's orange/wood rigid prop.
 
     Exploits Jet's studio visual contract: neutral cool-gray background + jet-black/cyan suit
     vs. high-saturation warm-orange/wood elongated linear shaft.
@@ -95,10 +103,17 @@ def _track_frame_color_line(frame_rgb: np.ndarray, opts: dict[str, Any]) -> Weap
     if arr.ndim != 3 or arr.shape[2] < 3:
         raise ValueError(f"Expected RGB frame shape (H, W, >=3), got {arr.shape}.")
 
-    ds = max(1, int(opts.get("downsample", 2)))
+    ds = _validate_positive_int(opts.get("downsample", 2), "downsample", minimum=1)
     facing = str(opts.get("facing", "left")).strip().lower()
+    if facing not in VALID_FACING_MODES:
+        raise ValueError(f"facing must be one of {VALID_FACING_MODES}, got {facing!r}.")
     facing_sign = -1.0 if facing == "left" else +1.0
-    rng: np.random.Generator = opts.get("_rng") or np.random.default_rng(int(opts.get("seed", 42)))
+    max_sample = _validate_positive_int(opts.get("ransac_sample_pts", 1500), "ransac_sample_pts", minimum=2)
+    n_iter = _validate_positive_int(opts.get("ransac_iters", 120), "ransac_iters", minimum=1)
+
+    seed = int(opts.get("seed", 42))
+    frame_idx = int(opts.get("frame_index", 0))
+    rng = np.random.default_rng(np.random.SeedSequence([seed, frame_idx]))
 
     f = arr[::ds, ::ds, :3].astype(np.float32)
     r, g, b = f[..., 0], f[..., 1], f[..., 2]
@@ -111,14 +126,12 @@ def _track_frame_color_line(frame_rgb: np.ndarray, opts: dict[str, Any]) -> Weap
         return WeaponAxisFrame(angle_mod180_deg=float("nan"), confidence=0.0, span_px=0.0)
 
     pts = np.column_stack([xs.astype(np.float64), ys.astype(np.float64)])
-    max_sample = int(opts.get("ransac_sample_pts", 1500))
     if len(pts) > max_sample:
         idx = rng.choice(len(pts), max_sample, replace=False)
         sample_pts = pts[idx]
     else:
         sample_pts = pts
 
-    n_iter = int(opts.get("ransac_iters", 120))
     scale = 2.0 / float(ds)
     min_pair_dist = 25.0 * scale
     inlier_thresh = 7.0 * scale
@@ -174,12 +187,15 @@ def _track_frame_color_line(frame_rgb: np.ndarray, opts: dict[str, Any]) -> Weap
     proj_all = centered @ axis
     span_full_px = float((np.percentile(proj_all, 98) - np.percentile(proj_all, 2)) * ds)
 
-    # Canonical sagittal coordinates: u_fwd > 0 along actor facing direction, u_up > 0 upward (-y in image)
+    # Canonical sagittal coordinates in (-90, +90]:
+    # u_fwd > 0 along actor facing direction; vertical shafts (u_fwd ~= 0) canonicalize to +90 deg.
     u_fwd = float(axis[0]) * facing_sign
     u_up = -float(axis[1])
-    if u_fwd < 0.0:
+    if u_fwd < -1e-12 or (abs(u_fwd) <= 1e-12 and u_up < 0.0):
         u_fwd, u_up = -u_fwd, -u_up
     angle_deg = math.degrees(math.atan2(u_up, u_fwd))
+    if angle_deg <= -90.0:
+        angle_deg += 180.0
     conf = min(1.0, (elong / 15.0) * min(1.0, len(in_pts) / max(30.0, 300.0 * scale * scale)))
     return WeaponAxisFrame(angle_mod180_deg=angle_deg, confidence=conf, span_px=span_full_px)
 
@@ -217,7 +233,8 @@ class WeaponTrackerRegistry:
             raise FileNotFoundError(f"WeaponTracker plugin file not found: {p}")
         if p in self._loaded_plugins:
             return p
-        mod_name = f"byomocap_weapon_tracker_{p.stem}_{abs(hash(str(p)))}"
+        digest = hashlib.sha256(str(p).encode("utf-8")).hexdigest()[:12]
+        mod_name = f"byomocap_weapon_tracker_{p.stem}_{digest}"
         spec = importlib.util.spec_from_file_location(mod_name, p)
         if spec is None or spec.loader is None:
             raise ValueError(f"Could not create module spec for WeaponTracker plugin: {p}")
@@ -254,7 +271,7 @@ def unwrap_and_smooth_weapon_pitch(
     init_sign: str = "forward",
     smooth_tau_s: float = 0.04,
     pitch_offset_deg: float = 0.0,
-    min_conf: float = 0.15,
+    min_conf: float = DEFAULT_MIN_CONF,
     min_detect_ratio: float = 0.25,
 ) -> np.ndarray:
     """Unwrap modulo-180 angles continuously, interpolate gaps, and zero-phase smooth."""
@@ -262,10 +279,12 @@ def unwrap_and_smooth_weapon_pitch(
         raise ValueError(f"fps must be finite and positive, got {fps!r}")
     if init_sign not in VALID_INIT_SIGNS:
         raise ValueError(f"init_sign must be one of {VALID_INIT_SIGNS}, got {init_sign!r}")
-    if not math.isfinite(smooth_tau_s) or smooth_tau_s < 0.0:
-        raise ValueError(f"smooth_tau_s must be finite and >= 0, got {smooth_tau_s!r}")
+    if not math.isfinite(smooth_tau_s) or smooth_tau_s < 0.0 or smooth_tau_s > mf.MAX_TAU_S:
+        raise ValueError(f"smooth_tau_s must be finite in [0, {mf.MAX_TAU_S}], got {smooth_tau_s!r}")
     if not math.isfinite(pitch_offset_deg):
         raise ValueError(f"pitch_offset_deg must be finite, got {pitch_offset_deg!r}")
+    if not math.isfinite(min_conf) or not (0.0 <= min_conf <= 1.0):
+        raise ValueError(f"min_conf must be finite in [0, 1], got {min_conf!r}")
     if not math.isfinite(min_detect_ratio) or not (0.0 < min_detect_ratio <= 1.0):
         raise ValueError(f"min_detect_ratio must be in (0, 1], got {min_detect_ratio!r}")
 
@@ -287,8 +306,8 @@ def unwrap_and_smooth_weapon_pitch(
         )
 
     idx_v = np.where(valid)[0]
-    # Normalize each valid angle into (-90, +90] before 2x-angle unwrapping
-    norm_deg = ((ang[idx_v] + 90.0) % 180.0) - 90.0
+    # Normalize each valid angle into exact (-90, +90] (so +90 stays +90 and -90 maps to +90)
+    norm_deg = 90.0 - ((90.0 - ang[idx_v]) % 180.0)
     rad2 = np.unwrap(2.0 * np.radians(norm_deg)) / 2.0
     unwrapped_valid = np.degrees(rad2)
     if init_sign == "backward":
@@ -332,29 +351,38 @@ def extract_weapon_prior_from_frames(
     smooth_tau_s: float = 0.04,
     pitch_offset_deg: float = 0.0,
     downsample: int = 2,
+    min_conf: float = DEFAULT_MIN_CONF,
     min_detect_ratio: float = 0.25,
     seed: int = 42,
     extra_opts: dict[str, Any] | None = None,
 ) -> WeaponPriorResult:
     """Track weapon pitch across an iterable of RGB frames using a registered tracker."""
-    if facing not in VALID_FACING_MODES:
-        raise ValueError(f"facing must be one of {VALID_FACING_MODES}, got {facing!r}")
     reg = registry if registry is not None else create_default_tracker_registry()
     tracker_fn = reg.get_tracker(tracker_name)
 
-    opts: dict[str, Any] = {
+    base_opts: dict[str, Any] = {
         "facing": facing,
-        "downsample": max(1, int(downsample)),
+        "downsample": downsample,
         "seed": int(seed),
-        "_rng": np.random.default_rng(int(seed)),
     }
     if extra_opts:
-        opts.update(extra_opts)
+        base_opts.update(extra_opts)
+
+    # Validate merged options fail-closed before streaming frames
+    merged_facing = str(base_opts.get("facing", "")).strip().lower()
+    if merged_facing not in VALID_FACING_MODES:
+        raise ValueError(f"facing must be one of {VALID_FACING_MODES}, got {base_opts.get('facing')!r}")
+    base_opts["facing"] = merged_facing
+    base_opts["downsample"] = _validate_positive_int(base_opts.get("downsample", 2), "downsample", minimum=1)
+    if not math.isfinite(min_conf) or not (0.0 <= min_conf <= 1.0):
+        raise ValueError(f"min_conf must be finite in [0, 1], got {min_conf!r}")
 
     raw_angles: list[float] = []
     confs: list[float] = []
-    for frame in frames:
-        obs = _validate_tracker_frame(tracker_fn(frame, opts), tracker_name)
+    for frame_idx, frame in enumerate(frames):
+        frame_opts = dict(base_opts)
+        frame_opts["frame_index"] = frame_idx
+        obs = _validate_tracker_frame(tracker_fn(frame, frame_opts), tracker_name)
         raw_angles.append(obs.angle_mod180_deg)
         confs.append(obs.confidence)
 
@@ -370,9 +398,10 @@ def extract_weapon_prior_from_frames(
         init_sign=init_sign,
         smooth_tau_s=smooth_tau_s,
         pitch_offset_deg=pitch_offset_deg,
+        min_conf=min_conf,
         min_detect_ratio=min_detect_ratio,
     )
-    detected = int(np.sum(np.isfinite(raw_arr) & (conf_arr >= 0.15)))
+    detected = int(np.sum(np.isfinite(raw_arr) & np.isfinite(conf_arr) & (conf_arr >= float(min_conf))))
     return WeaponPriorResult(
         weapon_pitch_deg=pitch_deg,
         confidence=conf_arr,
@@ -384,18 +413,37 @@ def extract_weapon_prior_from_frames(
     )
 
 
+def _probe_video_fps(video_path: Path, fallback_fps: float = 24.0) -> float:
+    try:
+        raw_fps = iio.immeta(video_path).get("fps")
+    except Exception:
+        return fallback_fps
+    if raw_fps is None:
+        return fallback_fps
+    try:
+        val = float(raw_fps)
+    except (TypeError, ValueError):
+        return fallback_fps
+    if not math.isfinite(val) or not (1.0 <= val <= 240.0):
+        return fallback_fps
+    return val
+
+
 def extract_weapon_prior_from_video(
     video_path: str | Path,
+    *,
+    fps: float | None = None,
     **kwargs: Any,
 ) -> WeaponPriorResult:
-    """Stream frames from `video_path` via `imageio.v3` and extract 2D weapon pitch prior."""
+    """Stream frames from `video_path` via `imageio.v3` and extract 2D weapon pitch prior.
+
+    If `fps` is explicitly supplied by the caller, it takes precedence over container metadata.
+    """
     vp = Path(video_path)
     if not vp.is_file():
         raise FileNotFoundError(f"Input video not found: {vp}")
-    meta = iio.immeta(vp)
-    fps = float(meta.get("fps") or kwargs.pop("fps", 24.0))
-    kwargs.pop("fps", None)
-    return extract_weapon_prior_from_frames(iio.imiter(vp), fps=fps, **kwargs)
+    resolved_fps = float(fps) if fps is not None else _probe_video_fps(vp, fallback_fps=24.0)
+    return extract_weapon_prior_from_frames(iio.imiter(vp), fps=resolved_fps, **kwargs)
 
 
 def inject_weapon_pitch_into_motion(
@@ -404,11 +452,15 @@ def inject_weapon_pitch_into_motion(
     out_npz: str | Path,
 ) -> tuple[Path, int]:
     """Resample `weapon_pitch_deg` to `motion.num_frames` and atomically write `CanonicalMotion v3`."""
-    motion = mc.load_canonical_motion(motion_npz)
+    in_p = Path(motion_npz)
+    out_p = Path(out_npz)
+    motion = mc.load_canonical_motion(in_p)
     resampled = resample_prior_by_normalized_duration(weapon_pitch_deg, motion.num_frames)
     motion.weapon_pitch_deg = resampled
+    if motion.schema_version == "2.0-lifted" and out_p.expanduser().resolve() == in_p.expanduser().resolve():
+        # Avoid leaving native_sidecar_path pointing self-referentially at the overwritten v3 file
+        motion.native_sidecar_path = ""
 
-    out_p = Path(out_npz)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{out_p.stem}_", suffix=".npz", dir=str(out_p.parent))
     os.close(fd)
@@ -427,16 +479,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="Extract 2D weapon sagittal pitch prior from video and inject into CanonicalMotion v3."
     )
     ap.add_argument("--video", help="Input video path (e.g. 1080p Jet clip)")
-    ap.add_argument("--motion-npz", help="Optional input CanonicalMotion v3 or legacy v2 .npz to inject prior into")
-    ap.add_argument("--out-npz", help="Output CanonicalMotion v3 .npz path (required with --motion-npz)")
+    ap.add_argument("--motion-npz", help="Optional input CanonicalMotion v3 or legacy v2 .npz to inject prior into (requires --out-npz)")
+    ap.add_argument("--out-npz", help="Output CanonicalMotion v3 .npz path (must be paired with --motion-npz)")
     ap.add_argument("--tracker", default=DEFAULT_TRACKER, help=f"Registered 2D weapon tracker (default: {DEFAULT_TRACKER})")
     ap.add_argument("--plugin", action="append", default=[], help="External tracker plugin .py defining register(registry)")
     ap.add_argument("--facing", default="left", choices=VALID_FACING_MODES, help="Actor facing direction in video (default: left)")
     ap.add_argument("--init-sign", default="forward", choices=VALID_INIT_SIGNS, help="Initial weapon tip sign on frame 0 (default: forward)")
     ap.add_argument("--pitch-offset-deg", type=float, default=0.0, help="Optional constant pitch calibration offset in degrees")
-    ap.add_argument("--smooth-tau-s", type=float, default=0.04, help="Zero-phase smoothing time constant in seconds (default: 0.04)")
-    ap.add_argument("--downsample", type=int, default=2, help="Spatial downsample factor for color_line (default: 2)")
-    ap.add_argument("--min-detect-ratio", type=float, default=0.25, help="Minimum fraction of detected frames (default: 0.25)")
+    ap.add_argument("--smooth-tau-s", type=float, default=0.04, help=f"Zero-phase smoothing time constant in seconds [0..{mf.MAX_TAU_S}] (default: 0.04)")
+    ap.add_argument("--downsample", type=int, default=2, help="Spatial downsample factor >= 1 for color_line (default: 2)")
+    ap.add_argument("--min-conf", type=float, default=DEFAULT_MIN_CONF, help=f"Minimum per-frame tracker confidence [0..1] (default: {DEFAULT_MIN_CONF})")
+    ap.add_argument("--min-detect-ratio", type=float, default=0.25, help="Minimum fraction of detected frames in (0..1] (default: 0.25)")
     ap.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed (default: 42)")
     ap.add_argument("--json-out", help="Optional diagnostic JSON report output path")
     ap.add_argument("--list-trackers", action="store_true", help="List available 2D weapon trackers and exit")
@@ -444,16 +497,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_arg_parser().parse_args(argv)
+    ap = build_arg_parser()
+    args = ap.parse_args(argv)
     reg = create_default_tracker_registry(args.plugin)
     if args.list_trackers:
         print(json.dumps({"trackers": list(reg.list_trackers())}, indent=2))
         return 0
 
     if not args.video:
-        raise SystemExit("--video is required unless --list-trackers is set.")
+        ap.error("--video is required unless --list-trackers is set.")
     if args.motion_npz and not args.out_npz:
-        raise SystemExit("--out-npz is required when --motion-npz is provided.")
+        ap.error("--out-npz is required when --motion-npz is provided.")
+    if args.out_npz and not args.motion_npz:
+        ap.error("--motion-npz is required when --out-npz is provided.")
 
     res = extract_weapon_prior_from_video(
         args.video,
@@ -464,6 +520,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         smooth_tau_s=args.smooth_tau_s,
         pitch_offset_deg=args.pitch_offset_deg,
         downsample=args.downsample,
+        min_conf=args.min_conf,
         min_detect_ratio=args.min_detect_ratio,
         seed=args.seed,
     )
