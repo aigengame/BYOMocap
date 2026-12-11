@@ -177,20 +177,69 @@ def _ensure_gem_installed(work_dir: Path) -> Path:
     return gem_repo
 
 
+def _ensure_rclone_bin() -> str | None:
+    rclone_bin = shutil.which("rclone")
+    if rclone_bin:
+        return rclone_bin
+    if os.name == "nt":
+        return None
+    try:
+        _run(["bash", "-c", "curl -fsSL https://rclone.org/install.sh | bash"])
+        return shutil.which("rclone")
+    except Exception as exc:
+        print(f"[WARN] Failed to auto-install rclone ({exc}); falling back to direct downloads.", flush=True)
+        return None
+
+
+def _rclone_pull(
+    rel_path: str,
+    dst: Path,
+    *,
+    remote: str,
+    rclone_conf: Path | None,
+) -> bool:
+    """Pull a cached file from an rclone remote if `rclone_conf` exists."""
+    if not rclone_conf or not rclone_conf.is_file():
+        return False
+    rclone_bin = _ensure_rclone_bin()
+    if not rclone_bin:
+        print(f"[WARN] `rclone` not available; skipping cache pull for {rel_path}.", flush=True)
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dst = dst.with_name(f"{dst.name}.tmp")
+    try:
+        res = subprocess.run(
+            [rclone_bin, "--config", str(rclone_conf), "copyto", f"{remote}/{rel_path}", str(tmp_dst)],
+            check=False,
+        )
+        if res.returncode == 0 and tmp_dst.is_file() and tmp_dst.stat().st_size > 0:
+            os.replace(tmp_dst, dst)
+            return True
+    finally:
+        tmp_dst.unlink(missing_ok=True)
+    return False
+
+
 def _ensure_weights_and_soma_assets(
     gem_repo: Path,
     *,
     soma_assets_override: str | None,
     drive_root: Path | None,
+    remote: str = "gdrive:byomocap",
+    rclone_conf: Path | None = None,
 ) -> tuple[Path, Path, Path]:
-    """Download or reuse cached GEM-X checkpoints, YOLOX HumanArt ONNX, and SOMA v0.3.3 assets."""
+    """Download or reuse cached GEM-X checkpoints, YOLOX HumanArt ONNX, and SOMA v0.3.3 assets.
+
+    Canonical Drive cache layout: `<drive_root>/01_models/gem_soma/{weights,soma_v0.3.3}`
+    (or `<remote>/01_models/gem_soma/{weights,soma_v0.3.3}` via `--rclone-conf`).
+    """
     from huggingface_hub import hf_hub_download
 
     weights_dir = gem_repo / "weights"
     weights_dir.mkdir(parents=True, exist_ok=True)
 
-    cache_weights = (drive_root / "gem_soma" / "weights") if drive_root and drive_root.exists() else None
-    cache_soma = (drive_root / "gem_soma" / "soma_v0.3.3") if drive_root and drive_root.exists() else None
+    cache_weights = (drive_root / "01_models" / "gem_soma" / "weights") if drive_root and drive_root.exists() else None
+    cache_soma = (drive_root / "01_models" / "gem_soma" / "soma_v0.3.3") if drive_root and drive_root.exists() else None
 
     for fname in GEM_WEIGHT_FILES:
         dst = weights_dir / fname
@@ -198,7 +247,10 @@ def _ensure_weights_and_soma_assets(
             continue
         if cache_weights and (cache_weights / fname).is_file():
             _link_or_copy(cache_weights / fname, dst)
-            print(f"[CACHE-LINK] {dst.name}", flush=True)
+            print(f"[CACHE-LINK] 01_models/gem_soma/weights/{dst.name}", flush=True)
+            continue
+        if _rclone_pull(f"01_models/gem_soma/weights/{fname}", dst, remote=remote, rclone_conf=rclone_conf):
+            print(f"[RCLONE-PULL] 01_models/gem_soma/weights/{dst.name}", flush=True)
             continue
         print(f"[HF-DOWNLOAD] nvidia/GEM-X :: {fname}", flush=True)
         hf_hub_download(repo_id="nvidia/GEM-X", filename=fname, local_dir=str(weights_dir))
@@ -210,7 +262,9 @@ def _ensure_weights_and_soma_assets(
     if not yolox_dst.is_file():
         if cache_weights and (cache_weights / "yolox_humanart.onnx").is_file():
             _link_or_copy(cache_weights / "yolox_humanart.onnx", yolox_dst)
-            print("[CACHE-LINK] yolox_humanart.onnx", flush=True)
+            print("[CACHE-LINK] 01_models/gem_soma/weights/yolox_humanart.onnx", flush=True)
+        elif _rclone_pull("01_models/gem_soma/weights/yolox_humanart.onnx", yolox_dst, remote=remote, rclone_conf=rclone_conf):
+            print("[RCLONE-PULL] 01_models/gem_soma/weights/yolox_humanart.onnx", flush=True)
         else:
             zip_tmp = weights_dir / "yolox_humanart.zip.tmp"
             onnx_tmp = weights_dir / "yolox_humanart.onnx.tmp"
@@ -246,7 +300,10 @@ def _ensure_weights_and_soma_assets(
                 continue
             if cache_soma and (cache_soma / fname).is_file():
                 _link_or_copy(cache_soma / fname, dst)
-                print(f"[CACHE-LINK] soma/{fname}", flush=True)
+                print(f"[CACHE-LINK] 01_models/gem_soma/soma_v0.3.3/{fname}", flush=True)
+                continue
+            if _rclone_pull(f"01_models/gem_soma/soma_v0.3.3/{fname}", dst, remote=remote, rclone_conf=rclone_conf):
+                print(f"[RCLONE-PULL] 01_models/gem_soma/soma_v0.3.3/{fname}", flush=True)
                 continue
             print(f"[HF-DOWNLOAD] nvidia/SOMA-X@v0.3.3 :: {fname}", flush=True)
             hf_hub_download(repo_id="nvidia/SOMA-X", filename=fname, revision="v0.3.3", local_dir=str(soma_dir))
@@ -467,7 +524,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--soma-assets", default=None, help="Optional path to SOMA v0.3.3 assets directory")
     ap.add_argument("--gem-config", default=None, help="Optional path to body_video_native77.yaml")
     ap.add_argument("--work-dir", default=str(d_work), help="Working directory for GEM-X checkout & caches")
-    ap.add_argument("--drive-root", default=os.environ.get("BYOMOCAP_DRIVE_ROOT", d_drive), help="Optional cache root")
+    ap.add_argument("--drive-root", default=os.environ.get("BYOMOCAP_DRIVE_ROOT", d_drive), help="Optional mounted Drive root (uses 01_models/gem_soma/)")
+    ap.add_argument("--remote", default=os.environ.get("BYOMOCAP_RCLONE_REMOTE", "gdrive:byomocap"), help="Optional rclone remote root")
+    ap.add_argument("--rclone-conf", default=None, help="Optional ephemeral rclone.conf path for headless Colab cache pull")
     ap.add_argument("--out-dir", default="outputs/gem_soma", help="Output directory")
     ap.add_argument("--device", default="cuda", help="Inference device ('cuda' or 'cpu')")
     return ap
@@ -487,12 +546,26 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     drive_root = Path(args.drive_root) if args.drive_root else None
+    if args.rclone_conf:
+        rclone_conf = Path(args.rclone_conf)
+    elif (work_dir / ".rclone.conf").is_file():
+        rclone_conf = work_dir / ".rclone.conf"
+    elif Path("/content/.rclone.conf").is_file():
+        rclone_conf = Path("/content/.rclone.conf")
+    else:
+        rclone_conf = work_dir / ".rclone.conf"
     gem_repo = _ensure_gem_installed(work_dir)
-    _, soma_dir, default_cfg = _ensure_weights_and_soma_assets(
-        gem_repo,
-        soma_assets_override=args.soma_assets,
-        drive_root=drive_root,
-    )
+    try:
+        _, soma_dir, default_cfg = _ensure_weights_and_soma_assets(
+            gem_repo,
+            soma_assets_override=args.soma_assets,
+            drive_root=drive_root,
+            remote=args.remote,
+            rclone_conf=rclone_conf,
+        )
+    finally:
+        if rclone_conf.is_file() and rclone_conf.resolve().parent == work_dir:
+            rclone_conf.unlink(missing_ok=True)
     cfg_yaml = Path(args.gem_config).resolve() if args.gem_config else default_cfg
 
     motion_pt = out_dir / f"{args.tag}_gem_motion.pt"

@@ -26,7 +26,11 @@ git clone https://github.com/aigengame/BYOMocap.git && cd BYOMocap
 # 1. Core cross-platform environment (splicing, fusion, CLI orchestration, tests & lint)
 uv sync
 
-# 2. On-demand GPU stack for Steps 3 (SPAN SR), 4 (FlowHMR), and 5 (WiLoR-mini)
+# 2a. Commercial-clean GEM-SOMA GPU stack (zero SMPL-H / MANO / WiLoR / Ultralytics AGPL):
+#     `run_gem_soma_extract.py` auto-installs `NVlabs/GEM-X` + `soma` into this venv on first run.
+uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20" "huggingface_hub>=1.31.0,<3.0"
+
+# 2b. Optional research-default GPU stack for FlowHMR + WiLoR-mini (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini):
 uv sync --extra gpu --no-install-package torch --no-install-package torchvision
 uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
 uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
@@ -56,6 +60,21 @@ BYOMocap ships with a live-verified default configuration using the **open-sourc
 
 ## 3. Required Downstream 3D Vision & Body Models
 
+Choose your **Domain 2 extraction backend** based on your licensing requirements (see [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) for the full upstream license audit and FPS-normalized A/B benchmark):
+
+### Option A — Commercial-Clean SMPL-Free Stack (`--backend gem_soma --commercial-only`)
+
+Zero SMPL-H, zero MANO, zero WiLoR-mini, zero Ultralytics AGPL, and **zero gated HuggingFace tokens required** (all checkpoints are public; commercial use permitted subject to NVIDIA Open Model License, Apache-2.0, and Meta SAM / DINOv3 terms):
+
+| # | Model / Asset | Source | Size | Access / Notes |
+|---|---|---|---|---|
+| 1 | **GEM-X Checkpoints & Config** (`body_s240000.ckpt`, `vitpose.pth`, `motion_native77_e774_s292175.ckpt`, `motion_stats_raw.npz`, `body_video_native77.yaml`) | HuggingFace [`nvidia/GEM-X`](https://huggingface.co/nvidia/GEM-X) | `~7.11 GB` (`3.54 GB` + `3.39 GB` + `187 MB`) | Public download (NVIDIA Open Model License); auto-downloaded by `run_gem_soma_extract.py` or cached to `01_models/gem_soma/weights/` |
+| 2 | **YOLOX-X HumanArt ONNX** (`yolox_humanart.onnx`) | OpenMMLab (`rtmposev1/onnx_sdk`) | `396 MB` | Public Apache-2.0 detector; auto-extracted atomically into `01_models/gem_soma/weights/` |
+| 3 | **SOMA-X v0.3.3 Assets** (`SOMA_neutral.npz`, `SOMA_template_rig.usda`, `SOMA_procedural_transforms.json`) | HuggingFace [`nvidia/SOMA-X@v0.3.3`](https://huggingface.co/nvidia/SOMA-X) | `55 MB` | Public Apache-2.0; auto-downloaded or cached to `01_models/gem_soma/soma_v0.3.3/` |
+| 4 | **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | `8.9 MB` | CC BY 4.0 (shared with Option B) |
+
+### Option B — Research Default Stack (`--backend flowhmr_wilor`, Non-Commercial Upstream Models)
+
 | # | Model / Asset | Source | Size | Access / Notes |
 |---|---|---|---|---|
 | 1 | **AMASS Extended SMPL-H (16-beta)** (`neutral/model.npz`) | [mano.is.tue.mpg.de](https://mano.is.tue.mpg.de/) | `87.3 MB` | Free academic registration required; download **Extended SMPL+H (used in AMASS)** (`smplh.tar.xz`), unpack `neutral/model.npz` |
@@ -70,7 +89,8 @@ BYOMocap ships with a live-verified default configuration using the **open-sourc
 ### Local GPU Workstation Quick Path
 On a local CUDA machine, you do **not** need Google Drive or `rclone`:
 - `run_span_sr_1080p.py` automatically defaults `--model` to `models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors` (auto-downloading if absent).
-- `run_flowhmr_extract.py` automatically defaults `--work-dir` to `./work_flowhmr` when `/content` is not writable. Export `HF_TOKEN` (for gated `facebook/sam-3d-body-dinov3`) and pass `--smplh-npz /path/to/smplh/neutral/model.npz --out-dir .` — all other FlowHMR checkpoints download automatically into `./work_flowhmr/FlowHMR/`.
+- **Commercial-clean (`gem_soma`)**: `run_gem_soma_extract.py` automatically defaults `--work-dir` to `./work/gem_soma` when `/content` is not writable — all `nvidia/GEM-X`, `nvidia/SOMA-X@v0.3.3`, and `YOLOX-X HumanArt` files download automatically with zero `HF_TOKEN` or SMPL-H setup.
+- **Research default (`flowhmr_wilor`)**: `run_flowhmr_extract.py` automatically defaults `--work-dir` to `./work_flowhmr` when `/content` is not writable. Export `HF_TOKEN` (for gated `facebook/sam-3d-body-dinov3`) and pass `--smplh-npz /path/to/smplh/neutral/model.npz --out-dir .` — all other FlowHMR checkpoints download automatically into `./work_flowhmr/FlowHMR/`.
 
 ---
 
@@ -79,12 +99,12 @@ On a local CUDA machine, you do **not** need Google Drive or `rclone`:
 > **Local GPU users**: Skip this section and use the Local GPU Workstation Quick Path above.  
 > **Colab users**: Caching weights once in Google Drive lets future Colab GPU sessions start in seconds without re-downloading multi-GB checkpoints.
 
-Upload `smplh/neutral/model.npz` once to your Google Drive at:
+*(Only required for `--backend flowhmr` or `--backend all` — skip for commercial-clean `--backend gem_soma`)*: Upload `smplh/neutral/model.npz` once to your Google Drive at:
 ```text
 <MyDrive>/byomocap/01_models/body_models/smplh/neutral/model.npz
 ```
 
-Then run `scripts/colab/cache_models_to_drive.py` on a **free Colab CPU runtime** (zero GPU quota!) to populate:
+Then run `scripts/colab/cache_models_to_drive.py` on a **free Colab CPU runtime** (zero GPU quota!) with `--backend gem_soma` (commercial-clean, zero `HF_TOKEN`), `--backend flowhmr` (research default), or `--backend all` to populate:
 ```text
 <MyDrive>/byomocap/
 ├── 00_infra/
@@ -92,9 +112,22 @@ Then run `scripts/colab/cache_models_to_drive.py` on a **free Colab CPU runtime*
 │       └── blender-5.2.1-linux-x64.tar.xz   # optional cached headless Blender
 └── 01_models/
     ├── body_models/
-    │   └── smplh/neutral/model.npz
+    │   └── smplh/neutral/model.npz          # flowhmr_wilor only (research NC)
     ├── upscale_models/
     │   └── 2xNomosUni_span_multijpg_ldl.safetensors
+    ├── gem_soma/                            # commercial-clean SMPL-free stack
+    │   ├── gem_soma_drive_manifest.json
+    │   ├── weights/
+    │   │   ├── body_s240000.ckpt
+    │   │   ├── vitpose.pth
+    │   │   ├── motion_native77_e774_s292175.ckpt
+    │   │   ├── motion_stats_raw.npz
+    │   │   ├── body_video_native77.yaml
+    │   │   └── yolox_humanart.onnx
+    │   └── soma_v0.3.3/
+    │       ├── SOMA_neutral.npz
+    │       ├── SOMA_template_rig.usda
+    │       └── SOMA_procedural_transforms.json
     └── flowhmr/
         ├── flowhmr_drive_manifest.json
         ├── assets/body_models/smpl_neutral_J_regressor.pt
@@ -112,8 +145,11 @@ Then run `scripts/colab/cache_models_to_drive.py` on a **free Colab CPU runtime*
 from google.colab import drive
 drive.mount('/content/drive')
 
-# Set HF_TOKEN via Colab Secrets or upload ephemeral /content/.hf_token (deleted automatically after caching)
-!uv run --no-sync python scripts/colab/cache_models_to_drive.py --drive-root /content/drive/MyDrive/byomocap
+# Commercial-clean GEM-SOMA weights only (zero HF_TOKEN, zero SMPL-H required):
+!uv run --no-sync python scripts/colab/cache_models_to_drive.py --backend gem_soma --drive-root /content/drive/MyDrive/byomocap
+
+# Or cache FlowHMR + SPAN SR (requires HF_TOKEN & pre-uploaded SMPL-H) or --backend all:
+# !uv run --no-sync python scripts/colab/cache_models_to_drive.py --backend all --drive-root /content/drive/MyDrive/byomocap
 drive.flush_and_unmount()
 ```
 
@@ -128,4 +164,4 @@ drive.flush_and_unmount()
 
 ## 5. Security Hygiene
 - **Never** commit `.hf_token`, `rclone.conf`, `client_secret_*.json`, API keys, or SMPL-H/MANO files to Git (`.gitignore` already excludes all of them).
-- `run_flowhmr_extract.py` automatically deletes ephemeral `.hf_token` and `.rclone.conf` files placed inside `--work-dir` once model loading finishes (and never removes persistent configs outside `--work-dir`).
+- `run_flowhmr_extract.py`, `run_gem_soma_extract.py`, and `cache_models_to_drive.py` automatically delete ephemeral `.hf_token` and `.rclone.conf` files placed inside `--work-dir` / `/content/` / `--stage-dir` once model loading finishes (and never delete persistent configs outside those ephemeral staging paths).

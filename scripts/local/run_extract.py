@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any
@@ -51,6 +52,39 @@ def load_extraction_config(config_path: str | None) -> dict[str, Any]:
     return section
 
 
+def _probe_video_fps(video_path: Path) -> float | None:
+    """Lightweight video-stream FPS probe via `imageio_ffmpeg` (header-only; never loads full file into RAM)."""
+    if not video_path.is_file():
+        return None
+    try:
+        import imageio_ffmpeg
+
+        gen = imageio_ffmpeg.read_frames(str(video_path))
+        try:
+            meta = next(gen)
+        finally:
+            gen.close()
+        fps = meta.get("fps")
+        if fps is not None and 1.0 <= float(fps) <= 240.0:
+            return round(float(fps), 3)
+    except Exception:
+        return None
+    return None
+
+
+def _write_result_json(result_path: str, payload: dict[str, Any]) -> None:
+    if not result_path:
+        return
+    dst = Path(result_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f"{dst.name}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="BYOMocap — Pluggable Domain 2 3D Motion Extractor CLI")
     ap.add_argument("--video", default="", help="Input 1080p slow-motion video path (.mp4)")
@@ -68,11 +102,29 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--work-dir", default="", help="Optional backend working directory")
     ap.add_argument("--python-exe", default="", help="Optional isolated Python executable for backend subprocesses")
     ap.add_argument(
+        "--postprocess",
+        dest="postprocess",
+        action="store_true",
+        default=None,
+        help="Override backend postprocessing option on (for backends supporting postprocess such as gem_soma)",
+    )
+    ap.add_argument(
+        "--no-postprocess",
+        dest="postprocess",
+        action="store_false",
+        help="Override backend postprocessing option off",
+    )
+    ap.add_argument(
         "--commercial-only",
         action="store_true",
         help="Refuse to run any backend whose license_tier is not 'commercial_clean'",
     )
     ap.add_argument("--dry-run", action="store_true", help="Print resolved commands and output paths without executing")
+    ap.add_argument(
+        "--result-json",
+        default="",
+        help="Optional output path to atomically write the structured extraction result JSON (avoids stdout log scraping)",
+    )
     ap.add_argument("--list-backends", action="store_true", help="List available extraction backends as JSON and exit")
     return ap
 
@@ -94,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
                 "source_skeleton": c.source_skeleton,
                 "includes_native_hands": c.includes_native_hands,
                 "supports_static_camera": c.supports_static_camera,
+                "native_fps": c.native_fps,
                 "summary": c.summary,
                 "upstream_license_notes": c.upstream_license_notes,
             }
@@ -138,6 +191,16 @@ def main(argv: list[str] | None = None) -> int:
             f"got {type(raw_backend_opts).__name__}"
         )
 
+    if args.postprocess is not None:
+        if backend_name == "flowhmr_wilor":
+            print(
+                "[WARN] `--postprocess`/`--no-postprocess` is not used by backend `flowhmr_wilor` and will be ignored.",
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            backend_opts["postprocess"] = bool(args.postprocess)
+
     backend = registry.get(backend_name, commercial_only=args.commercial_only)
     req = ExtractionRequest(
         video_path=Path(args.video),
@@ -150,6 +213,18 @@ def main(argv: list[str] | None = None) -> int:
         extra_options=backend_opts,
     )
 
+    if backend.capabilities.native_fps is not None:
+        in_fps = _probe_video_fps(req.video_path)
+        if in_fps is not None and abs(in_fps - backend.capabilities.native_fps) >= 0.5:
+            print(
+                f"[FPS-ADVISORY] Input video is ~{in_fps:.2f} fps while backend `{backend.capabilities.name}` "
+                f"operates natively at {backend.capabilities.native_fps:.1f} fps; upstream will internally resample "
+                "(prefer native 30 fps generation when supported by your video model; avoid pixel-space optical-flow "
+                "interpolation before 3D extraction).",
+                file=sys.stderr,
+                flush=True,
+            )
+
     if args.dry_run:
         cmds = backend.build_commands(req)
         res = backend.extract(req, dry_run=True)
@@ -161,6 +236,7 @@ def main(argv: list[str] | None = None) -> int:
             "native_sidecar_path": str(res.native_sidecar_path) if res.native_sidecar_path else "",
             "commands": cmds,
         }
+        _write_result_json(args.result_json, payload)
         print(json.dumps(payload, indent=2))
         return 0
 
@@ -168,18 +244,15 @@ def main(argv: list[str] | None = None) -> int:
         raise FileNotFoundError(f"Input video not found: {req.video_path}")
 
     res = backend.extract(req, dry_run=False)
-    print(
-        json.dumps(
-            {
-                "backend": res.backend,
-                "license_tier": res.license_tier,
-                "canonical_npz": str(res.canonical_npz),
-                "native_sidecar_path": str(res.native_sidecar_path) if res.native_sidecar_path else "",
-                "meta_json_path": str(res.meta_json_path) if res.meta_json_path else "",
-            },
-            indent=2,
-        )
-    )
+    payload = {
+        "backend": res.backend,
+        "license_tier": res.license_tier,
+        "canonical_npz": str(res.canonical_npz),
+        "native_sidecar_path": str(res.native_sidecar_path) if res.native_sidecar_path else "",
+        "meta_json_path": str(res.meta_json_path) if res.meta_json_path else "",
+    }
+    _write_result_json(args.result_json, payload)
+    print(json.dumps(payload, indent=2))
     return 0
 
 
