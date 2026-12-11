@@ -1245,4 +1245,311 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
     )
     assert not (val_nocam / "sc_no_cam_ci_sc_thrust_SourceCam_manifest.json").exists()
 
+    # 10. Native Foot-Contact-Guided Grounding (Issue #36 Slice 4):
+    #     - On real GEM-SOMA Leap Slam (which shows ~-4.9 cm baseline floor penetration on this 54-bone
+    #       procedural test rig, vs -3.8 cm on external BYORig in docs/EXTRACTION_BACKENDS.md),
+    #       contact-guided C1 grounding brings min_sole_cm >= -2.0 cm while preserving native airborne jump lift
+    #       (unlike naive plant_both_feet=True which pins airborne frames to the floor).
+    #     - Verifies asymmetric single-foot grounding (REV-1), QUATERNION-mode Tier-3 safety (REV-4),
+    #       use_video_jump + use_foot_contact_grounding composition (REV-2), and graceful degradation.
+    real_gem_leap_npz = REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz"
+    fc_npz = tmp_path / "leap_slam_gem_with_contact_v3.npz"
+    m_fc = mc.load_canonical_motion(real_gem_leap_npz)
+    # Construct smooth stance/airborne/landing contact probabilities from the clip's true jump phase:
+    # f0..15 stance/takeoff (grounded), f20..78 mid-air leap (airborne), f84..115 landing/recovery (grounded)
+    T_fc = m_fc.num_frames
+    p_fc = np.full((T_fc, 2), 0.95, dtype=np.float64)
+    p_fc[20:79, :] = 0.05
+    # Smooth 4-frame ramps at takeoff (16..19) and landing (79..83)
+    for k, f_idx in enumerate(range(16, 20)):
+        val = 0.95 - 0.90 * ((k + 1) / 5.0)
+        p_fc[f_idx, :] = val
+    for k, f_idx in enumerate(range(79, 84)):
+        val = 0.05 + 0.90 * ((k + 1) / 6.0)
+        p_fc[f_idx, :] = val
+    m_fc.foot_contact_prob = p_fc
+    mc.save_canonical_motion_v3(m_fc, fc_npz)
+
+    fc_blend = tmp_path / "foot_contact_ab.blend"
+    fc_cfg = tmp_path / "foot_contact_ab.json"
+    fc_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "tag": "ci_fc_base",
+                    "action": "ci_fc_base",
+                    "npz": str(fc_npz),
+                    "target_frames": 40,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "sagittal_cleave",
+                    "front_hand": "R",
+                    "plant_both_feet": False,
+                    "use_foot_contact_grounding": False,
+                    "gate4_contract": "vertical_cleave",
+                },
+                {
+                    "tag": "ci_fc_naive_plant",
+                    "action": "ci_fc_naive_plant",
+                    "npz": str(fc_npz),
+                    "target_frames": 40,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "sagittal_cleave",
+                    "front_hand": "R",
+                    "plant_both_feet": True,
+                    "use_foot_contact_grounding": False,
+                    "gate4_contract": "vertical_cleave",
+                },
+                {
+                    "tag": "ci_fc_guided",
+                    "action": "ci_fc_guided",
+                    "npz": str(fc_npz),
+                    "target_frames": 40,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "sagittal_cleave",
+                    "front_hand": "R",
+                    "plant_both_feet": False,
+                    "use_foot_contact_grounding": True,
+                    "gate4_contract": "vertical_cleave",
+                },
+                {
+                    "tag": "ci_fc_degrade",
+                    "action": "ci_fc_degrade",
+                    "npz": str(real_gem_leap_npz),
+                    "target_frames": 40,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "sagittal_cleave",
+                    "front_hand": "R",
+                    "plant_both_feet": False,
+                    "use_foot_contact_grounding": True,
+                    "gate4_contract": "vertical_cleave",
+                },
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    eval_fc = tmp_path / "eval_fc"
+    fc_proc = _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(fc_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(canonical_profile),
+            "--blend-out",
+            str(fc_blend),
+            "--save",
+            "--eval-dir",
+            str(eval_fc),
+            "--tag",
+            "ci_fc",
+        ],
+    )
+    assert "degrading to legacy grounding" in fc_proc.stdout
+
+    sc_fc_base = json.loads((eval_fc / "ci_fc_ci_fc_base_scorecard.json").read_text(encoding="utf-8"))
+    sc_fc_guided = json.loads((eval_fc / "ci_fc_ci_fc_guided_scorecard.json").read_text(encoding="utf-8"))
+    sc_fc_degrade = json.loads((eval_fc / "ci_fc_ci_fc_degrade_scorecard.json").read_text(encoding="utf-8"))
+
+    # Baseline reproduces GEM-SOMA Leap Slam landing/stance penetration (< -2.0 cm)
+    assert sc_fc_base["G2_biomechanics"]["min_sole_cm"] < -2.0
+    # Contact-guided C1 grounding brings min_sole_cm squarely inside Gate-4 bounds (>= -2.0 cm)
+    assert sc_fc_guided["G2_biomechanics"]["min_sole_cm"] >= -2.0
+    # Graceful degradation without foot_contact_prob matches legacy baseline min_sole_cm
+    assert sc_fc_degrade["G2_biomechanics"]["min_sole_cm"] == pytest.approx(
+        sc_fc_base["G2_biomechanics"]["min_sole_cm"], abs=0.2
+    )
+
+    # Also verify REV-1 (asymmetric w_L=1, w_R=0 never pushes swing foot below floor) & REV-4 (QUATERNION safety)
+    probe_edge_script = tmp_path / "probe_fc_edges.py"
+    probe_edge_script.write_text(
+        f"""
+import math, sys
+import bpy
+from mathutils import Euler, Vector
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+
+profile = base.load_rig_profile({str(canonical_profile)!r})
+arm = base.resolve_armature(profile)
+sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"), def_bones=profile.get("def_bones"))
+mw = arm.matrix_world
+
+# Case A (REV-1): Elevated + tilted pelvis with asymmetric w_L=1.0, w_R=0.0 -> swing foot R must not penetrate floor
+base.reset_all_ctrl_bones(arm)
+pb_h = arm.pose.bones["CTRL-hips"]
+cur_hp = (mw @ pb_h.head).copy()
+cur_hR = (mw @ pb_h.matrix).to_3x3()
+from mathutils import Matrix
+base.set_pose_bone_world_transform(
+    arm,
+    pb_h,
+    cur_hp + Vector((0.0, 0.0, 0.07)),
+    Matrix.Rotation(math.radians(-20.0), 3, "Y") @ cur_hR,
+)
+bpy.context.view_layer.update()
+sole_l_pre = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"]
+sole_r_pre = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"]
+assert sole_l_pre > 0.05 and sole_r_pre > 0.02, f"Unexpected pre soles: L={{sole_l_pre}}, R={{sole_r_pre}}"
+base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_left=1.0, w_right=0.0, floor_z=0.002)
+sole_l_post = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"]
+sole_r_post = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"]
+assert abs(sole_l_post - 0.002) < 0.005, f"Grounded L foot off floor: {{sole_l_post}}"
+assert sole_r_post >= 0.0, f"Swing foot R penetrated floor after asymmetric hip drop: {{sole_r_post}}"
+
+# Case B (REV-4): QUATERNION-mode leg bones with small w_left=0.01 must not snap into floor
+base.reset_all_ctrl_bones(arm)
+for bn in ("CTRL-thigh.L", "CTRL-shin.L", "CTRL-foot.L", "CTRL-toe.L"):
+    pb = arm.pose.bones[bn]
+    pb.rotation_mode = "QUATERNION"
+arm.pose.bones["CTRL-thigh.L"].rotation_quaternion = Euler((math.radians(-30.0), 0.0, 0.0), "XYZ").to_quaternion()
+arm.pose.bones["CTRL-shin.L"].rotation_quaternion = Euler((math.radians(30.0), 0.0, 0.0), "XYZ").to_quaternion()
+bpy.context.view_layer.update()
+sole_q_pre = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"]
+base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_left=0.01, w_right=0.0, floor_z=0.002)
+sole_q_post = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"]
+assert abs(sole_q_post - sole_q_pre) < 0.015, f"QUATERNION pose snapped at w=0.01: {{sole_q_pre}} -> {{sole_q_post}}"
+assert arm.pose.bones["CTRL-thigh.L"].rotation_mode == "QUATERNION"
+assert arm.pose.bones["CTRL-toe.L"].rotation_mode == "QUATERNION"
+print("FC_EDGE_PROBES_OK=1")
+""",
+        encoding="utf-8",
+    )
+    edge_proc = _run_blender(blender_bin, [str(test_rig), "--python", str(probe_edge_script)])
+    assert "FC_EDGE_PROBES_OK=1" in edge_proc.stdout
+
+    # Case C (REV-2): use_foot_contact_grounding + use_video_jump preserves jump_lift on ramp frames
+    fc_jump_npz = tmp_path / "leap_slam_gem_fc_jump_v3.npz"
+    m_fcj = mc.load_canonical_motion(fc_npz)
+    m_fcj.jump_z_m = np.linspace(0.0, 0.20, m_fcj.num_frames, dtype=np.float64)
+    mc.save_canonical_motion_v3(m_fcj, fc_jump_npz)
+    fc_jump_cfg = tmp_path / "fc_jump_combo.json"
+    fc_jump_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "tag": "ci_fc_no_vjump",
+                    "action": "ci_fc_no_vjump",
+                    "npz": str(fc_jump_npz),
+                    "target_frames": 20,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "sagittal_cleave",
+                    "front_hand": "R",
+                    "use_foot_contact_grounding": True,
+                    "use_video_jump": False,
+                    "gate4_contract": "vertical_cleave",
+                },
+                {
+                    "tag": "ci_fc_with_vjump",
+                    "action": "ci_fc_with_vjump",
+                    "npz": str(fc_jump_npz),
+                    "target_frames": 20,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "sagittal_cleave",
+                    "front_hand": "R",
+                    "use_foot_contact_grounding": True,
+                    "use_video_jump": True,
+                    "jump_scale": 1.0,
+                    "gate4_contract": "vertical_cleave",
+                },
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    fc_jump_blend = tmp_path / "fc_jump_combo.blend"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(fc_jump_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(canonical_profile),
+            "--blend-out",
+            str(fc_jump_blend),
+            "--save",
+            "--eval-dir",
+            str(tmp_path / "eval_fc_jump"),
+            "--tag",
+            "ci_fcj",
+        ],
+    )
+    probe_vjump = tmp_path / "probe_fc_vjump.py"
+    probe_vjump.write_text(
+        f"""
+import sys
+import bpy
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+
+profile = base.load_rig_profile({str(canonical_profile)!r})
+arm = base.resolve_armature(profile)
+scene = bpy.context.scene
+mw = arm.matrix_world
+hips_z = {{}}
+for an in ("ci_fc_no_vjump", "ci_fc_with_vjump"):
+    arm.animation_data.use_nla = False
+    arm.animation_data.action = bpy.data.actions[an]
+    scene.frame_set(18)
+    bpy.context.view_layer.update()
+    hips_z[an] = (mw @ arm.pose.bones["DEF-hips"].head).z
+assert hips_z["ci_fc_with_vjump"] > hips_z["ci_fc_no_vjump"] + 0.12, f"jump_lift cancelled: {{hips_z}}"
+print("FC_VJUMP_OK=1")
+""",
+        encoding="utf-8",
+    )
+    vj_proc = _run_blender(blender_bin, [str(fc_jump_blend), "--python", str(probe_vjump)])
+    assert "FC_VJUMP_OK=1" in vj_proc.stdout
+
+    # Verify airborne sole lift is preserved on ci_fc_guided (unlike naive plant_both_feet which flattens it)
+    probe_air_script = tmp_path / "probe_fc_airborne.py"
+    probe_air_script.write_text(
+        f"""
+import json, sys
+import bpy
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+
+profile = base.load_rig_profile({str(canonical_profile)!r})
+arm = base.resolve_armature(profile)
+sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"), def_bones=profile.get("def_bones"))
+scene = bpy.context.scene
+mw = arm.matrix_world
+res = {{}}
+for act_name in ("ci_fc_base", "ci_fc_naive_plant", "ci_fc_guided"):
+    act = bpy.data.actions[act_name]
+    arm.animation_data.use_nla = False
+    arm.animation_data.action = act
+    f0, f1 = int(round(act.frame_range[0])), int(round(act.frame_range[1]))
+    mins = []
+    for fr in range(f0, f1 + 1):
+        scene.frame_set(fr)
+        bpy.context.view_layer.update()
+        zl = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"]
+        zr = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"]
+        mins.append(min(zl, zr))
+    res[act_name] = {{"max_min_sole_m": max(mins), "min_min_sole_m": min(mins)}}
+print("FC_AIR_PROBE=" + json.dumps(res))
+""",
+        encoding="utf-8",
+    )
+    air_proc = _run_blender(blender_bin, [str(fc_blend), "--python", str(probe_air_script)])
+    air_line = [ln for ln in air_proc.stdout.splitlines() if ln.startswith("FC_AIR_PROBE=")][0]
+    air_res = json.loads(air_line.split("=", 1)[1])
+    # Naive plant_both_feet pins the entire jump near floor (~0.2 cm), while contact-guided preserves airborne lift!
+    assert air_res["ci_fc_naive_plant"]["max_min_sole_m"] < 0.02
+    assert air_res["ci_fc_guided"]["max_min_sole_m"] >= 0.06
+    assert air_res["ci_fc_guided"]["min_min_sole_m"] >= -0.02
+
+
 

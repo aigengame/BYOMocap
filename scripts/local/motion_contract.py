@@ -200,6 +200,8 @@ class CanonicalMotion:
     # Optional external video priors (e.g., jump height, weapon pitch)
     jump_z_m: np.ndarray | None = None  # (T,)
     weapon_pitch_deg: np.ndarray | None = None  # (T,)
+    # Optional per-frame foot-ground contact probability [L, R] in [0.0, 1.0]
+    foot_contact_prob: np.ndarray | None = None  # (T, 2)
     # Optional static virtual-camera metadata (canonical Y-up world -> OpenCV pinhole camera)
     cam_K: np.ndarray | None = None  # (3, 3) intrinsics [[fx, 0, cx], [0, fy, cy], [0, 0, 1]]
     cam_R_w2c: np.ndarray | None = None  # (3, 3) proper SO(3) world-to-camera rotation
@@ -216,6 +218,10 @@ class CanonicalMotion:
             and self.cam_t_w2c is not None
             and self.cam_wh is not None
         )
+
+    @property
+    def has_foot_contact(self) -> bool:
+        return self.foot_contact_prob is not None
 
     @property
     def num_frames(self) -> int:
@@ -442,6 +448,7 @@ def _smpl_v2_to_canonical(data: Any, *, source_path: str = "") -> CanonicalMotio
         finger_curl=_opt("finger_curl"),
         jump_z_m=jump_z,
         weapon_pitch_deg=weapon_pitch,
+        foot_contact_prob=_opt("foot_contact_prob"),
         cam_K=_opt("cam_K"),
         cam_R_w2c=_opt("cam_R_w2c"),
         cam_t_w2c=_opt("cam_t_w2c"),
@@ -491,6 +498,7 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
         ("finger_curl", (T, 2, 5)),
         ("jump_z_m", (T,)),
         ("weapon_pitch_deg", (T,)),
+        ("foot_contact_prob", (T, 2)),
     )
     for attr, expected_shape in optional_shapes:
         arr = getattr(motion, attr)
@@ -501,6 +509,20 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
             raise ValueError(f"Expected optional `{attr}` shape {expected_shape}, got {arr_np.shape}.")
         if not np.all(np.isfinite(arr_np)):
             raise ValueError(f"Optional `{attr}` contains NaN or Inf values.")
+    if motion.foot_contact_prob is not None:
+        raw_fc = np.asarray(motion.foot_contact_prob)
+        if raw_fc.dtype == np.bool_ or not (
+            np.issubdtype(raw_fc.dtype, np.floating) or np.issubdtype(raw_fc.dtype, np.integer)
+        ):
+            raise ValueError(
+                f"Optional `foot_contact_prob` must have a numeric (non-boolean) dtype, got {raw_fc.dtype}."
+            )
+        fc_arr = raw_fc.astype(np.float64)
+        if float(np.min(fc_arr)) < 0.0 or float(np.max(fc_arr)) > 1.0:
+            raise ValueError(
+                f"Optional `foot_contact_prob` values must lie in [0.0, 1.0], "
+                f"got range [{float(np.min(fc_arr)):.4f}, {float(np.max(fc_arr)):.4f}]."
+            )
 
     # Vectorized SO(3) check across ALL T frames (not a subset)
     R_all = np.asarray(motion.joint_rot_world, dtype=np.float64)
@@ -574,6 +596,7 @@ def save_canonical_motion_v3(motion: CanonicalMotion, out_npz: str | Path) -> Pa
         "finger_curl",
         "jump_z_m",
         "weapon_pitch_deg",
+        "foot_contact_prob",
         "cam_K",
         "cam_R_w2c",
         "cam_t_w2c",
@@ -640,6 +663,7 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
             finger_curl=_opt_arr("finger_curl"),
             jump_z_m=_opt_arr("jump_z_m"),
             weapon_pitch_deg=_opt_arr("weapon_pitch_deg"),
+            foot_contact_prob=_opt_arr("foot_contact_prob"),
             cam_K=_opt_arr("cam_K"),
             cam_R_w2c=_opt_arr("cam_R_w2c"),
             cam_t_w2c=_opt_arr("cam_t_w2c"),
@@ -764,6 +788,7 @@ def soma77_to_canonical_v3(
     license_tier: str = "commercial_clean",
     native_sidecar_path: str = "",
     derive_hands: bool = True,
+    foot_contact_prob: np.ndarray | None = None,
     cam_K: np.ndarray | None = None,
     cam_R_w2c: np.ndarray | None = None,
     cam_t_w2c: np.ndarray | None = None,
@@ -826,6 +851,7 @@ def soma77_to_canonical_v3(
         hand_fwd_world=hand_obs.get("hand_fwd_world"),
         hand_conf=hand_obs.get("hand_conf"),
         finger_curl=hand_obs.get("finger_curl"),
+        foot_contact_prob=np.asarray(foot_contact_prob, dtype=np.float64) if foot_contact_prob is not None else None,
         cam_K=np.asarray(cam_K, dtype=np.float64) if cam_K is not None else None,
         cam_R_w2c=np.asarray(cam_R_w2c, dtype=np.float64) if cam_R_w2c is not None else None,
         cam_t_w2c=np.asarray(cam_t_w2c, dtype=np.float64) if cam_t_w2c is not None else None,
@@ -881,6 +907,39 @@ def _parse_cam_wh(raw: Any, *, context: str = "") -> tuple[int, int]:
         ctx = f" in {context}" if context else ""
         raise ValueError(f"Expected positive cam_wh=(width, height){ctx}, got {(w, h)}.")
     return (w, h)
+
+
+def compute_foot_contact_weights(
+    foot_contact_prob: np.ndarray,
+    *,
+    low: float = 0.25,
+    high: float = 0.65,
+) -> np.ndarray:
+    """Map `[L, R]` foot-contact probabilities `(T, 2)` in `[0.0, 1.0]` to C1 Hermite smoothstep weights `(T, 2)`."""
+    raw_p = np.asarray(foot_contact_prob)
+    if raw_p.dtype == np.bool_ or not (
+        np.issubdtype(raw_p.dtype, np.floating) or np.issubdtype(raw_p.dtype, np.integer)
+    ):
+        raise ValueError(f"foot_contact_prob must have a numeric (non-boolean) dtype, got {raw_p.dtype}.")
+    p = raw_p.astype(np.float64)
+    if p.ndim != 2 or p.shape[1] != 2 or p.shape[0] < 1:
+        raise ValueError(f"Expected foot_contact_prob shape (T, 2) with T >= 1, got {p.shape}.")
+    if not np.all(np.isfinite(p)):
+        raise ValueError("foot_contact_prob contains NaN or Inf values.")
+    if float(np.min(p)) < 0.0 or float(np.max(p)) > 1.0:
+        raise ValueError(
+            f"foot_contact_prob values must lie in [0.0, 1.0], got [{float(np.min(p)):.4f}, {float(np.max(p)):.4f}]."
+        )
+    if isinstance(low, bool) or not isinstance(low, (int, float)):
+        raise ValueError(f"low must be a finite number in [0.0, 1.0], got {low!r}.")
+    if isinstance(high, bool) or not isinstance(high, (int, float)):
+        raise ValueError(f"high must be a finite number in [0.0, 1.0], got {high!r}.")
+    lo = float(low)
+    hi = float(high)
+    if not (math.isfinite(lo) and math.isfinite(hi)) or lo < 0.0 or hi > 1.0 or lo >= hi:
+        raise ValueError(f"Expected 0.0 <= low < high <= 1.0, got low={low!r}, high={high!r}.")
+    u = np.clip((p - lo) / (hi - lo), 0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
 
 
 def compute_motion_leg_span_m(motion: CanonicalMotion, *, min_span_m: float = 0.35) -> float:

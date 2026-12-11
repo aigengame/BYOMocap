@@ -362,6 +362,21 @@ def retarget_decoupled_action(
         if motion.weapon_pitch_deg is not None and bool(cfg.get("use_video_pitch", False))
         else None
     )
+    fc_weights: np.ndarray | None = None
+    if bool(cfg.get("use_foot_contact_grounding", False)):
+        if motion.foot_contact_prob is not None:
+            fc_resamp = np.clip(resample_array_at_grid(motion.foot_contact_prob[i0 : i1 + 1], grid), 0.0, 1.0)
+            fc_weights = mc.compute_foot_contact_weights(
+                fc_resamp,
+                low=float(cfg.get("foot_contact_low", 0.25)),
+                high=float(cfg.get("foot_contact_high", 0.65)),
+            )
+        else:
+            print(
+                f"[COUPLED-IK] `{action_name}` requested use_foot_contact_grounding=True, "
+                "but motion NPZ has no foot_contact_prob; degrading to legacy grounding.",
+                flush=True,
+            )
 
     src_leg_span = mc.compute_motion_leg_span_m(motion)
     mw = arm.matrix_world
@@ -414,6 +429,8 @@ def retarget_decoupled_action(
     base.reset_all_ctrl_bones(arm)
     arm.animation_data.action = None
     sole_zs = []
+    sole_zl_list = []
+    sole_zr_list = []
     mocap_frames = []
     j3_wl_arr = np.zeros((target_frames, 3), dtype=np.float64)
     j3_wr_arr = np.zeros((target_frames, 3), dtype=np.float64)
@@ -434,6 +451,8 @@ def retarget_decoupled_action(
 
         zl = (mw @ arm.pose.bones[foot_l_def].head).z - sole_offsets["L"]
         zr = (mw @ arm.pose.bones[foot_r_def].head).z - sole_offsets["R"]
+        sole_zl_list.append(zl)
+        sole_zr_list.append(zr)
         sole_zs.append(min(zl, zr))
 
         wl_gv = R_yaw @ (base.R_GV2BL @ Vector((float(j3[t, idx_hand_l, 0]), float(j3[t, idx_hand_l, 1]), float(j3[t, idx_hand_l, 2]))))
@@ -455,7 +474,13 @@ def retarget_decoupled_action(
             }
         )
 
-    dz_gnd = 0.002 - float(np.percentile(sole_zs, 10))
+    if fc_weights is not None:
+        contact_soles = [sole_zl_list[t] for t in range(target_frames) if fc_weights[t, 0] >= 0.5] + [
+            sole_zr_list[t] for t in range(target_frames) if fc_weights[t, 1] >= 0.5
+        ]
+        dz_gnd = 0.002 - (float(np.median(contact_soles)) if contact_soles else float(np.percentile(sole_zs, 10)))
+    else:
+        dz_gnd = 0.002 - float(np.percentile(sole_zs, 10))
     w_mid_z_ref = float(np.mean([0.5 * (m["W_r"].z + m["W_l"].z) + dz_gnd for m in mocap_frames]))
 
     # Dispatch WeaponTrajectoryStrategy via StrategyRegistry (zero scattered if/elif!)
@@ -637,7 +662,23 @@ def retarget_decoupled_action(
         jump_lift = raw_jl * w_air
         hip_drop = 0.0
 
-        if bool(cfg.get("plant_both_feet", False)) and w_gnd > 1e-4:
+        def _offset_hips_z(dz_val: float) -> None:
+            pb_h = arm.pose.bones["CTRL-hips"]
+            cur_hp = (mw @ pb_h.head).copy()
+            cur_hR = (mw @ pb_h.matrix).to_3x3()
+            base.set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, dz_val)), cur_hR)
+            bpy.context.view_layer.update()
+
+        if fc_weights is not None:
+            w_l_fc = float(fc_weights[t, 0]) * w_gnd
+            w_r_fc = float(fc_weights[t, 1]) * w_gnd
+            w_air = 1.0 - max(w_l_fc, w_r_fc)
+            # Solve contact-weighted leg grounding from unlifted hips first (matching legacy
+            # plant_both_feet transition contract), then apply jump_lift so grounding never cancels lift.
+            hip_drop = base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_l_fc, w_r_fc, floor_z=0.002)
+            if jump_lift > 1e-4:
+                _offset_hips_z(jump_lift)
+        elif bool(cfg.get("plant_both_feet", False)) and w_gnd > 1e-4:
             if w_gnd >= 0.999:
                 hip_drop = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002)
             else:
@@ -659,11 +700,7 @@ def retarget_decoupled_action(
                 )
                 bpy.context.view_layer.update()
         elif jump_lift > 1e-4:
-            pb_h = arm.pose.bones["CTRL-hips"]
-            cur_hp = (mw @ pb_h.head).copy()
-            cur_hR = (mw @ pb_h.matrix).to_3x3()
-            base.set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, jump_lift)), cur_hR)
-            bpy.context.view_layer.update()
+            _offset_hips_z(jump_lift)
 
         # Built-in posture modifiers: overhead_torso_align & head_forward_gaze
         ov_w = 0.0

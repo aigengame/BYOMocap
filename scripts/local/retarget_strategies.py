@@ -125,6 +125,8 @@ COUPLED_IK_RECIPE_KEYS = frozenset(
         "denoise_v_ref_mps",
         "f_end",
         "f_start",
+        "foot_contact_high",
+        "foot_contact_low",
         "gate4_contract",
         "guard_dist_m",
         "guard_x_offset_m",
@@ -152,6 +154,7 @@ COUPLED_IK_RECIPE_KEYS = frozenset(
         "timing_knots",
         "tw_free_deg",
         "use_finger_curl",
+        "use_foot_contact_grounding",
         "use_hand_obs",
         "use_video_jump",
         "use_video_pitch",
@@ -1340,6 +1343,25 @@ def validate_action_recipe(
         out["denoise_mode"] = denoise_mode
         # Validate smooth_sigma and optional adaptive denoise parameters (fail-closed)
         mf.DenoiseConfig.from_recipe(out)
+
+        raw_fc_use = out.get("use_foot_contact_grounding", False)
+        if not isinstance(raw_fc_use, bool):
+            raise ValueError(f"use_foot_contact_grounding must be a bool, got {raw_fc_use!r}")
+        out["use_foot_contact_grounding"] = raw_fc_use
+
+        raw_fc_lo = out.get("foot_contact_low", 0.25)
+        raw_fc_hi = out.get("foot_contact_high", 0.65)
+        for k_name, raw_v in (("foot_contact_low", raw_fc_lo), ("foot_contact_high", raw_fc_hi)):
+            if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+                raise ValueError(f"{k_name} must be a finite number in [0.0, 1.0], got {raw_v!r}")
+            fv = float(raw_v)
+            if not math.isfinite(fv) or fv < 0.0 or fv > 1.0:
+                raise ValueError(f"{k_name} must lie in [0.0, 1.0], got {raw_v!r}")
+        fc_lo, fc_hi = float(raw_fc_lo), float(raw_fc_hi)
+        if fc_lo >= fc_hi:
+            raise ValueError(f"foot_contact_low ({fc_lo}) must be strictly less than foot_contact_high ({fc_hi}).")
+        out["foot_contact_low"] = fc_lo
+        out["foot_contact_high"] = fc_hi
 
     return out
 
