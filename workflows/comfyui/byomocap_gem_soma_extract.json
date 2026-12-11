@@ -24,7 +24,7 @@
       "backend": "gem_soma",
       "commercial_only": true,
       "camera_mode": "static",
-      "postprocess": true,
+      "postprocess": "on",
       "out_dir": "outputs/byomocap_comfy/gem_soma",
       "config_path": "configs/pipeline.example.yaml",
       "plugin_path": "",

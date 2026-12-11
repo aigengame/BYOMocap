@@ -126,11 +126,11 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 </p>
 
 - **Dual-Mode Orchestration (Full ComfyUI E2E Pipeline + Standalone Modular CLI)**:
-  - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 8 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapExtract3D`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`). Live-verified on Colab L4 (`--fast-disk --cache-none`) for Pattern A single-stage I2V (`13m55s` graph), Pattern B two-stage FLF2V + seam-deduplicated splice (`26m01s` graph), and commercial-clean SMPL-free extraction (`workflows/comfyui/byomocap_gem_soma_extract.json`) — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
+  - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 8 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapExtract3D`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`). Pattern A single-stage I2V (`13m55s` graph) and Pattern B two-stage FLF2V + seam-deduplicated splice (`26m01s` graph) are live-verified on Colab L4 (`--fast-disk --cache-none`); `workflows/comfyui/byomocap_gem_soma_extract.json` provides a schema- and CLI-verified commercial-clean SMPL-free graph over the L4-verified `run_gem_soma_extract.py` + Blender Coupled IK pipeline — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
   - **Mode B — Standalone Modular CLI (Single Source of Truth)**: Every Custom Node is a thin wrapper over the decoupled atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, so you can invoke, script, or re-run any individual step without ComfyUI.
 - **Pluggable 3D Extraction Backends (Research Default vs. Commercial-Clean SMPL-Free)**: Domain 2 dispatches through `scripts/local/run_extract.py` (`ExtractionBackendRegistry` + `CanonicalMotion v3` contract, extensible via `--plugin`):
-  - **Research Default (`--backend flowhmr_wilor`)**: `flowhmr_base` + `--static_camera` + `WiLoR-mini` (`1.33 cm` thrust drift / `0.13 cm` leap slam drift; best untuned airborne stability & wrist biomechanics; upstream uses non-commercial SMPL-H / MANO / WiLoR / Ultralytics AGPL).
-  - **Commercial-Clean SMPL-Free (`--backend gem_soma --commercial-only`)**: NVIDIA `GEM-X` + `SOMA-X 0.3.3` 77-joint whole-body extraction (zero SMPL-H, zero MANO, zero AGPL; live-verified on Colab L4 with `-16.8% / -30.7%` FPS-normalized foot skating and `100%` hand validity; see [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) for the complete license audit and FPS-normalized A/B benchmark).
+  - **Research Default (`--backend flowhmr_wilor`)**: `flowhmr_base` + `--static_camera` + `WiLoR-mini` (`1.33 cm` end-to-end drift / `1.91 cm` ankle-Y span on Thrust; `0.13 cm` drift on Leap Slam; best untuned airborne stability & wrist biomechanics; upstream uses non-commercial SMPL-H / MANO / WiLoR / Ultralytics AGPL).
+  - **Commercial-Clean SMPL-Free (`--backend gem_soma --commercial-only`)**: NVIDIA `GEM-X` + `SOMA-X 0.3.3` 77-joint whole-body extraction (zero SMPL-H, zero MANO, zero AGPL; commercial use is conditional on NVIDIA Open Model License, Apache-2.0, and Meta SAM / DINOv3 terms; live-verified on Colab L4 with `-16.8% / -30.7%` FPS-normalized foot skating and `100%` hand validity; see [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) for full license audit, untuned Gate-4 caveats, and FPS-normalized A/B benchmark).
 - **Smooth flat-ground moves (`--also-latest`)**: For blocks, idles, or grounded transitions, append `--also-latest` to `scripts/colab/run_flowhmr_extract.py` (reusing FlowHMR's cached detection & SAM features in only `~+1.3 s` for `~26%` less full-body jitter) and choose the better fit per move.
 - **Dual-Source Motion Loop (AI Video Custom Skills + Mixamo / Commercial Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_coupled_ik.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative `SourceProfile` configs (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, unarmed 2-bone arm IK, single-hand weapon carry, and two-handed Coupled IK. Both paths share a unified `ActionRecipe` schema, `StrategyRegistry` (extensible via `--plugin`), `RigProfile`, and `--anims-out` export contract with zero Auto-Rig Pro runtime dependency.
 
@@ -161,12 +161,12 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 ### Commercial-Clean SMPL-Free vs. Research Default (`gem_soma` vs. `flowhmr_wilor`, Live Colab L4)
 
-Both backends run on the same 1080p Jet clips into the same Headless Blender 5.2 Coupled Weapon-Hand IK pipeline (FPS-normalized units across 24 fps vs. 30 fps; full tables, Gate-4 diagnostics & keyframe sheets in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md)):
+Both backends run on the same 1080p Jet clips into the same Headless Blender 5.2 Coupled Weapon-Hand IK pipeline. Metrics below use `floor_drift_cm` (`|median(end) - median(start)|`, distinct from the `1.91 cm` `floor_span_cm` reported above) and FPS-normalized units across 24 fps vs. 30 fps (full tables, Gate-4 diagnostics & keyframe sheets in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md)):
 
-| Backend | License Tier | Thrust Drift / Skate | Thrust Lock R/L | Leap Slam Drift / Skate | Leap Slam Hand Valid | Recommendation |
+| Backend | License Tier | Thrust Drift / Skate / Accel | Thrust Lock R/L | Leap Slam Drift / Skate | Leap Slam Hand Valid | Untuned Gate-4 & Trade-offs |
 |---|---|---|---|---|---|---|
-| **`flowhmr_wilor`** (`smplh`) | `research_noncommercial` | **`1.33 cm`** / `12.55 cm/s` | `0.00 / 0.33 cm` | **`0.13 cm`** / `37.98 cm/s` | `58.1% / 65.6%` | Research & rapid prototyping default (untuned pure-3D Leap Slam Gate-4 **PASS**) |
-| **`gem_soma`** (`somaskel77`) | **`commercial_clean`** | `1.65 cm` / **`10.44 cm/s (-16.8%)`** | **`0.00 / 0.26 cm`** | `7.64 cm` / **`26.33 cm/s (-30.7%)`** | **`100.0% / 100.0%`** | Commercial game shipping (`--backend gem_soma --commercial-only`; zero SMPL/MANO/AGPL) |
+| **`flowhmr_wilor`** (`smplh`) | `research_noncommercial` | **`1.33 cm`** / `12.55 cm/s` / **`4.61 m/s²`** | `0.00 / 0.33 cm` | **`0.13 cm`** / `37.98 cm/s` | `58.1% / 65.6%` | Research default: pure-3D Leap Slam Gate-4 **PASS**; Thrust misses wrist bound by `4°` |
+| **`gem_soma`** (`somaskel77`) | **`commercial_clean`** *(conditional on NVIDIA Open Model + Meta SAM/DINOv3 terms)* | `1.65 cm` / **`10.44 cm/s (-16.8%)`** / `9.22 m/s²` | **`0.00 / 0.26 cm`** | `7.64 cm` / **`26.33 cm/s (-30.7%)`** | **`100.0% / 100.0%`** | Commercial game shipping (`--backend gem_soma --commercial-only`; untuned clips fail Gate-4 G2 on Thrust `min_chest=7.2 cm` & Leap `wb_R=85.3°` / `min_sole=-3.8 cm` and benefit from per-clip tuning) |
 
 ---
 
@@ -277,9 +277,14 @@ uv run --no-sync python scripts/colab/run_span_sr_1080p.py \
   --out clip_1080p.mp4
 ```
 
-#### Step 4 — Extract Full-Body 3D Motion via FlowHMR (`base_static` + SMPL-H FK)
+#### Step 4 — Extract 3D Motion (Pluggable CLI: Commercial-Clean `gem_soma` or Research Default `flowhmr_wilor`)
 ```bash
-# Default (high-dynamic combat / leaps):
+# Option A (Commercial-Clean SMPL-Free — single-pass 77-joint SOMA body + hands, skips Steps 5–6):
+uv run --no-sync python scripts/local/run_extract.py \
+  --backend gem_soma --commercial-only \
+  --video clip_1080p.mp4 --out-dir outputs/gem_soma --tag my_thrust
+
+# Option B (Research Default — FlowHMR body + WiLoR hands, high-dynamic combat / leaps):
 # Local GPU: pass --smplh-npz /path/to/smplh/neutral/model.npz (with HF_TOKEN exported)
 # Colab: pass --drive-root /content/drive/MyDrive/byomocap instead
 uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
@@ -388,6 +393,7 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 
 ## Documentation
 - [Pipeline Architecture & Empirical A/B Findings](docs/ARCHITECTURE.md)
+- [Pluggable 3D Extraction Backends, Licensing Audit & A/B Benchmark](docs/EXTRACTION_BACKENDS.md)
 - [Environment Setup & Model Downloads (Step 1)](docs/MODEL_DOWNLOADS.md)
 - [AI Slow-Motion Video Generation Guide (Step 2 — ComfyUI)](docs/VIDEO_GEN_GUIDE.md)
 - [ComfyUI Orchestration Workflows](workflows/comfyui/README.md)

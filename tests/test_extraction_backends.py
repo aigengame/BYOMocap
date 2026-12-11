@@ -447,9 +447,11 @@ def test_gem_soma_runner_cli_and_fk_alignment_guard(tmp_path: Path) -> None:
     assert "--remote" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--remote") + 1] == "gdrive:byomocap"
     assert "--rclone-conf" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--rclone-conf") + 1] == str(tmp_path / ".rclone.conf")
 
-    # Verify run_extract.py emits non-blocking FPS advisory for 24 fps input -> 30 fps gem_soma + --no-postprocess override
+    # Verify run_extract.py emits non-blocking FPS advisory (without contradicting optical-flow ban),
+    # supports --result-json & --no-postprocess, and warns when --postprocess is passed to flowhmr_wilor
     thrust_mp4 = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
     if thrust_mp4.is_file():
+        res_json = tmp_path / "extract_res.json"
         p_adv = subprocess.run(
             [
                 sys.executable,
@@ -458,6 +460,7 @@ def test_gem_soma_runner_cli_and_fk_alignment_guard(tmp_path: Path) -> None:
                 "--commercial-only",
                 "--no-postprocess",
                 "--dry-run",
+                "--result-json", str(res_json),
                 "--video", str(thrust_mp4),
                 "--out-dir", str(tmp_path / "out_adv"),
                 "--tag", "thrust",
@@ -467,7 +470,26 @@ def test_gem_soma_runner_cli_and_fk_alignment_guard(tmp_path: Path) -> None:
             check=True,
         )
         assert "[FPS-ADVISORY]" in p_adv.stderr
+        assert "avoid pixel-space optical-flow" in p_adv.stderr
         assert "--no-postprocess" in json.loads(p_adv.stdout)["commands"][0]
+        assert json.loads(res_json.read_text(encoding="utf-8"))["backend"] == "gem_soma"
+
+        p_warn = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_LOCAL / "run_extract.py"),
+                "--backend", "flowhmr_wilor",
+                "--postprocess",
+                "--dry-run",
+                "--video", str(thrust_mp4),
+                "--out-dir", str(tmp_path / "out_fh"),
+                "--tag", "thrust",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "[WARN]" in p_warn.stderr and "flowhmr_wilor" in p_warn.stderr
 
     # REV-6: _link_or_copy cleans up broken symlinks without raising FileExistsError
     src_f = tmp_path / "src.bin"

@@ -33,7 +33,7 @@ git clone https://github.com/aigengame/BYOMocap.git
 | `BYOMocapSaveVideo` | `BYOMocap/Video` | Step 2→3 Bridge | Streaming `ffmpeg` (`libx264`, `yuv420p`) + ComfyUI VRAM/RAM flush | `video_path` (`STRING`), `frame_count` (`INT`) |
 | `BYOMocapSpliceVideos` | `BYOMocap/Video` | Step 2 Pattern B Splice | `scripts/local/splice_video_segments.py` (frame-accurate `ffmpeg` seam dedup) | `spliced_video_path` (`STRING`), `total_frames` (`INT`), `splice_meta_json` (`STRING`) |
 | `BYOMocapSpanSR` | `BYOMocap/Video` | Step 3 (1080p SR) | `scripts/colab/run_span_sr_1080p.py` (streaming FP16, `< 200 MB` RAM) | `video_1080p_path` (`STRING`) |
-| `BYOMocapExtract3D` | `BYOMocap/3D Extraction` | Steps 4–6 (Pluggable 3D) | `scripts/local/run_extract.py` (`--backend gem_soma` / `flowhmr_wilor` / `--plugin`, `--commercial-only`) | `canonical_npz`, `native_sidecar_npz`, `license_tier`, `telemetry_json` |
+| `BYOMocapExtract3D` | `BYOMocap/3D Recovery` | Steps 4–6 (Pluggable 3D) | `scripts/local/run_extract.py` (`--backend gem_soma` / `flowhmr_wilor` / `--plugin`, `--commercial-only`) | `canonical_npz`, `native_sidecar_npz`, `license_tier`, `telemetry_json` |
 | `BYOMocapFlowHMR` | `BYOMocap/3D Recovery` | Step 4 (Body 3D) | `scripts/colab/run_flowhmr_extract.py` (`--static_camera`, optional `--also-latest`) | `flowhmr_fk_npz`, `flowhmr_latest_fk_npz`, `meta_json` |
 | `BYOMocapWiLoRHands` | `BYOMocap/3D Recovery` | Step 5 (Hands 3D) | `scripts/local/extract_wilor_hands.py` (`1280 + 3D Wrist ROI`) | `wilor_npz` (`STRING`), `qc_image` (`IMAGE` for native `SaveImage`), `qc_path` (`STRING`) |
 | `BYOMocapFuseBodyHands` | `BYOMocap/3D Recovery` | Step 6 (Fusion) | `scripts/local/fuse_body_hands.py` (circular-mean world-yaw alignment) | `fullbody_npz` (`STRING`), `fusion_log` (`STRING`) |
@@ -44,7 +44,7 @@ git clone https://github.com/aigengame/BYOMocap.git
 
 ---
 
-## 3. Live-Verified Workflows
+## 3. Built-In Workflows
 
 | File | Scope | Verification Status | Notes |
 |---|---|---|---|
@@ -67,7 +67,7 @@ To swap **MiniMax-H3** for another `720p+` I2V / FLF2V model (`Wan 2.1 / Wan 2.2
 
 ```text
 Pattern A: LoadImage (Start) ──▶ [I2V Generator] ──▶ BYOMocapSaveVideo ────────────────────────────┐
-Pattern B: Key-A/B/C ──▶ [FLF2V S1 & S2] ──▶ BYOMocapSaveVideo (S1/S2) ──▶ BYOMocapSpliceVideos ──┴─▶ BYOMocapSpanSR → FlowHMR → WiLoR → Fuse → Blender IK
+Pattern B: Key-A/B/C ──▶ [FLF2V S1 & S2] ──▶ BYOMocapSaveVideo (S1/S2) ──▶ BYOMocapSpliceVideos ──┴─▶ BYOMocapSpanSR → [BYOMocapExtract3D (gem_soma) OR FlowHMR → WiLoR → Fuse] → Blender IK
 ```
 
 - Always keep the generator's **native framerate** (e.g., `24 fps` for MiniMax-H3, `16 fps` for Wan 2.1) — never apply 60 fps pixel-space optical-flow interpolation before Steps 4–5.

@@ -32,22 +32,56 @@ from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZipFile
 
-GEM_WEIGHT_FILES: tuple[str, ...] = (
-    "body_s240000.ckpt",
-    "vitpose.pth",
-    "motion_native77_e774_s292175.ckpt",
-    "motion_stats_raw.npz",
-    "body_video_native77.yaml",
+# Minimum byte-size guards prevent skipping truncated or partial uploads on Drive.
+GEM_WEIGHT_SPECS: tuple[tuple[str, int], ...] = (
+    ("body_s240000.ckpt", 1_000_000_000),
+    ("vitpose.pth", 1_000_000_000),
+    ("motion_native77_e774_s292175.ckpt", 100_000_000),
+    ("motion_stats_raw.npz", 1_000),
+    ("body_video_native77.yaml", 200),
 )
-SOMA_ASSET_FILES: tuple[str, ...] = (
-    "SOMA_neutral.npz",
-    "SOMA_template_rig.usda",
-    "SOMA_procedural_transforms.json",
+SOMA_ASSET_SPECS: tuple[tuple[str, int], ...] = (
+    ("SOMA_neutral.npz", 10_000_000),
+    ("SOMA_template_rig.usda", 10_000_000),
+    ("SOMA_procedural_transforms.json", 1_000),
+)
+SPAN_SR_SPEC = (
+    "https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl/resolve/main/2xNomosUni_span_multijpg_ldl.safetensors",
+    "01_models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors",
+    1_000_000,
 )
 YOLOX_HUMANART_URL = (
     "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
     "yolox_x_8xb8-300e_humanart-a39d44ed.zip"
 )
+
+
+def _download_yolox_humanart_onnx(stage_dir: Path) -> Path:
+    """Download OpenMMLab YOLOX-X HumanArt zip and atomically extract `yolox_humanart.onnx`."""
+    zip_tmp = stage_dir / "yolox_humanart.zip.tmp"
+    onnx_tmp = stage_dir / "yolox_humanart.onnx.tmp"
+    onnx_final = stage_dir / "yolox_humanart.onnx"
+    try:
+        with urlopen(YOLOX_HUMANART_URL, timeout=180) as resp, zip_tmp.open("wb") as z_out:
+            shutil.copyfileobj(resp, z_out)
+        with ZipFile(zip_tmp) as zf:
+            member = next(n for n in zf.namelist() if n.endswith("/end2end.onnx") or n == "end2end.onnx")
+            with zf.open(member) as src, onnx_tmp.open("wb") as out_f:
+                shutil.copyfileobj(src, out_f)
+        os.replace(onnx_tmp, onnx_final)
+        return onnx_final
+    finally:
+        zip_tmp.unlink(missing_ok=True)
+        onnx_tmp.unlink(missing_ok=True)
+
+
+def _is_ephemeral_secret_path(p: Path, stage: Path) -> bool:
+    """Only delete ephemeral credential files located under `/content/` or `stage`."""
+    try:
+        resolved = p.resolve()
+        return resolved.parent == Path("/content").resolve() or resolved.parent == stage.resolve()
+    except OSError:
+        return False
 
 
 def run(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
@@ -120,7 +154,12 @@ def main(argv: list[str] | None = None) -> None:
         if use_mount:
             dst = drive_mount / rel_path
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(local_path, dst)
+            tmp_dst = dst.with_name(f"{dst.name}.tmp")
+            try:
+                shutil.copy2(local_path, tmp_dst)
+                os.replace(tmp_dst, dst)
+            finally:
+                tmp_dst.unlink(missing_ok=True)
             print(f"[MOUNT-COPY] {local_path.name} -> {dst} ({local_path.stat().st_size/1e6:.2f} MB)", flush=True)
             return
         run([
@@ -154,6 +193,22 @@ def main(argv: list[str] | None = None) -> None:
     hf_token = token_file.read_text().strip() if token_file.exists() else os.environ.get("HF_TOKEN", "")
     from huggingface_hub import hf_hub_download, snapshot_download
 
+    def cache_url_item(url: str, rel: str, min_b: int, target_manifest: list[dict]) -> None:
+        sz = drive_file_size(rel)
+        if sz >= min_b:
+            print(f"[SKIP] Already cached: {rel} ({sz/1e6:.2f} MB)", flush=True)
+            target_manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "cached"})
+            return
+        dst = stage / Path(rel).name
+        try:
+            run(["curl", "-fsSL", url, "-o", str(dst)])
+            sz = dst.stat().st_size
+            assert sz >= min_b, f"Downloaded {rel} too small ({sz} bytes)"
+            push_file(dst, rel)
+            target_manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "uploaded"})
+        finally:
+            dst.unlink(missing_ok=True)
+
     manifest: list[dict] = []
     gem_manifest: list[dict] = []
     do_flowhmr = args.backend in ("flowhmr", "all")
@@ -182,25 +237,10 @@ def main(argv: list[str] | None = None) -> None:
                     "01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip",
                     100_000,
                 ),
-                (
-                    "https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl/resolve/main/2xNomosUni_span_multijpg_ldl.safetensors",
-                    "01_models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors",
-                    1_000_000,
-                ),
+                SPAN_SR_SPEC,
             ]
             for url, rel, min_b in url_items:
-                sz = drive_file_size(rel)
-                if sz >= min_b:
-                    print(f"[SKIP] Already cached: {rel} ({sz/1e6:.2f} MB)", flush=True)
-                    manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "cached"})
-                    continue
-                dst = stage / Path(rel).name
-                run(["curl", "-fsSL", url, "-o", str(dst)])
-                sz = dst.stat().st_size
-                assert sz >= min_b, f"Downloaded {rel} too small ({sz} bytes)"
-                push_file(dst, rel)
-                dst.unlink(missing_ok=True)
-                manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "uploaded"})
+                cache_url_item(url, rel, min_b, manifest)
 
             # 3. YOLO26m detector
             yolo_rel = "01_models/flowhmr/ckpts/yolo26m/yolo26m.pt"
@@ -266,18 +306,22 @@ def main(argv: list[str] | None = None) -> None:
             print(f"FLOWHMR_DRIVE_CACHE_COMPLETE=OK in {time.time() - t_all:.1f}s", flush=True)
 
         if do_gem:
+            # 0. Shared CC BY 4.0 2xNomosUni SPAN SR model (Step 3)
+            cache_url_item(*SPAN_SR_SPEC, gem_manifest)
+
             # 1. Public nvidia/GEM-X weights & config -> 01_models/gem_soma/weights/
             gem_stage = stage / "gem_soma_weights"
             gem_stage.mkdir(parents=True, exist_ok=True)
-            for fname in GEM_WEIGHT_FILES:
+            for fname, min_b in GEM_WEIGHT_SPECS:
                 rel = f"01_models/gem_soma/weights/{fname}"
                 sz = drive_file_size(rel)
-                if sz > 0:
+                if sz >= min_b:
                     print(f"[SKIP] Already cached: {rel} ({sz/1e6:.2f} MB)", flush=True)
                     gem_manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "cached"})
                     continue
                 p = Path(hf_hub_download("nvidia/GEM-X", fname, local_dir=str(gem_stage)))
                 sz = p.stat().st_size
+                assert sz >= min_b, f"Downloaded {rel} too small ({sz} bytes < {min_b})"
                 push_file(p, rel)
                 p.unlink(missing_ok=True)
                 clear_hf_cache()
@@ -290,38 +334,29 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"[SKIP] Already cached: {yolox_rel} ({sz/1e6:.2f} MB)", flush=True)
                 gem_manifest.append({"path": yolox_rel, "size_mb": round(sz / 1e6, 2), "status": "cached"})
             else:
-                zip_tmp = gem_stage / "yolox_humanart.zip.tmp"
-                onnx_tmp = gem_stage / "yolox_humanart.onnx.tmp"
-                onnx_final = gem_stage / "yolox_humanart.onnx"
+                onnx_final = _download_yolox_humanart_onnx(gem_stage)
                 try:
-                    with urlopen(YOLOX_HUMANART_URL, timeout=180) as resp, zip_tmp.open("wb") as z_out:
-                        shutil.copyfileobj(resp, z_out)
-                    with ZipFile(zip_tmp) as zf:
-                        member = next(n for n in zf.namelist() if n.endswith("/end2end.onnx") or n == "end2end.onnx")
-                        with zf.open(member) as src, onnx_tmp.open("wb") as out_f:
-                            shutil.copyfileobj(src, out_f)
-                    os.replace(onnx_tmp, onnx_final)
                     sz = onnx_final.stat().st_size
+                    assert sz >= 50_000_000, f"Extracted {yolox_rel} too small ({sz} bytes)"
                     push_file(onnx_final, yolox_rel)
                     gem_manifest.append({"path": yolox_rel, "size_mb": round(sz / 1e6, 2), "status": "uploaded"})
                 finally:
-                    zip_tmp.unlink(missing_ok=True)
-                    onnx_tmp.unlink(missing_ok=True)
                     onnx_final.unlink(missing_ok=True)
             shutil.rmtree(gem_stage, ignore_errors=True)
 
             # 3. Public nvidia/SOMA-X@v0.3.3 assets -> 01_models/gem_soma/soma_v0.3.3/
             soma_stage = stage / "gem_soma_assets"
             soma_stage.mkdir(parents=True, exist_ok=True)
-            for fname in SOMA_ASSET_FILES:
+            for fname, min_b in SOMA_ASSET_SPECS:
                 rel = f"01_models/gem_soma/soma_v0.3.3/{fname}"
                 sz = drive_file_size(rel)
-                if sz > 0:
+                if sz >= min_b:
                     print(f"[SKIP] Already cached: {rel} ({sz/1e6:.2f} MB)", flush=True)
                     gem_manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "cached"})
                     continue
                 p = Path(hf_hub_download("nvidia/SOMA-X", fname, revision="v0.3.3", local_dir=str(soma_stage)))
                 sz = p.stat().st_size
+                assert sz >= min_b, f"Downloaded {rel} too small ({sz} bytes < {min_b})"
                 push_file(p, rel)
                 p.unlink(missing_ok=True)
                 clear_hf_cache()
@@ -340,8 +375,10 @@ def main(argv: list[str] | None = None) -> None:
             push_file(gmpath, "01_models/gem_soma/gem_soma_drive_manifest.json")
             print(f"GEM_SOMA_DRIVE_CACHE_COMPLETE=OK in {time.time() - t_all:.1f}s", flush=True)
     finally:
-        token_file.unlink(missing_ok=True)
-        conf.unlink(missing_ok=True)
+        if _is_ephemeral_secret_path(token_file, stage):
+            token_file.unlink(missing_ok=True)
+        if _is_ephemeral_secret_path(conf, stage):
+            conf.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

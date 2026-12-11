@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
-import struct
 import sys
 from typing import Any
 
@@ -52,42 +52,37 @@ def load_extraction_config(config_path: str | None) -> dict[str, Any]:
     return section
 
 
-def _probe_mp4_fps(video_path: Path) -> float | None:
-    """Lightweight pure-Python MP4 container FPS probe (best-effort; returns None if unreadable)."""
+def _probe_video_fps(video_path: Path) -> float | None:
+    """Lightweight video-stream FPS probe via `imageio_ffmpeg` (header-only; never loads full file into RAM)."""
+    if not video_path.is_file():
+        return None
     try:
-        if not video_path.is_file() or video_path.suffix.lower() not in {".mp4", ".mov", ".m4v"}:
-            return None
-        data = video_path.read_bytes()
-        idx = 0
-        while True:
-            p = data.find(b"mdhd", idx)
-            if p == -1 or p + 36 > len(data):
-                break
-            ver = data[p + 4]
-            if ver == 0:
-                ts, dur = struct.unpack(">II", data[p + 16 : p + 24])
-            elif ver == 1:
-                ts, dur = struct.unpack(">IQ", data[p + 24 : p + 36])
-            else:
-                idx = p + 4
-                continue
-            q = data.find(b"stts", p, p + 8000)
-            if q != -1 and ts > 0 and dur > 0 and q + 12 <= len(data):
-                cnt = struct.unpack(">I", data[q + 8 : q + 12])[0]
-                total_frames = 0
-                for i in range(min(cnt, 50)):
-                    off = q + 12 + i * 8
-                    if off + 8 > len(data):
-                        break
-                    sc, _ = struct.unpack(">II", data[off : off + 8])
-                    total_frames += sc
-                fps = total_frames / (dur / ts)
-                if 5.0 <= fps <= 120.0:
-                    return round(fps, 3)
-            idx = p + 4
+        import imageio_ffmpeg
+
+        gen = imageio_ffmpeg.read_frames(str(video_path))
+        try:
+            meta = next(gen)
+        finally:
+            gen.close()
+        fps = meta.get("fps")
+        if fps is not None and 1.0 <= float(fps) <= 240.0:
+            return round(float(fps), 3)
     except Exception:
         return None
     return None
+
+
+def _write_result_json(result_path: str, payload: dict[str, Any]) -> None:
+    if not result_path:
+        return
+    dst = Path(result_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f"{dst.name}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -125,6 +120,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Refuse to run any backend whose license_tier is not 'commercial_clean'",
     )
     ap.add_argument("--dry-run", action="store_true", help="Print resolved commands and output paths without executing")
+    ap.add_argument(
+        "--result-json",
+        default="",
+        help="Optional output path to atomically write the structured extraction result JSON (avoids stdout log scraping)",
+    )
     ap.add_argument("--list-backends", action="store_true", help="List available extraction backends as JSON and exit")
     return ap
 
@@ -192,7 +192,14 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.postprocess is not None:
-        backend_opts["postprocess"] = bool(args.postprocess)
+        if backend_name == "flowhmr_wilor":
+            print(
+                "[WARN] `--postprocess`/`--no-postprocess` is not used by backend `flowhmr_wilor` and will be ignored.",
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            backend_opts["postprocess"] = bool(args.postprocess)
 
     backend = registry.get(backend_name, commercial_only=args.commercial_only)
     req = ExtractionRequest(
@@ -207,12 +214,13 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if backend.capabilities.native_fps is not None:
-        in_fps = _probe_mp4_fps(req.video_path)
+        in_fps = _probe_video_fps(req.video_path)
         if in_fps is not None and abs(in_fps - backend.capabilities.native_fps) >= 0.5:
             print(
                 f"[FPS-ADVISORY] Input video is ~{in_fps:.2f} fps while backend `{backend.capabilities.name}` "
                 f"operates natively at {backend.capabilities.native_fps:.1f} fps; upstream will internally resample "
-                "(prefer native 30 fps generation or optical-flow interpolation for minimal temporal judder).",
+                "(prefer native 30 fps generation when supported by your video model; avoid pixel-space optical-flow "
+                "interpolation before 3D extraction).",
                 file=sys.stderr,
                 flush=True,
             )
@@ -228,6 +236,7 @@ def main(argv: list[str] | None = None) -> int:
             "native_sidecar_path": str(res.native_sidecar_path) if res.native_sidecar_path else "",
             "commands": cmds,
         }
+        _write_result_json(args.result_json, payload)
         print(json.dumps(payload, indent=2))
         return 0
 
@@ -235,18 +244,15 @@ def main(argv: list[str] | None = None) -> int:
         raise FileNotFoundError(f"Input video not found: {req.video_path}")
 
     res = backend.extract(req, dry_run=False)
-    print(
-        json.dumps(
-            {
-                "backend": res.backend,
-                "license_tier": res.license_tier,
-                "canonical_npz": str(res.canonical_npz),
-                "native_sidecar_path": str(res.native_sidecar_path) if res.native_sidecar_path else "",
-                "meta_json_path": str(res.meta_json_path) if res.meta_json_path else "",
-            },
-            indent=2,
-        )
-    )
+    payload = {
+        "backend": res.backend,
+        "license_tier": res.license_tier,
+        "canonical_npz": str(res.canonical_npz),
+        "native_sidecar_path": str(res.native_sidecar_path) if res.native_sidecar_path else "",
+        "meta_json_path": str(res.meta_json_path) if res.meta_json_path else "",
+    }
+    _write_result_json(args.result_json, payload)
+    print(json.dumps(payload, indent=2))
     return 0
 
 

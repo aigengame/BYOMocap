@@ -177,6 +177,20 @@ def _ensure_gem_installed(work_dir: Path) -> Path:
     return gem_repo
 
 
+def _ensure_rclone_bin() -> str | None:
+    rclone_bin = shutil.which("rclone")
+    if rclone_bin:
+        return rclone_bin
+    if os.name == "nt":
+        return None
+    try:
+        _run(["bash", "-c", "curl -fsSL https://rclone.org/install.sh | bash"])
+        return shutil.which("rclone")
+    except Exception as exc:
+        print(f"[WARN] Failed to auto-install rclone ({exc}); falling back to direct downloads.", flush=True)
+        return None
+
+
 def _rclone_pull(
     rel_path: str,
     dst: Path,
@@ -187,8 +201,9 @@ def _rclone_pull(
     """Pull a cached file from an rclone remote if `rclone_conf` exists."""
     if not rclone_conf or not rclone_conf.is_file():
         return False
-    rclone_bin = shutil.which("rclone")
+    rclone_bin = _ensure_rclone_bin()
     if not rclone_bin:
+        print(f"[WARN] `rclone` not available; skipping cache pull for {rel_path}.", flush=True)
         return False
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp_dst = dst.with_name(f"{dst.name}.tmp")
@@ -531,7 +546,14 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     drive_root = Path(args.drive_root) if args.drive_root else None
-    rclone_conf = Path(args.rclone_conf) if args.rclone_conf else (work_dir / ".rclone.conf")
+    if args.rclone_conf:
+        rclone_conf = Path(args.rclone_conf)
+    elif (work_dir / ".rclone.conf").is_file():
+        rclone_conf = work_dir / ".rclone.conf"
+    elif Path("/content/.rclone.conf").is_file():
+        rclone_conf = Path("/content/.rclone.conf")
+    else:
+        rclone_conf = work_dir / ".rclone.conf"
     gem_repo = _ensure_gem_installed(work_dir)
     try:
         _, soma_dir, default_cfg = _ensure_weights_and_soma_assets(

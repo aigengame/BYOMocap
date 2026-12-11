@@ -26,7 +26,11 @@ git clone https://github.com/aigengame/BYOMocap.git && cd BYOMocap
 # 1. Core cross-platform environment (splicing, fusion, CLI orchestration, tests & lint)
 uv sync
 
-# 2. On-demand GPU stack for Steps 3 (SPAN SR), 4 (FlowHMR), and 5 (WiLoR-mini)
+# 2a. Commercial-clean GEM-SOMA GPU stack (zero SMPL-H / MANO / WiLoR / Ultralytics AGPL):
+#     `run_gem_soma_extract.py` auto-installs `NVlabs/GEM-X` + `soma` into this venv on first run.
+uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20" "huggingface_hub>=1.31.0,<3.0"
+
+# 2b. Optional research-default GPU stack for FlowHMR + WiLoR-mini (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini):
 uv sync --extra gpu --no-install-package torch --no-install-package torchvision
 uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
 uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
@@ -95,7 +99,7 @@ On a local CUDA machine, you do **not** need Google Drive or `rclone`:
 > **Local GPU users**: Skip this section and use the Local GPU Workstation Quick Path above.  
 > **Colab users**: Caching weights once in Google Drive lets future Colab GPU sessions start in seconds without re-downloading multi-GB checkpoints.
 
-Upload `smplh/neutral/model.npz` once to your Google Drive at:
+*(Only required for `--backend flowhmr` or `--backend all` — skip for commercial-clean `--backend gem_soma`)*: Upload `smplh/neutral/model.npz` once to your Google Drive at:
 ```text
 <MyDrive>/byomocap/01_models/body_models/smplh/neutral/model.npz
 ```
@@ -160,4 +164,4 @@ drive.flush_and_unmount()
 
 ## 5. Security Hygiene
 - **Never** commit `.hf_token`, `rclone.conf`, `client_secret_*.json`, API keys, or SMPL-H/MANO files to Git (`.gitignore` already excludes all of them).
-- `run_flowhmr_extract.py` automatically deletes ephemeral `.hf_token` and `.rclone.conf` files placed inside `--work-dir` once model loading finishes (and never removes persistent configs outside `--work-dir`).
+- `run_flowhmr_extract.py`, `run_gem_soma_extract.py`, and `cache_models_to_drive.py` automatically delete ephemeral `.hf_token` and `.rclone.conf` files placed inside `--work-dir` / `/content/` / `--stage-dir` once model loading finishes (and never delete persistent configs outside those ephemeral staging paths).

@@ -15,11 +15,14 @@ drive_cache:
     checkpoints_dir: "01_models/flowhmr/checkpoints"
     dinov3_hub_zip: "01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip"
     span_sr_model: "01_models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors"
+    gem_soma_weights_dir: "01_models/gem_soma/weights"
+    gem_soma_assets_dir: "01_models/gem_soma/soma_v0.3.3"
 
 orchestrator:
   framework: "comfyui"
   workflows:
     span_sr_1080p: "workflows/comfyui/span_1080p_upscale.json"
+    gem_soma_extract: "workflows/comfyui/byomocap_gem_soma_extract.json"
 
 video_generation:
   actor_reference_dir: "showcase/actor_ref"

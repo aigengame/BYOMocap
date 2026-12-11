@@ -621,7 +621,7 @@ class BYOMocapExtract3D:
                 "backend": (["gem_soma", "flowhmr_wilor"], {"default": "gem_soma"}),
                 "commercial_only": ("BOOLEAN", {"default": True}),
                 "camera_mode": (["static", "dynamic"], {"default": "static"}),
-                "postprocess": ("BOOLEAN", {"default": True}),
+                "postprocess": (["auto", "on", "off"], {"default": "auto"}),
                 "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/extract"}),
             },
             "optional": {
@@ -639,7 +639,25 @@ class BYOMocapExtract3D:
     RETURN_NAMES = ("canonical_npz", "native_sidecar_npz", "license_tier", "telemetry_json")
     FUNCTION = "run_extract"
     OUTPUT_NODE = True
-    CATEGORY = "BYOMocap/3D Extraction"
+    CATEGORY = "BYOMocap/3D Recovery"
+
+    @staticmethod
+    def _parse_trailing_json_object(raw_out: str) -> dict | None:
+        """Scan backwards for the last valid JSON dict in merged stdout/stderr logs."""
+        decoder = json.JSONDecoder()
+        pos = len(raw_out)
+        while pos > 0:
+            idx = raw_out.rfind("{", 0, pos)
+            if idx == -1:
+                return None
+            try:
+                obj, _ = decoder.raw_decode(raw_out[idx:])
+                if isinstance(obj, dict) and "canonical_npz" in obj:
+                    return obj
+            except json.JSONDecodeError:
+                pass
+            pos = idx
+        return None
 
     def run_extract(
         self,
@@ -648,7 +666,7 @@ class BYOMocapExtract3D:
         backend: str,
         commercial_only: bool,
         camera_mode: str,
-        postprocess: bool,
+        postprocess: str,
         out_dir: str,
         config_path: str = "configs/pipeline.example.yaml",
         plugin_path: str = "",
@@ -667,6 +685,9 @@ class BYOMocapExtract3D:
         od.mkdir(parents=True, exist_ok=True)
 
         selected_backend = custom_backend.strip() or backend
+        result_json_path = (od / f"{tag}_extract_result.json").resolve()
+        result_json_path.unlink(missing_ok=True)
+
         py = resolve_python_exe(python_exe)
         script = str(REPO_ROOT / "scripts/local/run_extract.py")
         cmd = [
@@ -677,8 +698,15 @@ class BYOMocapExtract3D:
             "--tag", tag,
             "--backend", selected_backend,
             "--camera-mode", camera_mode,
-            "--postprocess" if postprocess else "--no-postprocess",
+            "--result-json", str(result_json_path),
         ]
+        pp_mode = str(postprocess).strip().lower()
+        if pp_mode == "on":
+            cmd.append("--postprocess")
+        elif pp_mode == "off":
+            cmd.append("--no-postprocess")
+        elif pp_mode != "auto":
+            raise ValueError(f"Invalid postprocess={postprocess!r}; expected 'auto', 'on', or 'off'.")
         if commercial_only:
             cmd.append("--commercial-only")
         if config_path.strip():
@@ -693,16 +721,23 @@ class BYOMocapExtract3D:
             cmd.append("--dry-run")
 
         raw_out = run_cli(cmd, label="BYOMocapExtract3D")
-        parsed: dict = {}
-        try:
-            start = raw_out.find("{")
-            end = raw_out.rfind("}")
-            if start != -1 and end > start:
-                parsed = json.loads(raw_out[start : end + 1])
-        except json.JSONDecodeError:
-            parsed = {"raw_output": raw_out.strip()}
+        parsed: dict | None = None
+        if result_json_path.is_file():
+            try:
+                loaded = json.loads(result_json_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    parsed = loaded
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(f"BYOMocapExtract3D result JSON at {result_json_path} is malformed: {exc}") from exc
+        if parsed is None:
+            parsed = self._parse_trailing_json_object(raw_out)
+        if not parsed or not str(parsed.get("canonical_npz", "")).strip():
+            raise RuntimeError(
+                "BYOMocapExtract3D failed to obtain a valid `canonical_npz` path from `run_extract.py`.\n"
+                f"Output tail:\n{raw_out[-1200:]}"
+            )
 
-        canonical_npz = str(parsed.get("canonical_npz", ""))
+        canonical_npz = str(parsed["canonical_npz"])
         sidecar_npz = str(parsed.get("native_sidecar_path", ""))
         license_tier = str(parsed.get("license_tier", "unknown"))
 
