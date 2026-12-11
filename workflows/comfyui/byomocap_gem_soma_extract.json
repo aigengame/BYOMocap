@@ -1,0 +1,55 @@
+{
+  "100": {
+    "class_type": "BYOMocapSpanSR",
+    "inputs": {
+      "video_path": "showcase/videos/input_thrust_1080p.mp4",
+      "out_dir": "outputs/byomocap_comfy/video",
+      "tag": "clip_thrust",
+      "target_width": 1920,
+      "target_height": 1080,
+      "crf": 15,
+      "model_path": "",
+      "python_exe": "",
+      "free_comfy_vram": true
+    }
+  },
+  "110": {
+    "class_type": "BYOMocapExtract3D",
+    "inputs": {
+      "video_path": [
+        "100",
+        0
+      ],
+      "tag": "clip_thrust",
+      "backend": "gem_soma",
+      "commercial_only": true,
+      "camera_mode": "static",
+      "postprocess": true,
+      "out_dir": "outputs/byomocap_comfy/gem_soma",
+      "config_path": "configs/pipeline.example.yaml",
+      "plugin_path": "",
+      "custom_backend": "",
+      "work_dir": "",
+      "python_exe": "",
+      "dry_run": false,
+      "free_comfy_vram": true
+    }
+  },
+  "120": {
+    "class_type": "BYOMocapBlenderCoupledIK",
+    "inputs": {
+      "fullbody_npz": [
+        "110",
+        0
+      ],
+      "rig_profile": "configs/rig_profiles/biped_arp_staff.json",
+      "action_config": "configs/examples/thrust_leap_slam_gem_soma.json",
+      "action_filter": "staff_light_thrust_gemsoma",
+      "tag": "clip_thrust_gemsoma",
+      "out_dir": "outputs/byomocap_comfy/export",
+      "blend_in": "AUTO_TEST_RIG",
+      "blender_exe": "",
+      "render_qc": false
+    }
+  }
+}

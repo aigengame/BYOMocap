@@ -604,10 +604,129 @@ class BYOMocapBlenderCoupledIK:
         )
 
 
+class BYOMocapExtract3D:
+    """Unified pluggable Domain 2 extractor wrapping `scripts/local/run_extract.py`.
+
+    Supports both commercial-clean SMPL-free extraction (`gem_soma`) and research baseline
+    (`flowhmr_wilor`) as well as third-party `--plugin` extractors, isolated from ComfyUI's
+    Python environment via subprocess + optional `python_exe`.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video_path": ("STRING", {"default": ""}),
+                "tag": ("STRING", {"default": "clip"}),
+                "backend": (["gem_soma", "flowhmr_wilor"], {"default": "gem_soma"}),
+                "commercial_only": ("BOOLEAN", {"default": True}),
+                "camera_mode": (["static", "dynamic"], {"default": "static"}),
+                "postprocess": ("BOOLEAN", {"default": True}),
+                "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/extract"}),
+            },
+            "optional": {
+                "config_path": ("STRING", {"default": "configs/pipeline.example.yaml"}),
+                "plugin_path": ("STRING", {"default": ""}),
+                "custom_backend": ("STRING", {"default": ""}),
+                "work_dir": ("STRING", {"default": ""}),
+                "python_exe": ("STRING", {"default": ""}),
+                "dry_run": ("BOOLEAN", {"default": False}),
+                "free_comfy_vram": ("BOOLEAN", {"default": True}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING")
+    RETURN_NAMES = ("canonical_npz", "native_sidecar_npz", "license_tier", "telemetry_json")
+    FUNCTION = "run_extract"
+    OUTPUT_NODE = True
+    CATEGORY = "BYOMocap/3D Extraction"
+
+    def run_extract(
+        self,
+        video_path: str,
+        tag: str,
+        backend: str,
+        commercial_only: bool,
+        camera_mode: str,
+        postprocess: bool,
+        out_dir: str,
+        config_path: str = "configs/pipeline.example.yaml",
+        plugin_path: str = "",
+        custom_backend: str = "",
+        work_dir: str = "",
+        python_exe: str = "",
+        dry_run: bool = False,
+        free_comfy_vram: bool = True,
+    ):
+        if free_comfy_vram and not dry_run:
+            release_comfy_vram()
+
+        od = Path(out_dir).expanduser()
+        if not od.is_absolute():
+            od = REPO_ROOT / od
+        od.mkdir(parents=True, exist_ok=True)
+
+        selected_backend = custom_backend.strip() or backend
+        py = resolve_python_exe(python_exe)
+        script = str(REPO_ROOT / "scripts/local/run_extract.py")
+        cmd = [
+            py,
+            script,
+            "--video", resolve_repo_path(video_path),
+            "--out-dir", str(od.resolve()),
+            "--tag", tag,
+            "--backend", selected_backend,
+            "--camera-mode", camera_mode,
+            "--postprocess" if postprocess else "--no-postprocess",
+        ]
+        if commercial_only:
+            cmd.append("--commercial-only")
+        if config_path.strip():
+            cmd.extend(["--config", resolve_repo_path(config_path)])
+        if plugin_path.strip():
+            cmd.extend(["--plugin", resolve_repo_path(plugin_path)])
+        if work_dir.strip():
+            cmd.extend(["--work-dir", resolve_repo_path(work_dir)])
+        if python_exe.strip():
+            cmd.extend(["--python-exe", py])
+        if dry_run:
+            cmd.append("--dry-run")
+
+        raw_out = run_cli(cmd, label="BYOMocapExtract3D")
+        parsed: dict = {}
+        try:
+            start = raw_out.find("{")
+            end = raw_out.rfind("}")
+            if start != -1 and end > start:
+                parsed = json.loads(raw_out[start : end + 1])
+        except json.JSONDecodeError:
+            parsed = {"raw_output": raw_out.strip()}
+
+        canonical_npz = str(parsed.get("canonical_npz", ""))
+        sidecar_npz = str(parsed.get("native_sidecar_path", ""))
+        license_tier = str(parsed.get("license_tier", "unknown"))
+
+        telemetry_payload: dict = dict(parsed)
+        meta_p = str(parsed.get("meta_json_path", "")).strip()
+        if meta_p and Path(meta_p).is_file():
+            try:
+                telemetry_payload["meta"] = json.loads(Path(meta_p).read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                pass
+
+        return (
+            canonical_npz,
+            sidecar_npz,
+            license_tier,
+            json.dumps(telemetry_payload, indent=2),
+        )
+
+
 NODE_CLASS_MAPPINGS = {
     "BYOMocapSaveVideo": BYOMocapSaveVideo,
     "BYOMocapSpliceVideos": BYOMocapSpliceVideos,
     "BYOMocapSpanSR": BYOMocapSpanSR,
+    "BYOMocapExtract3D": BYOMocapExtract3D,
     "BYOMocapFlowHMR": BYOMocapFlowHMR,
     "BYOMocapWiLoRHands": BYOMocapWiLoRHands,
     "BYOMocapFuseBodyHands": BYOMocapFuseBodyHands,
@@ -618,6 +737,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "BYOMocapSaveVideo": "BYOMocap · Save Video (MP4)",
     "BYOMocapSpliceVideos": "BYOMocap · Splice Video Segments (FLF2V)",
     "BYOMocapSpanSR": "BYOMocap · 1080p SPAN SR (CLI)",
+    "BYOMocapExtract3D": "BYOMocap · Extract 3D Motion (Pluggable)",
     "BYOMocapFlowHMR": "BYOMocap · FlowHMR Body 3D",
     "BYOMocapWiLoRHands": "BYOMocap · WiLoR-mini Hands 3D",
     "BYOMocapFuseBodyHands": "BYOMocap · Fuse Body + Hands",

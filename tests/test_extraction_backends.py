@@ -426,18 +426,48 @@ def test_gem_soma_runner_cli_and_fk_alignment_guard(tmp_path: Path) -> None:
     assert args_raw.camera_mode == "dynamic"
     assert args_raw.postprocess is False
 
-    # REV-7: GemSomaBackend forwards drive_root & camera_mode=dynamic
+    # REV-7: GemSomaBackend forwards drive_root, remote, rclone_conf, and camera_mode=dynamic; native_fps == 30.0
     gem = eb.create_default_registry().get("gem_soma", commercial_only=True)
+    assert gem.capabilities.native_fps == 30.0
+    assert eb.create_default_registry().get("flowhmr_wilor").capabilities.native_fps is None
     cmds_dyn = gem.build_commands(
         eb.ExtractionRequest(
             video_path=tmp_path / "v.mp4",
             out_dir=tmp_path / "out",
             camera_mode="dynamic",
-            extra_options={"drive_root": str(tmp_path / "drive")},
+            extra_options={
+                "drive_root": str(tmp_path / "drive"),
+                "remote": "gdrive:byomocap",
+                "rclone_conf": str(tmp_path / ".rclone.conf"),
+            },
         )
     )
     assert "--camera-mode" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--camera-mode") + 1] == "dynamic"
     assert "--drive-root" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--drive-root") + 1] == str(tmp_path / "drive")
+    assert "--remote" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--remote") + 1] == "gdrive:byomocap"
+    assert "--rclone-conf" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--rclone-conf") + 1] == str(tmp_path / ".rclone.conf")
+
+    # Verify run_extract.py emits non-blocking FPS advisory for 24 fps input -> 30 fps gem_soma + --no-postprocess override
+    thrust_mp4 = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
+    if thrust_mp4.is_file():
+        p_adv = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_LOCAL / "run_extract.py"),
+                "--backend", "gem_soma",
+                "--commercial-only",
+                "--no-postprocess",
+                "--dry-run",
+                "--video", str(thrust_mp4),
+                "--out-dir", str(tmp_path / "out_adv"),
+                "--tag", "thrust",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "[FPS-ADVISORY]" in p_adv.stderr
+        assert "--no-postprocess" in json.loads(p_adv.stdout)["commands"][0]
 
     # REV-6: _link_or_copy cleans up broken symlinks without raising FileExistsError
     src_f = tmp_path / "src.bin"

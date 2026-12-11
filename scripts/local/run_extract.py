@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import struct
 import sys
 from typing import Any
 
@@ -51,6 +52,44 @@ def load_extraction_config(config_path: str | None) -> dict[str, Any]:
     return section
 
 
+def _probe_mp4_fps(video_path: Path) -> float | None:
+    """Lightweight pure-Python MP4 container FPS probe (best-effort; returns None if unreadable)."""
+    try:
+        if not video_path.is_file() or video_path.suffix.lower() not in {".mp4", ".mov", ".m4v"}:
+            return None
+        data = video_path.read_bytes()
+        idx = 0
+        while True:
+            p = data.find(b"mdhd", idx)
+            if p == -1 or p + 36 > len(data):
+                break
+            ver = data[p + 4]
+            if ver == 0:
+                ts, dur = struct.unpack(">II", data[p + 16 : p + 24])
+            elif ver == 1:
+                ts, dur = struct.unpack(">IQ", data[p + 24 : p + 36])
+            else:
+                idx = p + 4
+                continue
+            q = data.find(b"stts", p, p + 8000)
+            if q != -1 and ts > 0 and dur > 0 and q + 12 <= len(data):
+                cnt = struct.unpack(">I", data[q + 8 : q + 12])[0]
+                total_frames = 0
+                for i in range(min(cnt, 50)):
+                    off = q + 12 + i * 8
+                    if off + 8 > len(data):
+                        break
+                    sc, _ = struct.unpack(">II", data[off : off + 8])
+                    total_frames += sc
+                fps = total_frames / (dur / ts)
+                if 5.0 <= fps <= 120.0:
+                    return round(fps, 3)
+            idx = p + 4
+    except Exception:
+        return None
+    return None
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="BYOMocap — Pluggable Domain 2 3D Motion Extractor CLI")
     ap.add_argument("--video", default="", help="Input 1080p slow-motion video path (.mp4)")
@@ -67,6 +106,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--work-dir", default="", help="Optional backend working directory")
     ap.add_argument("--python-exe", default="", help="Optional isolated Python executable for backend subprocesses")
+    ap.add_argument(
+        "--postprocess",
+        dest="postprocess",
+        action="store_true",
+        default=None,
+        help="Override backend postprocessing option on (for backends supporting postprocess such as gem_soma)",
+    )
+    ap.add_argument(
+        "--no-postprocess",
+        dest="postprocess",
+        action="store_false",
+        help="Override backend postprocessing option off",
+    )
     ap.add_argument(
         "--commercial-only",
         action="store_true",
@@ -94,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
                 "source_skeleton": c.source_skeleton,
                 "includes_native_hands": c.includes_native_hands,
                 "supports_static_camera": c.supports_static_camera,
+                "native_fps": c.native_fps,
                 "summary": c.summary,
                 "upstream_license_notes": c.upstream_license_notes,
             }
@@ -138,6 +191,9 @@ def main(argv: list[str] | None = None) -> int:
             f"got {type(raw_backend_opts).__name__}"
         )
 
+    if args.postprocess is not None:
+        backend_opts["postprocess"] = bool(args.postprocess)
+
     backend = registry.get(backend_name, commercial_only=args.commercial_only)
     req = ExtractionRequest(
         video_path=Path(args.video),
@@ -149,6 +205,17 @@ def main(argv: list[str] | None = None) -> int:
         config_path=args.config or "",
         extra_options=backend_opts,
     )
+
+    if backend.capabilities.native_fps is not None:
+        in_fps = _probe_mp4_fps(req.video_path)
+        if in_fps is not None and abs(in_fps - backend.capabilities.native_fps) >= 0.5:
+            print(
+                f"[FPS-ADVISORY] Input video is ~{in_fps:.2f} fps while backend `{backend.capabilities.name}` "
+                f"operates natively at {backend.capabilities.native_fps:.1f} fps; upstream will internally resample "
+                "(prefer native 30 fps generation or optical-flow interpolation for minimal temporal judder).",
+                file=sys.stderr,
+                flush=True,
+            )
 
     if args.dry_run:
         cmds = backend.build_commands(req)

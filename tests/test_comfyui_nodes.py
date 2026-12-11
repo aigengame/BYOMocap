@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from comfyui_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS  # noqa: E402
 from comfyui_nodes.nodes import (  # noqa: E402
     BYOMocapBlenderCoupledIK,
+    BYOMocapExtract3D,
     BYOMocapFlowHMR,
     BYOMocapFuseBodyHands,
     BYOMocapSpanSR,
@@ -28,6 +29,7 @@ class TestComfyUINodeRegistry(unittest.TestCase):
             "BYOMocapSaveVideo",
             "BYOMocapSpliceVideos",
             "BYOMocapSpanSR",
+            "BYOMocapExtract3D",
             "BYOMocapFlowHMR",
             "BYOMocapWiLoRHands",
             "BYOMocapFuseBodyHands",
@@ -49,7 +51,7 @@ class TestComfyUINodeRegistry(unittest.TestCase):
         sys.modules["BYOMocap_test_pkg"] = pkg_mod
         try:
             pkg_spec.loader.exec_module(pkg_mod)
-            self.assertEqual(len(pkg_mod.NODE_CLASS_MAPPINGS), 7)
+            self.assertEqual(len(pkg_mod.NODE_CLASS_MAPPINGS), 8)
             self.assertTrue(pkg_mod.__version__ and pkg_mod.__version__ != "0.0.0+unknown")
         finally:
             for k in [m for m in sys.modules if m == "BYOMocap_test_pkg" or m.startswith("BYOMocap_test_pkg.")]:
@@ -60,7 +62,7 @@ class TestComfyUINodeRegistry(unittest.TestCase):
         assert direct_spec and direct_spec.loader
         direct_mod = importlib.util.module_from_spec(direct_spec)
         direct_spec.loader.exec_module(direct_mod)
-        self.assertEqual(len(direct_mod.NODE_CLASS_MAPPINGS), 7)
+        self.assertEqual(len(direct_mod.NODE_CLASS_MAPPINGS), 8)
         self.assertEqual(direct_mod.__version__, pkg_mod.__version__)
 
     def test_comfyui_node_schema_attributes(self):
@@ -622,6 +624,70 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 self.assertEqual(Path(cmod.resolve_blender_exe("")), win_bl_52)
             with mock.patch.dict("os.environ", {"BLENDER_BIN": "~/custom_blender"}, clear=False):
                 self.assertEqual(Path(cmod.resolve_blender_exe("")), Path("~/custom_blender").expanduser())
+
+    def test_extract3d_node_delegates_to_run_extract_cli_and_workflow_valid(self):
+        wf_path = REPO_ROOT / "workflows/comfyui/byomocap_gem_soma_extract.json"
+        wf = json.loads(wf_path.read_text(encoding="utf-8"))
+        self.assertEqual(wf["110"]["class_type"], "BYOMocapExtract3D")
+        self.assertEqual(wf["110"]["inputs"]["backend"], "gem_soma")
+        self.assertTrue(wf["110"]["inputs"]["commercial_only"])
+        self.assertEqual(wf["120"]["class_type"], "BYOMocapBlenderCoupledIK")
+
+        with tempfile.TemporaryDirectory() as td:
+            od = Path(td)
+            meta_file = od / "demo_gem_soma_meta.json"
+            meta_file.write_text('{"T": 91, "fps": 30.0}\n', encoding="utf-8")
+            fake_cli_json = json.dumps(
+                {
+                    "backend": "gem_soma",
+                    "license_tier": "commercial_clean",
+                    "canonical_npz": str(od / "demo_gem_soma_canonical_v3.npz"),
+                    "native_sidecar_path": str(od / "demo_gem_soma_raw.npz"),
+                    "meta_json_path": str(meta_file),
+                }
+            )
+            with (
+                mock.patch("comfyui_nodes.nodes.release_comfy_vram") as m_vram,
+                mock.patch("comfyui_nodes.nodes.run_cli", return_value=fake_cli_json) as m_cli,
+            ):
+                node = BYOMocapExtract3D()
+                canon, sidecar, tier, tele = node.run_extract(
+                    video_path="showcase/videos/input_thrust_1080p.mp4",
+                    tag="demo",
+                    backend="gem_soma",
+                    commercial_only=True,
+                    camera_mode="static",
+                    postprocess=True,
+                    out_dir=str(od),
+                    python_exe="/custom/py",
+                    dry_run=False,
+                    free_comfy_vram=True,
+                )
+                m_vram.assert_called_once()
+                cmd = m_cli.call_args[0][0]
+                self.assertEqual(cmd[0], "/custom/py")
+                self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/local/run_extract.py"))
+                self.assertIn("--commercial-only", cmd)
+                self.assertIn("--postprocess", cmd)
+                self.assertTrue(canon.endswith("demo_gem_soma_canonical_v3.npz"))
+                self.assertTrue(sidecar.endswith("demo_gem_soma_raw.npz"))
+                self.assertEqual(tier, "commercial_clean")
+                self.assertEqual(json.loads(tele)["meta"]["T"], 91)
+
+    def test_cache_models_to_drive_backend_cli_options(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "cache_models_to_drive_cli", REPO_ROOT / "scripts/colab/cache_models_to_drive.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        ap = mod.build_arg_parser()
+        self.assertEqual(ap.parse_args([]).backend, "flowhmr")
+        self.assertEqual(ap.parse_args(["--backend", "gem_soma"]).backend, "gem_soma")
+        self.assertEqual(ap.parse_args(["--backend", "all"]).backend, "all")
 
 
 if __name__ == "__main__":

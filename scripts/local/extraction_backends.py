@@ -47,6 +47,7 @@ class BackendCapabilities:
     supports_static_camera: bool
     summary: str
     upstream_license_notes: str
+    native_fps: float | None = None  # None = preserves input FPS; e.g. 30.0 for GEM-SOMA
 
     def __post_init__(self) -> None:
         if self.license_tier not in VALID_LICENSE_TIERS:
@@ -245,6 +246,7 @@ class GemSomaBackend:
             "DINOv3 backbone (Meta DINOv3 License), and YOLOX-X HumanArt detector (Apache-2.0). "
             "Commercial use is permitted subject to respective upstream terms/notices."
         ),
+        native_fps=30.0,
     )
 
     def _artifact_paths(self, req: ExtractionRequest) -> dict[str, Path]:
@@ -279,6 +281,10 @@ class GemSomaBackend:
             cmd.extend(["--work-dir", request.work_dir])
         if opts.get("drive_root"):
             cmd.extend(["--drive-root", str(opts["drive_root"])])
+        if opts.get("remote"):
+            cmd.extend(["--remote", str(opts["remote"])])
+        if opts.get("rclone_conf"):
+            cmd.extend(["--rclone-conf", str(opts["rclone_conf"])])
         if opts.get("soma_assets"):
             cmd.extend(["--soma-assets", str(opts["soma_assets"])])
         if opts.get("gem_config"):
