@@ -423,13 +423,7 @@ def _smpl_v2_to_canonical(data: Any, *, source_path: str = "") -> CanonicalMotio
     if weapon_pitch is None:
         weapon_pitch = _opt("video_staff_pitch_deg")
 
-    cam_wh_raw = data["cam_wh"] if "cam_wh" in data else None
-    cam_wh: tuple[int, int] | None = None
-    if cam_wh_raw is not None:
-        wh_arr = np.asarray(cam_wh_raw).ravel()
-        if wh_arr.size != 2:
-            raise ValueError(f"Expected cam_wh length 2, got shape {np.asarray(cam_wh_raw).shape}.")
-        cam_wh = (int(wh_arr[0]), int(wh_arr[1]))
+    cam_wh = _parse_cam_wh(data["cam_wh"], context=source_path) if "cam_wh" in data else None
 
     return CanonicalMotion(
         joint_names=CANONICAL_JOINT_NAMES,
@@ -533,6 +527,10 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
             raise ValueError(f"Expected finite cam_K shape (3, 3), got {K.shape}.")
         if K[0, 0] <= 0.0 or K[1, 1] <= 0.0:
             raise ValueError(f"cam_K focal lengths must be positive, got fx={K[0, 0]}, fy={K[1, 1]}.")
+        if abs(float(K[0, 1])) > 1e-3 or abs(float(K[1, 0])) > 1e-3:
+            raise ValueError(
+                f"Expected zero-skew pinhole cam_K (K[0,1]=K[1,0]=0), got K[0,1]={K[0, 1]}, K[1,0]={K[1, 0]}."
+            )
         if float(np.max(np.abs(K[2] - np.array([0.0, 0.0, 1.0])))) > 1e-3:
             raise ValueError(f"Expected pinhole cam_K bottom row [0, 0, 1], got {K[2].tolist()}.")
         if R_cam.shape != (3, 3) or not np.all(np.isfinite(R_cam)):
@@ -623,12 +621,7 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
         def _opt_arr(key: str) -> np.ndarray | None:
             return np.asarray(data[key], dtype=np.float64) if key in data else None
 
-        cam_wh_val: tuple[int, int] | None = None
-        if "cam_wh" in data:
-            wh_arr = np.asarray(data["cam_wh"]).ravel()
-            if wh_arr.size != 2:
-                raise ValueError(f"Expected cam_wh length 2 in {p}, got shape {np.asarray(data['cam_wh']).shape}.")
-            cam_wh_val = (int(wh_arr[0]), int(wh_arr[1]))
+        cam_wh_val = _parse_cam_wh(data["cam_wh"], context=str(p)) if "cam_wh" in data else None
 
         motion = CanonicalMotion(
             joint_names=joint_names,
@@ -873,6 +866,33 @@ class BlenderCameraPose:
     height: int
 
 
+def _parse_cam_wh(raw: Any, *, context: str = "") -> tuple[int, int]:
+    """Validate and parse `cam_wh` as a `(width, height)` pair of positive integers (rejecting bools/floats)."""
+    arr = np.asarray(raw)
+    if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):
+        ctx = f" in {context}" if context else ""
+        raise ValueError(f"Expected integer cam_wh=(width, height){ctx}, got dtype={arr.dtype}.")
+    flat = arr.ravel()
+    if flat.size != 2:
+        ctx = f" in {context}" if context else ""
+        raise ValueError(f"Expected cam_wh length 2{ctx}, got shape {arr.shape}.")
+    w, h = int(flat[0]), int(flat[1])
+    if w < 1 or h < 1:
+        ctx = f" in {context}" if context else ""
+        raise ValueError(f"Expected positive cam_wh=(width, height){ctx}, got {(w, h)}.")
+    return (w, h)
+
+
+def compute_motion_leg_span_m(motion: CanonicalMotion, *, min_span_m: float = 0.35) -> float:
+    """Compute canonical median vertical hip-to-ankle span (meters) shared by retargeting and SourceCam QA."""
+    idx_h = motion.joint_index("hips")
+    idx_fl = motion.joint_index("foot.L")
+    idx_fr = motion.joint_index("foot.R")
+    src_hip_y = float(np.median(motion.joint_pos_world[:, idx_h, 1]))
+    src_ank_y = float(np.median(np.minimum(motion.joint_pos_world[:, idx_fl, 1], motion.joint_pos_world[:, idx_fr, 1])))
+    return max(src_hip_y - src_ank_y, float(min_span_m))
+
+
 def canonical_camera_to_blender_pose(
     cam_K: np.ndarray,
     cam_R_w2c: np.ndarray,
@@ -887,22 +907,45 @@ def canonical_camera_to_blender_pose(
 ) -> BlenderCameraPose:
     """Convert canonical Y-up OpenCV camera `(K, R_w2c, t_w2c, wh)` to a Blender Z-up camera.
 
-    Matches `retarget_coupled_ik.py`'s rigid world transform `p_bl = R_z(yaw_deg) @ R_GV2BL @ p_yup`,
-    plus optional character-hips re-anchoring `anchor_bl + scale * R_z(yaw_deg) @ R_GV2BL @ (p_yup - anchor_yup)`
-    so the retargeted character aligns cleanly in screen space with the source video.
+    Matches `retarget_coupled_ik.py`'s similarity world transform
+    `p_bl = anchor_bl + scale * R_z(yaw_deg) @ R_GV2BL @ (p_yup - anchor_yup)` so the retargeted
+    character aligns in screen space with the source video at the anchor frame. Note that when
+    `ActionRecipe.xy_motion_scale < 1.0`, large horizontal root travel compresses character XY
+    displacement relative to a static camera, and `dz_gnd` floor grounding may introduce a small
+    vertical offset on airborne frames.
     """
     K = np.asarray(cam_K, dtype=np.float64)
     R_w2c = np.asarray(cam_R_w2c, dtype=np.float64)
-    t_w2c = np.asarray(cam_t_w2c, dtype=np.float64).reshape(3)
+    t_arr = np.asarray(cam_t_w2c, dtype=np.float64)
+    if (
+        not isinstance(cam_wh, (tuple, list, np.ndarray))
+        or len(cam_wh) != 2
+        or any(isinstance(v, bool) or not isinstance(v, (int, np.integer)) for v in cam_wh)
+    ):
+        raise ValueError(f"Expected cam_wh=(width, height) positive integers, got {cam_wh!r}.")
     W, H = int(cam_wh[0]), int(cam_wh[1])
     if W < 1 or H < 1:
         raise ValueError(f"cam_wh dimensions must be positive, got {(W, H)}.")
-    if K.shape != (3, 3) or K[0, 0] <= 0.0 or K[1, 1] <= 0.0:
-        raise ValueError(f"Invalid cam_K for Blender camera conversion: {K.shape}.")
-    if not math.isfinite(scale) or scale <= 0.0:
+    if K.shape != (3, 3) or not np.all(np.isfinite(K)) or K[0, 0] <= 0.0 or K[1, 1] <= 0.0:
+        raise ValueError(f"Invalid finite cam_K for Blender camera conversion: shape={K.shape}.")
+    if abs(float(K[0, 1])) > 1e-3 or abs(float(K[1, 0])) > 1e-3:
+        raise ValueError(f"Expected zero-skew cam_K, got K[0,1]={K[0, 1]}, K[1,0]={K[1, 0]}.")
+    if R_w2c.shape != (3, 3) or not np.all(np.isfinite(R_w2c)):
+        raise ValueError(f"Invalid finite cam_R_w2c for Blender camera conversion: shape={R_w2c.shape}.")
+    cam_orth = float(np.max(np.abs(R_w2c.T @ R_w2c - np.eye(3))))
+    if cam_orth > 1e-2 or float(np.linalg.det(R_w2c)) < 0.5:
+        raise ValueError(f"cam_R_w2c is not a proper SO(3) rotation (orth_err={cam_orth:.4f}).")
+    if t_arr.shape != (3,) or not np.all(np.isfinite(t_arr)):
+        raise ValueError(f"Invalid finite cam_t_w2c shape {t_arr.shape}; expected (3,).")
+    t_w2c = t_arr
+    if not math.isfinite(float(yaw_deg)):
+        raise ValueError(f"yaw_deg must be finite, got {yaw_deg!r}.")
+    if not math.isfinite(float(scale)) or float(scale) <= 0.0:
         raise ValueError(f"scale must be finite and positive, got {scale!r}.")
-    if not math.isfinite(sensor_width_mm) or sensor_width_mm <= 0.0:
+    if not math.isfinite(float(sensor_width_mm)) or float(sensor_width_mm) <= 0.0:
         raise ValueError(f"sensor_width_mm must be finite and positive, got {sensor_width_mm!r}.")
+    if (anchor_yup is None) != (anchor_bl is None):
+        raise ValueError("anchor_yup and anchor_bl must either both be provided or both be None.")
 
     yaw_rad = math.radians(float(yaw_deg))
     c_y, s_y = math.cos(yaw_rad), math.sin(yaw_rad)
@@ -912,8 +955,12 @@ def canonical_camera_to_blender_pose(
     # Camera optical center in canonical Y-up world: R_w2c @ C_yup + t_w2c = 0
     C_yup = -(R_w2c.T @ t_w2c)
     if anchor_yup is not None and anchor_bl is not None:
-        a_yup = np.asarray(anchor_yup, dtype=np.float64).reshape(3)
-        a_bl = np.asarray(anchor_bl, dtype=np.float64).reshape(3)
+        a_yup = np.asarray(anchor_yup, dtype=np.float64)
+        a_bl = np.asarray(anchor_bl, dtype=np.float64)
+        if a_yup.shape != (3,) or not np.all(np.isfinite(a_yup)):
+            raise ValueError(f"anchor_yup must be finite shape (3,), got {a_yup.shape}.")
+        if a_bl.shape != (3,) or not np.all(np.isfinite(a_bl)):
+            raise ValueError(f"anchor_bl must be finite shape (3,), got {a_bl.shape}.")
         cam_loc_bl = a_bl + float(scale) * (R_yup2bl @ (C_yup - a_yup))
     else:
         cam_loc_bl = float(scale) * (R_yup2bl @ C_yup)
@@ -922,10 +969,11 @@ def canonical_camera_to_blender_pose(
 
     fx, fy = float(K[0, 0]), float(K[1, 1])
     cx, cy = float(K[0, 2]), float(K[1, 2])
+    pixel_aspect_y = fx / fy
     lens_mm = fx * float(sensor_width_mm) / float(W)
     shift_x = (0.5 * float(W) - cx) / float(W)
-    shift_y = (cy - 0.5 * float(H)) / float(W)
-    pixel_aspect_y = fx / fy
+    # Blender applies shift_y in sensor-width units prior to pixel_aspect_y scaling
+    shift_y = (cy - 0.5 * float(H)) * pixel_aspect_y / float(W)
 
     return BlenderCameraPose(
         location=cam_loc_bl,

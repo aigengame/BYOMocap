@@ -994,7 +994,89 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     assert sc_flow_pr["G3_weapon_lock"]["max_ge_R_cm"] <= 0.5
     assert sc_flow_pr["G3_weapon_lock"]["max_ge_L_cm"] <= 0.5
 
-    # 9. Matched-Camera Overlay QA (`SourceCam`): verify rendering with camera metadata + graceful degradation without
+    # 9. Matched-Camera Overlay QA (`SourceCam`):
+    #    - real Blender world_to_camera_view projection check (non-square fx!=fy + off-center cx/cy + portrait tile rounding)
+    #    - retarget_coupled_ik.py --render --source-video with omitted yaw_deg (auto-yaw) & sliced timing_knots
+    #    - unconditional side_by_side & overlay PNG verification + clean .blend (no leaked G4_SourceCam)
+    #    - standalone validate_motion.py auto-inheriting Action yaw/timing metadata + graceful no-camera degradation
+    cam_probe_script = tmp_path / "probe_sourcecam_proj.py"
+    cam_probe_script.write_text(
+        f"""
+import math, sys
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+from bpy_extras.object_utils import world_to_camera_view
+
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import motion_contract as mc
+
+scene = bpy.context.scene
+C_yup = np.array([1.6, 1.45, 2.5], dtype=np.float64)
+target = np.array([0.0, 0.9, 0.0], dtype=np.float64)
+z_cv = target - C_yup
+z_cv /= np.linalg.norm(z_cv)
+x_cv = np.cross(z_cv, np.array([0.0, 1.0, 0.0]))
+x_cv /= np.linalg.norm(x_cv)
+y_cv = np.cross(z_cv, x_cv)
+R_w2c = np.vstack([x_cv, y_cv, z_cv])
+t_w2c = -(R_w2c @ C_yup)
+
+cases = [
+    (1920, 1080, 1400.0, 1100.0, 1100.0, 400.0, 480),
+    (1080, 1920, 1300.0, 1250.0, 520.0, 990.0, 480),
+]
+for W, H, fx, fy, cx, cy, tw in cases:
+    K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    pose = mc.canonical_camera_to_blender_pose(K, R_w2c, t_w2c, (W, H), yaw_deg=-55.0)
+    th = max(64, int(round(tw * float(H) / float(W)) // 2 * 2))
+    tile_pa_y = pose.pixel_aspect_y * (float(H) * float(tw)) / (float(W) * float(th))
+    cam_d = bpy.data.cameras.new("ProbeCam")
+    cam_d.sensor_fit = "HORIZONTAL"
+    cam_d.sensor_width = pose.sensor_width_mm
+    cam_d.lens = pose.lens_mm
+    cam_d.shift_x = pose.shift_x
+    cam_d.shift_y = pose.shift_y
+    cam_o = bpy.data.objects.new("ProbeCam", cam_d)
+    scene.collection.objects.link(cam_o)
+    R_c, loc_c = pose.rotation_matrix, pose.location
+    cam_o.matrix_world = Matrix((
+        (float(R_c[0, 0]), float(R_c[0, 1]), float(R_c[0, 2]), float(loc_c[0])),
+        (float(R_c[1, 0]), float(R_c[1, 1]), float(R_c[1, 2]), float(loc_c[1])),
+        (float(R_c[2, 0]), float(R_c[2, 1]), float(R_c[2, 2]), float(loc_c[2])),
+        (0.0, 0.0, 0.0, 1.0),
+    ))
+    scene.render.resolution_x = tw
+    scene.render.resolution_y = th
+    scene.render.pixel_aspect_x = 1.0
+    scene.render.pixel_aspect_y = tile_pa_y
+    bpy.context.view_layer.update()
+
+    yaw_rad = math.radians(-55.0)
+    R_yaw = np.array([[math.cos(yaw_rad), -math.sin(yaw_rad), 0.0],
+                      [math.sin(yaw_rad), math.cos(yaw_rad), 0.0],
+                      [0.0, 0.0, 1.0]], dtype=np.float64)
+    R_yup2bl = R_yaw @ mc._R_YUP_TO_BL
+    for pt in ([0.0, 0.9, 0.0], [0.3, 1.4, -0.2], [-0.4, 0.4, 0.3]):
+        p_yup = np.array(pt, dtype=np.float64)
+        p_cv = R_w2c @ p_yup + t_w2c
+        u_cv_tile = (fx * (p_cv[0] / p_cv[2]) + cx) * (float(tw) / float(W))
+        v_cv_tile = (fy * (p_cv[1] / p_cv[2]) + cy) * (float(th) / float(H))
+        p_bl = R_yup2bl @ p_yup
+        co = world_to_camera_view(scene, cam_o, Vector(p_bl.tolist()))
+        u_bl = float(co.x) * float(tw)
+        v_bl = (1.0 - float(co.y)) * float(th)
+        assert abs(u_bl - u_cv_tile) < 1e-3, f"u mismatch ({{W}}x{{H}}): {{u_bl}} vs {{u_cv_tile}}"
+        assert abs(v_bl - v_cv_tile) < 1e-3, f"v mismatch ({{W}}x{{H}}): {{v_bl}} vs {{v_cv_tile}}"
+    bpy.data.objects.remove(cam_o, do_unlink=True)
+    bpy.data.cameras.remove(cam_d)
+print("BLENDER_SOURCECAM_PROJ_OK=1")
+""",
+        encoding="utf-8",
+    )
+    proj_proc = _run_blender(blender_bin, ["--python", str(cam_probe_script)])
+    assert "BLENDER_SOURCECAM_PROJ_OK=1" in proj_proc.stdout
+
     cam_npz = tmp_path / "thrust_gem_with_cam_v3.npz"
     m_cam = mc.load_canonical_motion(real_gem_npz)
     W, H = 1920, 1080
@@ -1013,6 +1095,8 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     m_cam.cam_wh = (W, H)
     mc.save_canonical_motion_v3(m_cam, cam_npz)
 
+    # Deliberately omit `yaw_deg` (auto-yaw) and use a sub-clip [10..40] + timing_knots to verify REV-3 & REV-4
+    thrust_video = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
     sc_blend = tmp_path / "sourcecam_anim.blend"
     sc_cfg = tmp_path / "sourcecam_smoke.json"
     sc_cfg.write_text(
@@ -1022,10 +1106,10 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
                     "tag": "ci_sc_thrust",
                     "action": "ci_sc_thrust",
                     "npz": str(cam_npz),
-                    "f_start": 0,
-                    "f_end": 30,
+                    "f_start": 10,
+                    "f_end": 40,
                     "target_frames": 10,
-                    "yaw_deg": -95.0,
+                    "timing_knots": [[0.0, 0.0], [0.4, 0.7], [1.0, 1.0]],
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "linear_thrust",
                     "front_hand": "R",
@@ -1052,6 +1136,9 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             "--blend-out",
             str(sc_blend),
             "--save",
+            "--render",
+            "--source-video",
+            str(thrust_video),
             "--eval-dir",
             str(eval_sc),
             "--tag",
@@ -1059,9 +1146,42 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         ],
     )
     assert sc_blend.is_file()
+    rt_sc_manifest = eval_sc / "ci_sc_ci_sc_thrust_SourceCam_manifest.json"
+    assert rt_sc_manifest.is_file(), "retarget_coupled_ik.py --render --source-video must emit SourceCam manifest"
+    rt_man = json.loads(rt_sc_manifest.read_text(encoding="utf-8"))
+    # Auto-computed yaw_deg must be preserved (non-zero on GEM-SOMA thrust)
+    assert abs(rt_man["camera_pose"]["yaw_deg"]) > 10.0, f"Auto-yaw dropped: {rt_man['camera_pose']}"
+    # Sub-clip [10..40] out of 91 frames must map video frames strictly inside ~[7..33], NOT end-of-video 72
+    assert len(rt_man["video_frame_indices"]) == 4
+    assert min(rt_man["video_frame_indices"]) >= 6
+    assert max(rt_man["video_frame_indices"]) <= 35
+    # Unconditional comparison-sheet verification (native Blender VSE decode requires zero external ffmpeg)
+    assert "side_by_side" in rt_man["sheets"] and "overlay" in rt_man["sheets"]
+    tw, th = rt_man["resolution"]
+    sbs_path = Path(rt_man["sheets"]["side_by_side"])
+    ov_path = Path(rt_man["sheets"]["overlay"])
+    assert sbs_path.is_file() and sbs_path.stat().st_size > 0
+    assert ov_path.is_file() and ov_path.stat().st_size > 0
 
-    # 9a. validate_motion.py with camera metadata + --source-video produces SourceCam renders & comparison sheets
-    thrust_video = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
+    # Verify sheet PNG dimensions AND zero leaked G4_SourceCam objects/cameras in saved .blend
+    verify_blend_script = tmp_path / "verify_sc_blend.py"
+    verify_blend_script.write_text(
+        f"""
+import bpy
+assert "G4_SourceCam" not in bpy.data.objects, "G4_SourceCam object leaked into saved .blend"
+assert not any(c.name.startswith("G4_SourceCam") for c in bpy.data.cameras), "G4_SourceCam camera datablock leaked"
+im_sbs = bpy.data.images.load({str(sbs_path)!r}, check_existing=False)
+im_ov = bpy.data.images.load({str(ov_path)!r}, check_existing=False)
+assert list(im_sbs.size) == [{4 * tw}, {2 * th}], f"Unexpected side_by_side size {{list(im_sbs.size)}}"
+assert list(im_ov.size) == [{4 * tw}, {th}], f"Unexpected overlay size {{list(im_ov.size)}}"
+print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
+""",
+        encoding="utf-8",
+    )
+    vproc = _run_blender(blender_bin, [str(sc_blend), "--python", str(verify_blend_script)])
+    assert "SC_BLEND_CLEAN_AND_SHEETS_OK=1" in vproc.stdout
+
+    # 9a. Standalone validate_motion.py (without --yaw-deg) inherits Action yaw & timing metadata automatically
     val_out = tmp_path / "val_sourcecam"
     _run_blender(
         blender_bin,
@@ -1080,8 +1200,6 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             str(cam_npz),
             "--source-video",
             str(thrust_video),
-            "--yaw-deg",
-            "-95.0",
             "--out-dir",
             str(val_out),
             "--tag",
@@ -1093,11 +1211,11 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     assert sc_manifest_path.is_file(), "Expected SourceCam manifest JSON when camera metadata is present"
     sc_man = json.loads(sc_manifest_path.read_text(encoding="utf-8"))
     assert len(sc_man["render_tiles"]) == 4
-    for tile_name in sc_man["render_tiles"]:
-        assert (val_out / tile_name).is_file()
-    if sc_man["sheets"]:
-        for sheet_path in sc_man["sheets"].values():
-            assert Path(sheet_path).is_file() and Path(sheet_path).stat().st_size > 0
+    assert sc_man["camera_pose"]["yaw_deg"] == pytest.approx(rt_man["camera_pose"]["yaw_deg"], abs=1e-4)
+    assert sc_man["video_frame_indices"] == rt_man["video_frame_indices"]
+    assert "side_by_side" in sc_man["sheets"] and "overlay" in sc_man["sheets"]
+    for sheet_path in sc_man["sheets"].values():
+        assert Path(sheet_path).is_file() and Path(sheet_path).stat().st_size > 0
 
     # 9b. Graceful degradation when motion NPZ has no camera metadata
     val_nocam = tmp_path / "val_nocam"

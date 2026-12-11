@@ -151,8 +151,18 @@ def main() -> None:
             R_w2c_gv = np.asarray(gv["cam_R_w2c"], dtype=np.float64)
             t_w2c_gv = np.asarray(gv["cam_t_w2c"], dtype=np.float64).reshape(3)
             # Align camera from GVHMR/hands world -> FlowHMR body world: p_fh = R_align @ p_gv + d_t
+            # Prefer joints_3d (the exact 3D coordinate space used by extract_wilor_hands solvePnPRansac).
             R_w2c_fh = R_w2c_gv @ R_align.T
-            if "transl" in gv or "trans" in gv:
+            if "joints_3d" in gv and j3.ndim == 3 and j3.shape[1] >= 1:
+                j3_gv = np.asarray(gv["joints_3d"], dtype=np.float64)
+                if j3_gv.ndim == 3 and j3_gv.shape[1] >= 1:
+                    joint_ids = [0, 20, 21] if min(j3.shape[1], j3_gv.shape[1]) > 21 else [0]
+                    j3_gv_rs = resample_linear(j3_gv[:, joint_ids, :].reshape(len(j3_gv), -1), T_out).reshape(T_out, len(joint_ids), 3)
+                    j3_gv_rot = np.einsum("ij,tkj->tki", R_align, j3_gv_rs)
+                    d_t = np.median((j3[:, joint_ids, :].astype(np.float64) - j3_gv_rot).reshape(-1, 3), axis=0)
+                else:
+                    d_t = np.zeros(3, dtype=np.float64)
+            elif "transl" in gv or "trans" in gv:
                 tr_gv = np.asarray(gv["transl"] if "transl" in gv else gv["trans"], dtype=np.float64)
                 tr_gv_rs = resample_linear(tr_gv, T_out)
                 d_t = np.median(tr.astype(np.float64) - (R_align @ tr_gv_rs.T).T, axis=0)

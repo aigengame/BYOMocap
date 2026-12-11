@@ -30,6 +30,10 @@ Outputs added to `--out-npz` (in GVHMR gravity-aligned Y-up world coordinates):
   - `hand_pose_mano`     (T, 2, 15, 3) raw MANO 15 finger joint axis-angles
   - `finger_curl`        (T, 2, 5)    normalized [0..1] curl per finger [thumb, index, middle, ring, pinky]
   - `R_cam2world`        (3, 3)       solved static camera-to-world rotation matrix
+  - `cam_K`              (3, 3)       solved static OpenCV pinhole intrinsics
+  - `cam_R_w2c`          (3, 3)       solved static OpenCV world-to-camera rotation (`R_cam2world.T`)
+  - `cam_t_w2c`          (3,)         solved static OpenCV world-to-camera translation in meters
+  - `cam_wh`             (2,)         source video `[width, height]` in pixels
   - `pnp_median_err_px`  (1,)         median PnP reprojection error in pixels
   - `det_imgsz_used`     (1,)         effective Pass-1 YOLO imgsz used
 """
