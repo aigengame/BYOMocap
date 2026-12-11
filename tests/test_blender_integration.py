@@ -994,4 +994,137 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     assert sc_flow_pr["G3_weapon_lock"]["max_ge_R_cm"] <= 0.5
     assert sc_flow_pr["G3_weapon_lock"]["max_ge_L_cm"] <= 0.5
 
+    # 9. Matched-Camera Overlay QA (`SourceCam`): verify rendering with camera metadata + graceful degradation without
+    cam_npz = tmp_path / "thrust_gem_with_cam_v3.npz"
+    m_cam = mc.load_canonical_motion(real_gem_npz)
+    W, H = 1920, 1080
+    K_test = np.array([[1500.0, 0.0, 960.0], [0.0, 1500.0, 540.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    C_yup = m_cam.root_transl[0] + np.array([1.8, 0.5, 2.4], dtype=np.float64)
+    z_cv = m_cam.root_transl[0] - C_yup
+    z_cv /= np.linalg.norm(z_cv)
+    x_cv = np.cross(z_cv, np.array([0.0, 1.0, 0.0]))
+    x_cv /= np.linalg.norm(x_cv)
+    y_cv = np.cross(z_cv, x_cv)
+    R_w2c = np.vstack([x_cv, y_cv, z_cv])
+    t_w2c = -(R_w2c @ C_yup)
+    m_cam.cam_K = K_test
+    m_cam.cam_R_w2c = R_w2c
+    m_cam.cam_t_w2c = t_w2c
+    m_cam.cam_wh = (W, H)
+    mc.save_canonical_motion_v3(m_cam, cam_npz)
+
+    sc_blend = tmp_path / "sourcecam_anim.blend"
+    sc_cfg = tmp_path / "sourcecam_smoke.json"
+    sc_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "tag": "ci_sc_thrust",
+                    "action": "ci_sc_thrust",
+                    "npz": str(cam_npz),
+                    "f_start": 0,
+                    "f_end": 30,
+                    "target_frames": 10,
+                    "yaw_deg": -95.0,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "front_hand": "R",
+                    "gate4_contract": "linear_thrust",
+                }
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    eval_sc = tmp_path / "eval_sourcecam"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(sc_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(canonical_profile),
+            "--blend-out",
+            str(sc_blend),
+            "--save",
+            "--eval-dir",
+            str(eval_sc),
+            "--tag",
+            "ci_sc",
+        ],
+    )
+    assert sc_blend.is_file()
+
+    # 9a. validate_motion.py with camera metadata + --source-video produces SourceCam renders & comparison sheets
+    thrust_video = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
+    val_out = tmp_path / "val_sourcecam"
+    _run_blender(
+        blender_bin,
+        [
+            str(sc_blend),
+            "--python",
+            str(SCRIPTS_LOCAL / "validate_motion.py"),
+            "--",
+            "--action",
+            "ci_sc_thrust",
+            "--contract",
+            "linear_thrust",
+            "--rig-profile",
+            str(canonical_profile),
+            "--motion-npz",
+            str(cam_npz),
+            "--source-video",
+            str(thrust_video),
+            "--yaw-deg",
+            "-95.0",
+            "--out-dir",
+            str(val_out),
+            "--tag",
+            "sc_with_cam",
+            "--no-strict",
+        ],
+    )
+    sc_manifest_path = val_out / "sc_with_cam_ci_sc_thrust_SourceCam_manifest.json"
+    assert sc_manifest_path.is_file(), "Expected SourceCam manifest JSON when camera metadata is present"
+    sc_man = json.loads(sc_manifest_path.read_text(encoding="utf-8"))
+    assert len(sc_man["render_tiles"]) == 4
+    for tile_name in sc_man["render_tiles"]:
+        assert (val_out / tile_name).is_file()
+    if sc_man["sheets"]:
+        for sheet_path in sc_man["sheets"].values():
+            assert Path(sheet_path).is_file() and Path(sheet_path).stat().st_size > 0
+
+    # 9b. Graceful degradation when motion NPZ has no camera metadata
+    val_nocam = tmp_path / "val_nocam"
+    _run_blender(
+        blender_bin,
+        [
+            str(sc_blend),
+            "--python",
+            str(SCRIPTS_LOCAL / "validate_motion.py"),
+            "--",
+            "--action",
+            "ci_sc_thrust",
+            "--contract",
+            "linear_thrust",
+            "--rig-profile",
+            str(canonical_profile),
+            "--motion-npz",
+            str(real_gem_npz),
+            "--source-video",
+            str(thrust_video),
+            "--out-dir",
+            str(val_nocam),
+            "--tag",
+            "sc_no_cam",
+            "--no-strict",
+        ],
+    )
+    assert not (val_nocam / "sc_no_cam_ci_sc_thrust_SourceCam_manifest.json").exists()
+
 

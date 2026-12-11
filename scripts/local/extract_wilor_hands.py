@@ -689,6 +689,10 @@ def main() -> None:
     gv["hand_pose_mano"] = hand_pose_mano
     gv["finger_curl"] = finger_curl
     gv["R_cam2world"] = R_c2w.astype(np.float32)
+    gv["cam_K"] = K.astype(np.float32)
+    gv["cam_R_w2c"] = R_c2w.T.astype(np.float32)
+    gv["cam_t_w2c"] = np.asarray(tvec, dtype=np.float32).reshape(3)
+    gv["cam_wh"] = np.array([int(W), int(H)], dtype=np.int32)
     gv["pnp_median_err_px"] = np.array([pnp_err_px], dtype=np.float32)
     gv["det_imgsz_used"] = np.array([det_imgsz], dtype=np.int32)
     Path(args.out_npz).parent.mkdir(parents=True, exist_ok=True)

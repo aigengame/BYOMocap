@@ -110,7 +110,7 @@ blender -b --factory-startup --python-exit-code 1 animated.blend --python script
 | **G1 — Gameplay Contract** | Horizontal sweep azimuth span, active-phase elevation `|pitch|`, peak weapon-tip angular velocity, forward (`-Y`) tip reach | Prevents "mathematically valid but weak gameplay" animations |
 | **G2 — Biomechanics** | Max wrist bend `wb` (R/L), forearm twist `tw` (R/L), forearm-to-chest clearance `min_chest_cm`, floor grounding `min_sole_cm` | Catches broken wrists, mesh clipping, and foot penetration |
 | **G3 — Weapon Lock** | Radial grip cavity error `max_ge` (R/L, target `<= 1.2 cm`), mean hand separation, palm-Z orientation | Guarantees zero hand-off-shaft detachment |
-| **Soft Gate — 4-View Sheet** | Auto-renders `Front34 / Side / TopDown / GameCam` across 4 phase frames | Fast human visual verification |
+| **Soft Gate — 4-View & `SourceCam` QA** | Auto-renders `Front34 / Side / TopDown / GameCam` across 4 phase frames; pass `--motion-npz` + `--source-video` (+ `--yaw-deg`) to also render matched `SourceCam` side-by-side and 50/50 overlay sheets when `CanonicalMotion v3` carries virtual camera metadata (`cam_K`, `cam_R_w2c`, `cam_t_w2c`, `cam_wh`) | Fast human visual verification directly aligned to the source video camera |
 
 ---
 

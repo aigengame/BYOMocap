@@ -935,6 +935,7 @@ def main():
     ap.add_argument("--eval-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
     ap.add_argument("--tag", default="byomocap")
     ap.add_argument("--render", action="store_true")
+    ap.add_argument("--source-video", default="", help="Optional source video (.mp4) for matched SourceCam QA sheets when --render is enabled")
     ap.add_argument(
         "--strict-gate4",
         action="store_true",
@@ -1044,6 +1045,20 @@ def main():
                 arm, cfg["action"], rep["key_frames"], args.eval_dir, args.tag, profile=profile
             )
             print(f"GATE4_RENDER_MANIFEST={mp}", flush=True)
+            npz_for_cam = str(_resolve_npz_path(cfg["npz"], config_dir=cfg_dir))
+            sc_man = g4.render_sourcecam_comparison_sheet(
+                arm,
+                cfg["action"],
+                rep["key_frames"],
+                args.eval_dir,
+                args.tag,
+                motion_npz=npz_for_cam,
+                source_video=args.source_video,
+                yaw_deg=float(cfg.get("yaw_deg") or 0.0),
+                profile=profile,
+            )
+            if sc_man is not None:
+                print(f"GATE4_SOURCECAM_MANIFEST={sc_man['manifest_path']}", flush=True)
 
     strat.enforce_gate4_strict(failed_gate4, strict=bool(args.strict_gate4))
 

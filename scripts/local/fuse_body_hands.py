@@ -147,6 +147,22 @@ def main() -> None:
         for key in ("hand_conf", "finger_curl", "video_jump_z_m", "video_staff_pitch_deg"):
             if key in gv:
                 out_dict[key] = np.asarray(gv[key])
+        if all(k in gv for k in ("cam_K", "cam_R_w2c", "cam_t_w2c", "cam_wh")):
+            R_w2c_gv = np.asarray(gv["cam_R_w2c"], dtype=np.float64)
+            t_w2c_gv = np.asarray(gv["cam_t_w2c"], dtype=np.float64).reshape(3)
+            # Align camera from GVHMR/hands world -> FlowHMR body world: p_fh = R_align @ p_gv + d_t
+            R_w2c_fh = R_w2c_gv @ R_align.T
+            if "transl" in gv or "trans" in gv:
+                tr_gv = np.asarray(gv["transl"] if "transl" in gv else gv["trans"], dtype=np.float64)
+                tr_gv_rs = resample_linear(tr_gv, T_out)
+                d_t = np.median(tr.astype(np.float64) - (R_align @ tr_gv_rs.T).T, axis=0)
+            else:
+                d_t = np.zeros(3, dtype=np.float64)
+            t_w2c_fh = t_w2c_gv - R_w2c_fh @ d_t
+            out_dict["cam_K"] = np.asarray(gv["cam_K"], dtype=np.float32)
+            out_dict["cam_R_w2c"] = R_w2c_fh.astype(np.float32)
+            out_dict["cam_t_w2c"] = t_w2c_fh.astype(np.float32)
+            out_dict["cam_wh"] = np.asarray(gv["cam_wh"], dtype=np.int32).reshape(2)
 
     out_p = Path(args.out_npz)
     out_p.parent.mkdir(parents=True, exist_ok=True)
