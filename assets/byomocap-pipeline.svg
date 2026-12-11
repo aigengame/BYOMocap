@@ -105,11 +105,11 @@
   <!-- ================= CARD: GEM-SOMA (Commercial-Clean) ================= -->
   <g transform="translate(446, 88)">
     <rect x="0" y="0" width="144" height="80" rx="10" fill="#0F2622" stroke="#34D399" stroke-width="1.6" filter="url(#pGlow)"/>
-    <rect x="10" y="8" width="96" height="15" rx="7.5" fill="#065F46"/>
-    <text x="58" y="18.6" text-anchor="middle" fill="#A7F3D0" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="7.8" font-weight="700">COMMERCIAL-CLEAN</text>
+    <rect x="10" y="8" width="112" height="15" rx="7.5" fill="#065F46"/>
+    <text x="66" y="18.6" text-anchor="middle" fill="#A7F3D0" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="7.6" font-weight="700">COMMERCIAL-FRIENDLY</text>
     <text x="10" y="38" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.5" font-weight="700">GEM-SOMA</text>
     <text x="10" y="53" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.8">SOMA-77 Whole-Body</text>
-    <text x="10" y="68" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="600">SMPL-free · 100% hands</text>
+    <text x="10" y="68" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.3" font-weight="600">No SMPL/MANO · 100% hands</text>
   </g>
 
   <!-- "OR" branch divider label -->
@@ -168,5 +168,5 @@
   <rect x="18" y="308" width="944" height="28" rx="8" fill="#0D1524" stroke="#1E293B" stroke-width="1"/>
   <rect x="28" y="313" width="128" height="18" rx="9" fill="#0F2924" stroke="#34D399" stroke-opacity="0.45"/>
   <text x="92" y="325.2" text-anchor="middle" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.5" font-weight="700" letter-spacing="0.3">COMPUTE-AGNOSTIC</text>
-  <text x="168" y="325.5" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.9" font-weight="500">Local CUDA or Colab (24 GB+ L4 for 33B MiniMax-H3 · 16 GB+ GPU for 3D HMR; GEM-SOMA reported on 12 GB) · Headless Blender (macOS / Linux / Win)</text>
+  <text x="168" y="325.5" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2" font-weight="500">Local CUDA or Colab (24 GB+ L4 for 33B MiniMax-H3 · 16 GB+ T4/L4 for 3D HMR)  ·  Headless Blender (macOS / Linux / Win)</text>
 </svg>
