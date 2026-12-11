@@ -1,0 +1,169 @@
+{
+  "hardware": {
+    "gem_soma_gpu": "Google Colab NVIDIA L4 (23 GB VRAM)",
+    "gem_soma_stack": "NVlabs/GEM-X + SOMA-X 0.3.3 (IEEE FP32 FK, --camera-mode static --postprocess)",
+    "domain3_blender": "Headless Blender 5.2.1 LTS (Coupled Weapon-Hand IK + Gate-4 QA on external showcase rig matching biped_byorig_staff.json)",
+    "telemetry_notes": "Leap Slam gem_soma wall-clock runtime measured on Colab L4 (129.82s infer / 136.05s total; fits inside 23 GB VRAM). peak_vram_gb telemetry was added to run_gem_soma_extract.py after the initial L4 capture; pre-bundled flowhmr_wilor showcase NPZs do not include matched-L4 runtime or peak_vram_gb logs."
+  },
+  "postprocess_ablation_gem_soma": {
+    "staff_thrust_floor_drift_cm": {
+      "raw": 11.04,
+      "postprocess": 1.65,
+      "delta_pct": -85.1
+    },
+    "leap_slam_floor_drift_cm": {
+      "raw": 14.95,
+      "postprocess": 7.64,
+      "delta_pct": -48.9
+    }
+  },
+  "clips": {
+    "staff_thrust_1080p": {
+      "chart": "showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png",
+      "rows": [
+        {
+          "label": "flowhmr_wilor",
+          "backend": "flowhmr_wilor",
+          "source_skeleton": "smplh",
+          "license_tier": "research_noncommercial",
+          "schema_version": "2.0-lifted",
+          "T": 73,
+          "fps": 24.0,
+          "floor_drift_cm": 1.33,
+          "floor_span_cm": 1.91,
+          "planted_skate_p95_cm_s": 12.55,
+          "planted_skate_p95_cm_f": 0.523,
+          "pelvis_lunge_span_m": 0.2533,
+          "body_jitter_mps2": 4.61,
+          "body_jitter_mm_f2": 8.0,
+          "wrist_speed_p95_mps": 2.67,
+          "hand_valid_ratio_L": 0.9726,
+          "hand_valid_ratio_R": 1.0,
+          "palm_thumb_orth_max": 0.0289,
+          "gate4": {
+            "OVERALL_HARD_PASS": false,
+            "G1_pass": true,
+            "G2_pass": false,
+            "G3_pass": true,
+            "max_ge_R_cm": 0.0,
+            "max_ge_L_cm": 0.33,
+            "max_wb_R_deg": 35.5,
+            "max_wb_L_deg": 36.0,
+            "min_sole_cm": 0.2,
+            "min_chest_cm": 37.6
+          }
+        },
+        {
+          "label": "gem_soma",
+          "backend": "gem_soma",
+          "source_skeleton": "somaskel77",
+          "license_tier": "commercial_clean",
+          "schema_version": "3.0",
+          "T": 91,
+          "fps": 30.0,
+          "floor_drift_cm": 1.65,
+          "floor_span_cm": 4.3,
+          "planted_skate_p95_cm_s": 10.44,
+          "planted_skate_p95_cm_f": 0.348,
+          "pelvis_lunge_span_m": 0.2972,
+          "body_jitter_mps2": 9.22,
+          "body_jitter_mm_f2": 10.24,
+          "wrist_speed_p95_mps": 2.7,
+          "hand_valid_ratio_L": 1.0,
+          "hand_valid_ratio_R": 1.0,
+          "palm_thumb_orth_max": 0.0,
+          "postprocessed": true,
+          "gate4": {
+            "OVERALL_HARD_PASS": false,
+            "G1_pass": true,
+            "G2_pass": false,
+            "G3_pass": true,
+            "max_ge_R_cm": 0.0,
+            "max_ge_L_cm": 0.26,
+            "max_wb_R_deg": 43.7,
+            "max_wb_L_deg": 58.3,
+            "min_sole_cm": 0.2,
+            "min_chest_cm": 7.2
+          }
+        }
+      ]
+    },
+    "leap_slam_1080p_pure3d": {
+      "chart": "showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png",
+      "note": "Both backends evaluated strictly on pure 3D outputs (use_video_jump=false, use_video_pitch=false, plant_both_feet=false). Domain 2 raw ankle-Y lift (floor_span_cm) is 14.88 cm (flowhmr_wilor) vs 15.16 cm (gem_soma); Domain 3 retargeted 60-frame foot Z peaks are 0.317 m @ f13 vs 0.319 m @ f14.",
+      "rows": [
+        {
+          "label": "flowhmr_wilor",
+          "backend": "flowhmr_wilor",
+          "source_skeleton": "smplh",
+          "license_tier": "research_noncommercial",
+          "schema_version": "2.0-lifted",
+          "T": 93,
+          "fps": 24.0,
+          "floor_drift_cm": 0.13,
+          "floor_span_cm": 14.88,
+          "planted_skate_p95_cm_s": 37.98,
+          "planted_skate_p95_cm_f": 1.582,
+          "pelvis_lunge_span_m": 0.2548,
+          "body_jitter_mps2": 5.86,
+          "body_jitter_mm_f2": 10.17,
+          "wrist_speed_p95_mps": 3.1,
+          "hand_valid_ratio_L": 0.5806,
+          "hand_valid_ratio_R": 0.6559,
+          "palm_thumb_orth_max": 0.6007,
+          "gate4": {
+            "OVERALL_HARD_PASS": true,
+            "G1_pass": true,
+            "G2_pass": true,
+            "G3_pass": true,
+            "max_ge_R_cm": 0.0,
+            "max_ge_L_cm": 0.0,
+            "max_wb_R_deg": 22.8,
+            "max_wb_L_deg": 32.5,
+            "min_sole_cm": -1.7,
+            "min_chest_cm": 19.2
+          },
+          "domain3_retargeted_foot_peak_z_m": 0.317,
+          "domain3_retargeted_foot_peak_frame": 13
+        },
+        {
+          "label": "gem_soma",
+          "backend": "gem_soma",
+          "source_skeleton": "somaskel77",
+          "license_tier": "commercial_clean",
+          "schema_version": "3.0",
+          "T": 116,
+          "fps": 30.0,
+          "floor_drift_cm": 7.64,
+          "floor_span_cm": 15.16,
+          "planted_skate_p95_cm_s": 26.33,
+          "planted_skate_p95_cm_f": 0.878,
+          "pelvis_lunge_span_m": 0.2523,
+          "body_jitter_mps2": 10.46,
+          "body_jitter_mm_f2": 11.62,
+          "wrist_speed_p95_mps": 2.89,
+          "hand_valid_ratio_L": 1.0,
+          "hand_valid_ratio_R": 1.0,
+          "palm_thumb_orth_max": 0.0,
+          "infer_runtime_s": 129.82,
+          "total_runtime_s": 136.05,
+          "postprocessed": true,
+          "gate4": {
+            "OVERALL_HARD_PASS": false,
+            "G1_pass": true,
+            "G2_pass": false,
+            "G3_pass": true,
+            "max_ge_R_cm": 0.0,
+            "max_ge_L_cm": 0.0,
+            "max_wb_R_deg": 85.3,
+            "max_wb_L_deg": 30.5,
+            "min_sole_cm": -3.8,
+            "min_chest_cm": 24.2
+          },
+          "domain3_retargeted_foot_peak_z_m": 0.319,
+          "domain3_retargeted_foot_peak_frame": 14
+        }
+      ]
+    }
+  }
+}

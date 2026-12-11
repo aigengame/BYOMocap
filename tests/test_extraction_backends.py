@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -406,3 +407,164 @@ def register(registry):
     )
     assert p_blocked.returncode != 0
     assert "commercial-only" in (p_blocked.stderr + p_blocked.stdout)
+
+
+def test_gem_soma_runner_cli_and_fk_alignment_guard(tmp_path: Path) -> None:
+    colab_dir = REPO_ROOT / "scripts" / "colab"
+    if str(colab_dir) not in sys.path:
+        sys.path.insert(0, str(colab_dir))
+    import run_gem_soma_extract as gem_runner  # noqa: E402
+
+    # REV-8: default local work dir must live inside excluded ./work/ tree
+    assert gem_runner.default_work_dir().as_posix().endswith("work/gem_soma") or gem_runner.default_work_dir().as_posix() == "/content/work_gem_soma"
+
+    ap = gem_runner.build_arg_parser()
+    args_def = ap.parse_args(["--video", "clip.mp4"])
+    assert args_def.camera_mode == "static"
+    assert args_def.postprocess is True
+    args_raw = ap.parse_args(["--video", "clip.mp4", "--no-postprocess", "--camera-mode", "dynamic"])
+    assert args_raw.camera_mode == "dynamic"
+    assert args_raw.postprocess is False
+
+    # REV-7: GemSomaBackend forwards drive_root & camera_mode=dynamic
+    gem = eb.create_default_registry().get("gem_soma", commercial_only=True)
+    cmds_dyn = gem.build_commands(
+        eb.ExtractionRequest(
+            video_path=tmp_path / "v.mp4",
+            out_dir=tmp_path / "out",
+            camera_mode="dynamic",
+            extra_options={"drive_root": str(tmp_path / "drive")},
+        )
+    )
+    assert "--camera-mode" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--camera-mode") + 1] == "dynamic"
+    assert "--drive-root" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--drive-root") + 1] == str(tmp_path / "drive")
+
+    # REV-6: _link_or_copy cleans up broken symlinks without raising FileExistsError
+    src_f = tmp_path / "src.bin"
+    src_f.write_bytes(b"ok")
+    dst_f = tmp_path / "dst.bin"
+    if hasattr(os, "symlink"):
+        try:
+            dst_f.symlink_to(tmp_path / "nonexistent_target.bin")
+        except OSError:
+            pass
+    gem_runner._link_or_copy(src_f, dst_f)
+    assert dst_f.read_bytes() == b"ok"
+
+    # Verify SOMA-X 0.3.3 78->77 alignment (index 0 = internal root, 1..77 = public SOMA joints)
+    T, J = 5, 77
+    rng = np.random.default_rng(42)
+    joints = rng.normal(size=(T, J, 3))
+    rest_pos = rng.normal(size=(J, 3))
+    tf78 = np.broadcast_to(np.eye(4), (T, J + 1, 4, 4)).copy()
+    tf78[:, 0, :3, 3] = np.array([9.0, -9.0, 9.0])
+    tf78[:, 1:, :3, 3] = joints
+    rest78 = np.broadcast_to(np.eye(4), (J + 1, 4, 4)).copy()
+    rest78[1:, :3, 3] = rest_pos
+
+    tf_al, rest_al, err = gem_runner.align_soma_fk_transforms(tf78, rest78, joints, rest_pos_w=rest_pos)
+    assert tf_al.shape == (T, J, 4, 4)
+    assert rest_al.shape == (J, 4, 4)
+    assert err < 1e-12
+
+    # Direct 77-joint input also passes
+    tf_al77, rest_al77, err77 = gem_runner.align_soma_fk_transforms(tf78[:, 1:], rest78[1:], joints, rest_pos_w=rest_pos)
+    assert tf_al77.shape == (T, J, 4, 4)
+    assert rest_al77.shape == (J, 4, 4)
+    assert err77 < 1e-12
+
+    # REV-9: frame-count broadcasting mismatch and rest-position mismatch must fail loudly
+    with pytest.raises(ValueError, match="Frame count mismatch"):
+        gem_runner.align_soma_fk_transforms(tf78, rest78, joints[:1])
+    with pytest.raises(RuntimeError, match="rest_transforms"):
+        gem_runner.align_soma_fk_transforms(tf78, rest78, joints, rest_pos_w=rest_pos + 0.05)
+
+    # Shifted / corrupted joint order must fail loudly
+    tf_bad = tf78.copy()
+    tf_bad[:, 1:, :3, 3] += 0.05
+    with pytest.raises(RuntimeError, match="does not match"):
+        gem_runner.align_soma_fk_transforms(tf_bad, rest78, joints)
+
+
+def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -> None:
+    import compare_extractions as ce  # noqa: E402
+
+    thrust_gem = REPO_ROOT / "showcase" / "data" / "thrust_gem_soma_canonical_v3.npz"
+    leap_gem = REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz"
+    thrust_fh = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    assert thrust_gem.is_file() and leap_gem.is_file() and thrust_fh.is_file()
+
+    for p, expected_t in ((thrust_gem, 91), (leap_gem, 116)):
+        m = mc.load_canonical_motion(p)
+        assert m.schema_version == mc.SCHEMA_VERSION_V3
+        assert m.backend == "gem_soma"
+        assert m.source_skeleton == "somaskel77"
+        assert m.license_tier == "commercial_clean"
+        assert m.num_frames == expected_t
+        assert m.hand_conf is not None and float(np.mean(m.hand_conf > 0.5)) == 1.0
+
+    # REV-5: explicit nonexistent meta/scorecard must fail closed with FileNotFoundError
+    with pytest.raises(FileNotFoundError, match="metadata JSON"):
+        ce.compute_domain2_metrics(thrust_gem, meta_path=tmp_path / "missing_meta.json")
+    with pytest.raises(FileNotFoundError, match="scorecard JSON"):
+        ce.compute_domain2_metrics(thrust_gem, scorecard_path=tmp_path / "missing_sc.json")
+
+    # REV-5 & REV-3: mixed Gate-4 table renders '—' (never false 'FAIL') for unevaluated rows and includes Min Chest
+    sc_file = tmp_path / "sc.json"
+    sc_file.write_text(
+        json.dumps(
+            {
+                "OVERALL_HARD_PASS": True,
+                "G1_gameplay_contract": {"pass": True},
+                "G2_biomechanics": {"pass": True, "max_wb_R_deg": 20.0, "max_wb_L_deg": 22.0, "min_chest_cm": 31.0, "min_sole_cm": 0.2},
+                "G3_weapon_lock": {"pass": True, "max_ge_R_cm": 0.0, "max_ge_L_cm": None},
+            }
+        ),
+        encoding="utf-8",
+    )
+    row_with_sc = ce.compute_domain2_metrics(thrust_fh, label="fh", scorecard_path=sc_file)
+    row_no_sc = ce.compute_domain2_metrics(thrust_gem, label="gem")
+    md_mixed = ce.format_markdown_table([row_with_sc, row_no_sc], clip_name="Mixed")
+    assert "Min Chest (cm)" in md_mixed
+    assert "0.0 / —" in md_mixed
+    gem_line = next(line for line in md_mixed.splitlines() if "`gem`" in line)
+    assert "| FAIL |" not in gem_line and gem_line.endswith("| — |")
+
+    # Run compare_extractions.py end-to-end CLI on real bundled clips (REV-1 FPS-normalized assertions)
+    out_json = tmp_path / "ab_report.json"
+    out_md = tmp_path / "ab_report.md"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "compare_extractions.py"),
+            "--clip-name", "Staff Thrust (1080p)",
+            "--entry", f"flowhmr_wilor={thrust_fh}",
+            "--entry", f"gem_soma={thrust_gem}",
+            "--out-json", str(out_json),
+            "--out-md", str(out_md),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Foot Skate P95 (cm/s)" in proc.stdout and "Body Accel RMS (m/s²)" in proc.stdout
+    rep = json.loads(out_json.read_text(encoding="utf-8"))
+    assert len(rep["rows"]) == 2
+    assert rep["rows"][0]["license_tier"] == "research_noncommercial"
+    assert rep["rows"][1]["license_tier"] == "commercial_clean"
+    assert rep["rows"][1]["planted_skate_p95_cm_s"] < rep["rows"][0]["planted_skate_p95_cm_s"]
+    assert rep["rows"][1]["body_jitter_mps2"] > rep["rows"][0]["body_jitter_mps2"]
+    assert out_md.is_file() and "| `gem_soma`" in out_md.read_text(encoding="utf-8")
+
+    # Verify bundled summary JSON (including ART-2 Domain 3 peak fields) and GEM-SOMA example recipes
+    ab_summary = json.loads((REPO_ROOT / "showcase" / "data" / "extraction_ab_summary.json").read_text(encoding="utf-8"))
+    assert "staff_thrust_1080p" in ab_summary["clips"]
+    leap_rows = ab_summary["clips"]["leap_slam_1080p_pure3d"]["rows"]
+    assert leap_rows[0]["domain3_retargeted_foot_peak_z_m"] == 0.317
+    assert leap_rows[1]["domain3_retargeted_foot_peak_z_m"] == 0.319
+    gem_recipes = json.loads((REPO_ROOT / "configs" / "examples" / "thrust_leap_slam_gem_soma.json").read_text(encoding="utf-8"))
+    assert len(gem_recipes) == 2
+    assert "overhead_torso_align" in gem_recipes[1]["posture_modifiers"]
+    for rec in gem_recipes:
+        assert (REPO_ROOT / rec["npz"]).is_file()
+

@@ -10,12 +10,12 @@ BYOMocap itself ships **MIT-licensed code only** with zero bundled weights or bo
 
 | Backend / Candidate | Scope | Source Code License | Weights / Body Model / Backbone / Detector Licenses | Commercial Clean? | Static Camera & World Trajectory | Status in BYOMocap |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`flowhmr_wilor`** (`flowhmr/flowhmr` + `warmshao/WiLoR-mini`) | Body (`SMPL-H`) + Hands (`MANO`) | FlowHMR academic license (permissive output clause); WiLoR-mini **`CC-BY-NC-ND 4.0`** | **`AMASS SMPL-H` (Max Planck NC)** + **`MANO` (Max Planck NC)** + `YOLO26m` (**Ultralytics AGPL-3.0**) + `SAM 3D Body` (Meta SAM License) + `DINOv3` (Meta DINOv3 License) | **No** (`research_noncommercial`) | `--static_camera`, verified low floor drift (`1.91 cm` thrust, `0.13 cm` leap slam) | **Built-in Research Default** (A/B baseline) |
-| **`gem_soma`** (`NVlabs/GEM-X` + `NVlabs/SOMA-X 0.3.3`) | **Whole-body 77 joints (`somaskel77`: body + hands + face)** | **Apache-2.0** (`ATTRIBUTIONS.md` notes per-file `OpenMDW-1.1` on hand utils, `MIT` on guided-diffusion, `BSD-3` on rotation utils, and **Meta `SAM License`** on SAM3D-derived modules — zero GPL/AGPL/NC) | **`nvidia/GEM-X` & `ViTPose` (`vitpose.pth`) checkpoints (NVIDIA Open Model License)** + **`SOMA-X 0.3.3` (Apache-2.0)** + **`DINOv3` backbone (Meta DINOv3 License)** + **`YOLOX-X HumanArt` ONNX (OpenMMLab Apache-2.0)**; optional `EgoHand-v1` + `RT-DETR-Hand-Detector-v1` (NVIDIA Open Model License) | **Conditional** (`commercial_clean` — commercial use permitted under NVIDIA Open Model, Meta SAM & DINOv3 terms/notices; zero SMPL/MANO/AGPL) | Temporal world-space rollout + **`--camera-mode static`** + optional built-in `--postprocess` Contact/IK | **Built-in Commercial-Clean Target** (GPU runner & live A/B benchmark in PR 2) |
+| **`flowhmr_wilor`** (`flowhmr/flowhmr` + `warmshao/WiLoR-mini`) | Body (`SMPL-H`) + Hands (`MANO`) | FlowHMR academic license (permissive output clause); WiLoR-mini **`CC-BY-NC-ND 4.0`** | **`AMASS SMPL-H` (Max Planck NC)** + **`MANO` (Max Planck NC)** + `YOLO26m` (**Ultralytics AGPL-3.0**) + `SAM 3D Body` (Meta SAM License) + `DINOv3` (Meta DINOv3 License) | **No** (`research_noncommercial`) | `--static_camera`, verified low floor drift (`1.33 cm` drift / `1.91 cm` span thrust, `0.13 cm` drift leap slam) | **Built-in Research Default** (A/B baseline) |
+| **`gem_soma`** (`NVlabs/GEM-X` + `NVlabs/SOMA-X 0.3.3`) | **Whole-body 77 joints (`somaskel77`: body + hands + face)** | **Apache-2.0** (`ATTRIBUTIONS.md` notes per-file `OpenMDW-1.1` on hand utils, `MIT` on guided-diffusion, `BSD-3` on rotation utils, and **Meta `SAM License`** on SAM3D-derived modules — zero GPL/AGPL/NC) | **`nvidia/GEM-X` & `ViTPose` (`vitpose.pth`) checkpoints (NVIDIA Open Model License)** + **`SOMA-X 0.3.3` (Apache-2.0)** + **`DINOv3` backbone (Meta DINOv3 License)** + **`YOLOX-X HumanArt` ONNX (OpenMMLab Apache-2.0)**; optional `EgoHand-v1` + `RT-DETR-Hand-Detector-v1` (NVIDIA Open Model License) | **Conditional** (`commercial_clean` — commercial use permitted under NVIDIA Open Model, Meta SAM & DINOv3 terms/notices; zero SMPL/MANO/AGPL) | Temporal world-space rollout + **`--camera-mode static`** + built-in `--postprocess` Contact/IK | **Built-in Commercial-Clean Target** (Colab L4 GPU runner + live A/B verified; see Section 4) |
 | **Meta `SAM 3D Body + MHR`** (`facebook/sam-3d-body-dinov3`) | Single-frame whole-body 3D (`MHR`) | `MHR` **Apache-2.0**; `SAM 3D Body` **Meta SAM License** | **Meta SAM License** (commercial permitted; non-military/restricted-use clauses) + **`DINOv3` (Meta DINOv3 License)** + `MHR` **Apache-2.0** | **Conditional** (`commercial_clean` w/ Meta SAM & DINOv3 terms) | **Single-frame camera-space only** — no native temporal world trajectory or floor grounding | Reference / future `--plugin` candidate (not primary) |
 | **`RTMPose3D` / `MediaPipe`** | 3D keypoints only | **Apache-2.0** | **Apache-2.0** | **Yes** | Position-only / camera-relative; lacks bone rotations and world root grounding on martial-arts side views & jumps | Excluded |
 
-> **Key Compliance Finding**: Replacing `FlowHMR` alone is insufficient for commercial game production because `WiLoR-mini` carries both **`CC-BY-NC-ND 4.0`** and **`MANO` (Max Planck NC)**. `GEM-SOMA` (`somaskel77`) is designed to let BYOMocap derive canonical world-space hand vectors (`palm_normal_world`, `thumb_axis_world`, `hand_fwd_world`, `finger_curl`) directly from SOMA-77 hand joints without SMPL-H, MANO, or Ultralytics AGPL; empirical combat hand-tracking parity against `flowhmr_wilor` (and whether optional `EgoHand-v1` + `RT-DETR-Hand-Detector-v1` are needed for weapon combat clips) will be evaluated in PR 2.
+> **Key Compliance Finding**: Replacing `FlowHMR` alone is insufficient for commercial game production because `WiLoR-mini` carries both **`CC-BY-NC-ND 4.0`** and **`MANO` (Max Planck NC)**. `GEM-SOMA` (`somaskel77`) derives canonical world-space hand vectors (`palm_normal_world`, `thumb_axis_world`, `hand_fwd_world`, `finger_curl`) directly from SOMA-77 hand joints via `derive_soma77_hand_observations()` without SMPL-H, MANO, or Ultralytics AGPL; empirical combat A/B benchmarks against `flowhmr_wilor` are reported in Section 4 below.
 
 ---
 
@@ -106,4 +106,75 @@ class MyCustomBackend:
 
 def register(registry: ExtractionBackendRegistry) -> None:
     registry.register_backend(MyCustomBackend())
+```
+
+---
+
+## 4. Empirical A/B Benchmark (`flowhmr_wilor` vs. `gem_soma` on Jet 1080p Clips)
+
+Both Jet 1080p combat showcase videos (`input_thrust_1080p.mp4` and `input_leap_slam_1080p.mp4`) were extracted on **Google Colab NVIDIA L4 (23 GB VRAM)** with `scripts/colab/run_gem_soma_extract.py` (`NVlabs/GEM-X --task body --camera-mode static --postprocess` + `NVlabs/SOMA-X 0.3.3` IEEE FP32 FK). Both backends were then retargeted through the same **Headless Blender 5.2.1 LTS Coupled Weapon-Hand IK + Gate-4 QA** pipeline (`scripts/local/retarget_coupled_ik.py`).
+
+> **Reproducibility & Telemetry Scope**:
+> - Section 4 Gate-4 scorecards and visual keyframe sheets were rendered on the external showcase character `.blend` matching `configs/rig_profiles/biped_byorig_staff.json` (not bundled in the public MIT repo). CI validates end-to-end execution of real `thrust_gem_soma_canonical_v3.npz` on the bundled MIT procedural rig (`scripts/local/generate_test_rig.py` + `tests/test_blender_integration.py`).
+> - Lossless `*_gem_soma_raw.npz` SOMA-77 sidecars are emitted locally by `run_gem_soma_extract.py` (referenced in `native_sidecar_path`) but omitted from `showcase/data/` to keep git repository size small.
+> - Because `flowhmr_wilor` outputs `24.0 fps` while `gem_soma` outputs `30.0 fps` over identical clip durations (`3.000 s` / `3.833 s`), all cross-FPS velocity and acceleration comparisons below use rate-normalized units (`cm/s` for foot skate, `m/s²` for RMS body acceleration).
+> - Measured `gem_soma` Leap Slam runtime on Colab L4 (23 GB VRAM): **`129.82 s` inference / `136.05 s` total** (`Staff Thrust` FK export `1.33 s`). `peak_vram_gb` telemetry is now instrumented in `run_gem_soma_extract.py` for subsequent runs; the initial L4 capture and pre-bundled `flowhmr_wilor` NPZs did not record matched-GPU `peak_vram_gb` or `flowhmr_wilor` wall-clock runtime.
+
+Bundled canonical v3 outputs & machine-readable benchmark report:
+- [`showcase/data/thrust_gem_soma_canonical_v3.npz`](../showcase/data/thrust_gem_soma_canonical_v3.npz) (`91f @ 30 fps`)
+- [`showcase/data/leap_slam_gem_soma_canonical_v3.npz`](../showcase/data/leap_slam_gem_soma_canonical_v3.npz) (`116f @ 30 fps`, L4 inference `129.82 s`, total `136.05 s`)
+- [`showcase/data/extraction_ab_summary.json`](../showcase/data/extraction_ab_summary.json)
+- [`configs/examples/thrust_leap_slam_gem_soma.json`](../configs/examples/thrust_leap_slam_gem_soma.json)
+
+### 4.1 `GEM-X` `--postprocess` Ablation (Colab NVIDIA L4)
+
+Running `gem-infer motion-video` with `--postprocess` (GEM-X built-in contact/IK postprocessing) is enabled by default in `scripts/colab/run_gem_soma_extract.py` because it cuts world floor drift (`|median(end) - median(start)|` of lowest ankle Y) sharply before Domain 3 retargeting:
+
+| Clip | Raw Floor Drift | `--postprocess` Floor Drift | Improvement |
+| --- | --- | --- | --- |
+| **Staff Thrust (1080p)** | `11.04 cm` | **`1.65 cm`** | **-85.1%** |
+| **Leap Slam (1080p)** | `14.95 cm` | **`7.64 cm`** | **-48.9%** |
+
+### 4.2 Staff Thrust (1080p) — Domain 2 & Domain 3 A/B
+
+Both backends run on identical pure-3D settings (`use_video_jump=false`, `use_video_pitch=false`, `plant_both_feet=true`) with only `f_end` (`72` vs `90` for `24 fps` vs `30 fps`) and world `yaw_deg` (`+84.5°` vs `-95.0°`, compensating for GEM-X's `-Z`-facing static-camera world frame vs FlowHMR's `+Z` frame) adjusted:
+
+| Backend | License Tier | T @ FPS | Floor Drift (cm) | Foot Skate P95 (cm/s) | Body Accel RMS (m/s²) | Hand Valid (L / R) | Lock R / L (cm) | Max Wrist R / L (°) | Min Chest (cm) | Min Sole (cm) | Gate-4 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `flowhmr_wilor` (`smplh`) | `research_noncommercial` | 73 @ 24.0 | **1.33** | 12.55 | **4.61** | 97.3% / 100.0% | 0.0 / 0.33 | **35.5 / 36.0** | **37.6** | 0.2 | FAIL |
+| `gem_soma` (`somaskel77`) | **`commercial_clean`** | 91 @ 30.0 | 1.65 | **10.44 (-16.8%)** | 9.22 (+100%) | **100.0% / 100.0%** | **0.0 / 0.26** | 43.7 / 58.3 | 7.2 | 0.2 | FAIL |
+
+> **Gate-4 G2 Failure Breakdown (`linear_thrust` requires `max_wb <= 32.0°`, `min_chest >= 22.0 cm`)**: `flowhmr_wilor` fails narrowly on wrist bend (`35.5° / 36.0°`); `gem_soma` fails on both wrist bend (`43.7° / 58.3°`) and forearm-to-chest clearance (`min_chest_cm = 7.2 cm < 22.0 cm`).
+
+![Staff Thrust Extraction A/B Keyframes](../showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png)
+
+### 4.3 Leap Slam (1080p, Pure 3D) — Domain 2 & Domain 3 A/B
+
+To keep the comparison strictly apples-to-apples, both backends were evaluated in **pure-3D mode** (`use_video_jump=false`, `use_video_pitch=false`, `plant_both_feet=false`, disabling the external 2D video jump/pitch priors bundled in the FlowHMR showcase `.npz`; `posture_modifiers` retains `overhead_torso_align` for recipe parity, where it is a no-op while `use_video_pitch=false`). Domain 2 raw ankle-Y lift (`floor_span_cm`) is `14.88 cm` (`flowhmr_wilor`) vs `15.16 cm` (`gem_soma`), yielding Domain 3 retargeted 60-frame foot Z peaks of **`0.317 m @ f13`** vs **`0.319 m @ f14`** and zero staff slip (**`0.00 / 0.00 cm`**):
+
+| Backend | License Tier | T @ FPS | Floor Drift (cm) | Foot Skate P95 (cm/s) | Body Accel RMS (m/s²) | Hand Valid (L / R) | Infer / Total (s) | Lock R / L (cm) | Max Wrist R / L (°) | Min Chest (cm) | Min Sole (cm) | Gate-4 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `flowhmr_wilor` (`smplh`) | `research_noncommercial` | 93 @ 24.0 | **0.13** | 37.98 | **5.86** | 58.1% / 65.6% | — | **0.0 / 0.0** | **22.8 / 32.5** | 19.2 | **-1.7** | **PASS** |
+| `gem_soma` (`somaskel77`) | **`commercial_clean`** | 116 @ 30.0 | 7.64 | **26.33 (-30.7%)** | 10.46 (+78.5%) | **100.0% / 100.0%** | 129.82 / 136.05 | **0.0 / 0.0** | 85.3 / **30.5** | **24.2** | -3.8 | FAIL |
+
+![Leap Slam Pure 3D Extraction A/B Keyframes](../showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png)
+
+### 4.4 Honest Engineering Trade-offs & Backend Selection Guidance
+
+- **Where `gem_soma` wins**:
+  - **Commercial licensing**: zero SMPL-H, zero MANO, zero Ultralytics AGPL-3.0 (`commercial_clean` under NVIDIA Open Model + Apache-2.0 + Meta SAM/DINOv3 terms).
+  - **Foot stability (FPS-normalized)**: cuts P95 planted foot skate speed by **16.8%** on Staff Thrust (`12.55 -> 10.44 cm/s`) and **30.7%** on Leap Slam (`37.98 -> 26.33 cm/s`).
+  - **Hand coverage**: single-pass SOMA-77 whole-body tracking delivers **100% / 100%** valid hand frames on fast airborne swings where 2D crop-based WiLoR drops to `58.1% / 65.6%`, while holding weapon grip lock at `0.00–0.26 cm`.
+  - **Native SOMA-77 sidecar**: preserves lossless `*_gem_soma_raw.npz` for downstream SOMA-native tooling (e.g., NVIDIA Kimodo / MotionBricks).
+- **Where `flowhmr_wilor` still leads**:
+  - **Airborne landing drift**: FlowHMR holds `0.13 cm` floor drift across the jump-and-land cycle vs `7.64 cm` for GEM-SOMA (`--postprocess`), keeping `min_sole_cm` within Gate-4's `-2.0 cm` bound (`-1.7 cm` vs `-3.8 cm`).
+  - **Temporal smoothness (FPS-normalized)**: FlowHMR+WiLoR shows roughly half the RMS body acceleration (`4.61 / 5.86 m/s²` vs `9.22 / 10.46 m/s²` for `gem_soma`).
+  - **Untuned Gate-4 biomechanics**: On Staff Thrust, `flowhmr_wilor` preserves `37.6 cm` chest clearance vs `7.2 cm` clipping on `gem_soma` (and tighter wrist bend `35.5°/36.0°` vs `43.7°/58.3°`); on pure-3D Leap Slam, `flowhmr_wilor` passes Gate-4 out of the box (`22.8°/32.5°` wrist vs `85.3°/30.5°` on `gem_soma`).
+- **Default Policy**: BYOMocap keeps **`flowhmr_wilor`** as the default for non-commercial research/prototyping and ships **`gem_soma`** (`--backend gem_soma --commercial-only`) as the verified, pluggable commercial-clean backend. Reproduce this A/B table locally with:
+
+```bash
+uv run --no-sync python scripts/local/compare_extractions.py \
+  --clip-name "Staff Thrust (1080p)" \
+  --entry "flowhmr_wilor=showcase/data/thrust_flowhmr_wilor_fullbody.npz" \
+  --entry "gem_soma=showcase/data/thrust_gem_soma_canonical_v3.npz"
 ```
