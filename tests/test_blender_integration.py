@@ -898,4 +898,57 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     )
     _assert_scorecard_valid(sc_gem_adp, expected_action="ci_real_gem_thrust_adp", expected_frames=12)
 
+    # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA Leap Slam) -> Blender Coupled IK + Gate-4 QA
+    import extract_weapon_prior as ewp
+
+    leap_video = REPO_ROOT / "showcase" / "videos" / "input_leap_slam_1080p.mp4"
+    leap_gem_npz = REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz"
+    assert leap_video.is_file() and leap_gem_npz.is_file()
+    prior_res = ewp.extract_weapon_prior_from_video(leap_video, facing="left", pitch_offset_deg=-12.0)
+    assert prior_res.detected_frames == 93
+    leap_prior_npz = tmp_path / "leap_slam_gem_soma_with_prior_v3.npz"
+    ewp.inject_weapon_pitch_into_motion(leap_gem_npz, prior_res.weapon_pitch_deg, leap_prior_npz)
+
+    leap_recipe = json.loads(
+        (REPO_ROOT / "configs" / "examples" / "thrust_leap_slam_gem_soma.json").read_text(encoding="utf-8")
+    )[1]
+    leap_recipe["action"] = "ci_gem_leap_prior"
+    leap_recipe["npz"] = str(leap_prior_npz)
+    leap_recipe["use_video_pitch"] = True
+    leap_prior_cfg = tmp_path / "leap_prior_smoke.json"
+    leap_prior_cfg.write_text(json.dumps([leap_recipe], indent=2), encoding="utf-8")
+
+    leap_prior_glb = tmp_path / "anim_leap_prior.glb"
+    eval_leap_prior = tmp_path / "eval_leap_prior"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(leap_prior_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(canonical_profile),
+            "--anims-out",
+            str(leap_prior_glb),
+            "--eval-dir",
+            str(eval_leap_prior),
+            "--tag",
+            "ci_leap_prior",
+        ],
+    )
+    _assert_anims_only_glb(leap_prior_glb, {"ci_gem_leap_prior"})
+    sc_leap = json.loads(
+        (eval_leap_prior / "ci_leap_prior_ci_gem_leap_prior_scorecard.json").read_text(encoding="utf-8")
+    )
+    _assert_scorecard_valid(sc_leap, expected_action="ci_gem_leap_prior", expected_frames=60)
+    assert sc_leap["G1_gameplay_contract"]["pass"] is True
+    assert sc_leap["G1_gameplay_contract"]["max_active_elev_deg"] >= 75.0
+    assert sc_leap["G3_weapon_lock"]["pass"] is True
+    assert sc_leap["G3_weapon_lock"]["max_ge_R_cm"] <= 0.5
+    assert sc_leap["G3_weapon_lock"]["max_ge_L_cm"] <= 0.5
+
 
