@@ -370,6 +370,158 @@ def align_soma_fk_transforms(
     return tf_aligned, rest_aligned, pos_align_err
 
 
+def _fit_rigid_w2c(
+    pts_world: np.ndarray,
+    pts_cam: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Fit proper SO(3) rigid `(R_w2c, t_w2c)` mapping `pts_world -> pts_cam` via Kabsch SVD."""
+    X = np.asarray(pts_world, dtype=np.float64).reshape(-1, 3)
+    Y = np.asarray(pts_cam, dtype=np.float64).reshape(-1, 3)
+    n = min(len(X), len(Y))
+    if n < 3:
+        return None
+    X, Y = X[:n], Y[:n]
+    valid = np.all(np.isfinite(X), axis=1) & np.all(np.isfinite(Y), axis=1)
+    X, Y = X[valid], Y[valid]
+    if len(X) < 3:
+        return None
+    mu_x = X.mean(axis=0)
+    mu_y = Y.mean(axis=0)
+    Xc = X - mu_x
+    Yc = Y - mu_y
+    if float(np.max(np.linalg.norm(Xc, axis=1))) < 1e-6:
+        return None
+    H = Yc.T @ Xc
+    if not np.all(np.isfinite(H)):
+        return None
+    try:
+        u_r, _, vt_r = np.linalg.svd(H)
+    except np.linalg.LinAlgError:
+        return None
+    R = u_r @ vt_r
+    if float(np.linalg.det(R)) < 0.0:
+        u_r[:, -1] *= -1.0
+        R = u_r @ vt_r
+    t = mu_y - R @ mu_x
+    if not (np.all(np.isfinite(R)) and np.all(np.isfinite(t))):
+        return None
+    return R, t
+
+
+def extract_camera_from_gem_saved(
+    saved: dict[str, Any],
+    *,
+    joints_global: np.ndarray | None = None,
+    joints_incam: np.ndarray | None = None,
+    video_wh: tuple[int, int] | None = None,
+) -> dict[str, Any] | None:
+    """Extract static virtual camera `(cam_K, cam_R_w2c, cam_t_w2c, cam_wh)` from GEM-X `motion.pt`.
+
+    Reads `K_fullimg` from `saved["conditions"]["K_fullimg"]` (upstream `NVlabs/GEM-X` layout,
+    with top-level / `camera` fallbacks). Derives the OpenCV world-to-camera transform `(R_w2c, t_w2c)`
+    via Kabsch rigid alignment from SOMA FK `joints_global` (Y-up gravity-aligned world) to
+    `joints_incam` (OpenCV camera space), which accounts for GEM-X's global 180° Z-flip, SOMA rest
+    pelvis offset `J0_rest`, and `--postprocess` refinements. Falls back to explicit `(R_w2c, t_w2c)`
+    only when both are explicitly present. Returns `None` cleanly if camera fields are absent or invalid.
+    """
+    def _to_np(val: Any) -> np.ndarray | None:
+        if val is None:
+            return None
+        if hasattr(val, "detach"):
+            return val.detach().cpu().numpy().astype(np.float64)
+        return np.asarray(val, dtype=np.float64)
+
+    def _peel_3x3(val: Any) -> np.ndarray | None:
+        arr = _to_np(val)
+        if arr is None or arr.size == 0:
+            return None
+        while arr.ndim > 2:
+            if arr.shape[0] == 0:
+                return None
+            arr = arr[0]
+        if arr.shape != (3, 3) or not np.all(np.isfinite(arr)):
+            return None
+        return arr
+
+    cond_dict = saved.get("conditions") if isinstance(saved.get("conditions"), dict) else {}
+    cam_dict = saved.get("camera") if isinstance(saved.get("camera"), dict) else {}
+    raw_K = cond_dict.get("K_fullimg")
+    if raw_K is None:
+        raw_K = saved.get("K_fullimg")
+    if raw_K is None:
+        raw_K = cam_dict.get("K_fullimg", cam_dict.get("K"))
+    K_arr = _peel_3x3(raw_K)
+    if K_arr is None or K_arr[0, 0] <= 0.0 or K_arr[1, 1] <= 0.0:
+        return None
+    if abs(float(K_arr[0, 1])) > 1e-3 or abs(float(K_arr[1, 0])) > 1e-3:
+        return None
+
+    R_w2c: np.ndarray | None = None
+    t_w2c: np.ndarray | None = None
+
+    # Primary path: exact rigid Kabsch fit between SOMA global Y-up joints and OpenCV incam joints
+    if joints_global is not None and joints_incam is not None:
+        jg = _to_np(joints_global)
+        ji = _to_np(joints_incam)
+        if jg is not None and ji is not None and jg.ndim == 3 and ji.ndim == 3 and jg.shape[1:] == ji.shape[1:]:
+            t_min = min(jg.shape[0], ji.shape[0])
+            if t_min >= 1:
+                fit = _fit_rigid_w2c(jg[:t_min], ji[:t_min])
+                if fit is not None:
+                    R_w2c, t_w2c = fit
+
+    # Fallback path: explicit (R_w2c, t_w2c) pair only (never infer from relative camera["R_w2c"] = I_3)
+    if R_w2c is None or t_w2c is None:
+        raw_t = saved.get("t_w2c")
+        if raw_t is None:
+            raw_t = cam_dict.get("t_w2c", saved.get("cam_t_w2c"))
+        raw_R = saved.get("R_w2c")
+        if raw_R is None:
+            raw_R = cam_dict.get("R_w2c", saved.get("cam_R_w2c"))
+        R_arr = _peel_3x3(raw_R)
+        t_arr = _to_np(raw_t)
+        if R_arr is not None and t_arr is not None and t_arr.size > 0:
+            t_cand: np.ndarray | None = None
+            if t_arr.ndim == 1 and t_arr.shape == (3,):
+                t_cand = t_arr
+            elif t_arr.ndim >= 2 and t_arr.shape[-1] == 3:
+                t_cand = np.median(t_arr.reshape(-1, 3), axis=0)
+            if t_cand is not None and np.all(np.isfinite(t_cand)):
+                try:
+                    u_r, _, vt_r = np.linalg.svd(R_arr)
+                except np.linalg.LinAlgError:
+                    return None
+                R_proj = u_r @ vt_r
+                if float(np.linalg.det(R_proj)) < 0.0:
+                    u_r[:, -1] *= -1.0
+                    R_proj = u_r @ vt_r
+                if np.all(np.isfinite(R_proj)):
+                    R_w2c, t_w2c = R_proj, t_cand
+
+    if R_w2c is None or t_w2c is None or not (np.all(np.isfinite(R_w2c)) and np.all(np.isfinite(t_w2c))):
+        return None
+
+    wh: tuple[int, int] | None = None
+    if video_wh is not None and video_wh[0] > 0 and video_wh[1] > 0:
+        wh = (int(video_wh[0]), int(video_wh[1]))
+    else:
+        for src_wh in (cond_dict.get("img_wh"), saved.get("img_wh")):
+            if src_wh is not None:
+                wh_a = np.asarray(src_wh).ravel()
+                if wh_a.size == 2 and np.all(np.isfinite(wh_a)) and int(wh_a[0]) >= 1 and int(wh_a[1]) >= 1:
+                    wh = (int(wh_a[0]), int(wh_a[1]))
+                    break
+    if wh is None:
+        wh = (max(1, int(round(2.0 * float(K_arr[0, 2])))), max(1, int(round(2.0 * float(K_arr[1, 2])))))
+
+    return {
+        "cam_K": K_arr,
+        "cam_R_w2c": R_w2c,
+        "cam_t_w2c": t_w2c,
+        "cam_wh": wh,
+    }
+
+
 def export_gem_motion_pt_to_canonical_v3(
     motion_pt: Path,
     *,
@@ -377,6 +529,7 @@ def export_gem_motion_pt_to_canonical_v3(
     out_canonical_npz: Path,
     out_raw_npz: Path,
     device: str = "cuda",
+    video_wh: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Run SOMA-X 0.3.3 IEEE FP32 FK on GEM-X `motion.pt` and emit lossless SOMA + CanonicalMotion v3."""
     import torch
@@ -421,6 +574,7 @@ def export_gem_motion_pt_to_canonical_v3(
 
     prev_tf32 = torch.backends.cuda.matmul.allow_tf32
     torch.backends.cuda.matmul.allow_tf32 = False
+    joints_incam: np.ndarray | None = None
     try:
         with torch.inference_mode(), torch.autocast(dev.type, enabled=False):
             fk_out = adapter(
@@ -440,6 +594,33 @@ def export_gem_motion_pt_to_canonical_v3(
                 transl=torch.zeros_like(transl[:, :1]),
                 return_joints_only=True,
             )
+            params_in = saved.get("pred_soma_params_incam")
+            if isinstance(params_in, dict) and "global_orient" in params_in and "transl" in params_in:
+                try:
+                    bp_in_raw = torch.as_tensor(params_in.get("body_pose", params_g["body_pose"]), dtype=torch.float32)
+                    bp_in_ndim = 4 if (bp_in_raw.ndim >= 2 and bp_in_raw.shape[-1] == 3) else 3
+                    go_in = _ensure_bt(params_in["global_orient"], expected_ndim_with_batch=3).to(dev)
+                    bp_in = _ensure_bt(bp_in_raw, expected_ndim_with_batch=bp_in_ndim).to(dev)
+                    ident_in = _ensure_bt(
+                        params_in.get("identity_coeffs", params_g["identity_coeffs"]),
+                        expected_ndim_with_batch=3,
+                    ).to(dev)
+                    scales_in = _ensure_bt(
+                        params_in.get("scale_params", params_g["scale_params"]),
+                        expected_ndim_with_batch=3,
+                    ).to(dev)
+                    tr_in = _ensure_bt(params_in["transl"], expected_ndim_with_batch=3).to(dev)
+                    fk_in = adapter(
+                        global_orient=go_in,
+                        body_pose=bp_in,
+                        identity_coeffs=ident_in,
+                        scale_params=scales_in,
+                        transl=tr_in,
+                        return_joints_only=True,
+                    )
+                    joints_incam = fk_in["joints"][0].detach().cpu().numpy().astype(np.float64)
+                except Exception as exc:
+                    print(f"[SOMA-CAM] Skipping incam FK camera solve: {exc}", flush=True)
     finally:
         torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
@@ -491,6 +672,12 @@ def export_gem_motion_pt_to_canonical_v3(
         fps=np.array([fps_val], dtype=np.float32),
     )
 
+    cam_meta = extract_camera_from_gem_saved(
+        saved,
+        joints_global=joints_w,
+        joints_incam=joints_incam,
+        video_wh=video_wh,
+    )
     motion_v3 = mc.soma77_to_canonical_v3(
         rot_w,
         joints_w,
@@ -500,12 +687,14 @@ def export_gem_motion_pt_to_canonical_v3(
         license_tier="commercial_clean",
         native_sidecar_path=out_raw_npz.name,
         derive_hands=True,
+        **(cam_meta or {}),
     )
     mc.save_canonical_motion_v3(motion_v3, out_canonical_npz)
 
     # Standardized Domain 2 telemetry via shared SSOT helper (`compare_extractions`)
     meta = ce.compute_domain2_metrics_from_motion(motion_v3, label="gem_soma")
     meta["postprocessed"] = bool(saved.get("postprocessing"))
+    meta["has_camera"] = motion_v3.has_camera
     meta["coordinate_check"] = coord_check
     if fk_peak_vram_gb is not None:
         meta["fk_peak_vram_gb"] = fk_peak_vram_gb
@@ -592,12 +781,24 @@ def main(argv: list[str] | None = None) -> int:
     infer_peak_vram_gb = _run(infer_cmd, cwd=gem_repo, env=env, track_vram=(args.device != "cpu"))
     infer_s = time.time() - t_infer0
 
+    video_wh: tuple[int, int] | None = None
+    try:
+        import imageio.v3 as iio
+
+        vmeta = iio.immeta(video)
+        sz = vmeta.get("size")
+        if sz and len(sz) == 2:
+            video_wh = (int(sz[0]), int(sz[1]))
+    except Exception:
+        video_wh = None
+
     meta = export_gem_motion_pt_to_canonical_v3(
         motion_pt,
         soma_assets=soma_dir,
         out_canonical_npz=out_canonical_npz,
         out_raw_npz=out_raw_npz,
         device=args.device,
+        video_wh=video_wh,
     )
     meta["infer_runtime_s"] = round(infer_s, 2)
     meta["total_runtime_s"] = round(time.time() - t0, 2)

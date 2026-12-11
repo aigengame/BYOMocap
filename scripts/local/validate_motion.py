@@ -16,20 +16,26 @@ Usage:
       --rig-profile configs/rig_profiles/biped_byorig_staff.json \
       --out-dir /tmp/gate4_eval --tag thrust
 """
+from __future__ import annotations
+
 import argparse
 import json
 import math
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
+import numpy as np
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import ik_core as base
+import motion_contract as mc
 import retarget_strategies as strat
 
 
@@ -299,6 +305,8 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profi
     scene.view_settings.exposure = 0.25
     scene.render.resolution_x = 480
     scene.render.resolution_y = 480
+    scene.render.pixel_aspect_x = 1.0
+    scene.render.pixel_aspect_y = 1.0
 
     for obj in list(bpy.data.objects):
         if obj.type in ('CAMERA', 'LIGHT') or obj.name.startswith("G4_"):
@@ -384,6 +392,437 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profi
     return man_path
 
 
+def _load_rgba_image_blender(path: str) -> np.ndarray:
+    img = bpy.data.images.load(path, check_existing=False)
+    try:
+        w, h = int(img.size[0]), int(img.size[1])
+        px = np.empty(w * h * 4, dtype=np.float32)
+        img.pixels.foreach_get(px)
+        return px.reshape((h, w, 4))
+    finally:
+        bpy.data.images.remove(img, do_unlink=True)
+
+
+def _save_rgba_image_blender(arr_rgba: np.ndarray, out_path: str) -> None:
+    h, w = int(arr_rgba.shape[0]), int(arr_rgba.shape[1])
+    img = bpy.data.images.new(name="G4_CompTmp", width=w, height=h, alpha=False)
+    try:
+        flat = np.clip(np.asarray(arr_rgba, dtype=np.float32), 0.0, 1.0).ravel()
+        img.pixels.foreach_set(flat)
+        img.filepath_raw = out_path
+        img.file_format = "PNG"
+        img.save()
+    finally:
+        bpy.data.images.remove(img, do_unlink=True)
+
+
+def _probe_video_frame_count(video_path: str, fallback: int) -> int:
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return fallback
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-count_packets",
+                "-show_entries",
+                "stream=nb_read_packets",
+                "-of",
+                "csv=p=0",
+                video_path,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        n = int(proc.stdout.strip().splitlines()[0])
+        return n if n >= 1 else fallback
+    except Exception:
+        return fallback
+
+
+def _extract_video_frame_png_ffmpeg(video_path: str, frame_idx: int, width: int, height: int, out_png: str) -> bool:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return False
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        video_path,
+        "-vf",
+        f"select=eq(n\\,{int(frame_idx)}),scale={int(width)}:{int(height)}",
+        "-fps_mode",
+        "passthrough",
+        "-frames:v",
+        "1",
+        out_png,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        err_msg = (proc.stderr or "").strip()
+        if err_msg:
+            print(f"[SOURCE-CAM] ffmpeg frame {frame_idx} error: {err_msg}", flush=True)
+        return False
+    return os.path.isfile(out_png) and os.path.getsize(out_png) > 0
+
+
+def _extract_video_frames_blender_vse(
+    video_path: str,
+    frame_indices_fn,
+    width: int,
+    height: int,
+) -> tuple[list[np.ndarray], list[int]] | None:
+    """Decode matching video frames natively via Blender's built-in VSE (zero external ffmpeg required)."""
+    win = getattr(bpy.context, "window", None)
+    if win is None:
+        return None
+    old_scene = win.scene
+    tmp_scene = bpy.data.scenes.new("__G4_SourceVidTmp")
+    try:
+        tmp_scene.sequence_editor_create()
+        strip = tmp_scene.sequence_editor.strips.new_movie("src_vid", video_path, channel=1, frame_start=1)
+        vid_n = int(getattr(strip, "content_duration", 0) or getattr(strip, "frame_duration", 0))
+        orig_w = int(strip.elements[0].orig_width) if strip.elements else 0
+        orig_h = int(strip.elements[0].orig_height) if strip.elements else 0
+        if vid_n < 1 or orig_w < 1 or orig_h < 1:
+            return None
+        v_indices = [max(0, min(vid_n - 1, int(idx))) for idx in frame_indices_fn(vid_n)]
+        strip.transform.scale_x = float(width) / float(orig_w)
+        strip.transform.scale_y = float(height) / float(orig_h)
+        tmp_scene.frame_start = 1
+        tmp_scene.frame_end = vid_n
+        tmp_scene.render.resolution_x = int(width)
+        tmp_scene.render.resolution_y = int(height)
+        tmp_scene.render.resolution_percentage = 100
+        tmp_scene.render.pixel_aspect_x = 1.0
+        tmp_scene.render.pixel_aspect_y = 1.0
+        tmp_scene.render.use_compositing = False
+        tmp_scene.render.use_sequencer = True
+        tmp_scene.render.image_settings.file_format = "PNG"
+        tmp_scene.render.image_settings.color_mode = "RGB"
+        tmp_scene.view_settings.view_transform = "Standard"
+        tmp_scene.view_settings.look = "None"
+        win.scene = tmp_scene
+        frames: list[np.ndarray] = []
+        with tempfile.TemporaryDirectory(prefix="byomocap_vsevid_") as tmp_dir:
+            for k_i, v_idx in enumerate(v_indices):
+                tmp_scene.frame_set(int(v_idx) + 1)
+                out_png = os.path.join(tmp_dir, f"vid_{k_i:02d}.png")
+                tmp_scene.render.filepath = out_png
+                bpy.ops.render.render(write_still=True)
+                if not (os.path.isfile(out_png) and os.path.getsize(out_png) > 0):
+                    return None
+                frames.append(_load_rgba_image_blender(out_png))
+        return frames, v_indices
+    except Exception as exc:
+        print(f"[SOURCE-CAM] Blender VSE decode fallback ({exc}); trying ffmpeg...", flush=True)
+        return None
+    finally:
+        win.scene = old_scene
+        if tmp_scene.name in bpy.data.scenes:
+            bpy.data.scenes.remove(tmp_scene)
+
+
+def _sample_pos_at_frame(pos_seq: np.ndarray, f_idx: float) -> np.ndarray:
+    n = len(pos_seq)
+    f_clamped = max(0.0, min(float(n - 1), float(f_idx)))
+    i0 = int(math.floor(f_clamped))
+    i1 = min(n - 1, i0 + 1)
+    alpha = f_clamped - float(i0)
+    return (1.0 - alpha) * pos_seq[i0] + alpha * pos_seq[i1]
+
+
+def render_sourcecam_comparison_sheet(
+    arm,
+    action_name: str,
+    key_frames: list[int],
+    out_dir: str,
+    tag: str,
+    *,
+    motion_npz: str,
+    source_video: str = "",
+    yaw_deg: float | None = None,
+    src_frame_indices: list[float] | None = None,
+    profile: dict | None = None,
+    mode: str = "both",
+    tile_width: int = 480,
+) -> dict | None:
+    """Render matched `SourceCam` Blender view and optional side-by-side / overlay sheets vs. source video.
+
+    Degrades cleanly (returns `None`) when `motion_npz` contains no virtual camera metadata.
+    Restores Blender scene render state and removes temporary `SourceCam` datablocks on exit.
+    """
+    if mode not in ("both", "side_by_side", "overlay"):
+        raise ValueError(f"source_cam_mode must be 'both', 'side_by_side', or 'overlay', got {mode!r}.")
+    motion = mc.load_canonical_motion(motion_npz)
+    if not motion.has_camera:
+        print(f"[SOURCE-CAM] No virtual camera metadata in {motion_npz}; skipping SourceCam QA.", flush=True)
+        return None
+
+    act = bpy.data.actions[action_name]
+    resolved_yaw = (
+        float(yaw_deg)
+        if yaw_deg is not None
+        else float(act.get("byomocap_yaw_deg", 0.0))
+    )
+    resolved_src_indices: list[float] | None = src_frame_indices
+    if resolved_src_indices is None:
+        raw_idx = act.get("byomocap_src_frame_indices")
+        if isinstance(raw_idx, str):
+            try:
+                parsed = json.loads(raw_idx)
+                if isinstance(parsed, list) and parsed:
+                    resolved_src_indices = [float(x) for x in parsed]
+            except Exception:
+                resolved_src_indices = None
+    xy_motion_scale = act.get("byomocap_xy_motion_scale")
+
+    scene = bpy.context.scene
+    saved_render = {
+        "engine": scene.render.engine,
+        "taa_samples": getattr(scene.eevee, "taa_render_samples", 12),
+        "file_format": scene.render.image_settings.file_format,
+        "color_mode": scene.render.image_settings.color_mode,
+        "view_transform": scene.view_settings.view_transform,
+        "look": scene.view_settings.look,
+        "exposure": scene.view_settings.exposure,
+        "res_x": scene.render.resolution_x,
+        "res_y": scene.render.resolution_y,
+        "pa_x": scene.render.pixel_aspect_x,
+        "pa_y": scene.render.pixel_aspect_y,
+        "filepath": scene.render.filepath,
+        "camera": scene.camera,
+        "frame_current": scene.frame_current,
+    }
+    created_light_obj = None
+    created_light_data = None
+    cam_o = None
+    cam_d = None
+
+    try:
+        scene.render.engine = "BLENDER_EEVEE"
+        scene.eevee.taa_render_samples = 12
+        scene.render.image_settings.file_format = "PNG"
+        scene.render.image_settings.color_mode = "RGB"
+        scene.view_settings.view_transform = "AgX"
+        scene.view_settings.look = "None"
+        scene.view_settings.exposure = 0.25
+
+        W, H = motion.cam_wh
+        tw = max(64, int(tile_width))
+        th = max(64, int(round(tw * float(H) / float(W)) // 2 * 2))
+        scene.render.resolution_x = tw
+        scene.render.resolution_y = th
+
+        # Ensure lighting exists if called independently of render_4view_contact_sheet
+        if not any(o.type == "LIGHT" for o in bpy.data.objects):
+            created_light_data = bpy.data.lights.new(name="G4_SC_Key", type="AREA")
+            created_light_data.energy = 240.0
+            created_light_obj = bpy.data.objects.new(name="G4_SC_Key", object_data=created_light_data)
+            scene.collection.objects.link(created_light_obj)
+            created_light_obj.location = (2.2, -3.2, 3.0)
+            created_light_obj.rotation_euler = tuple(math.radians(a) for a in (54, 0, 34))
+
+        arm.animation_data.use_nla = False
+        arm.animation_data.action = act
+        for o in bpy.data.objects:
+            if o.type == "MESH":
+                o.hide_viewport = False
+                o.hide_render = False
+
+        f_start = int(round(act.frame_range[0]))
+        f_end = max(f_start + 1, int(round(act.frame_range[1])))
+
+        def_bones = (profile or {}).get("def_bones") or {}
+        hips_def = def_bones.get("hips", "DEF-hips")
+        foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
+        mw = arm.matrix_world
+        scene.frame_set(f_start)
+        bpy.context.view_layer.update()
+        anchor_bl = np.array(
+            (mw @ arm.pose.bones[hips_def].head) if hips_def in arm.pose.bones else Vector((0.0, 0.0, 0.95)),
+            dtype=np.float64,
+        )
+        ws_hip_z = float((mw @ arm.data.bones[hips_def].head_local).z) if hips_def in arm.data.bones else 0.95
+        ws_ank_z = float((mw @ arm.data.bones[foot_l_def].head_local).z) if foot_l_def in arm.data.bones else 0.08
+        idx_h = motion.joint_index("hips")
+        leg_ratio = (ws_hip_z - ws_ank_z) / mc.compute_motion_leg_span_m(motion)
+
+        # Anchor on canonical pelvis joint_pos_world at the recipe's actual first source frame
+        # (avoids SMPL transl vs. pelvis J0_rest bias on v2-lifted flowhmr_wilor and honors f_start > 0).
+        src_f0 = float(resolved_src_indices[0]) if resolved_src_indices else 0.0
+        anchor_yup = _sample_pos_at_frame(motion.joint_pos_world[:, idx_h, :], src_f0)
+
+        cam_pose = mc.canonical_camera_to_blender_pose(
+            motion.cam_K,
+            motion.cam_R_w2c,
+            motion.cam_t_w2c,
+            motion.cam_wh,
+            yaw_deg=resolved_yaw,
+            anchor_yup=anchor_yup,
+            anchor_bl=anchor_bl,
+            scale=leg_ratio,
+        )
+
+        # Fold any even-integer tile rounding (th vs tw*H/W) into pixel_aspect_y so vertical projection stays exact
+        tile_pa_y = cam_pose.pixel_aspect_y * (float(H) * float(tw)) / (float(W) * float(th))
+
+        for old in list(bpy.data.objects):
+            if old.name == "G4_SourceCam":
+                old_data = old.data
+                bpy.data.objects.remove(old, do_unlink=True)
+                if old_data is not None and old_data.users == 0 and old_data.name in bpy.data.cameras:
+                    bpy.data.cameras.remove(old_data)
+        cam_d = bpy.data.cameras.new("G4_SourceCam")
+        cam_d.sensor_fit = "HORIZONTAL"
+        cam_d.sensor_width = cam_pose.sensor_width_mm
+        cam_d.lens = cam_pose.lens_mm
+        cam_d.shift_x = cam_pose.shift_x
+        cam_d.shift_y = cam_pose.shift_y
+        scene.render.pixel_aspect_x = 1.0
+        scene.render.pixel_aspect_y = tile_pa_y
+
+        cam_o = bpy.data.objects.new("G4_SourceCam", cam_d)
+        scene.collection.objects.link(cam_o)
+        R_c = cam_pose.rotation_matrix
+        loc_c = cam_pose.location
+        cam_o.matrix_world = Matrix((
+            (float(R_c[0, 0]), float(R_c[0, 1]), float(R_c[0, 2]), float(loc_c[0])),
+            (float(R_c[1, 0]), float(R_c[1, 1]), float(R_c[1, 2]), float(loc_c[1])),
+            (float(R_c[2, 0]), float(R_c[2, 1]), float(R_c[2, 2]), float(loc_c[2])),
+            (0.0, 0.0, 0.0, 1.0),
+        ))
+        scene.camera = cam_o
+
+        os.makedirs(out_dir, exist_ok=True)
+        render_files: list[str] = []
+        render_arrays: list[np.ndarray] = []
+        for fr in key_frames:
+            scene.frame_set(int(fr))
+            bpy.context.view_layer.update()
+            fn = f"{tag}_{action_name}_SourceCam_f{int(fr):02d}.png"
+            fpath = os.path.join(out_dir, fn)
+            scene.render.filepath = fpath
+            bpy.ops.render.render(write_still=True)
+            render_files.append(fn)
+            render_arrays.append(_load_rgba_image_blender(fpath))
+
+        def _map_keyframes_to_video(vid_n: int) -> list[int]:
+            out_idx: list[int] = []
+            denom_motion = float(max(motion.num_frames - 1, 1))
+            for fr in key_frames:
+                if resolved_src_indices:
+                    pos = max(0, min(len(resolved_src_indices) - 1, int(fr) - f_start))
+                    u = max(0.0, min(1.0, float(resolved_src_indices[pos]) / denom_motion))
+                else:
+                    u = max(0.0, min(1.0, (float(fr) - f_start) / float(max(f_end - f_start, 1))))
+                out_idx.append(int(round(u * max(vid_n - 1, 0))))
+            return out_idx
+
+        sheets: dict[str, str] = {}
+        vid_frames_used: list[int] = []
+        video_used_path = ""
+        if source_video:
+            if not os.path.isfile(source_video):
+                print(
+                    f"[SOURCE-CAM] Warning: --source-video file not found: {source_video}; "
+                    "saved SourceCam renders only.",
+                    flush=True,
+                )
+            else:
+                video_used_path = str(source_video)
+                vid_arrays: list[np.ndarray] = []
+                vse_res = _extract_video_frames_blender_vse(source_video, _map_keyframes_to_video, tw, th)
+                if vse_res is not None:
+                    vid_arrays, vid_frames_used = vse_res
+                else:
+                    vid_n = _probe_video_frame_count(source_video, fallback=motion.num_frames)
+                    cand_indices = _map_keyframes_to_video(vid_n)
+                    with tempfile.TemporaryDirectory(prefix="byomocap_srcvid_") as tmp_dir:
+                        for k_i, v_idx in enumerate(cand_indices):
+                            tmp_png = os.path.join(tmp_dir, f"vid_{k_i:02d}.png")
+                            if _extract_video_frame_png_ffmpeg(source_video, v_idx, tw, th, tmp_png):
+                                vid_arrays.append(_load_rgba_image_blender(tmp_png))
+                                vid_frames_used.append(v_idx)
+                if len(vid_arrays) == len(render_arrays) and len(vid_arrays) > 0:
+                    ren_strip = np.concatenate(render_arrays, axis=1)  # (th, N*tw, 4)
+                    vid_strip = np.concatenate(vid_arrays, axis=1)  # (th, N*tw, 4)
+                    if mode in ("both", "side_by_side"):
+                        # Blender pixel rows are bottom-to-top: row[0:th]=render (bottom), row[th:2*th]=video (top)
+                        sbs = np.concatenate([ren_strip, vid_strip], axis=0)
+                        sbs_path = os.path.join(out_dir, f"{tag}_{action_name}_SourceCam_sidebyside.png")
+                        _save_rgba_image_blender(sbs, sbs_path)
+                        sheets["side_by_side"] = sbs_path
+                    if mode in ("both", "overlay"):
+                        ov = 0.5 * vid_strip + 0.5 * ren_strip
+                        ov[..., 3] = 1.0
+                        ov_path = os.path.join(out_dir, f"{tag}_{action_name}_SourceCam_overlay.png")
+                        _save_rgba_image_blender(ov, ov_path)
+                        sheets["overlay"] = ov_path
+                else:
+                    print(
+                        f"[SOURCE-CAM] Warning: could not extract matching frames from {source_video}; "
+                        "saved SourceCam renders only.",
+                        flush=True,
+                    )
+
+        manifest = {
+            "action": action_name,
+            "key_frames": [int(f) for f in key_frames],
+            "source_video": video_used_path,
+            "video_frame_indices": vid_frames_used,
+            "resolution": [tw, th],
+            "camera_pose": {
+                "location": [round(float(x), 4) for x in cam_pose.location],
+                "lens_mm": round(float(cam_pose.lens_mm), 2),
+                "shift_x": round(float(cam_pose.shift_x), 4),
+                "shift_y": round(float(cam_pose.shift_y), 4),
+                "pixel_aspect_y": round(float(tile_pa_y), 6),
+                "yaw_deg": resolved_yaw,
+            },
+            "xy_motion_scale": float(xy_motion_scale) if xy_motion_scale is not None else None,
+            "render_tiles": render_files,
+            "sheets": sheets,
+        }
+        man_path = os.path.join(out_dir, f"{tag}_{action_name}_SourceCam_manifest.json")
+        with open(man_path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+        manifest["manifest_path"] = man_path
+        return manifest
+    finally:
+        # Clean up temporary camera/light datablocks and restore scene render settings
+        if cam_o is not None and cam_o.name in bpy.data.objects:
+            bpy.data.objects.remove(cam_o, do_unlink=True)
+        if cam_d is not None and cam_d.name in bpy.data.cameras and cam_d.users == 0:
+            bpy.data.cameras.remove(cam_d)
+        if created_light_obj is not None and created_light_obj.name in bpy.data.objects:
+            bpy.data.objects.remove(created_light_obj, do_unlink=True)
+        if created_light_data is not None and created_light_data.name in bpy.data.lights and created_light_data.users == 0:
+            bpy.data.lights.remove(created_light_data)
+        scene.render.engine = saved_render["engine"]
+        if hasattr(scene.eevee, "taa_render_samples"):
+            scene.eevee.taa_render_samples = saved_render["taa_samples"]
+        scene.render.image_settings.file_format = saved_render["file_format"]
+        scene.render.image_settings.color_mode = saved_render["color_mode"]
+        scene.view_settings.view_transform = saved_render["view_transform"]
+        scene.view_settings.look = saved_render["look"]
+        scene.view_settings.exposure = saved_render["exposure"]
+        scene.render.resolution_x = saved_render["res_x"]
+        scene.render.resolution_y = saved_render["res_y"]
+        scene.render.pixel_aspect_x = saved_render["pa_x"]
+        scene.render.pixel_aspect_y = saved_render["pa_y"]
+        scene.render.filepath = saved_render["filepath"]
+        scene.camera = saved_render["camera"]
+        scene.frame_set(saved_render["frame_current"])
+
+
 def main():
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="BYOMocap Gate-4 Motion Validator")
@@ -393,6 +832,15 @@ def main():
     ap.add_argument("--rig-profile", default="", help="Optional JSON rig profile")
     ap.add_argument("--out-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
     ap.add_argument("--tag", default="eval")
+    ap.add_argument("--motion-npz", default="", help="Optional CanonicalMotion v3/v2 .npz with virtual camera metadata for SourceCam QA")
+    ap.add_argument("--source-video", default="", help="Optional source video (.mp4) for matched SourceCam side-by-side / overlay QA sheets")
+    ap.add_argument(
+        "--yaw-deg",
+        type=float,
+        default=None,
+        help="Optional yaw_deg override for SourceCam alignment (defaults to Action metadata or 0.0)",
+    )
+    ap.add_argument("--source-cam-mode", default="both", choices=("both", "side_by_side", "overlay"), help="SourceCam comparison sheet mode")
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument(
         "--no-strict",
@@ -418,6 +866,23 @@ def main():
             arm, args.action, rep["key_frames"], args.out_dir, args.tag, profile=profile
         )
         print(f"GATE4_RENDER_MANIFEST={man_path}", flush=True)
+        if args.motion_npz:
+            sc_man = render_sourcecam_comparison_sheet(
+                arm,
+                args.action,
+                rep["key_frames"],
+                args.out_dir,
+                args.tag,
+                motion_npz=args.motion_npz,
+                source_video=args.source_video,
+                yaw_deg=args.yaw_deg,
+                profile=profile,
+                mode=args.source_cam_mode,
+            )
+            if sc_man is not None:
+                print(f"GATE4_SOURCECAM_MANIFEST={sc_man['manifest_path']}", flush=True)
+                for skey, spath in sc_man.get("sheets", {}).items():
+                    print(f"GATE4_SOURCECAM_{skey.upper()}={spath}", flush=True)
 
     print(f"GATE4_SCORECARD_JSON={rep_path}", flush=True)
     print(f"GATE4_OVERALL_PASS={rep['OVERALL_HARD_PASS']}", flush=True)

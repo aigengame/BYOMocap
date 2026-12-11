@@ -200,8 +200,22 @@ class CanonicalMotion:
     # Optional external video priors (e.g., jump height, weapon pitch)
     jump_z_m: np.ndarray | None = None  # (T,)
     weapon_pitch_deg: np.ndarray | None = None  # (T,)
+    # Optional static virtual-camera metadata (canonical Y-up world -> OpenCV pinhole camera)
+    cam_K: np.ndarray | None = None  # (3, 3) intrinsics [[fx, 0, cx], [0, fy, cy], [0, 0, 1]]
+    cam_R_w2c: np.ndarray | None = None  # (3, 3) proper SO(3) world-to-camera rotation
+    cam_t_w2c: np.ndarray | None = None  # (3,) world-to-camera translation in meters
+    cam_wh: tuple[int, int] | None = None  # (width, height) source image size in pixels
     # Optional provenance metadata (e.g. native lossless sidecar path for SOMA)
     native_sidecar_path: str = ""
+
+    @property
+    def has_camera(self) -> bool:
+        return (
+            self.cam_K is not None
+            and self.cam_R_w2c is not None
+            and self.cam_t_w2c is not None
+            and self.cam_wh is not None
+        )
 
     @property
     def num_frames(self) -> int:
@@ -409,6 +423,8 @@ def _smpl_v2_to_canonical(data: Any, *, source_path: str = "") -> CanonicalMotio
     if weapon_pitch is None:
         weapon_pitch = _opt("video_staff_pitch_deg")
 
+    cam_wh = _parse_cam_wh(data["cam_wh"], context=source_path) if "cam_wh" in data else None
+
     return CanonicalMotion(
         joint_names=CANONICAL_JOINT_NAMES,
         joint_rot_world=joint_rot_world,
@@ -426,6 +442,10 @@ def _smpl_v2_to_canonical(data: Any, *, source_path: str = "") -> CanonicalMotio
         finger_curl=_opt("finger_curl"),
         jump_z_m=jump_z,
         weapon_pitch_deg=weapon_pitch,
+        cam_K=_opt("cam_K"),
+        cam_R_w2c=_opt("cam_R_w2c"),
+        cam_t_w2c=_opt("cam_t_w2c"),
+        cam_wh=cam_wh,
         native_sidecar_path=source_path,
     )
 
@@ -492,6 +512,42 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
     if float(np.min(dets)) < 0.5:
         raise ValueError(f"joint_rot_world contains improper reflection matrix (min det = {float(np.min(dets)):.4f}).")
 
+    # Optional virtual camera metadata (all-or-none)
+    cam_fields = (motion.cam_K, motion.cam_R_w2c, motion.cam_t_w2c, motion.cam_wh)
+    if any(f is not None for f in cam_fields):
+        if not all(f is not None for f in cam_fields):
+            raise ValueError(
+                "CanonicalMotion virtual camera metadata must specify all four fields "
+                "(cam_K, cam_R_w2c, cam_t_w2c, cam_wh) or none."
+            )
+        K = np.asarray(motion.cam_K, dtype=np.float64)
+        R_cam = np.asarray(motion.cam_R_w2c, dtype=np.float64)
+        t_cam = np.asarray(motion.cam_t_w2c, dtype=np.float64)
+        if K.shape != (3, 3) or not np.all(np.isfinite(K)):
+            raise ValueError(f"Expected finite cam_K shape (3, 3), got {K.shape}.")
+        if K[0, 0] <= 0.0 or K[1, 1] <= 0.0:
+            raise ValueError(f"cam_K focal lengths must be positive, got fx={K[0, 0]}, fy={K[1, 1]}.")
+        if abs(float(K[0, 1])) > 1e-3 or abs(float(K[1, 0])) > 1e-3:
+            raise ValueError(
+                f"Expected zero-skew pinhole cam_K (K[0,1]=K[1,0]=0), got K[0,1]={K[0, 1]}, K[1,0]={K[1, 0]}."
+            )
+        if float(np.max(np.abs(K[2] - np.array([0.0, 0.0, 1.0])))) > 1e-3:
+            raise ValueError(f"Expected pinhole cam_K bottom row [0, 0, 1], got {K[2].tolist()}.")
+        if R_cam.shape != (3, 3) or not np.all(np.isfinite(R_cam)):
+            raise ValueError(f"Expected finite cam_R_w2c shape (3, 3), got {R_cam.shape}.")
+        cam_orth = float(np.max(np.abs(R_cam.T @ R_cam - np.eye(3))))
+        if cam_orth > 1e-2 or float(np.linalg.det(R_cam)) < 0.5:
+            raise ValueError(f"cam_R_w2c is not a proper SO(3) rotation (orth_err={cam_orth:.4f}).")
+        if t_cam.shape != (3,) or not np.all(np.isfinite(t_cam)):
+            raise ValueError(f"Expected finite cam_t_w2c shape (3,), got {t_cam.shape}.")
+        wh = motion.cam_wh
+        if (
+            not isinstance(wh, (tuple, list))
+            or len(wh) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, np.integer)) or int(v) < 1 for v in wh)
+        ):
+            raise ValueError(f"Expected cam_wh=(width, height) positive integers, got {wh!r}.")
+
 
 def save_canonical_motion_v3(motion: CanonicalMotion, out_npz: str | Path) -> Path:
     """Serialize a validated `CanonicalMotion` to a compressed `v3` `.npz` file."""
@@ -518,10 +574,15 @@ def save_canonical_motion_v3(motion: CanonicalMotion, out_npz: str | Path) -> Pa
         "finger_curl",
         "jump_z_m",
         "weapon_pitch_deg",
+        "cam_K",
+        "cam_R_w2c",
+        "cam_t_w2c",
     ):
         val = getattr(motion, key)
         if val is not None:
             payload[key] = np.asarray(val, dtype=np.float32)
+    if motion.cam_wh is not None:
+        payload["cam_wh"] = np.array([int(motion.cam_wh[0]), int(motion.cam_wh[1])], dtype=np.int32)
 
     np.savez_compressed(out_p, **payload)
     return out_p
@@ -560,6 +621,8 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
         def _opt_arr(key: str) -> np.ndarray | None:
             return np.asarray(data[key], dtype=np.float64) if key in data else None
 
+        cam_wh_val = _parse_cam_wh(data["cam_wh"], context=str(p)) if "cam_wh" in data else None
+
         motion = CanonicalMotion(
             joint_names=joint_names,
             joint_rot_world=np.asarray(data["joint_rot_world"], dtype=np.float64),
@@ -577,6 +640,10 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
             finger_curl=_opt_arr("finger_curl"),
             jump_z_m=_opt_arr("jump_z_m"),
             weapon_pitch_deg=_opt_arr("weapon_pitch_deg"),
+            cam_K=_opt_arr("cam_K"),
+            cam_R_w2c=_opt_arr("cam_R_w2c"),
+            cam_t_w2c=_opt_arr("cam_t_w2c"),
+            cam_wh=cam_wh_val,
             native_sidecar_path=_opt_str("native_sidecar_path", ""),
         )
         validate_canonical_motion(motion)
@@ -697,6 +764,10 @@ def soma77_to_canonical_v3(
     license_tier: str = "commercial_clean",
     native_sidecar_path: str = "",
     derive_hands: bool = True,
+    cam_K: np.ndarray | None = None,
+    cam_R_w2c: np.ndarray | None = None,
+    cam_t_w2c: np.ndarray | None = None,
+    cam_wh: tuple[int, int] | None = None,
 ) -> CanonicalMotion:
     """Convert SOMA-77 world rotations `(T, J, 3, 3)` and positions `(T, J, 3)` to `CanonicalMotion v3`.
 
@@ -755,7 +826,163 @@ def soma77_to_canonical_v3(
         hand_fwd_world=hand_obs.get("hand_fwd_world"),
         hand_conf=hand_obs.get("hand_conf"),
         finger_curl=hand_obs.get("finger_curl"),
+        cam_K=np.asarray(cam_K, dtype=np.float64) if cam_K is not None else None,
+        cam_R_w2c=np.asarray(cam_R_w2c, dtype=np.float64) if cam_R_w2c is not None else None,
+        cam_t_w2c=np.asarray(cam_t_w2c, dtype=np.float64) if cam_t_w2c is not None else None,
+        cam_wh=(int(cam_wh[0]), int(cam_wh[1])) if cam_wh is not None else None,
         native_sidecar_path=native_sidecar_path,
     )
     validate_canonical_motion(motion)
     return motion
+
+
+# ---------------------------------------------------------------------------
+# Virtual Camera Conversion: Canonical Y-up OpenCV -> Blender Z-up Camera
+# ---------------------------------------------------------------------------
+
+_R_YUP_TO_BL = np.array(
+    [
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 1.0, 0.0],
+    ],
+    dtype=np.float64,
+)
+_D_BLCAM_TO_CV = np.diag([1.0, -1.0, -1.0])
+
+
+@dataclass(frozen=True)
+class BlenderCameraPose:
+    """Blender Z-up pinhole camera parameters equivalent to an OpenCV virtual camera."""
+
+    location: np.ndarray  # (3,) Blender world position
+    rotation_matrix: np.ndarray  # (3, 3) proper SO(3) camera-to-world rotation (looks down -Z, +Y up)
+    lens_mm: float
+    sensor_width_mm: float
+    shift_x: float
+    shift_y: float
+    pixel_aspect_y: float
+    width: int
+    height: int
+
+
+def _parse_cam_wh(raw: Any, *, context: str = "") -> tuple[int, int]:
+    """Validate and parse `cam_wh` as a `(width, height)` pair of positive integers (rejecting bools/floats)."""
+    arr = np.asarray(raw)
+    if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):
+        ctx = f" in {context}" if context else ""
+        raise ValueError(f"Expected integer cam_wh=(width, height){ctx}, got dtype={arr.dtype}.")
+    flat = arr.ravel()
+    if flat.size != 2:
+        ctx = f" in {context}" if context else ""
+        raise ValueError(f"Expected cam_wh length 2{ctx}, got shape {arr.shape}.")
+    w, h = int(flat[0]), int(flat[1])
+    if w < 1 or h < 1:
+        ctx = f" in {context}" if context else ""
+        raise ValueError(f"Expected positive cam_wh=(width, height){ctx}, got {(w, h)}.")
+    return (w, h)
+
+
+def compute_motion_leg_span_m(motion: CanonicalMotion, *, min_span_m: float = 0.35) -> float:
+    """Compute canonical median vertical hip-to-ankle span (meters) shared by retargeting and SourceCam QA."""
+    idx_h = motion.joint_index("hips")
+    idx_fl = motion.joint_index("foot.L")
+    idx_fr = motion.joint_index("foot.R")
+    src_hip_y = float(np.median(motion.joint_pos_world[:, idx_h, 1]))
+    src_ank_y = float(np.median(np.minimum(motion.joint_pos_world[:, idx_fl, 1], motion.joint_pos_world[:, idx_fr, 1])))
+    return max(src_hip_y - src_ank_y, float(min_span_m))
+
+
+def canonical_camera_to_blender_pose(
+    cam_K: np.ndarray,
+    cam_R_w2c: np.ndarray,
+    cam_t_w2c: np.ndarray,
+    cam_wh: tuple[int, int],
+    *,
+    yaw_deg: float = 0.0,
+    anchor_yup: np.ndarray | None = None,
+    anchor_bl: np.ndarray | None = None,
+    scale: float = 1.0,
+    sensor_width_mm: float = 36.0,
+) -> BlenderCameraPose:
+    """Convert canonical Y-up OpenCV camera `(K, R_w2c, t_w2c, wh)` to a Blender Z-up camera.
+
+    Matches `retarget_coupled_ik.py`'s similarity world transform
+    `p_bl = anchor_bl + scale * R_z(yaw_deg) @ R_GV2BL @ (p_yup - anchor_yup)` so the retargeted
+    character aligns in screen space with the source video at the anchor frame. Note that when
+    `ActionRecipe.xy_motion_scale < 1.0`, large horizontal root travel compresses character XY
+    displacement relative to a static camera, and `dz_gnd` floor grounding may introduce a small
+    vertical offset on airborne frames.
+    """
+    K = np.asarray(cam_K, dtype=np.float64)
+    R_w2c = np.asarray(cam_R_w2c, dtype=np.float64)
+    t_arr = np.asarray(cam_t_w2c, dtype=np.float64)
+    if (
+        not isinstance(cam_wh, (tuple, list, np.ndarray))
+        or len(cam_wh) != 2
+        or any(isinstance(v, bool) or not isinstance(v, (int, np.integer)) for v in cam_wh)
+    ):
+        raise ValueError(f"Expected cam_wh=(width, height) positive integers, got {cam_wh!r}.")
+    W, H = int(cam_wh[0]), int(cam_wh[1])
+    if W < 1 or H < 1:
+        raise ValueError(f"cam_wh dimensions must be positive, got {(W, H)}.")
+    if K.shape != (3, 3) or not np.all(np.isfinite(K)) or K[0, 0] <= 0.0 or K[1, 1] <= 0.0:
+        raise ValueError(f"Invalid finite cam_K for Blender camera conversion: shape={K.shape}.")
+    if abs(float(K[0, 1])) > 1e-3 or abs(float(K[1, 0])) > 1e-3:
+        raise ValueError(f"Expected zero-skew cam_K, got K[0,1]={K[0, 1]}, K[1,0]={K[1, 0]}.")
+    if R_w2c.shape != (3, 3) or not np.all(np.isfinite(R_w2c)):
+        raise ValueError(f"Invalid finite cam_R_w2c for Blender camera conversion: shape={R_w2c.shape}.")
+    cam_orth = float(np.max(np.abs(R_w2c.T @ R_w2c - np.eye(3))))
+    if cam_orth > 1e-2 or float(np.linalg.det(R_w2c)) < 0.5:
+        raise ValueError(f"cam_R_w2c is not a proper SO(3) rotation (orth_err={cam_orth:.4f}).")
+    if t_arr.shape != (3,) or not np.all(np.isfinite(t_arr)):
+        raise ValueError(f"Invalid finite cam_t_w2c shape {t_arr.shape}; expected (3,).")
+    t_w2c = t_arr
+    if not math.isfinite(float(yaw_deg)):
+        raise ValueError(f"yaw_deg must be finite, got {yaw_deg!r}.")
+    if not math.isfinite(float(scale)) or float(scale) <= 0.0:
+        raise ValueError(f"scale must be finite and positive, got {scale!r}.")
+    if not math.isfinite(float(sensor_width_mm)) or float(sensor_width_mm) <= 0.0:
+        raise ValueError(f"sensor_width_mm must be finite and positive, got {sensor_width_mm!r}.")
+    if (anchor_yup is None) != (anchor_bl is None):
+        raise ValueError("anchor_yup and anchor_bl must either both be provided or both be None.")
+
+    yaw_rad = math.radians(float(yaw_deg))
+    c_y, s_y = math.cos(yaw_rad), math.sin(yaw_rad)
+    R_yaw = np.array([[c_y, -s_y, 0.0], [s_y, c_y, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    R_yup2bl = R_yaw @ _R_YUP_TO_BL
+
+    # Camera optical center in canonical Y-up world: R_w2c @ C_yup + t_w2c = 0
+    C_yup = -(R_w2c.T @ t_w2c)
+    if anchor_yup is not None and anchor_bl is not None:
+        a_yup = np.asarray(anchor_yup, dtype=np.float64)
+        a_bl = np.asarray(anchor_bl, dtype=np.float64)
+        if a_yup.shape != (3,) or not np.all(np.isfinite(a_yup)):
+            raise ValueError(f"anchor_yup must be finite shape (3,), got {a_yup.shape}.")
+        if a_bl.shape != (3,) or not np.all(np.isfinite(a_bl)):
+            raise ValueError(f"anchor_bl must be finite shape (3,), got {a_bl.shape}.")
+        cam_loc_bl = a_bl + float(scale) * (R_yup2bl @ (C_yup - a_yup))
+    else:
+        cam_loc_bl = float(scale) * (R_yup2bl @ C_yup)
+
+    R_cam2bl = R_yup2bl @ R_w2c.T @ _D_BLCAM_TO_CV
+
+    fx, fy = float(K[0, 0]), float(K[1, 1])
+    cx, cy = float(K[0, 2]), float(K[1, 2])
+    pixel_aspect_y = fx / fy
+    lens_mm = fx * float(sensor_width_mm) / float(W)
+    shift_x = (0.5 * float(W) - cx) / float(W)
+    # Blender applies shift_y in sensor-width units prior to pixel_aspect_y scaling
+    shift_y = (cy - 0.5 * float(H)) * pixel_aspect_y / float(W)
+
+    return BlenderCameraPose(
+        location=cam_loc_bl,
+        rotation_matrix=R_cam2bl,
+        lens_mm=lens_mm,
+        sensor_width_mm=float(sensor_width_mm),
+        shift_x=shift_x,
+        shift_y=shift_y,
+        pixel_aspect_y=pixel_aspect_y,
+        width=W,
+        height=H,
+    )

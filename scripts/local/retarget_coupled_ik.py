@@ -293,8 +293,6 @@ def retarget_decoupled_action(
     N_all = motion.num_frames
 
     idx_hips = motion.joint_index("hips")
-    idx_foot_l = motion.joint_index("foot.L")
-    idx_foot_r = motion.joint_index("foot.R")
     idx_hand_l = motion.joint_index("hand.L")
     idx_hand_r = motion.joint_index("hand.R")
 
@@ -365,8 +363,7 @@ def retarget_decoupled_action(
         else None
     )
 
-    src_hip_y = float(np.median(j3_all[:, idx_hips, 1]))
-    src_ank_y = float(np.median(np.minimum(j3_all[:, idx_foot_l, 1], j3_all[:, idx_foot_r, 1])))
+    src_leg_span = mc.compute_motion_leg_span_m(motion)
     mw = arm.matrix_world
     def_bones = (profile or {}).get("def_bones") or {}
     hips_def = def_bones.get("hips", "DEF-hips")
@@ -377,7 +374,7 @@ def retarget_decoupled_action(
     ws_hip_z = (mw @ arm.data.bones[hips_def].head_local).z
     ws_ank_z = (mw @ arm.data.bones[foot_l_def].head_local).z
     default_chest_z = (mw @ arm.data.bones[chest_def].head_local).z
-    leg_ratio = (ws_hip_z - ws_ank_z) / max(src_hip_y - src_ank_y, 0.35)
+    leg_ratio = (ws_hip_z - ws_ank_z) / src_leg_span
 
     yaw_deg = cfg.get("yaw_deg", None)
     if yaw_deg is None:
@@ -910,6 +907,11 @@ def retarget_decoupled_action(
                         kp.interpolation = "LINEAR"
                     fc.update()
 
+    # Persist resolved retarget metadata onto the Action for downstream SourceCam QA alignment
+    act["byomocap_yaw_deg"] = float(yaw_deg)
+    act["byomocap_xy_motion_scale"] = float(xy_scale)
+    act["byomocap_src_frame_indices"] = json.dumps([round(float(i0 + float(g)), 4) for g in grid])
+
     arm.animation_data.action = None
     print(
         f"[COUPLED-IK] Built `{action_name}` ({target_frames}f, arm_mode={arm_mode}, "
@@ -935,6 +937,7 @@ def main():
     ap.add_argument("--eval-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
     ap.add_argument("--tag", default="byomocap")
     ap.add_argument("--render", action="store_true")
+    ap.add_argument("--source-video", default="", help="Optional source video (.mp4) for matched SourceCam QA sheets when --render is enabled")
     ap.add_argument(
         "--strict-gate4",
         action="store_true",
@@ -1004,7 +1007,7 @@ def main():
     cfg_dir = Path(args.config).resolve().parent
     failed_gate4: list[str] = []
     for cfg in cfgs:
-        retarget_decoupled_action(
+        act = retarget_decoupled_action(
             arm,
             cfg,
             M_align,
@@ -1044,6 +1047,24 @@ def main():
                 arm, cfg["action"], rep["key_frames"], args.eval_dir, args.tag, profile=profile
             )
             print(f"GATE4_RENDER_MANIFEST={mp}", flush=True)
+            npz_for_cam = str(_resolve_npz_path(cfg["npz"], config_dir=cfg_dir))
+            resolved_yaw = float(act.get("byomocap_yaw_deg", cfg.get("yaw_deg") or 0.0))
+            src_idx_raw = act.get("byomocap_src_frame_indices")
+            src_idx_list = json.loads(src_idx_raw) if isinstance(src_idx_raw, str) else None
+            sc_man = g4.render_sourcecam_comparison_sheet(
+                arm,
+                cfg["action"],
+                rep["key_frames"],
+                args.eval_dir,
+                args.tag,
+                motion_npz=npz_for_cam,
+                source_video=args.source_video,
+                yaw_deg=resolved_yaw,
+                src_frame_indices=src_idx_list,
+                profile=profile,
+            )
+            if sc_man is not None:
+                print(f"GATE4_SOURCECAM_MANIFEST={sc_man['manifest_path']}", flush=True)
 
     strat.enforce_gate4_strict(failed_gate4, strict=bool(args.strict_gate4))
 
