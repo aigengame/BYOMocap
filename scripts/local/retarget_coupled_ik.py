@@ -662,18 +662,22 @@ def retarget_decoupled_action(
         jump_lift = raw_jl * w_air
         hip_drop = 0.0
 
+        def _offset_hips_z(dz_val: float) -> None:
+            pb_h = arm.pose.bones["CTRL-hips"]
+            cur_hp = (mw @ pb_h.head).copy()
+            cur_hR = (mw @ pb_h.matrix).to_3x3()
+            base.set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, dz_val)), cur_hR)
+            bpy.context.view_layer.update()
+
         if fc_weights is not None:
             w_l_fc = float(fc_weights[t, 0]) * w_gnd
             w_r_fc = float(fc_weights[t, 1]) * w_gnd
-            if vid_jump_z is None:
-                w_air = 1.0 - max(w_l_fc, w_r_fc)
-            if jump_lift > 1e-4:
-                pb_h = arm.pose.bones["CTRL-hips"]
-                cur_hp = (mw @ pb_h.head).copy()
-                cur_hR = (mw @ pb_h.matrix).to_3x3()
-                base.set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, jump_lift)), cur_hR)
-                bpy.context.view_layer.update()
+            w_air = 1.0 - max(w_l_fc, w_r_fc)
+            # Solve contact-weighted leg grounding from unlifted hips first (matching legacy
+            # plant_both_feet transition contract), then apply jump_lift so grounding never cancels lift.
             hip_drop = base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_l_fc, w_r_fc, floor_z=0.002)
+            if jump_lift > 1e-4:
+                _offset_hips_z(jump_lift)
         elif bool(cfg.get("plant_both_feet", False)) and w_gnd > 1e-4:
             if w_gnd >= 0.999:
                 hip_drop = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002)
@@ -696,11 +700,7 @@ def retarget_decoupled_action(
                 )
                 bpy.context.view_layer.update()
         elif jump_lift > 1e-4:
-            pb_h = arm.pose.bones["CTRL-hips"]
-            cur_hp = (mw @ pb_h.head).copy()
-            cur_hR = (mw @ pb_h.matrix).to_3x3()
-            base.set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, jump_lift)), cur_hR)
-            bpy.context.view_layer.update()
+            _offset_hips_z(jump_lift)
 
         # Built-in posture modifiers: overhead_torso_align & head_forward_gaze
         ov_w = 0.0

@@ -825,7 +825,9 @@ def _solve_single_leg_ground_ik(arm, side: str, A_tgt, pole, fwd_xy, L1: float, 
 
     set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-thigh.{side}"], R_thigh)
     set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-shin.{side}"], R_shin)
-    arm.pose.bones[f"CTRL-toe.{side}"].rotation_euler = (0.0, 0.0, 0.0)
+    pb_toe = arm.pose.bones[f"CTRL-toe.{side}"]
+    pb_toe.rotation_mode = "XYZ"
+    pb_toe.rotation_euler = (0.0, 0.0, 0.0)
     rest_b = arm.data.bones[f"DEF-foot.{side}"]
     rd = rest_b.tail_local - rest_b.head_local
     rest_pitch = math.atan2(rd.z, math.hypot(rd.x, rd.y))
@@ -834,6 +836,19 @@ def _solve_single_leg_ground_ik(arm, side: str, A_tgt, pole, fwd_xy, L1: float, 
     x_des = y_des.cross(z_des).normalized()
     z_des = x_des.cross(y_des).normalized()
     set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-foot.{side}"], Matrix((x_des, y_des, z_des)).transposed())
+
+
+def _write_pose_bone_local_quat(pb, quat: Quaternion, orig_mode: str) -> None:
+    if orig_mode == "QUATERNION":
+        pb.rotation_mode = "QUATERNION"
+        pb.rotation_quaternion = quat
+    elif orig_mode == "AXIS_ANGLE":
+        axis, angle = quat.to_axis_angle()
+        pb.rotation_mode = "AXIS_ANGLE"
+        pb.rotation_axis_angle = (angle, axis.x, axis.y, axis.z)
+    else:
+        pb.rotation_mode = orig_mode
+        pb.rotation_euler = quat.to_euler(orig_mode)
 
 
 def ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002):
@@ -864,9 +879,12 @@ def ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002):
 def ground_feet_weighted_2bone_ik(arm, sole_offsets, w_left: float, w_right: float, floor_z: float = 0.002) -> float:
     """C1-blended per-foot 2-bone grounding driven by `[w_left, w_right]` in `[0.0, 1.0]`.
 
-    - `w_side == 0.0`: leaves that leg completely untouched (preserves airborne/swing motion).
+    - `w_side == 0.0`: preserves that leg's airborne/swing pose unless a stance-driven hip drop
+      would push it below `min(sole_before, floor_z)`, in which case the swing knee bends cleanly
+      to prevent induced floor penetration.
     - `w_side == 1.0`: plants that foot flat on `floor_z` (lifting penetrating feet and dropping hovering feet).
-    - `0 < w_side < 1`: slerps that leg's CTRL quaternions smoothly between free-flight and grounded poses.
+    - `0 < w_side < 1`: solves grounded IK at reachable full-shift hip height, then slerps that leg's
+      CTRL rotations smoothly (rotation-mode agnostic) between pre-grounding and grounded poses.
     Returns signed hip drop (`> 0` downward, `< 0` upward lift).
     """
     w_map = {
@@ -879,28 +897,43 @@ def ground_feet_weighted_2bone_ik(arm, sole_offsets, w_left: float, w_right: flo
     mw = arm.matrix_world
     bpy.context.view_layer.update()
 
+    pb_h = arm.pose.bones["CTRL-hips"]
+    air_hp = (mw @ pb_h.head).copy()
+    air_hR = (mw @ pb_h.matrix).to_3x3()
+
+    sole_before: dict[str, float] = {}
     air_quats: dict[str, Quaternion] = {}
-    leg_info = {}
-    hip_drop = 0.0
-    hip_lift = 0.0
+    orig_modes: dict[str, str] = {}
+    leg_info: dict[str, tuple] = {}
+    drop_full = 0.0
+    lift_full = 0.0
+    drop_weighted = 0.0
+    lift_weighted = 0.0
+
     for side in ("L", "R"):
+        sole_before[side] = (mw @ arm.pose.bones[f"DEF-foot.{side}"].head).z - sole_offsets[side]
+        for p in ("thigh", "shin", "foot", "toe"):
+            bn = f"CTRL-{p}.{side}"
+            pb = arm.pose.bones[bn]
+            orig_modes[bn] = pb.rotation_mode
+            air_quats[bn] = pb.matrix_basis.to_quaternion()
         w_s = w_map[side]
         if w_s <= 1e-4:
             continue
-        for p in ("thigh", "shin", "foot", "toe"):
-            bn = f"CTRL-{p}.{side}"
-            air_quats[bn] = arm.pose.bones[bn].rotation_euler.to_quaternion()
         A_tgt, pole, fwd_xy, L1, L2, max_r, drop_s, lift_s = _measure_leg_ground_target(arm, side, sole_offsets, floor_z)
-        hip_drop = max(hip_drop, drop_s * w_s)
-        hip_lift = max(hip_lift, lift_s * w_s)
+        drop_full = max(drop_full, drop_s)
+        lift_full = max(lift_full, lift_s)
+        drop_weighted = max(drop_weighted, drop_s * w_s)
+        lift_weighted = max(lift_weighted, lift_s * w_s)
         leg_info[side] = (A_tgt, pole, fwd_xy, L1, L2, max_r)
 
-    dz_hip = hip_lift - hip_drop
-    if abs(dz_hip) > 1e-4:
-        pb_h = arm.pose.bones["CTRL-hips"]
-        cur_hp = (mw @ pb_h.head).copy()
-        cur_hR = (mw @ pb_h.matrix).to_3x3()
-        set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, dz_hip)), cur_hR)
+    # Anti-singularity hip lift takes precedence over hip drop so a hovering leg cannot crush a planted leg
+    dz_full = lift_full if lift_full > 1e-4 else -drop_full
+    dz_hip = lift_weighted if lift_weighted > 1e-4 else -drop_weighted
+
+    # Solve grounded leg IK at full reachable hip shift, then slerp rotations & apply weighted hip shift
+    if abs(dz_full) > 1e-4:
+        set_pose_bone_world_transform(arm, pb_h, air_hp + Vector((0.0, 0.0, dz_full)), air_hR)
         bpy.context.view_layer.update()
 
     for side in ("L", "R"):
@@ -912,10 +945,42 @@ def ground_feet_weighted_2bone_ik(arm, sole_offsets, w_left: float, w_right: flo
         if w_s < 0.999:
             for p in ("thigh", "shin", "foot", "toe"):
                 bn = f"CTRL-{p}.{side}"
-                q_gnd = arm.pose.bones[bn].rotation_euler.to_quaternion()
-                arm.pose.bones[bn].rotation_euler = air_quats[bn].slerp(q_gnd, w_s).to_euler("XYZ")
+                pb = arm.pose.bones[bn]
+                q_gnd = pb.matrix_basis.to_quaternion()
+                _write_pose_bone_local_quat(pb, air_quats[bn].slerp(q_gnd, w_s), orig_modes[bn])
+        else:
+            for p in ("thigh", "shin", "foot", "toe"):
+                bn = f"CTRL-{p}.{side}"
+                pb = arm.pose.bones[bn]
+                if orig_modes[bn] != "XYZ":
+                    _write_pose_bone_local_quat(pb, pb.matrix_basis.to_quaternion(), orig_modes[bn])
 
+    if abs(dz_hip - dz_full) > 1e-4 or abs(dz_hip) > 1e-4:
+        set_pose_bone_world_transform(arm, pb_h, air_hp + Vector((0.0, 0.0, dz_hip)), air_hR)
     bpy.context.view_layer.update()
+
+    # Prevent stance-driven hip drop from pushing an ungrounded/low-weight swing foot below floor
+    if dz_hip < -1e-4:
+        clamped_any = False
+        for side in ("L", "R"):
+            if w_map[side] >= 0.999:
+                continue
+            safe_sole_z = min(sole_before[side], floor_z)
+            sole_now = (mw @ arm.pose.bones[f"DEF-foot.{side}"].head).z - sole_offsets[side]
+            if sole_now < safe_sole_z - 1e-4:
+                A_tgt_s, pole_s, fwd_s, L1_s, L2_s, max_r_s, _, _ = _measure_leg_ground_target(
+                    arm, side, sole_offsets, safe_sole_z
+                )
+                _solve_single_leg_ground_ik(arm, side, A_tgt_s, pole_s, fwd_s, L1_s, L2_s, max_r_s)
+                for p in ("thigh", "shin", "foot", "toe"):
+                    bn = f"CTRL-{p}.{side}"
+                    pb = arm.pose.bones[bn]
+                    if orig_modes[bn] != "XYZ":
+                        _write_pose_bone_local_quat(pb, pb.matrix_basis.to_quaternion(), orig_modes[bn])
+                clamped_any = True
+        if clamped_any:
+            bpy.context.view_layer.update()
+
     return -dz_hip
 
 

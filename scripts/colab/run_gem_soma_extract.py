@@ -527,34 +527,39 @@ def extract_foot_contact_from_gem_saved(
     *,
     expected_frames: int | None = None,
 ) -> np.ndarray | None:
-    """Extract per-frame `[L, R]` foot-ground contact probability `(T, 2)` in `[0, 1]` from GEM-X `motion.pt`.
+    """Extract per-frame `[L, R]` foot-contact probability `(T, 2)` in `[0.0, 1.0]` from GEM-X `motion.pt`.
 
-    Reads upstream `NVlabs/GEM-X` `saved["static_conf_logits"]` (with `model_output` fallback),
-    whose channel order (`gem/motion/postprocess/api.py`) is:
+    Reads upstream `NVlabs/GEM-X` static-joint confidence logits (`saved["static_conf_logits"]`,
+    with `model_output` fallback), whose channel order (`gem/motion/postprocess/api.py:111-118`) is:
         `[0: left_ankle, 1: left_foot, 2: right_ankle, 3: right_foot, 4: left_wrist, 5: right_wrist]`.
-    Applies a numerically stable sigmoid and takes `max(ankle, foot)` per side so heel-strike,
-    flat-foot, and toe-off contact are all preserved. Returns `None` cleanly if absent or malformed.
+    Applies a numerically stable sigmoid and takes `max(ankle, foot)` per side as a velocity-static
+    ground-contact proxy covering heel-strike, flat-foot, and toe-off phases. Returns `None` cleanly
+    if absent or malformed.
     """
     raw = saved.get("static_conf_logits")
     if raw is None and isinstance(saved.get("model_output"), dict):
         raw = saved["model_output"].get("static_conf_logits")
     if raw is None:
         return None
-    if hasattr(raw, "detach"):
-        arr = raw.detach().cpu().numpy().astype(np.float64)
-    else:
-        arr = np.asarray(raw, dtype=np.float64)
-    if arr.size == 0:
+    try:
+        arr = raw.detach().cpu().numpy() if hasattr(raw, "detach") else np.asarray(raw)
+    except (TypeError, ValueError):
         return None
-    while arr.ndim > 2:
-        if arr.shape[0] == 0:
+    if arr.size == 0 or arr.dtype == np.bool_ or not (
+        np.issubdtype(arr.dtype, np.floating) or np.issubdtype(arr.dtype, np.integer)
+    ):
+        return None
+    if arr.ndim == 3:
+        if arr.shape[0] < 1:
             return None
         arr = arr[0]
-    if arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] < 4:
+    elif arr.ndim != 2:
+        return None
+    if arr.shape[0] < 1 or arr.shape[1] < 4:
         return None
     if expected_frames is not None and arr.shape[0] != int(expected_frames):
         return None
-    feet_logits = arr[:, :4]
+    feet_logits = arr[:, :4].astype(np.float64)
     if not np.all(np.isfinite(feet_logits)):
         return None
     clipped = np.clip(feet_logits, -60.0, 60.0)

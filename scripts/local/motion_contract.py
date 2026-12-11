@@ -510,7 +510,14 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
         if not np.all(np.isfinite(arr_np)):
             raise ValueError(f"Optional `{attr}` contains NaN or Inf values.")
     if motion.foot_contact_prob is not None:
-        fc_arr = np.asarray(motion.foot_contact_prob, dtype=np.float64)
+        raw_fc = np.asarray(motion.foot_contact_prob)
+        if raw_fc.dtype == np.bool_ or not (
+            np.issubdtype(raw_fc.dtype, np.floating) or np.issubdtype(raw_fc.dtype, np.integer)
+        ):
+            raise ValueError(
+                f"Optional `foot_contact_prob` must have a numeric (non-boolean) dtype, got {raw_fc.dtype}."
+            )
+        fc_arr = raw_fc.astype(np.float64)
         if float(np.min(fc_arr)) < 0.0 or float(np.max(fc_arr)) > 1.0:
             raise ValueError(
                 f"Optional `foot_contact_prob` values must lie in [0.0, 1.0], "
@@ -908,8 +915,13 @@ def compute_foot_contact_weights(
     low: float = 0.25,
     high: float = 0.65,
 ) -> np.ndarray:
-    """Map `[L, R]` foot-contact probabilities `(T, 2)` in `[0, 1]` to C1 Hermite smoothstep weights `(T, 2)`."""
-    p = np.asarray(foot_contact_prob, dtype=np.float64)
+    """Map `[L, R]` foot-contact probabilities `(T, 2)` in `[0.0, 1.0]` to C1 Hermite smoothstep weights `(T, 2)`."""
+    raw_p = np.asarray(foot_contact_prob)
+    if raw_p.dtype == np.bool_ or not (
+        np.issubdtype(raw_p.dtype, np.floating) or np.issubdtype(raw_p.dtype, np.integer)
+    ):
+        raise ValueError(f"foot_contact_prob must have a numeric (non-boolean) dtype, got {raw_p.dtype}.")
+    p = raw_p.astype(np.float64)
     if p.ndim != 2 or p.shape[1] != 2 or p.shape[0] < 1:
         raise ValueError(f"Expected foot_contact_prob shape (T, 2) with T >= 1, got {p.shape}.")
     if not np.all(np.isfinite(p)):
@@ -918,6 +930,10 @@ def compute_foot_contact_weights(
         raise ValueError(
             f"foot_contact_prob values must lie in [0.0, 1.0], got [{float(np.min(p)):.4f}, {float(np.max(p)):.4f}]."
         )
+    if isinstance(low, bool) or not isinstance(low, (int, float)):
+        raise ValueError(f"low must be a finite number in [0.0, 1.0], got {low!r}.")
+    if isinstance(high, bool) or not isinstance(high, (int, float)):
+        raise ValueError(f"high must be a finite number in [0.0, 1.0], got {high!r}.")
     lo = float(low)
     hi = float(high)
     if not (math.isfinite(lo) and math.isfinite(hi)) or lo < 0.0 or hi > 1.0 or lo >= hi:

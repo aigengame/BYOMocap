@@ -13,6 +13,7 @@ for p in (SCRIPTS_LOCAL, SCRIPTS_COLAB):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+import extract_weapon_prior as ewp  # noqa: E402
 import motion_contract as mc  # noqa: E402
 import retarget_strategies as strat  # noqa: E402
 import run_gem_soma_extract as gem_runner  # noqa: E402
@@ -65,6 +66,31 @@ def test_canonical_motion_v3_foot_contact_roundtrip_and_validation(tmp_path: Pat
     with pytest.raises(ValueError, match="NaN or Inf"):
         mc.validate_canonical_motion(src)
 
+    # Bool array fails closed
+    src.foot_contact_prob = np.ones((T, 2), dtype=np.bool_)
+    with pytest.raises(ValueError, match="non-boolean"):
+        mc.validate_canonical_motion(src)
+
+    # Legacy v2 NPZ lifted with optional foot_contact_prob preserves it cleanly
+    v2_src = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    v2_with_fc = tmp_path / "v2_with_fc.npz"
+    with np.load(v2_src, allow_pickle=False) as z:
+        payload = {k: z[k] for k in z.files}
+    T_v2 = int(payload["global_orient"].shape[0])
+    fc_v2 = np.full((T_v2, 2), 0.75, dtype=np.float32)
+    payload["foot_contact_prob"] = fc_v2
+    np.savez_compressed(v2_with_fc, **payload)
+    lifted = mc.load_canonical_motion(v2_with_fc)
+    assert lifted.has_foot_contact is True
+    assert lifted.foot_contact_prob is not None and np.allclose(lifted.foot_contact_prob, fc_v2, atol=1e-5)
+
+    # extract_weapon_prior.inject_weapon_pitch_into_motion preserves foot_contact_prob across v3 save/load
+    injected_npz = tmp_path / "with_fc_and_pitch_v3.npz"
+    ewp.inject_weapon_pitch_into_motion(out_npz, np.zeros(T, dtype=np.float64), injected_npz)
+    re_inj = mc.load_canonical_motion(injected_npz)
+    assert re_inj.has_foot_contact is True
+    assert re_inj.foot_contact_prob is not None and np.allclose(re_inj.foot_contact_prob, fc, atol=1e-5)
+
 
 def test_compute_foot_contact_weights_c1_smoothstep() -> None:
     p = np.array(
@@ -90,10 +116,24 @@ def test_compute_foot_contact_weights_c1_smoothstep() -> None:
     assert np.all(np.diff(w_ramp) >= -1e-12)
     assert np.max(np.abs(np.diff(w_ramp, n=2))) < 0.01
 
+    # T=1 single-frame works cleanly
+    w1 = mc.compute_foot_contact_weights(np.array([[0.45, 0.9]], dtype=np.float64), low=0.25, high=0.65)
+    assert w1.shape == (1, 2) and w1[0, 0] == pytest.approx(0.5) and w1[0, 1] == pytest.approx(1.0)
+
     with pytest.raises(ValueError, match="low < high"):
         mc.compute_foot_contact_weights(p, low=0.7, high=0.5)
     with pytest.raises(ValueError, match="\\[0.0, 1.0\\]"):
         mc.compute_foot_contact_weights(np.array([[1.2, 0.5]]), low=0.25, high=0.65)
+    with pytest.raises(ValueError, match="low must be"):
+        mc.compute_foot_contact_weights(p, low=False, high=0.8)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="high must be"):
+        mc.compute_foot_contact_weights(p, low=0.2, high=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="low must be"):
+        mc.compute_foot_contact_weights(p, low="0.2", high=0.8)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="low must be"):
+        mc.compute_foot_contact_weights(p, low=None, high=0.8)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="non-boolean"):
+        mc.compute_foot_contact_weights(np.array([[True, False]], dtype=np.bool_), low=0.25, high=0.65)
 
 
 def test_extract_foot_contact_from_real_gemx_static_conf_logits() -> None:
@@ -129,11 +169,27 @@ def test_extract_foot_contact_from_real_gemx_static_conf_logits() -> None:
     )
     assert fc_nested is not None and np.allclose(fc_nested, fc)
 
-    # Frame mismatch, NaN, empty axis, too few channels, or absent key -> clean None
+    # NaN in wrist channels (4:6) does not break valid foot channels (0:4); T=1 single-frame works
+    wrist_nan = logits.copy()
+    wrist_nan[0, :, 4:] = np.nan
+    fc_wn = gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": wrist_nan}, expected_frames=T)
+    assert fc_wn is not None and np.allclose(fc_wn, fc)
+    fc_t1 = gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": logits[:, :1, :]}, expected_frames=1)
+    assert fc_t1 is not None and fc_t1.shape == (1, 2)
+
+    # Frame mismatch, NaN/Inf in foot channels, non-numeric/bool/4D/empty/absent -> clean None (never raises)
     assert gem_runner.extract_foot_contact_from_gem_saved(saved, expected_frames=T + 1) is None
     bad_nan = logits.copy()
     bad_nan[0, 3, 1] = np.nan
     assert gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": bad_nan}, expected_frames=T) is None
+    bad_inf = logits.copy()
+    bad_inf[0, 1, 2] = np.inf
+    assert gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": bad_inf}, expected_frames=T) is None
+    assert gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": "bad_logits"}) is None
+    assert gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": {"a": 1}}) is None
+    assert gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": np.array([None, None], dtype=object)}) is None
+    assert gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": np.ones((1, T, 6), dtype=np.bool_)}) is None
+    assert gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": np.zeros((1, 1, T, 6))}) is None
     assert gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": np.zeros((0, T, 6))}) is None
     assert gem_runner.extract_foot_contact_from_gem_saved({"static_conf_logits": np.zeros((T, 3))}) is None
     assert gem_runner.extract_foot_contact_from_gem_saved({"pred_soma_params_global": {}}) is None
@@ -160,3 +216,12 @@ def test_action_recipe_foot_contact_grounding_validation() -> None:
         strat.validate_action_recipe({**base, "foot_contact_low": 0.8, "foot_contact_high": 0.5}, solver="coupled_ik")
     with pytest.raises(ValueError, match="foot_contact_high"):
         strat.validate_action_recipe({**base, "foot_contact_high": 1.2}, solver="coupled_ik")
+
+    # solver="fbx" must fail closed on all three Slice 4 keys
+    for key, val in (
+        ("use_foot_contact_grounding", True),
+        ("foot_contact_low", 0.2),
+        ("foot_contact_high", 0.7),
+    ):
+        with pytest.raises(ValueError, match="Unknown or unsupported ActionRecipe key"):
+            strat.validate_action_recipe({"fbx": "walk.fbx", key: val}, solver="fbx")
