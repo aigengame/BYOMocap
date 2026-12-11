@@ -429,8 +429,6 @@ def retarget_decoupled_action(
     base.reset_all_ctrl_bones(arm)
     arm.animation_data.action = None
     sole_zs = []
-    sole_zl_list = []
-    sole_zr_list = []
     mocap_frames = []
     j3_wl_arr = np.zeros((target_frames, 3), dtype=np.float64)
     j3_wr_arr = np.zeros((target_frames, 3), dtype=np.float64)
@@ -451,8 +449,6 @@ def retarget_decoupled_action(
 
         zl = (mw @ arm.pose.bones[foot_l_def].head).z - sole_offsets["L"]
         zr = (mw @ arm.pose.bones[foot_r_def].head).z - sole_offsets["R"]
-        sole_zl_list.append(zl)
-        sole_zr_list.append(zr)
         sole_zs.append(min(zl, zr))
 
         wl_gv = R_yaw @ (base.R_GV2BL @ Vector((float(j3[t, idx_hand_l, 0]), float(j3[t, idx_hand_l, 1]), float(j3[t, idx_hand_l, 2]))))
@@ -474,13 +470,7 @@ def retarget_decoupled_action(
             }
         )
 
-    if fc_weights is not None:
-        contact_soles = [sole_zl_list[t] for t in range(target_frames) if fc_weights[t, 0] >= 0.5] + [
-            sole_zr_list[t] for t in range(target_frames) if fc_weights[t, 1] >= 0.5
-        ]
-        dz_gnd = 0.002 - (float(np.median(contact_soles)) if contact_soles else float(np.percentile(sole_zs, 10)))
-    else:
-        dz_gnd = 0.002 - float(np.percentile(sole_zs, 10))
+    dz_gnd = 0.002 - float(np.percentile(sole_zs, 10))
     w_mid_z_ref = float(np.mean([0.5 * (m["W_r"].z + m["W_l"].z) + dz_gnd for m in mocap_frames]))
 
     # Dispatch WeaponTrajectoryStrategy via StrategyRegistry (zero scattered if/elif!)

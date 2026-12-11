@@ -18,6 +18,7 @@
     "plane_z": 0.92,
     "plane_z_blend": 0.45,
     "xy_motion_scale": 0.65,
+    "denoise_mode": "adaptive",
     "smooth_sigma": 0.9,
     "palm_weight": 70.0,
     "conf_gate_palm": true,
@@ -48,6 +49,7 @@
     "min_sep": 0.22,
     "max_sep": 0.58,
     "xy_motion_scale": 0.55,
+    "denoise_mode": "adaptive",
     "smooth_sigma": 0.8,
     "palm_weight": 80.0,
     "conf_gate_palm": true,
@@ -60,8 +62,9 @@
     "use_video_jump": false,
     "use_video_pitch": false,
     "plant_both_feet": false,
+    "use_foot_contact_grounding": true,
     "posture_modifiers": ["clavicle_shrug", "overhead_torso_align", "weapon_floor_clamp"],
     "gate4_contract": "vertical_cleave",
-    "notes": "Commercial-clean GEM-SOMA pure-3D leap slam example (zero external 2D video jump/pitch priors; plant_both_feet=false preserves native 3D leap arc; overhead_torso_align is retained for recipe parity and stays inactive while use_video_pitch=false)."
+    "notes": "Commercial-clean GEM-SOMA pure-3D leap slam example (zero external 2D video jump/pitch priors; speed-adaptive zero-phase denoise + native foot_contact_prob C1 grounding brings min_sole_cm within Gate-4 bounds while preserving airborne leap arc)."
   }
 ]

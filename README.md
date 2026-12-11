@@ -172,6 +172,11 @@ Both backends run on the same 1080p Jet clips into the same Headless Blender 5.2
 | **`gem_soma`** (`somaskel77`) | **`commercial_clean`** *(conditional on NVIDIA Open Model + Meta SAM/DINOv3 terms)* | `1.65 cm` / **`10.44 cm/s (-16.8%)`** / `9.22 m/s²` | **`0.00 / 0.26 cm`** | `7.64 cm` / **`26.33 cm/s (-30.7%)`** | **`100.0% / 100.0%`** | Commercial game shipping (`--backend gem_soma --commercial-only`; untuned clips fail Gate-4 G2 on Thrust `min_chest=7.2 cm` & Leap `wb_R=85.3°` / `min_sole=-3.8 cm` and benefit from per-clip tuning) |
 | **`flowhmr_wilor`** (`smplh`) | `research_noncommercial` | **`1.33 cm`** / `12.55 cm/s` / **`4.61 m/s²`** | `0.00 / 0.33 cm` | **`0.13 cm`** / `37.98 cm/s` | `58.1% / 65.6%` | Research default: pure-3D Leap Slam Gate-4 **PASS**; Thrust misses wrist bound by `4°` |
 
+> **Empirically Validated Domain-3 Optimizations ([Issue #36](https://github.com/aigengame/BYOMocap/issues/36), [full 2×2 E2E table](docs/EXTRACTION_BACKENDS.md#5-issue-36-live-22-e2e-optimization-benchmark--promoted-defaults))**:
+> - **Speed-Adaptive Zero-Phase Denoise (`denoise_mode: "adaptive"`)**: Promoted in `configs/examples/thrust_leap_slam*.json`—cuts low-speed hips jitter by **`23–71%`** across 24 fps `flowhmr_wilor` and 30 fps `gem_soma` while raising peak wrist-velocity retention by **`+7.1 to +13.7 pp`** (`ActionRecipe` schema default remains `"fixed"` for backward compatibility).
+> - **Native Foot-Contact Grounding (`use_foot_contact_grounding: true`)**: Promoted for airborne `gem_soma` Leap Slam—real Colab L4 `GEM-X` `foot_contact_prob` brings pure-3D `min_sole_cm` from `-4.9 cm` (FAIL) to **`-1.4 cm` (Gate-4 PASS)** on the procedural test rig, while grounded lunges (`Thrust`) retain `plant_both_feet: true` (`+0.2 cm`).
+> - **Standalone 2D Weapon Prior & `SourceCam` Overlay QA**: `extract_weapon_prior.py` restores `gem_soma` overhead cleave elevation (`39.5° → 87.2°`), and bundled `showcase/data/*_gem_soma_canonical_v3.npz` now carry live Colab L4 `cam_*` metadata for matched-camera `SourceCam` overlay QA.
+
 ---
 
 ## Why BYOMocap?

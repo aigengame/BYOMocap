@@ -1077,23 +1077,13 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
     proj_proc = _run_blender(blender_bin, ["--python", str(cam_probe_script)])
     assert "BLENDER_SOURCECAM_PROJ_OK=1" in proj_proc.stdout
 
-    cam_npz = tmp_path / "thrust_gem_with_cam_v3.npz"
-    m_cam = mc.load_canonical_motion(real_gem_npz)
-    W, H = 1920, 1080
-    K_test = np.array([[1500.0, 0.0, 960.0], [0.0, 1500.0, 540.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    C_yup = m_cam.root_transl[0] + np.array([1.8, 0.5, 2.4], dtype=np.float64)
-    z_cv = m_cam.root_transl[0] - C_yup
-    z_cv /= np.linalg.norm(z_cv)
-    x_cv = np.cross(z_cv, np.array([0.0, 1.0, 0.0]))
-    x_cv /= np.linalg.norm(x_cv)
-    y_cv = np.cross(z_cv, x_cv)
-    R_w2c = np.vstack([x_cv, y_cv, z_cv])
-    t_w2c = -(R_w2c @ C_yup)
-    m_cam.cam_K = K_test
-    m_cam.cam_R_w2c = R_w2c
-    m_cam.cam_t_w2c = t_w2c
-    m_cam.cam_wh = (W, H)
-    mc.save_canonical_motion_v3(m_cam, cam_npz)
+    # Use real bundled Colab L4 GEM-SOMA NPZ directly (already carries real cam_* metadata!)
+    m_real_cam = mc.load_canonical_motion(real_gem_npz)
+    assert m_real_cam.has_camera is True
+    cam_npz = real_gem_npz
+    nocam_npz = tmp_path / "thrust_gem_nocam_v3.npz"
+    m_real_cam.cam_K = m_real_cam.cam_R_w2c = m_real_cam.cam_t_w2c = m_real_cam.cam_wh = None
+    mc.save_canonical_motion_v3(m_real_cam, nocam_npz)
 
     # Deliberately omit `yaw_deg` (auto-yaw) and use a sub-clip [10..40] + timing_knots to verify REV-3 & REV-4
     thrust_video = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
@@ -1233,7 +1223,7 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
             "--rig-profile",
             str(canonical_profile),
             "--motion-npz",
-            str(real_gem_npz),
+            str(nocam_npz),
             "--source-video",
             str(thrust_video),
             "--out-dir",
@@ -1253,20 +1243,24 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
     #     - Verifies asymmetric single-foot grounding (REV-1), QUATERNION-mode Tier-3 safety (REV-4),
     #       use_video_jump + use_foot_contact_grounding composition (REV-2), and graceful degradation.
     real_gem_leap_npz = REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz"
+    m_real_fc = mc.load_canonical_motion(real_gem_leap_npz)
+    assert m_real_fc.has_foot_contact is True
+    # Stripped copy without foot_contact_prob to verify graceful degradation
+    nofc_npz = tmp_path / "leap_slam_gem_nofc_v3.npz"
+    m_nofc = mc.load_canonical_motion(real_gem_leap_npz)
+    m_nofc.foot_contact_prob = None
+    mc.save_canonical_motion_v3(m_nofc, nofc_npz)
+
+    # Also build a clean airborne-ramp copy to verify naive plant_both_feet vs contact-guided airborne preservation
     fc_npz = tmp_path / "leap_slam_gem_with_contact_v3.npz"
     m_fc = mc.load_canonical_motion(real_gem_leap_npz)
-    # Construct smooth stance/airborne/landing contact probabilities from the clip's true jump phase:
-    # f0..15 stance/takeoff (grounded), f20..78 mid-air leap (airborne), f84..115 landing/recovery (grounded)
     T_fc = m_fc.num_frames
     p_fc = np.full((T_fc, 2), 0.95, dtype=np.float64)
     p_fc[20:79, :] = 0.05
-    # Smooth 4-frame ramps at takeoff (16..19) and landing (79..83)
     for k, f_idx in enumerate(range(16, 20)):
-        val = 0.95 - 0.90 * ((k + 1) / 5.0)
-        p_fc[f_idx, :] = val
+        p_fc[f_idx, :] = 0.95 - 0.90 * ((k + 1) / 5.0)
     for k, f_idx in enumerate(range(79, 84)):
-        val = 0.05 + 0.90 * ((k + 1) / 6.0)
-        p_fc[f_idx, :] = val
+        p_fc[f_idx, :] = 0.05 + 0.90 * ((k + 1) / 6.0)
     m_fc.foot_contact_prob = p_fc
     mc.save_canonical_motion_v3(m_fc, fc_npz)
 
@@ -1278,13 +1272,25 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
                 {
                     "tag": "ci_fc_base",
                     "action": "ci_fc_base",
-                    "npz": str(fc_npz),
+                    "npz": str(real_gem_leap_npz),
                     "target_frames": 40,
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "sagittal_cleave",
                     "front_hand": "R",
                     "plant_both_feet": False,
                     "use_foot_contact_grounding": False,
+                    "gate4_contract": "vertical_cleave",
+                },
+                {
+                    "tag": "ci_fc_real_guided",
+                    "action": "ci_fc_real_guided",
+                    "npz": str(real_gem_leap_npz),
+                    "target_frames": 40,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "sagittal_cleave",
+                    "front_hand": "R",
+                    "plant_both_feet": False,
+                    "use_foot_contact_grounding": True,
                     "gate4_contract": "vertical_cleave",
                 },
                 {
@@ -1314,7 +1320,7 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
                 {
                     "tag": "ci_fc_degrade",
                     "action": "ci_fc_degrade",
-                    "npz": str(real_gem_leap_npz),
+                    "npz": str(nofc_npz),
                     "target_frames": 40,
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "sagittal_cleave",
@@ -1353,12 +1359,14 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
     assert "degrading to legacy grounding" in fc_proc.stdout
 
     sc_fc_base = json.loads((eval_fc / "ci_fc_ci_fc_base_scorecard.json").read_text(encoding="utf-8"))
+    sc_fc_real_guided = json.loads((eval_fc / "ci_fc_ci_fc_real_guided_scorecard.json").read_text(encoding="utf-8"))
     sc_fc_guided = json.loads((eval_fc / "ci_fc_ci_fc_guided_scorecard.json").read_text(encoding="utf-8"))
     sc_fc_degrade = json.loads((eval_fc / "ci_fc_ci_fc_degrade_scorecard.json").read_text(encoding="utf-8"))
 
     # Baseline reproduces GEM-SOMA Leap Slam landing/stance penetration (< -2.0 cm)
     assert sc_fc_base["G2_biomechanics"]["min_sole_cm"] < -2.0
-    # Contact-guided C1 grounding brings min_sole_cm squarely inside Gate-4 bounds (>= -2.0 cm)
+    # Real Colab L4 GEM-X foot_contact_prob AND synthetic ramp both bring min_sole_cm within Gate-4 bounds (>= -2.0 cm)
+    assert sc_fc_real_guided["G2_biomechanics"]["min_sole_cm"] >= -2.0
     assert sc_fc_guided["G2_biomechanics"]["min_sole_cm"] >= -2.0
     # Graceful degradation without foot_contact_prob matches legacy baseline min_sole_cm
     assert sc_fc_degrade["G2_biomechanics"]["min_sole_cm"] == pytest.approx(
