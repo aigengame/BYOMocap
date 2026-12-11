@@ -859,7 +859,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
                     "denoise_mode": "adaptive",
                     "denoise_tau_still_s": 0.08,
                     "denoise_tau_fast_s": 0.015,
-                    "denoise_v_ref_mps": 1.2,
+                    "denoise_v_ref_mps": 0.5,
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "linear_thrust",
                     "front_hand": "R",

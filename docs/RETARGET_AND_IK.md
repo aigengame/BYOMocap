@@ -4,9 +4,9 @@
 In monocular 3D human recovery, even a small `2–3 cm` relative Z-depth error between left and right wrists (`~30 cm` apart) is amplified by a **~7× lever arm** on a `2.1 m` staff or polearm — causing the weapon tip to whip `15–20 cm` off-plane, hands to detach from the shaft, or wrists to snap past anatomical limits.
 
 **BYOMocap** solves this with a two-layer decoupled solver (`scripts/local/retarget_coupled_ik.py` + `scripts/local/ik_core.py`):
-1. **Pass 1 (Authentic Body Prior)**: Maps SMPL-H `global_orient`, `body_pose`, and `transl` from Y-up to Blender Z-up using exact T-pose→A-pose rest-alignment matrices (`ik_core.compute_rest_alignment`), preserving authentic pelvis lunge, spine torque, and head gaze.
+1. **Pass 1 (Temporal Denoise & Authentic Body Prior)**: Applies the registered `denoise_mode` (`fixed` via `smooth_sigma`, or FPS-invariant speed-adaptive zero-phase `adaptive` in `motion_filters.py`) to canonical positions, root translation, and SO(3) rotations, then maps Y-up world poses to Blender Z-up using exact T-pose→A-pose rest-alignment matrices (`ik_core.compute_rest_alignment`), preserving authentic pelvis lunge, spine torque, and head gaze.
 2. **Pass 2 (Weapon-First Coupled IK & Foot Grounding)**:
-   - Stabilizes `CTRL-weapon` via a registered `weapon_strategy` (`planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, `wrist_diff`, or a custom `--plugin` strategy) with smooth Gaussian filtering (`smooth_sigma` / `dir_smooth_sigma`) and weapon dimensions read strictly from `RigProfile["weapon_spec"]`.
+   - Stabilizes `CTRL-weapon` via a registered `weapon_strategy` (`planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, `wrist_diff`, or a custom `--plugin` strategy) with weapon-direction smoothing (`dir_smooth_sigma`) and weapon dimensions read strictly from `RigProfile["weapon_spec"]`.
    - Slides grip targets (`MCH-grip.R` / `MCH-grip.L`) along the weapon's local `+Y` shaft rail with reachability clamping (`l_reach_ratio`).
    - Solves **3-iteration closed-loop analytical 2-bone arm IK** (0.0° elbow axial twist by construction, live clavicle lift convergence, WiLoR palm-normal guidance, cylindrical torso clearance, and temporal elbow/palm continuity).
    - Solves **2-bone analytical leg IK** (`ground_both_feet_2bone_ik`) on grounded frames so both soles rest flush at `Z = +0.002 m` without toe burial or floating feet.
@@ -147,6 +147,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 1. **Tier 1 — Declarative CLI & Config (recommended default)**: Downstream game repositories keep pure data (`RigProfile`, `SourceProfile`, `ActionRecipe`, `Gate4Contract`) and invoke `retarget_coupled_ik.py`, `retarget_fbx.py`, and `validate_motion.py` as stateless build steps.
 2. **Tier 2 — Strategy Plugin Injection (`--plugin <module.py>`)**: When a game needs bespoke weapon kinematics, posture modifiers, or Gate-4 rules without modifying BYOMocap source, write a small Python plugin exporting `register(registry)` and pass `--plugin path/to/my_strategies.py`:
    ```python
+   import motion_filters as mf
    import numpy as np
    import retarget_strategies as strat
 
@@ -169,8 +170,22 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
            return
        # Adjust CTRL-* pose bones in place (e.g., upper-body anticipation lean)
 
+   def my_denoise(
+       joint_pos_world: np.ndarray,
+       joint_rot_world: np.ndarray,
+       root_transl: np.ndarray,
+       fps: float,
+       cfg: dict,
+   ) -> mf.DenoisedMotion:
+       return mf.DenoisedMotion(
+           joint_pos_world=joint_pos_world.copy(),
+           joint_rot_world=joint_rot_world.copy(),
+           root_transl=root_transl.copy(),
+       )
+
    def register(registry: strat.StrategyRegistry) -> None:
        registry.register_weapon_strategy("mygame:dual_blade", my_dual_blade_strategy)
+       registry.register_denoise_strategy("mygame:passthrough", my_denoise)
        registry.register_posture_modifier("mygame:forward_lean", my_lean_modifier)
        registry.register_gate4_contract("mygame:boss_slash", {"min_sweep_az_deg": 90.0, "max_active_elev_deg": 35.0})
    ```
@@ -182,10 +197,10 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 |---|---|
 | `RigProfile` | Target skeleton contract (`def_bones`, `ctrl_bones`, `finger_bones`, `weapon_spec`, `footwear_meshes`, `export_names`). |
 | `SourceProfile` | External FBX/mocap skeleton mapping (`body_map`, `finger_map`, prefix rules, facing/leg reference bones). |
-| `ActionRecipe` | Unified per-clip JSON recipe (`arm_mode`, `weapon_strategy`, `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`, `gate4_contract`). |
+| `ActionRecipe` | Unified per-clip JSON recipe (`arm_mode`, `weapon_strategy`, `denoise_mode`, `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`, `gate4_contract`). |
 | `arm_mode` | `fk` · `ik-hand` · `weapon-carry` · `weapon-2hand`. |
 | `weapon_strategy` | `StrategyRegistry` key for `weapon-2hand` (`wrist_diff`, `planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, or plugin key). |
-| `denoise_mode` | `StrategyRegistry` temporal denoise policy for canonical motion (`fixed` default via `smooth_sigma`; `adaptive` FPS-invariant zero-phase filter via `denoise_tau_still_s` / `denoise_tau_fast_s` / `denoise_v_ref_mps` / `denoise_vel_smooth_s`; or custom `--plugin` key via `register_denoise_strategy`). |
+| `denoise_mode` | `StrategyRegistry` temporal filter for canonical motion: `fixed` (default, `smooth_sigma`), `adaptive` (`denoise_tau_still_s`, `denoise_tau_fast_s`, `denoise_v_ref_mps`), or a `--plugin` key (`register_denoise_strategy`). |
 | `finger_mode` | `retarget` (30-bone source retarget) · `preset` (`Grip_Tight`, `Grip_Slide`, `Grip_ThumbSupport`, `Grip_Open`). |
 | `root_motion` | `in-place` · `root-xy` · `root-xyz` · `hips`. |
 | `foot_ik` | `none` · `ground` · `plant-lock`. |
@@ -194,11 +209,11 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | `StrategyPlugin` | External `.py` module exposing `register(registry)` loaded via `--plugin`. |
 | `FrameSolverState` | Explicit per-action transient continuity state (`prev_palms`, `prev_eul`). |
 
-| `ActionRecipe` Field | `retarget_coupled_ik.py` (AI Video / SMPL-H `.npz`) | `retarget_fbx.py` (FBX / Mixamo) |
+| `ActionRecipe` Field | `retarget_coupled_ik.py` (`CanonicalMotion v3` / legacy SMPL-H `.npz`) | `retarget_fbx.py` (FBX / Mixamo) |
 |---|---|---|
 | `arm_mode` | `fk`, `ik-hand`, `weapon-carry`, `weapon-2hand` (default: `weapon-2hand`) | `fk`, `ik-hand`, `weapon-carry` (optional `carry_yaw_deg` / `carry_pitch_deg` / `carry_roll_deg` / `carry_min_lateral_m` 3-DOF IK carry), `weapon-2hand` (default: `fk`) |
 | `weapon_strategy` | All 9 built-ins + `--plugin` (default: `planar_fit`) | All 9 built-ins + `--plugin` (default: `wrist_diff`; `sagittal_cleave` falls back to smoothed wrist axis when `video_weapon_pitch_deg` is absent) |
-| `denoise_mode` | `fixed` (default, bit-for-bit legacy `smooth_sigma`), `adaptive` (FPS-invariant zero-phase SO(3) + position filter in `motion_filters.py`), or `--plugin` (`register_denoise_strategy`) | N/A (FBX clips keep native optical keyframes) |
+| `denoise_mode` | `fixed` (default, bit-for-bit legacy `smooth_sigma`), `adaptive` (FPS-invariant zero-phase SO(3) + position filter in `motion_filters.py`), or `--plugin` (`register_denoise_strategy`) | Unsupported (FBX clips keep native optical keyframes; `denoise_*` keys fail closed with `ValueError`) |
 | `finger_mode` | Preset + optional WiLoR `finger_curl` modulation (`r_preset`/`l_preset`) | `retarget` (30-bone FBX fingers, default) or `preset` (`r_preset`/`l_preset`) |
 | `root_motion` | SMPL hips translation (`xy_motion_scale` + optional `use_video_jump`) | `in-place` (default), `root-xy`, `root-xyz`, `hips` |
 | `foot_ik` | Dual-foot grounding (`plant_both_feet` + airborne C1 blend) | `none`, `ground` (default, optional `plant_both_feet`), `plant-lock` |

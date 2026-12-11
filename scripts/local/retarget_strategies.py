@@ -8,13 +8,14 @@ DDD Ubiquitous Language (shared across AI-video & FBX retargeters):
   - `RigProfile`        Target character skeleton + `weapon_spec` + export contract.
   - `SourceProfile`     External FBX/mocap source skeleton mapping & facing reference.
   - `ActionRecipe`      Declarative per-clip config (`arm_mode`, `weapon_strategy`,
-                        `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`,
-                        `gate4_contract`).
+                        `denoise_mode`, `finger_mode`, `root_motion`, `foot_ik`,
+                        `posture_modifiers`, `gate4_contract`).
   - `WeaponSpec`        Resolved weapon dimensions and control/deform bone names from
                         `RigProfile["weapon_spec"]` (zero hardcoded staff constants).
   - `StrategyRegistry`  Stateless-per-run registry of `weapon_strategy`,
-                        `posture_modifiers`, and `gate4_contract` entries, extensible via
-                        downstream `--plugin <module.py>` exporting `register(registry)`.
+                        `denoise_strategy`, `posture_modifiers`, and `gate4_contract`
+                        entries, extensible via downstream `--plugin <module.py>`
+                        exporting `register(registry)`.
   - `FrameSolverState`  Explicit per-action transient continuity state (`prev_palms`,
                         `prev_eul`), scoped strictly to a single action solve.
 """
@@ -22,11 +23,17 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 import numpy as np
+
+_STRAT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _STRAT_DIR not in sys.path:
+    sys.path.insert(0, _STRAT_DIR)
 
 import motion_filters as mf
 
@@ -116,7 +123,6 @@ COUPLED_IK_RECIPE_KEYS = frozenset(
         "denoise_tau_fast_s",
         "denoise_tau_still_s",
         "denoise_v_ref_mps",
-        "denoise_vel_smooth_s",
         "f_end",
         "f_start",
         "gate4_contract",
@@ -1326,27 +1332,13 @@ def validate_action_recipe(
         out.setdefault("plant_min_frames", 3)
         out.setdefault("plant_blend_frames", 2)
     else:
-        if out.get("smooth_sigma") is not None:
-            raw_sig = out["smooth_sigma"]
-            if isinstance(raw_sig, bool) or not isinstance(raw_sig, (int, float)):
-                raise ValueError(f"smooth_sigma must be a finite number >= 0, got {raw_sig!r}")
-            sig_val = float(raw_sig)
-            if not math.isfinite(sig_val) or sig_val < 0.0:
-                raise ValueError(f"smooth_sigma must be >= 0, got {sig_val}")
-
         raw_denoise = out.get("denoise_mode", mf.DEFAULT_DENOISE_MODE)
         if not isinstance(raw_denoise, str) or not raw_denoise.strip():
             raise ValueError(f"denoise_mode must be a non-empty string, got {raw_denoise!r}")
         denoise_mode = raw_denoise.strip()
-        if registry is not None:
-            registry.get_denoise_strategy(denoise_mode)
-        elif denoise_mode not in BUILTIN_DENOISE_STRATEGIES:
-            raise ValueError(
-                f"Unknown denoise_mode={denoise_mode!r}; built-in: {BUILTIN_DENOISE_STRATEGIES} "
-                "(pass --plugin with a StrategyRegistry for custom denoise strategies)"
-            )
+        reg.get_denoise_strategy(denoise_mode)
         out["denoise_mode"] = denoise_mode
-        # Validate optional adaptive denoise parameters (fail-closed on bad types, negatives, or tau_fast > tau_still)
+        # Validate smooth_sigma and optional adaptive denoise parameters (fail-closed)
         mf.DenoiseConfig.from_recipe(out)
 
     return out

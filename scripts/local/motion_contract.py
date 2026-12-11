@@ -297,7 +297,7 @@ def quat_wxyz_to_mat3(q: np.ndarray) -> np.ndarray:
     return R
 
 
-def _enforce_quat_continuity(q_seq: np.ndarray) -> np.ndarray:
+def enforce_quat_continuity(q_seq: np.ndarray) -> np.ndarray:
     """Flip quaternion signs along axis 0 so consecutive frames stay in the same hemisphere."""
     out = np.asarray(q_seq, dtype=np.float64).copy()
     if out.shape[0] <= 1:
@@ -306,6 +306,9 @@ def _enforce_quat_continuity(q_seq: np.ndarray) -> np.ndarray:
         dots = np.sum(out[t] * out[t - 1], axis=-1, keepdims=True)
         out[t] = np.where(dots < 0.0, -out[t], out[t])
     return out
+
+
+_enforce_quat_continuity = enforce_quat_continuity
 
 
 def resample_quats_to_mat3(q_cont: np.ndarray, grid: np.ndarray) -> np.ndarray:
@@ -323,7 +326,7 @@ def resample_quats_to_mat3(q_cont: np.ndarray, grid: np.ndarray) -> np.ndarray:
 
 def resample_rotations_at_grid(rot_mats: np.ndarray, grid: np.ndarray) -> np.ndarray:
     """Resample SO(3) rotation matrices `(T, J, 3, 3)` onto `grid` in hemisphere-continuous quaternion space."""
-    q = _enforce_quat_continuity(mat3_to_quat_wxyz(rot_mats))
+    q = enforce_quat_continuity(mat3_to_quat_wxyz(rot_mats))
     return resample_quats_to_mat3(q, grid)
 
 
@@ -334,7 +337,7 @@ def smooth_and_resample_rotations(
     sigma: float = 1.2,
 ) -> np.ndarray:
     """Gaussian-smooth and resample rotation matrix sequences `(T, J, 3, 3)` on SO(3)."""
-    q = _enforce_quat_continuity(mat3_to_quat_wxyz(rot_mats))  # (T, J, 4)
+    q = enforce_quat_continuity(mat3_to_quat_wxyz(rot_mats))  # (T, J, 4)
     if sigma > 0.05 and len(q) >= 5:
         rad = max(2, int(math.ceil(3.0 * sigma)))
         x = np.arange(-rad, rad + 1, dtype=np.float64)
