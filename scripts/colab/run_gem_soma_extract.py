@@ -20,9 +20,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
-from urllib.request import urlretrieve
+from urllib.request import urlopen
 from zipfile import ZipFile
 
 import numpy as np
@@ -33,6 +34,7 @@ LOCAL_DIR = REPO_ROOT / "scripts" / "local"
 if str(LOCAL_DIR) not in sys.path:
     sys.path.insert(0, str(LOCAL_DIR))
 
+import compare_extractions as ce  # noqa: E402
 import motion_contract as mc  # noqa: E402
 
 YOLOX_HUMANART_URL = (
@@ -56,11 +58,84 @@ GEM_WEIGHT_FILES = (
 def default_work_dir() -> Path:
     if os.access("/content", os.W_OK):
         return Path("/content/work_gem_soma")
-    return Path("./work_gem_soma")
+    return Path("./work/gem_soma")
 
 
-def _run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
+def _link_or_copy(src: Path, dst: Path) -> None:
+    """Link or copy a cached file safely across POSIX/Windows, cleaning broken symlinks first."""
+    if dst.is_symlink() and not dst.exists():
+        dst.unlink()
+    if os.name == "nt":
+        shutil.copy2(src, dst)
+        return
+    try:
+        dst.symlink_to(src.resolve())
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _pip_install(packages: list[str], *, cwd: Path | None = None) -> None:
+    """Install packages into `sys.executable`, preferring `uv pip` inside uv-managed venvs."""
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        _run([uv_bin, "pip", "install", "--python", sys.executable, "-q", *packages], cwd=cwd)
+    else:
+        _run([sys.executable, "-m", "pip", "install", "-q", *packages], cwd=cwd)
+
+
+def _resolve_gem_infer_cmd() -> list[str]:
+    """Resolve `gem-infer` from the active Python environment before falling back to `$PATH`."""
+    bin_dir = Path(sys.executable).resolve().parent
+    names = ("gem-infer.exe", "gem-infer") if os.name == "nt" else ("gem-infer",)
+    for name in names:
+        cand = bin_dir / name
+        if cand.is_file():
+            return [str(cand)]
+    found = shutil.which("gem-infer")
+    if found:
+        return [found]
+    return [sys.executable, "-m", "gem.inference"]
+
+
+def _query_gpu_used_mib() -> float | None:
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return None
+    try:
+        out = subprocess.check_output(
+            [smi, "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=5,
+        )
+        vals = [float(line.strip()) for line in out.splitlines() if line.strip()]
+        return max(vals) if vals else None
+    except Exception:
+        return None
+
+
+def _run(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    track_vram: bool = False,
+) -> float | None:
     print(f"$ {' '.join(cmd)}", flush=True)
+    peak_mib: list[float] = []
+    stop_evt = threading.Event()
+    sampler: threading.Thread | None = None
+
+    if track_vram:
+        def _poll() -> None:
+            while not stop_evt.is_set():
+                used = _query_gpu_used_mib()
+                if used is not None:
+                    peak_mib.append(used)
+                stop_evt.wait(0.5)
+
+        sampler = threading.Thread(target=_poll, daemon=True)
+        sampler.start()
+
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd) if cwd else None,
@@ -71,11 +146,17 @@ def _run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None 
         bufsize=1,
     )
     assert proc.stdout is not None
-    for line in proc.stdout:
-        print(line, end="", flush=True)
-    rc = proc.wait()
+    try:
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+        rc = proc.wait()
+    finally:
+        if sampler is not None:
+            stop_evt.set()
+            sampler.join(timeout=2.0)
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd)
+    return round(max(peak_mib) / 1024.0, 2) if peak_mib else None
 
 
 def _ensure_gem_installed(work_dir: Path) -> Path:
@@ -88,10 +169,10 @@ def _ensure_gem_installed(work_dir: Path) -> Path:
     importlib.invalidate_caches()
 
     if importlib.util.find_spec("gem") is None or importlib.util.find_spec("soma") is None:
-        _run([sys.executable, "-m", "pip", "install", "-q", "-e", ".[video]"], cwd=gem_repo)
+        _pip_install(["-e", ".[video]"], cwd=gem_repo)
         importlib.invalidate_caches()
     if importlib.util.find_spec("huggingface_hub") is None:
-        _run([sys.executable, "-m", "pip", "install", "-q", "huggingface_hub"])
+        _pip_install(["huggingface_hub"])
         importlib.invalidate_caches()
     return gem_repo
 
@@ -107,8 +188,6 @@ def _ensure_weights_and_soma_assets(
 
     weights_dir = gem_repo / "weights"
     weights_dir.mkdir(parents=True, exist_ok=True)
-    soma_dir = Path(soma_assets_override).resolve() if soma_assets_override else (gem_repo / "assets" / "soma")
-    soma_dir.mkdir(parents=True, exist_ok=True)
 
     cache_weights = (drive_root / "gem_soma" / "weights") if drive_root and drive_root.exists() else None
     cache_soma = (drive_root / "gem_soma" / "soma_v0.3.3") if drive_root and drive_root.exists() else None
@@ -118,7 +197,7 @@ def _ensure_weights_and_soma_assets(
         if dst.is_file():
             continue
         if cache_weights and (cache_weights / fname).is_file():
-            dst.symlink_to((cache_weights / fname).resolve())
+            _link_or_copy(cache_weights / fname, dst)
             print(f"[CACHE-LINK] {dst.name}", flush=True)
             continue
         print(f"[HF-DOWNLOAD] nvidia/GEM-X :: {fname}", flush=True)
@@ -130,34 +209,50 @@ def _ensure_weights_and_soma_assets(
     yolox_dst = weights_dir / "yolox_humanart.onnx"
     if not yolox_dst.is_file():
         if cache_weights and (cache_weights / "yolox_humanart.onnx").is_file():
-            yolox_dst.symlink_to((cache_weights / "yolox_humanart.onnx").resolve())
+            _link_or_copy(cache_weights / "yolox_humanart.onnx", yolox_dst)
             print("[CACHE-LINK] yolox_humanart.onnx", flush=True)
         else:
-            zip_tmp = weights_dir / "yolox_humanart.zip"
+            zip_tmp = weights_dir / "yolox_humanart.zip.tmp"
+            onnx_tmp = weights_dir / "yolox_humanart.onnx.tmp"
             print(f"[DOWNLOAD] {YOLOX_HUMANART_URL}", flush=True)
-            urlretrieve(YOLOX_HUMANART_URL, zip_tmp)
-            with ZipFile(zip_tmp) as zf:
-                member = next(n for n in zf.namelist() if n.endswith("/end2end.onnx") or n == "end2end.onnx")
-                with zf.open(member) as src, yolox_dst.open("wb") as out_f:
-                    shutil.copyfileobj(src, out_f)
-            zip_tmp.unlink(missing_ok=True)
+            try:
+                with urlopen(YOLOX_HUMANART_URL, timeout=120) as resp, zip_tmp.open("wb") as z_out:
+                    shutil.copyfileobj(resp, z_out)
+                with ZipFile(zip_tmp) as zf:
+                    member = next(n for n in zf.namelist() if n.endswith("/end2end.onnx") or n == "end2end.onnx")
+                    with zf.open(member) as src, onnx_tmp.open("wb") as out_f:
+                        shutil.copyfileobj(src, out_f)
+                os.replace(onnx_tmp, yolox_dst)
+            finally:
+                zip_tmp.unlink(missing_ok=True)
+                onnx_tmp.unlink(missing_ok=True)
             if cache_weights:
                 cache_weights.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(yolox_dst, cache_weights / "yolox_humanart.onnx")
 
-    for fname in SOMA_ASSET_FILES:
-        dst = soma_dir / fname
-        if dst.is_file():
-            continue
-        if cache_soma and (cache_soma / fname).is_file():
-            dst.symlink_to((cache_soma / fname).resolve())
-            print(f"[CACHE-LINK] soma/{fname}", flush=True)
-            continue
-        print(f"[HF-DOWNLOAD] nvidia/SOMA-X@v0.3.3 :: {fname}", flush=True)
-        hf_hub_download(repo_id="nvidia/SOMA-X", filename=fname, revision="v0.3.3", local_dir=str(soma_dir))
-        if cache_soma:
-            cache_soma.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(dst, cache_soma / fname)
+    if soma_assets_override:
+        soma_dir = Path(soma_assets_override).resolve()
+        missing = [fname for fname in SOMA_ASSET_FILES if not (soma_dir / fname).is_file()]
+        if missing:
+            raise FileNotFoundError(
+                f"Explicit --soma-assets directory {soma_dir} is missing required SOMA v0.3.3 file(s): {missing}"
+            )
+    else:
+        soma_dir = gem_repo / "assets" / "soma"
+        soma_dir.mkdir(parents=True, exist_ok=True)
+        for fname in SOMA_ASSET_FILES:
+            dst = soma_dir / fname
+            if dst.is_file():
+                continue
+            if cache_soma and (cache_soma / fname).is_file():
+                _link_or_copy(cache_soma / fname, dst)
+                print(f"[CACHE-LINK] soma/{fname}", flush=True)
+                continue
+            print(f"[HF-DOWNLOAD] nvidia/SOMA-X@v0.3.3 :: {fname}", flush=True)
+            hf_hub_download(repo_id="nvidia/SOMA-X", filename=fname, revision="v0.3.3", local_dir=str(soma_dir))
+            if cache_soma:
+                cache_soma.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dst, cache_soma / fname)
 
     cfg_yaml = weights_dir / "body_video_native77.yaml"
     if not cfg_yaml.is_file():
@@ -170,19 +265,24 @@ def align_soma_fk_transforms(
     rest_tf_np: np.ndarray,
     joints_w: np.ndarray,
     *,
+    rest_pos_w: np.ndarray | None = None,
     max_tol_m: float = 1e-3,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Align SOMA-X `transforms` `(T, 77|78, 4, 4)` with public 77-joint `joints` `(T, 77, 3)`.
 
     SOMA-X 0.3.3 prepends an internal scene-root entry at index 0 of `transforms` (78 entries total)
     while `joints` exposes the 77 public SOMA joints (indices 1..77). Slices index 0 when present
-    and enforces strict numerical translation agreement against `joints_w`.
+    and enforces strict shape and numerical translation agreement against `joints_w` (and `rest_pos_w`).
     """
     tf_aligned = np.asarray(tf_np, dtype=np.float64)
     rest_aligned = np.asarray(rest_tf_np, dtype=np.float64)
     j_ref = np.asarray(joints_w, dtype=np.float64)
+    if j_ref.ndim != 3 or j_ref.shape[2] != 3:
+        raise ValueError(f"Expected joints_w shape (T, J, 3), got {j_ref.shape}")
     if tf_aligned.ndim != 4 or tf_aligned.shape[-2:] != (4, 4):
         raise ValueError(f"Expected transforms shape (T, J, 4, 4), got {tf_aligned.shape}")
+    if tf_aligned.shape[0] != j_ref.shape[0]:
+        raise ValueError(f"Frame count mismatch: transforms T={tf_aligned.shape[0]} vs joints T={j_ref.shape[0]}")
     if rest_aligned.ndim != 3 or rest_aligned.shape[-2:] != (4, 4):
         raise ValueError(f"Expected rest_transforms shape (J, 4, 4), got {rest_aligned.shape}")
     if tf_aligned.shape[1] == j_ref.shape[1] + 1:
@@ -200,6 +300,16 @@ def align_soma_fk_transforms(
             f"SOMA-X `transforms` translation does not match `joints` (max_err={pos_align_err:.6f} m, "
             f"tf_shape={tf_aligned.shape}, joints_shape={j_ref.shape})."
         )
+    if rest_pos_w is not None:
+        rp = np.asarray(rest_pos_w, dtype=np.float64)
+        if rp.shape != (j_ref.shape[1], 3):
+            raise ValueError(f"Expected rest_pos_w shape ({j_ref.shape[1]}, 3), got {rp.shape}")
+        rest_err = float(np.max(np.abs(rest_aligned[:, :3, 3] - rp)))
+        if not np.isfinite(rest_err) or rest_err > max_tol_m:
+            raise RuntimeError(
+                f"SOMA-X `rest_transforms` translation does not match `rest_pos_w` (max_err={rest_err:.6f} m)."
+            )
+        pos_align_err = max(pos_align_err, rest_err)
     return tf_aligned, rest_aligned, pos_align_err
 
 
@@ -220,21 +330,25 @@ def export_gem_motion_pt_to_canonical_v3(
     fps_val = float(prediction_fps(saved))
     params_g = saved["pred_soma_params_global"]
 
-    # Ensure batch dim [1, T, ...]
-    def _ensure_bt(x: torch.Tensor) -> torch.Tensor:
+    def _ensure_bt(x: Any, *, expected_ndim_with_batch: int) -> torch.Tensor:
         t = torch.as_tensor(x, dtype=torch.float32)
-        if t.ndim == 2 and t.shape[-1] in (3, 57, 128, 228):
+        if t.ndim == expected_ndim_with_batch - 1:
             return t.unsqueeze(0)
-        if t.ndim == 3 and t.shape[-2:] == (76, 3):
-            return t.unsqueeze(0)
+        if t.ndim != expected_ndim_with_batch:
+            raise ValueError(f"Expected {expected_ndim_with_batch}D (or unbatched) tensor, got shape {tuple(t.shape)}")
         return t
 
     dev = torch.device(device if (device == "cpu" or torch.cuda.is_available()) else "cpu")
-    go = _ensure_bt(params_g["global_orient"]).to(dev)
-    bp = _ensure_bt(params_g["body_pose"]).to(dev)
-    ident = _ensure_bt(params_g["identity_coeffs"]).to(dev)
-    scales = _ensure_bt(params_g["scale_params"]).to(dev)
-    transl = _ensure_bt(params_g["transl"]).to(dev)
+    bp_raw = torch.as_tensor(params_g["body_pose"], dtype=torch.float32)
+    bp_target_ndim = 4 if (bp_raw.ndim >= 2 and bp_raw.shape[-1] == 3) else 3
+    go = _ensure_bt(params_g["global_orient"], expected_ndim_with_batch=3).to(dev)
+    bp = _ensure_bt(bp_raw, expected_ndim_with_batch=bp_target_ndim).to(dev)
+    ident = _ensure_bt(params_g["identity_coeffs"], expected_ndim_with_batch=3).to(dev)
+    scales = _ensure_bt(params_g["scale_params"], expected_ndim_with_batch=3).to(dev)
+    transl = _ensure_bt(params_g["transl"], expected_ndim_with_batch=3).to(dev)
+
+    if dev.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(dev)
 
     adapter = SomaFixedGs1BodyAdapter(
         SomaRuntimeConfig(
@@ -272,7 +386,14 @@ def export_gem_motion_pt_to_canonical_v3(
     finally:
         torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
+    fk_peak_vram_gb = (
+        round(float(torch.cuda.max_memory_allocated(dev)) / (1024.0 ** 3), 2)
+        if dev.type == "cuda"
+        else None
+    )
+
     joints_w = fk_out["joints"][0].detach().cpu().numpy().astype(np.float64)  # (T, 77, 3)
+    rest_pos_w = rest_out["joints"][0, 0].detach().cpu().numpy().astype(np.float64)  # (77, 3)
     tf_w = fk_out["transforms"]
     rest_tf = rest_out["transforms"]
     if tf_w is None or rest_tf is None:
@@ -282,10 +403,11 @@ def export_gem_motion_pt_to_canonical_v3(
         )
     tf_np = tf_w[0].detach().cpu().numpy().astype(np.float64)  # (T, 77|78, 4, 4)
     rest_tf_np = rest_tf[0, 0].detach().cpu().numpy().astype(np.float64)  # (77|78, 4, 4)
-    tf_np, rest_tf_np, pos_align_err = align_soma_fk_transforms(tf_np, rest_tf_np, joints_w)
+    tf_np, rest_tf_np, pos_align_err = align_soma_fk_transforms(
+        tf_np, rest_tf_np, joints_w, rest_pos_w=rest_pos_w
+    )
     rot_w = tf_np[:, :, :3, :3]  # (T, 77, 3, 3)
     rest_rot_w = rest_tf_np[:, :3, :3]  # (77, 3, 3)
-    rest_pos_w = rest_out["joints"][0, 0].detach().cpu().numpy().astype(np.float64)  # (77, 3)
     print(f"[SOMA-FK-ALIGN] transforms[1:] vs joints max_err={pos_align_err:.6f} m", flush=True)
 
     # Empirical coordinate sanity check on SOMA zero-pose
@@ -324,33 +446,13 @@ def export_gem_motion_pt_to_canonical_v3(
     )
     mc.save_canonical_motion_v3(motion_v3, out_canonical_npz)
 
-    # Standardized Domain 2 telemetry matching FlowHMR metrics
-    pos = motion_v3.joint_pos_world
-    i_hips = motion_v3.joint_index("hips")
-    i_fl = motion_v3.joint_index("foot.L")
-    i_fr = motion_v3.joint_index("foot.R")
-    ank_y = np.minimum(pos[:, i_fl, 1], pos[:, i_fr, 1])
-    k_edge = min(8, max(1, len(ank_y) // 4))
-    pel_xz = pos[:, i_hips, [0, 2]]
-    lunge_m = float(np.linalg.norm(pel_xz - pel_xz[0], axis=-1).max())
-    acc_body = np.diff(pos, n=2, axis=0) if len(pos) >= 3 else np.zeros((1, 1, 3))
-    body_jitter_mm = float(np.sqrt(np.mean(np.sum(acc_body ** 2, axis=-1))) * 1000.0)
-    h_conf = motion_v3.hand_conf if motion_v3.hand_conf is not None else np.zeros((len(pos), 2))
-
-    return {
-        "backend": "gem_soma",
-        "license_tier": "commercial_clean",
-        "T": int(motion_v3.num_frames),
-        "fps": round(float(fps_val), 3),
-        "floor_drift_cm": round(abs(float(np.median(ank_y[-k_edge:]) - np.median(ank_y[:k_edge]))) * 100.0, 2),
-        "floor_span_cm": round(float(ank_y.max() - ank_y.min()) * 100.0, 2),
-        "pelvis_lunge_span_m": round(lunge_m, 4),
-        "body_jitter_mm": round(body_jitter_mm, 2),
-        "hand_valid_ratio_L": round(float(np.mean(h_conf[:, 0] > 0.5)), 4),
-        "hand_valid_ratio_R": round(float(np.mean(h_conf[:, 1] > 0.5)), 4),
-        "postprocessed": bool(saved.get("postprocessing")),
-        "coordinate_check": coord_check,
-    }
+    # Standardized Domain 2 telemetry via shared SSOT helper (`compare_extractions`)
+    meta = ce.compute_domain2_metrics_from_motion(motion_v3, label="gem_soma")
+    meta["postprocessed"] = bool(saved.get("postprocessing"))
+    meta["coordinate_check"] = coord_check
+    if fk_peak_vram_gb is not None:
+        meta["fk_peak_vram_gb"] = fk_peak_vram_gb
+    return meta
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -401,24 +503,20 @@ def main(argv: list[str] | None = None) -> int:
     env = os.environ.copy()
     env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "0"
 
-    gem_infer_bin = shutil.which("gem-infer")
-    infer_cmd = (
-        [gem_infer_bin] if gem_infer_bin else [sys.executable, "-m", "gem.inference"]
-    ) + [
+    infer_cmd = _resolve_gem_infer_cmd() + [
         "motion-video",
         "--task", "body",
         "--input", str(video),
         "--config", str(cfg_yaml),
         "--device", args.device,
+        "--camera-mode", args.camera_mode,
         "--output", str(motion_pt),
     ]
-    if args.camera_mode == "static":
-        infer_cmd.extend(["--camera-mode", "static"])
     if args.postprocess:
         infer_cmd.extend(["--postprocess", "--soma-assets", str(soma_dir)])
 
     t_infer0 = time.time()
-    _run(infer_cmd, cwd=gem_repo, env=env)
+    infer_peak_vram_gb = _run(infer_cmd, cwd=gem_repo, env=env, track_vram=(args.device != "cpu"))
     infer_s = time.time() - t_infer0
 
     meta = export_gem_motion_pt_to_canonical_v3(
@@ -431,6 +529,9 @@ def main(argv: list[str] | None = None) -> int:
     meta["infer_runtime_s"] = round(infer_s, 2)
     meta["total_runtime_s"] = round(time.time() - t0, 2)
     meta["camera_mode"] = args.camera_mode
+    vram_candidates = [v for v in (infer_peak_vram_gb, meta.pop("fk_peak_vram_gb", None)) if v is not None]
+    if vram_candidates:
+        meta["peak_vram_gb"] = max(vram_candidates)
 
     out_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"[GEM-SOMA-OK] {out_canonical_npz.name} | {json.dumps(meta)}", flush=True)

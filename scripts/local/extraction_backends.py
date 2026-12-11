@@ -277,6 +277,8 @@ class GemSomaBackend:
         ]
         if request.work_dir:
             cmd.extend(["--work-dir", request.work_dir])
+        if opts.get("drive_root"):
+            cmd.extend(["--drive-root", str(opts["drive_root"])])
         if opts.get("soma_assets"):
             cmd.extend(["--soma-assets", str(opts["soma_assets"])])
         if opts.get("gem_config"):

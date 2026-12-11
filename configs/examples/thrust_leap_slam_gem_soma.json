@@ -60,8 +60,8 @@
     "use_video_jump": false,
     "use_video_pitch": false,
     "plant_both_feet": false,
-    "posture_modifiers": ["clavicle_shrug", "weapon_floor_clamp"],
+    "posture_modifiers": ["clavicle_shrug", "overhead_torso_align", "weapon_floor_clamp"],
     "gate4_contract": "vertical_cleave",
-    "notes": "Commercial-clean GEM-SOMA pure-3D leap slam example (zero external 2D video jump/pitch priors; plant_both_feet=false preserves native 3D leap arc)."
+    "notes": "Commercial-clean GEM-SOMA pure-3D leap slam example (zero external 2D video jump/pitch priors; plant_both_feet=false preserves native 3D leap arc; overhead_torso_align is retained for recipe parity and stays inactive while use_video_pitch=false)."
   }
 ]

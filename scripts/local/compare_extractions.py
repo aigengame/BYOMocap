@@ -25,14 +25,18 @@ if str(SCRIPT_DIR) not in sys.path:
 import motion_contract as mc  # noqa: E402
 
 
-def compute_domain2_metrics(
-    npz_path: str | Path,
+def _fmt_opt(val: Any, *, suffix: str = "") -> str:
+    if val is None:
+        return "—"
+    return f"{val}{suffix}"
+
+
+def compute_domain2_metrics_from_motion(
+    motion: mc.CanonicalMotion,
     *,
     label: str | None = None,
-    meta_path: str | Path | None = None,
-    scorecard_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    motion = mc.load_canonical_motion(npz_path)
+    """Compute FPS-normalized Domain 2 extraction telemetry from a `CanonicalMotion`."""
     pos = motion.joint_pos_world
     T = motion.num_frames
     fps = float(motion.fps)
@@ -53,18 +57,23 @@ def compute_domain2_metrics(
 
     if T >= 3:
         acc_body = np.diff(pos, n=2, axis=0)
-        body_jitter_mm = float(np.sqrt(np.mean(np.sum(acc_body ** 2, axis=-1))) * 1000.0)
+        rms_acc_m_f2 = float(np.sqrt(np.mean(np.sum(acc_body ** 2, axis=-1))))
+        body_jitter_mm_f2 = rms_acc_m_f2 * 1000.0
+        body_jitter_mps2 = rms_acc_m_f2 * (fps ** 2)
     else:
-        body_jitter_mm = 0.0
+        body_jitter_mm_f2 = 0.0
+        body_jitter_mps2 = 0.0
 
     if T >= 2:
-        foot_vel_l = np.linalg.norm(np.diff(pos[:, i_fl, [0, 2]], axis=0), axis=-1) * 100.0
-        foot_vel_r = np.linalg.norm(np.diff(pos[:, i_fr, [0, 2]], axis=0), axis=-1) * 100.0
-        planted_skate_p95_cm_f = float(np.percentile(np.minimum(foot_vel_l, foot_vel_r), 95))
+        foot_vel_l_cm_f = np.linalg.norm(np.diff(pos[:, i_fl, [0, 2]], axis=0), axis=-1) * 100.0
+        foot_vel_r_cm_f = np.linalg.norm(np.diff(pos[:, i_fr, [0, 2]], axis=0), axis=-1) * 100.0
+        planted_skate_p95_cm_f = float(np.percentile(np.minimum(foot_vel_l_cm_f, foot_vel_r_cm_f), 95))
+        planted_skate_p95_cm_s = planted_skate_p95_cm_f * fps
         wrist_vel = np.linalg.norm(np.diff(pos[:, [i_hl, i_hr], :], axis=0), axis=-1) * fps
         wrist_speed_p95_mps = float(np.percentile(wrist_vel, 95))
     else:
         planted_skate_p95_cm_f = 0.0
+        planted_skate_p95_cm_s = 0.0
         wrist_speed_p95_mps = 0.0
 
     hand_valid_l = float(np.mean(motion.hand_conf[:, 0] > 0.5)) if motion.hand_conf is not None else 0.0
@@ -75,7 +84,7 @@ def compute_domain2_metrics(
         dots = np.abs(np.sum(motion.palm_normal_world * motion.thumb_axis_world, axis=-1))
         palm_thumb_orth_max = round(float(np.max(dots)), 4)
 
-    row: dict[str, Any] = {
+    return {
         "label": label or motion.backend,
         "backend": motion.backend,
         "source_skeleton": motion.source_skeleton,
@@ -85,23 +94,42 @@ def compute_domain2_metrics(
         "fps": round(fps, 2),
         "floor_drift_cm": round(floor_drift_cm, 2),
         "floor_span_cm": round(floor_span_cm, 2),
+        "planted_skate_p95_cm_s": round(planted_skate_p95_cm_s, 2),
         "planted_skate_p95_cm_f": round(planted_skate_p95_cm_f, 3),
         "pelvis_lunge_span_m": round(pelvis_lunge_m, 4),
-        "body_jitter_mm": round(body_jitter_mm, 2),
+        "body_jitter_mps2": round(body_jitter_mps2, 2),
+        "body_jitter_mm_f2": round(body_jitter_mm_f2, 2),
         "wrist_speed_p95_mps": round(wrist_speed_p95_mps, 2),
         "hand_valid_ratio_L": round(hand_valid_l, 4),
         "hand_valid_ratio_R": round(hand_valid_r, 4),
         "palm_thumb_orth_max": palm_thumb_orth_max,
     }
 
-    if meta_path and Path(meta_path).is_file():
-        meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
+
+def compute_domain2_metrics(
+    npz_path: str | Path,
+    *,
+    label: str | None = None,
+    meta_path: str | Path | None = None,
+    scorecard_path: str | Path | None = None,
+) -> dict[str, Any]:
+    motion = mc.load_canonical_motion(npz_path)
+    row = compute_domain2_metrics_from_motion(motion, label=label)
+
+    if meta_path is not None:
+        mp = Path(meta_path)
+        if not mp.is_file():
+            raise FileNotFoundError(f"Comparison metadata JSON not found: {mp}")
+        meta = json.loads(mp.read_text(encoding="utf-8"))
         for k in ("infer_runtime_s", "total_runtime_s", "peak_vram_gb", "postprocessed"):
-            if k in meta:
+            if k in meta and meta[k] is not None:
                 row[k] = meta[k]
 
-    if scorecard_path and Path(scorecard_path).is_file():
-        sc = json.loads(Path(scorecard_path).read_text(encoding="utf-8"))
+    if scorecard_path is not None:
+        sp = Path(scorecard_path)
+        if not sp.is_file():
+            raise FileNotFoundError(f"Comparison Gate-4 scorecard JSON not found: {sp}")
+        sc = json.loads(sp.read_text(encoding="utf-8"))
         row["gate4"] = {
             "OVERALL_HARD_PASS": bool(sc.get("OVERALL_HARD_PASS")),
             "G1_pass": bool((sc.get("G1_gameplay_contract") or {}).get("pass")),
@@ -119,18 +147,27 @@ def compute_domain2_metrics(
 
 def format_markdown_table(rows: list[dict[str, Any]], *, clip_name: str = "") -> str:
     header = f"### Extraction A/B Comparison{f' — `{clip_name}`' if clip_name else ''}\n\n"
-    has_g4 = any("gate4" in r for r in rows)
+    has_g4 = any(r.get("gate4") is not None for r in rows)
+    has_runtime = any(r.get("infer_runtime_s") is not None or r.get("total_runtime_s") is not None for r in rows)
+    has_vram = any(r.get("peak_vram_gb") is not None for r in rows)
+
     cols = [
         "Backend",
         "License Tier",
         "T @ FPS",
         "Floor Drift (cm)",
-        "Foot Skate P95 (cm/f)",
-        "Body Jitter (mm)",
+        "Foot Skate P95 (cm/s)",
+        "Body Accel RMS (m/s²)",
         "Hand Valid (L / R)",
     ]
+    if has_runtime:
+        cols.append("Infer / Total (s)")
+    if has_vram:
+        cols.append("Peak VRAM (GB)")
     if has_g4:
-        cols.extend(["Lock R / L (cm)", "Max Wrist R / L (°)", "Min Sole (cm)", "Gate-4"])
+        cols.extend(
+            ["Lock R / L (cm)", "Max Wrist R / L (°)", "Min Chest (cm)", "Min Sole (cm)", "Gate-4"]
+        )
 
     lines = [
         "| " + " | ".join(cols) + " |",
@@ -142,20 +179,33 @@ def format_markdown_table(rows: list[dict[str, Any]], *, clip_name: str = "") ->
             f"`{r['license_tier']}`",
             f"{r['T']} @ {r['fps']}",
             f"{r['floor_drift_cm']:.2f}",
-            f"{r['planted_skate_p95_cm_f']:.3f}",
-            f"{r['body_jitter_mm']:.2f}",
+            f"{r['planted_skate_p95_cm_s']:.2f}",
+            f"{r['body_jitter_mps2']:.2f}",
             f"{r['hand_valid_ratio_L'] * 100:.1f}% / {r['hand_valid_ratio_R'] * 100:.1f}%",
         ]
+        if has_runtime:
+            inf = r.get("infer_runtime_s")
+            tot = r.get("total_runtime_s")
+            if inf is None and tot is None:
+                vals.append("—")
+            else:
+                vals.append(f"{_fmt_opt(inf)} / {_fmt_opt(tot)}")
+        if has_vram:
+            vals.append(_fmt_opt(r.get("peak_vram_gb")))
         if has_g4:
-            g4 = r.get("gate4") or {}
-            vals.extend(
-                [
-                    f"{g4.get('max_ge_R_cm', '—')} / {g4.get('max_ge_L_cm', '—')}",
-                    f"{g4.get('max_wb_R_deg', '—')} / {g4.get('max_wb_L_deg', '—')}",
-                    f"{g4.get('min_sole_cm', '—')}",
-                    "**PASS**" if g4.get("OVERALL_HARD_PASS") else "FAIL",
-                ]
-            )
+            g4 = r.get("gate4")
+            if g4 is None:
+                vals.extend(["—", "—", "—", "—", "—"])
+            else:
+                vals.extend(
+                    [
+                        f"{_fmt_opt(g4.get('max_ge_R_cm'))} / {_fmt_opt(g4.get('max_ge_L_cm'))}",
+                        f"{_fmt_opt(g4.get('max_wb_R_deg'))} / {_fmt_opt(g4.get('max_wb_L_deg'))}",
+                        _fmt_opt(g4.get("min_chest_cm")),
+                        _fmt_opt(g4.get("min_sole_cm")),
+                        "**PASS**" if g4.get("OVERALL_HARD_PASS") else "FAIL",
+                    ]
+                )
         lines.append("| " + " | ".join(vals) + " |")
     return header + "\n".join(lines) + "\n"
 
