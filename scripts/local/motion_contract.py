@@ -308,6 +308,25 @@ def _enforce_quat_continuity(q_seq: np.ndarray) -> np.ndarray:
     return out
 
 
+def resample_quats_to_mat3(q_cont: np.ndarray, grid: np.ndarray) -> np.ndarray:
+    """Resample hemisphere-continuous unit quaternions `(T, J, 4)` onto `grid` and convert to SO(3)."""
+    q = np.asarray(q_cont, dtype=np.float64)
+    src_idx = np.arange(len(q), dtype=np.float64)
+    flat = q.reshape(len(q), -1)
+    q_rs = np.empty((len(grid), flat.shape[1]), dtype=np.float64)
+    for c in range(flat.shape[1]):
+        q_rs[:, c] = np.interp(grid, src_idx, flat[:, c])
+    q_rs = q_rs.reshape((len(grid),) + q.shape[1:])
+    q_rs /= np.maximum(np.linalg.norm(q_rs, axis=-1, keepdims=True), 1e-12)
+    return quat_wxyz_to_mat3(q_rs)
+
+
+def resample_rotations_at_grid(rot_mats: np.ndarray, grid: np.ndarray) -> np.ndarray:
+    """Resample SO(3) rotation matrices `(T, J, 3, 3)` onto `grid` in hemisphere-continuous quaternion space."""
+    q = _enforce_quat_continuity(mat3_to_quat_wxyz(rot_mats))
+    return resample_quats_to_mat3(q, grid)
+
+
 def smooth_and_resample_rotations(
     rot_mats: np.ndarray,
     grid: np.ndarray,
@@ -327,14 +346,7 @@ def smooth_and_resample_rotations(
             sm += w * padded[i : i + len(q)]
         q = sm / np.maximum(np.linalg.norm(sm, axis=-1, keepdims=True), 1e-12)
 
-    src_idx = np.arange(len(q), dtype=np.float64)
-    flat = q.reshape(len(q), -1)
-    q_rs = np.empty((len(grid), flat.shape[1]), dtype=np.float64)
-    for c in range(flat.shape[1]):
-        q_rs[:, c] = np.interp(grid, src_idx, flat[:, c])
-    q_rs = q_rs.reshape((len(grid),) + q.shape[1:])
-    q_rs /= np.maximum(np.linalg.norm(q_rs, axis=-1, keepdims=True), 1e-12)
-    return quat_wxyz_to_mat3(q_rs)
+    return resample_quats_to_mat3(q, grid)
 
 
 def _normalize_vec(v: np.ndarray, fallback: tuple[float, float, float]) -> np.ndarray:

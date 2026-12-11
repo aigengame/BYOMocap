@@ -31,6 +31,7 @@ if SCRIPT_DIR not in sys.path:
 
 import ik_core as base
 import motion_contract as mc
+import motion_filters as mflt
 import retarget_strategies as strat
 import validate_motion as g4
 
@@ -304,8 +305,20 @@ def retarget_decoupled_action(
         i0 = max(0, int(cfg.get("f_start", 0)))
         i1 = min(N_all - 1, int(cfg.get("f_end", N_all - 1)))
 
-    sigma = float(cfg.get("smooth_sigma", 1.2))
-    tr_w = strat.gaussian_smooth_1d(tr_all[i0 : i1 + 1], sigma=sigma)
+    denoise_mode = cfg["denoise_mode"]
+    denoise_fn = reg.get_denoise_strategy(denoise_mode)
+    j3_slice = j3_all[i0 : i1 + 1]
+    rot_slice = rot_all[i0 : i1 + 1]
+    tr_slice = tr_all[i0 : i1 + 1]
+    denoised = mflt.validate_denoised_motion(
+        denoise_fn(j3_slice, rot_slice, tr_slice, src_fps, cfg),
+        expected_pos_shape=j3_slice.shape,
+        expected_rot_shape=rot_slice.shape,
+        expected_transl_shape=tr_slice.shape,
+        strategy_name=denoise_mode,
+    )
+    tr_w = denoised.root_transl
+    j3_w = denoised.joint_pos_world
 
     target_frames = int(cfg.get("target_frames", 47))
     if bool(cfg.get("ping_pong_loop", False)):
@@ -314,9 +327,11 @@ def retarget_decoupled_action(
         grid = src_u * max(len(tr_w) - 1, 1)
     else:
         grid = build_timing_sample_grid(len(tr_w), target_frames, cfg.get("timing_knots"))
-    rot_w = mc.smooth_and_resample_rotations(rot_all[i0 : i1 + 1], grid, sigma=sigma)
+    if denoised.joint_quat_world is not None:
+        rot_w = mc.resample_quats_to_mat3(denoised.joint_quat_world, grid)
+    else:
+        rot_w = mc.resample_rotations_at_grid(denoised.joint_rot_world, grid)
     tr = resample_array_at_grid(tr_w, grid)
-    j3_w = strat.gaussian_smooth_1d(j3_all[i0 : i1 + 1], sigma=sigma)
     j3 = resample_array_at_grid(j3_w, grid)
 
     # Optional hand-pose observation stream (WiLoR or SOMA-77 derived)

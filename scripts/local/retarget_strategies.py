@@ -28,6 +28,8 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
+import motion_filters as mf
+
 # ---------------------------------------------------------------------------
 # Canonical DDD Ubiquitous Language Enums (Single Source of Truth)
 # ---------------------------------------------------------------------------
@@ -51,6 +53,8 @@ BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = (
 )
 
 VALID_SOLVERS: tuple[str, ...] = ("coupled_ik", "fbx")
+
+BUILTIN_DENOISE_STRATEGIES: tuple[str, ...] = ("fixed", "adaptive")
 
 BUILTIN_POSTURE_MODIFIERS: tuple[str, ...] = (
     "clavicle_shrug",
@@ -108,6 +112,11 @@ COUPLED_IK_RECIPE_KEYS = frozenset(
         "carry_hand",
         "carry_rail_pos",
         "conf_gate_palm",
+        "denoise_mode",
+        "denoise_tau_fast_s",
+        "denoise_tau_still_s",
+        "denoise_v_ref_mps",
+        "denoise_vel_smooth_s",
         "f_end",
         "f_start",
         "gate4_contract",
@@ -898,13 +907,40 @@ def validate_weapon_trajectory_plan(
 
 
 class StrategyRegistry:
-    """Stateless-per-run registry of weapon strategies, posture modifiers, and Gate-4 contracts."""
+    """Stateless-per-run registry of weapon strategies, denoise strategies, posture modifiers, and Gate-4 contracts."""
 
     def __init__(self) -> None:
         self._weapon_strategies: dict[str, WeaponStrategyFn] = {}
+        self._denoise_strategies: dict[str, mf.DenoiseStrategyFn] = {}
         self._posture_modifiers: dict[str, PostureModifierFn] = {}
         self._gate4_contracts: dict[str, dict[str, Any]] = {}
         self._loaded_plugins: set[Path] = set()
+
+    def register_denoise_strategy(
+        self,
+        name: str,
+        fn: mf.DenoiseStrategyFn,
+        *,
+        overwrite: bool = False,
+    ) -> None:
+        key = str(name).strip()
+        if not key:
+            raise ValueError("denoise_strategy name must be a non-empty string.")
+        if not callable(fn):
+            raise ValueError(f"denoise_strategy {key!r} must be callable.")
+        if key in self._denoise_strategies and not overwrite:
+            raise ValueError(f"denoise_strategy {key!r} is already registered (pass overwrite=True to replace).")
+        self._denoise_strategies[key] = fn
+
+    def get_denoise_strategy(self, name: str) -> mf.DenoiseStrategyFn:
+        key = str(name).strip()
+        if key not in self._denoise_strategies:
+            avail = ", ".join(sorted(self._denoise_strategies))
+            raise ValueError(f"Unknown denoise_mode={key!r}; available: [{avail}]")
+        return self._denoise_strategies[key]
+
+    def list_denoise_strategies(self) -> tuple[str, ...]:
+        return tuple(self._denoise_strategies.keys())
 
     def register_weapon_strategy(self, name: str, fn: WeaponStrategyFn, *, overwrite: bool = False) -> None:
         key = str(name).strip()
@@ -1050,6 +1086,8 @@ def create_default_registry(plugins: Sequence[str | Path] = ()) -> StrategyRegis
     }
     for name, fn in builtin_strategies.items():
         reg.register_weapon_strategy(name, fn)
+    reg.register_denoise_strategy("fixed", mf.denoise_motion_fixed)
+    reg.register_denoise_strategy("adaptive", mf.denoise_motion_adaptive)
     for mod_name in BUILTIN_POSTURE_MODIFIERS:
         reg.register_posture_modifier(mod_name, _noop_posture_modifier)
     for cname, cdict in DEFAULT_GATE4_CONTRACTS.items():
@@ -1295,6 +1333,21 @@ def validate_action_recipe(
             sig_val = float(raw_sig)
             if not math.isfinite(sig_val) or sig_val < 0.0:
                 raise ValueError(f"smooth_sigma must be >= 0, got {sig_val}")
+
+        raw_denoise = out.get("denoise_mode", mf.DEFAULT_DENOISE_MODE)
+        if not isinstance(raw_denoise, str) or not raw_denoise.strip():
+            raise ValueError(f"denoise_mode must be a non-empty string, got {raw_denoise!r}")
+        denoise_mode = raw_denoise.strip()
+        if registry is not None:
+            registry.get_denoise_strategy(denoise_mode)
+        elif denoise_mode not in BUILTIN_DENOISE_STRATEGIES:
+            raise ValueError(
+                f"Unknown denoise_mode={denoise_mode!r}; built-in: {BUILTIN_DENOISE_STRATEGIES} "
+                "(pass --plugin with a StrategyRegistry for custom denoise strategies)"
+            )
+        out["denoise_mode"] = denoise_mode
+        # Validate optional adaptive denoise parameters (fail-closed on bad types, negatives, or tau_fast > tau_still)
+        mf.DenoiseConfig.from_recipe(out)
 
     return out
 
