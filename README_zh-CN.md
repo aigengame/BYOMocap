@@ -26,7 +26,7 @@
 
 原生支持 **双模式运行** 与 **可插拔 3D HMR（3D 人体动作恢复）** 两大正交架构：
 - **双模式运行（编排层）**：既支持 **Full ComfyUI E2E 节点图**（第 2–7 步子进程隔离编排），也支持 **独立模块化 CLI**（按需单步调用或重跑），二者共享同一套脚本与 `.mp4` / `.npz` / `.glb` 契约。以开源 33B `MiniMax-H3` + `FlowHMR + WiLoR` 参考工作流为例，已在 Colab L4 上实测跑通单段 I2V（`13m55s`）与两段式 FLF2V + 拼接（`26m01s`）。
-- **可插拔 3D HMR（动作恢复层）**：按授权与精度需求自由切换后端，并支持 `--plugin` 扩展——内置 **商用合规（SMPL-free）** 的 **`GEM-SOMA`**（`NVIDIA GEM-X + SOMA-X` 单阶段全身+手部，12 GB+ 显存）与 **研究默认** 的 **`FlowHMR + WiLoR`**（16 GB+ 显存）；单条恢复约 `2–3.5 分钟`，配合 macOS / Linux / Windows headless `Blender 5.2` 耦合 IK 导出。
+- **可插拔 3D HMR（动作恢复层）**：按授权与精度需求自由切换后端，并支持 `--plugin` 扩展——内置 **商用友好（SMPL-free，须遵循上游条款）** 的 **`GEM-SOMA`**（`NVIDIA GEM-X + SOMA-X` 单阶段全身+手部，已在 23 GB Colab L4 实测 `~2.3 分钟/条`，外部亦在 12 GB RTX 3080 上跑通）与 **研究默认** 的 **`FlowHMR + WiLoR`**（`SPAN SR + FlowHMR + WiLoR` 在 16 GB+ 显存 GPU 约 `2 分钟 L4 / 3.5 分钟 T4`），配合 macOS / Linux / Windows headless `Blender 5.2` 耦合 IK 导出。
 
 ## 效果展示：`Jet` → 关键帧锚定视频生成 → 游戏级 3D 动作
 
@@ -73,7 +73,7 @@
 ### 3. 实战案例 — 双源 3D 动作提取与游戏角色重定向
 **BYOMocap** 将两类互补的动作源统一收敛到同一套目标角色骨架、`rig_profile.json`、手械耦合 IK 求解器与 `--anims-out` glTF 2.0 导出契约之上：
 
-- **源 A — `Jet` AI 视频（定制核心招式）**：依靠 **Jet** 与关键帧锚定的 `0.5×` 慢放拍摄从源头消除衣物遮挡、机位漂移与道具形变，下游 **可插拔 3D HMR 后端**（商用合规 SMPL-free `GEM-SOMA` 或研究默认 `FlowHMR + WiLoR`）+ 手械耦合 IK 稳定恢复高保真 3D 动作并重定向到任意目标角色。
+- **源 A — `Jet` AI 视频（定制核心招式）**：依靠 **Jet** 与关键帧锚定的 `0.5×` 慢放拍摄从源头消除衣物遮挡、机位漂移与道具形变，下游 **可插拔 3D HMR 后端**（商用友好 SMPL-free `GEM-SOMA` 或研究默认 `FlowHMR + WiLoR`）+ 手械耦合 IK 稳定恢复高保真 3D 动作并重定向到任意目标角色。
 - **源 B — Mixamo / 光学动捕 FBX（基础移动与翻滚闪避）**：对于标准移动循环与常规闪避动作，`scripts/local/retarget_fbx.py` 将外部 Mixamo / 光学动捕 FBX 批量重定向至**同一个**目标角色，原生集成单手持械锁定、脚底贴地防穿模、无缝循环与 Gate-4 自动化门禁。
 
 #### 3.1 弓步直刺（源 A · `Jet` AI 视频 — 低弓步爆发突刺）
@@ -130,11 +130,11 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 </p>
 
 - **双模式编排架构（Full ComfyUI E2E 全管线 + 独立模块化 CLI）**：
-  - **模式 A — Full ComfyUI E2E 全管线（第 2–7 步）**：将本仓库直接克隆/软链至 `ComfyUI/custom_nodes/BYOMocap`，即可启用 8 个内置子进程隔离自定义节点（`BYOMocapSaveVideo`、`BYOMocapSpliceVideos`、`BYOMocapSpanSR`、`BYOMocapExtract3D`、`BYOMocapFlowHMR`、`BYOMocapWiLoRHands`、`BYOMocapFuseBodyHands`、`BYOMocapBlenderCoupledIK`），**零额外第三方 ComfyUI 插件依赖**。其中**方案 A 单段 I2V（`13m55s`）**与**方案 B 两段式 FLF2V + 无缝拼接（`26m01s`）**已在 Colab L4（`--fast-disk --cache-none`）实测跑通；[`workflows/comfyui/byomocap_gem_soma_extract.json`](workflows/comfyui/byomocap_gem_soma_extract.json) 提供面向商用合规（SMPL-free）3D HMR 提取的 schema 与 CLI 校验工作流（底层 `run_gem_soma_extract.py` + Blender Coupled IK 已在 Colab L4 实测验证；详见 [`workflows/comfyui/`](workflows/comfyui/README.md)）。
+  - **模式 A — Full ComfyUI E2E 全管线（第 2–7 步）**：将本仓库直接克隆/软链至 `ComfyUI/custom_nodes/BYOMocap`，即可启用 8 个内置子进程隔离自定义节点（`BYOMocapSaveVideo`、`BYOMocapSpliceVideos`、`BYOMocapSpanSR`、`BYOMocapExtract3D`、`BYOMocapFlowHMR`、`BYOMocapWiLoRHands`、`BYOMocapFuseBodyHands`、`BYOMocapBlenderCoupledIK`），**零额外第三方 ComfyUI 插件依赖**。其中**方案 A 单段 I2V（`13m55s`）**与**方案 B 两段式 FLF2V + 无缝拼接（`26m01s`）**已在 Colab L4（`--fast-disk --cache-none`）实测跑通；[`workflows/comfyui/byomocap_gem_soma_extract.json`](workflows/comfyui/byomocap_gem_soma_extract.json) 提供面向商用友好（SMPL-free）3D HMR 提取的 schema 与 CLI 校验工作流（底层 `run_gem_soma_extract.py` + Blender Coupled IK 已在 Colab L4 实测验证；详见 [`workflows/comfyui/`](workflows/comfyui/README.md)）。
   - **模式 B — 独立模块化 CLI（单一事实源）**：所有 ComfyUI 自定义节点均为轻量封装，底层直接调用独立的 CLI 脚本（`scripts/colab/*.py`、`scripts/local/*.py`），通过标准 `.mp4` / `.npz` / `.glb` 契约衔接，脱离 ComfyUI 亦可按需单独调用或灵活组合。
-- **可插拔 3D HMR 后端（商用合规 SMPL-free vs. 研究默认）**：Domain 2 经 `scripts/local/run_extract.py`（`ExtractionBackendRegistry` + `CanonicalMotion v3` 契约，支持 `--plugin` 扩展）统一分发：
+- **可插拔 3D HMR 后端（商用友好 SMPL-free vs. 研究默认）**：Domain 2 经 `scripts/local/run_extract.py`（`ExtractionBackendRegistry` + `CanonicalMotion` v3 / v2-lifted 契约，支持 `--plugin` 扩展）统一分发：
+  - **商用友好 SMPL-free（`--backend gem_soma --commercial-only`）**：NVIDIA `GEM-X` + `SOMA-X 0.3.3` 77 关节全身+手部单阶段恢复（零 SMPL-H、零 MANO、零 AGPL；商业使用须遵循 NVIDIA Open Model License、Apache-2.0 及 Meta SAM / DINOv3 条款；Colab L4 实测跨帧率归一化脚底滑步较 `FlowHMR` 降 `-16.8% / -30.7%` 且手部覆盖率 `100%`，完整授权审计、未调参 Gate-4 说明与 A/B 对比见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md)）。
   - **研究默认（`--backend flowhmr_wilor`）**：`flowhmr_base` + `--static_camera` + `WiLoR-mini`（直刺端到端漂移 `1.33 cm` / 极差 `1.91 cm`，腾空下劈漂移 `0.13 cm`；未调参腾空稳定性与手腕自然度最佳；上游依赖非商用 SMPL-H / MANO / WiLoR / Ultralytics AGPL）。
-  - **商用合规 SMPL-free（`--backend gem_soma --commercial-only`）**：NVIDIA `GEM-X` + `SOMA-X 0.3.3` 77 关节全身+手部单阶段恢复（零 SMPL-H、零 MANO、零 AGPL；商业使用须遵循 NVIDIA Open Model License、Apache-2.0 及 Meta SAM / DINOv3 条款；Colab L4 实测跨帧率归一化脚底滑步降 `-16.8% / -30.7%` 且手部覆盖率 `100%`，完整授权审计、未调参 Gate-4 说明与 A/B 对比见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md)）。
 - **平地稳态平滑招式（附加 `--also-latest`）**：格挡、起手/收势、待机转换等平地招式可在执行 `scripts/colab/run_flowhmr_extract.py` 时附加 `--also-latest`（复用 FlowHMR 缓存的前序检测与 SAM 特征，仅多花约 `+1.3 s`，全身抖动再降约 `26%`），按动作幅度与顺滑度择优使用。
 - **双源动作闭环（AI 视频定制招式 + Mixamo 或商业光学动捕 FBX）**：用第 2–7 步（`retarget_coupled_ik.py`）从 AI 视频生产高辨识度定制招式，用 `scripts/local/retarget_fbx.py` 与声明式 `SourceProfile`（`configs/source_profiles/mixamo_humanoid.json`）批量接入 Mixamo 或商业光学动捕 FBX 补齐基础移动与常规招式——原生支持 30 骨手指重定向、`CTRL-root → DEF-root` 根运动（Root Motion）提取、支撑脚 XY 防滑步锁、徒手 2-Bone 臂部 IK、单手持械与双手耦合 IK。双源共享统一 `ActionRecipe`、`StrategyRegistry`（支持 `--plugin` 扩展）、`RigProfile` 与 `--anims-out` 导出契约，且零 Auto-Rig Pro 运行时依赖。
 
@@ -163,14 +163,14 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | :---: | :---: |
 | ![弓步直刺姿态遥测曲线](showcase/charts/telemetry_thrust_ab.png) | ![腾空下劈姿态遥测曲线](showcase/charts/telemetry_leap_slam_ab.png) |
 
-### 商用合规（SMPL-free）vs. 研究默认（`gem_soma` vs. `flowhmr_wilor`，Colab L4 实测）
+### 商用友好（SMPL-free）vs. 研究默认（`gem_soma` vs. `flowhmr_wilor`，Colab L4 实测）
 
 两套后端基于同一 1080p Jet 视频进入同一无头 Blender 5.2 手械耦合 IK 管线。下表统一使用端到端 `floor_drift_cm`（起止脚踝中位差，区别于上表直刺 `1.91 cm` 极差 `floor_span_cm`）以及 24 fps / 30 fps 跨帧率归一化单位（完整数据、Gate-4 诊断与对比图见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md)）：
 
 | 后端 | 授权层级 | 直刺 漂移 / 滑步 / 加速度 | 直刺 握持锁定 R/L | 腾空下劈 漂移 / 滑步 | 腾空下劈 手部有效率 | 未调参 Gate-4 与权衡 |
 |---|---|---|---|---|---|---|
-| **`flowhmr_wilor`**（`smplh`） | `research_noncommercial` | **`1.33 cm`** / `12.55 cm/s` / **`4.61 m/s²`** | `0.00 / 0.33 cm` | **`0.13 cm`** / `37.98 cm/s` | `58.1% / 65.6%` | 研究/原型默认：纯 3D 腾空下劈 Gate-4 **PASS**；直刺手腕略超 `4°` |
 | **`gem_soma`**（`somaskel77`） | **`commercial_clean`** *（遵循 NVIDIA Open Model + Meta SAM/DINOv3 条款）* | `1.65 cm` / **`10.44 cm/s (-16.8%)`** / `9.22 m/s²` | **`0.00 / 0.26 cm`** | `7.64 cm` / **`26.33 cm/s (-30.7%)`** | **`100.0% / 100.0%`** | 商业游戏发行（`--backend gem_soma --commercial-only`；未调参直刺胸距 `7.2 cm` 及腾空右腕 `85.3°` / 脚底 `-3.8 cm` 未过 Gate-4 G2，需按条微调） |
+| **`flowhmr_wilor`**（`smplh`） | `research_noncommercial` | **`1.33 cm`** / `12.55 cm/s` / **`4.61 m/s²`** | `0.00 / 0.33 cm` | **`0.13 cm`** / `37.98 cm/s` | `58.1% / 65.6%` | 研究/原型默认：纯 3D 腾空下劈 Gate-4 **PASS**；直刺手腕略超 `4°` |
 
 ---
 
@@ -181,16 +181,16 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | 维度 | 传统真人动捕方案 | 常规单目视频转 FK 流程 | **BYOMocap 架构方案** |
 |---|---|---|---|
 | **素材来源与编排** | 需要真人演员、机位与拍摄场地 | 依赖已有实拍视频素材 | **双模式 ComfyUI E2E 与模块化 CLI**：虚拟动捕演员 **Jet**（`v2`）+ 可插拔 `0.5×` 慢放 AI 视频（默认开源 33B `MiniMax-H3`，可换 `Wan` 等）+ 流式 1080p SPAN 超分 |
-| **3D HMR（全身恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：商用合规（SMPL-free）**`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复、滑步再降 `17%–31%`、手部覆盖 `100%`）或研究默认 **`FlowHMR (base_static)`**（地面漂移降 `80%`、可选 `--also-latest` 约 `+1.3 s` 抖动再降 `26%`） |
+| **3D HMR（动作恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：商用友好（SMPL-free）**`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复、滑步较 `FlowHMR` 降 `17%–31%`、手部覆盖 `100%`）或研究默认 **`FlowHMR (base_static)`**（地面漂移较 `GVHMR` 降 `80%`、可选 `--also-latest` 约 `+1.3 s` 抖动再降 `26%`） |
 | **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **双路径手部恢复**：`GEM-SOMA` 原生 `SOMA-77` 全身含手（`100%` 覆盖、零 MANO），或 `FlowHMR` 配合 **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`** 世界水平朝向（yaw）圆均值对齐融合 |
 | **重定向与质检** | 依赖动画师在 DCC 软件中逐帧手动清理（Mocap Cleanup） | 直接 FK 拷贝易出现滑步、穿模或双手脱械 | **双阶段手械耦合 IK**（解析 2-Bone 臂/腿 + 武器轨迹锁定）+ **自动化生物力学与动作契约门禁（Gate-4）** |
-| **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **不限算力平台（compute-agnostic）、低门槛**：下游 3D HMR 在任意 12 GB+（`GEM-SOMA`）/ 16 GB+（`FlowHMR`）显存 GPU（本地/云端）单条约 `2–3.5 分钟` + 跨平台 headless Blender → 网格/动画解耦 glTF 2.0 |
+| **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **不限算力平台（compute-agnostic）、低门槛**：`16 GB+` CUDA / Colab GPU（`SPAN + FlowHMR + WiLoR` 约 `2 分钟 L4 / 3.5 分钟 T4`；`GEM-SOMA` 在 23 GB L4 实测约 `2.3 分钟`，外部亦在 12 GB RTX 3080 上跑通）+ 跨平台 headless Blender → 网格/动画解耦 glTF 2.0 |
 
 ---
 
 ## 快速开始
 
-> **关于模型权重与第三方资产**：本仓库不包含任何第三方模型权重、人体模型 `.npz` 或演示角色 `.blend` 网格。请按 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) 按所选 3D HMR 后端准备上游资产：**`gem_soma`（商用合规 SMPL-free）**仅需公开的 NVIDIA `GEM-X` + `SOMA-X` + `SAM / DINOv3` 权重，**无需 SMPL-H / MANO 或受限 HF Token**；**`flowhmr_wilor`（研究默认）**需准备 `AMASS SMPL-H / MANO`、需申请授权的 Meta `SAM 3D Body`、`FlowHMR`、`YOLO26m` 与 `WiLoR-mini`（视频生成侧按需搭配 `ComfyUI`、`2xNomosUni SPAN` 与开源 `Comfy-Org/MiniMax-H3` 或自选视频模型）。
+> **关于模型权重与第三方资产**：本仓库不包含任何第三方模型权重、人体模型 `.npz` 或演示角色 `.blend` 网格。请按 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) 按所选 3D HMR 后端准备上游资产：**`gem_soma`（商用友好 SMPL-free）**下载公开的 `nvidia/GEM-X` 权重（内置 DINOv3 主干与 `ViTPose`）、`nvidia/SOMA-X@v0.3.3` 资产及 OpenMMLab `YOLOX-X HumanArt ONNX`——**无需 SMPL-H / MANO 或受限 HF Token**（商业使用须遵循 NVIDIA Open Model、Apache-2.0 及 Meta SAM / DINOv3 条款）；**`flowhmr_wilor`（研究默认）**需准备 `AMASS SMPL-H / MANO`、需申请授权的 Meta `SAM 3D Body`、`FlowHMR`、`YOLO26m` 与 `WiLoR-mini`（视频生成侧按需搭配 `ComfyUI`、`2xNomosUni SPAN` 与开源 `Comfy-Org/MiniMax-H3` 或自选视频模型）。
 
 ### 模式 A — Full ComfyUI E2E 全管线（单图一站式，第 2–7 步）
 
@@ -230,22 +230,25 @@ uv sync
 # 可选本地无头 Blender 5.2+ 双源集成烟雾测试（若 Blender 不在 PATH 中可设置 BLENDER_BIN）：
 # BYOMOCAP_RUN_BLENDER_TESTS=1 uv run --no-sync pytest -v tests/test_blender_integration.py
 
-# 按需安装 GPU 视觉依赖（统一覆盖第 3 步 SPAN、第 4 步 FlowHMR 与第 5 步 WiLoR）
-uv sync --extra gpu --no-install-package torch --no-install-package torchvision
-uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
-uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
+# 方案 A — 商用友好 GEM-SOMA GPU 依赖（零 SMPL-H / MANO / WiLoR / Ultralytics AGPL）：
+uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20" "huggingface_hub>=1.31.0,<3.0"
+
+# 方案 B — 研究默认 FlowHMR + WiLoR-mini GPU 依赖（拉取 AGPL ultralytics 与 CC-BY-NC-ND wilor-mini）：
+# uv sync --extra gpu --no-install-package torch --no-install-package torchvision
+# uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+# uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 ```
-   并按所选 3D HMR 后端获取模型权重（商用合规 `gem_soma` 仅需公开 `GEM-X + SOMA-X`，研究默认 `flowhmr_wilor` 需 `AMASS SMPL-H / MANO` + `SAM 3D Body` + `FlowHMR` + `YOLO26m`）。本地 GPU 与 Colab Drive 路径详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
-3. **如使用 Colab 部署 — 将下游 3D HMR 模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
+   并按所选 3D HMR 后端获取模型权重（商用友好 `gem_soma` 需公开 `nvidia/GEM-X` + `SOMA-X@v0.3.3` + `YOLOX-X HumanArt ONNX`，研究默认 `flowhmr_wilor` 需 `AMASS SMPL-H / MANO` + `SAM 3D Body` + `FlowHMR` + `YOLO26m`）。本地 GPU 与 Colab Drive 路径详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
+3. **如使用 Colab 部署 — 将下游 3D HMR 与 SPAN SR 模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
 ```bash
 # 仅在 Colab 挂载 Google Drive 后需要（本地 GPU 部署跳过此步）：
-# 可传 --backend gem_soma（或 --backend all）同步归档 GEM-SOMA & SOMA-X 权重
+# 默认缓存 FlowHMR + SPAN SR；传 --backend gem_soma 仅缓存商用友好 GEM-SOMA + SPAN SR（无需 HF_TOKEN / SMPL-H）；传 --backend all 缓存全部
 uv run --no-sync python scripts/colab/cache_models_to_drive.py \
   --drive-root /content/drive/MyDrive/byomocap
 ```
 
 #### 2. AI 慢放动作视频生成（独立 MiniMax-H3 CLI 或其它任意视频模型）
-- **快速试跑（零视频生成成本）**：完成第 1 步 `uv` GPU 依赖安装（`--extra gpu`、`torch`/`torchvision` 与 `wilor-mini`）后，可直接使用内置 1080p 示例 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
+- **快速试跑（零视频生成成本）**：完成第 1 步对应后端的 GPU 依赖安装（`gem_soma` 选方案 A，`flowhmr_wilor` 选方案 B）后，可直接使用内置 1080p 示例 [`showcase/videos/input_thrust_1080p.mp4`](showcase/videos/input_thrust_1080p.mp4)，直接跳至 **第 4 步**。
 - **方案 A — 单段 I2V（独立 MiniMax-H3 CLI）**（`1280×704 @ 24 fps`，`0.5×` 慢放；若 ComfyUI 尚未在 `:8188` 监听，通过 `--comfy-python` 指定其虚拟环境以自动拉起）：
 ```bash
 uv run --no-sync python scripts/colab/run_minimax_h3_video.py \
@@ -282,9 +285,9 @@ uv run --no-sync python scripts/colab/run_span_sr_1080p.py \
   --out clip_1080p.mp4
 ```
 
-#### 4. 3D HMR 动作恢复（可插拔 CLI：商用合规 `gem_soma` 或研究默认 `flowhmr_wilor`）
+#### 4. 3D 动作恢复（HMR，可插拔 CLI：商用友好 `gem_soma` 或研究默认 `flowhmr_wilor`）
 ```bash
-# 方案 A（商用合规 SMPL-free — 单阶段 77 关节 SOMA 全身+手部，跳过第 5–6 步）：
+# 方案 A（商用友好 SMPL-free — 单阶段 77 关节 SOMA 全身+手部，跳过第 5–6 步）：
 uv run --no-sync python scripts/local/run_extract.py \
   --backend gem_soma --commercial-only \
   --video clip_1080p.mp4 --out-dir outputs/gem_soma --tag my_thrust
@@ -390,14 +393,14 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 - [x] **ComfyUI 上游视频工作流（第 2–3 步）**：通用慢放视频节点接线契约（model-agnostic）+ `2xNomosUni SPAN` 1080p 无幻觉超分（[`workflows/comfyui/`](workflows/comfyui/README.md)）。
 - [x] **全链路 ComfyUI Custom Nodes 封装（第 2–7 步）**：双模式子进程隔离自定义节点（`comfyui_nodes/`）+ 开源 33B MiniMax-H3 Colab L4 单次 prompt 实测全链路工作流（[`workflows/comfyui/README.md`](workflows/comfyui/README.md)）。
 - [x] **双源动作闭环（AI 视频定制招式 + Mixamo 或商业光学动捕 FBX）**：项目无关的 headless 批量重定向器 `scripts/local/retarget_fbx.py` + 声明式 `configs/source_profiles/mixamo_humanoid.json`，补齐 30 骨手指、Root Motion、支撑脚 XY 防滑步锁与徒手/持械 IK（[`docs/RETARGET_AND_IK.md`](docs/RETARGET_AND_IK.md)）。
-- [x] **可插拔 3D HMR 后端与商用合规（SMPL-free）路径**：解耦的 `ExtractionBackendRegistry` + `CanonicalMotion v3` 契约，集成 Colab L4 实测通过的 `GEM-SOMA`（NVIDIA `GEM-X` + `SOMA-X 0.3.3`）、`BYOMocapExtract3D` ComfyUI 节点与跨帧率归一化 A/B 基准（[`docs/EXTRACTION_BACKENDS.md`](docs/EXTRACTION_BACKENDS.md)）。
+- [x] **可插拔 3D HMR 后端与商用友好（SMPL-free）路径**：解耦的 `ExtractionBackendRegistry` + `CanonicalMotion v3` 契约，集成 Colab L4 实测通过的 `GEM-SOMA`（NVIDIA `GEM-X` + `SOMA-X 0.3.3`）、`BYOMocapExtract3D` ComfyUI 节点与跨帧率归一化 A/B 基准（[`docs/EXTRACTION_BACKENDS.md`](docs/EXTRACTION_BACKENDS.md)）。
 - [ ] **更多目标骨骼绑定配置（Rig Profiles）**：在已实测验证的 `CTRL+DEF` / BYORig 骨架之外，补齐原生 Auto-Rig Pro、Rigify、Unreal Mannequin（UE5）与 Unity Humanoid 的全求解器实测配置。
 
 ---
 
 ## 详细文档
 - [架构原理与 A/B 实证数据](docs/ARCHITECTURE.md)
-- [可插拔 3D HMR 后端、商业授权审计与 A/B 基准](docs/EXTRACTION_BACKENDS.md)
+- [可插拔 3D 提取后端与商业授权审计](docs/EXTRACTION_BACKENDS.md)
 - [环境配置与模型获取指南（第 1 步）](docs/MODEL_DOWNLOADS.md)
 - [AI 慢放动作视频生成指南（第 2 步 — ComfyUI 编排）](docs/VIDEO_GEN_GUIDE.md)
 - [ComfyUI 编排工作流说明](workflows/comfyui/README.md)

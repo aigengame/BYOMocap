@@ -48,8 +48,8 @@
   <!-- Domain 2: Pluggable 3D HMR -->
   <rect x="434" y="58" width="322" height="240" rx="12" fill="#0C1928" stroke="#155E75" stroke-dasharray="4 4"/>
   <text x="446" y="76" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.3">DOMAIN 2 · PLUGGABLE 3D HMR</text>
-  <text x="744" y="76" text-anchor="end" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="600">Output: CanonicalMotion v3</text>
-  <text x="595" y="287" text-anchor="middle" fill="#22D3EE" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.0" font-weight="600">Swappable Backends (Commercial or Research) → v3 .npz</text>
+  <text x="744" y="76" text-anchor="end" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="600">Output: CanonicalMotion</text>
+  <text x="595" y="287" text-anchor="middle" fill="#22D3EE" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.7" font-weight="600">Dispatch: Backend Registry (--commercial-only / --plugin)</text>
 
   <!-- Domain 3: Rig Retargeting, QA & Engine Export -->
   <rect x="768" y="58" width="194" height="240" rx="12" fill="#0B1819" stroke="#164E3F" stroke-dasharray="4 4"/>
@@ -123,24 +123,24 @@
     <text x="57" y="18.6" text-anchor="middle" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="7.8" font-weight="700">RESEARCH DEFAULT</text>
     <text x="10" y="38" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.3" font-weight="700">FlowHMR + WiLoR</text>
     <text x="10" y="53" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.8">SMPL-H + 3D Wrist ROI</text>
-    <text x="10" y="68" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="600">-80% drift · --also-latest</text>
+    <text x="10" y="68" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="600">-80% drift · world fusion</text>
   </g>
 
   <!-- Converge Arrows Backends -> CanonicalMotion v3 Contract -->
   <path d="M590,128 C605,128 605,154 616,154" fill="none" stroke="#34D399" stroke-width="2" marker-end="url(#arrGreen)"/>
   <path d="M590,232 C605,232 605,182 616,182" fill="none" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrCyan)"/>
 
-  <!-- ================= CARD: CanonicalMotion v3 Contract & Registry ================= -->
+  <!-- ================= CARD: CanonicalMotion Data Contract ================= -->
   <g transform="translate(620, 101)">
     <rect x="0" y="0" width="126" height="134" rx="11" fill="#0F232E" stroke="#22D3EE" stroke-opacity="0.8" stroke-width="1.4"/>
-    <rect x="10" y="10" width="70" height="16" rx="8" fill="#164E63"/>
-    <text x="45" y="21.3" text-anchor="middle" fill="#A5F3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.0" font-weight="700">CONTRACT v3</text>
+    <rect x="10" y="10" width="64" height="16" rx="8" fill="#164E63"/>
+    <text x="42" y="21.3" text-anchor="middle" fill="#A5F3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.0" font-weight="700">CONTRACT</text>
     <text x="10" y="45" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.2" font-weight="700">CanonicalMotion</text>
-    <text x="10" y="61" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.0" font-weight="600">Backend Registry</text>
-    <text x="10" y="79" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.9">• 20-joint Y-up</text>
-    <text x="10" y="94" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.9">• Hand vectors</text>
-    <text x="10" y="109" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="600">• --commercial-only</text>
-    <text x="10" y="123" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6">• --plugin extensible</text>
+    <text x="10" y="61" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.0" font-weight="600">Skeleton-Agnostic</text>
+    <text x="10" y="79" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="600">• v3 .npz (GEM-SOMA)</text>
+    <text x="10" y="94" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="600">• v2-lifted (FlowHMR)</text>
+    <text x="10" y="109" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.8">• 20-joint Y-up</text>
+    <text x="10" y="123" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.8">• Hand vectors</text>
   </g>
 
   <!-- Arrow Fusion -> Coupled IK -->
@@ -168,5 +168,5 @@
   <rect x="18" y="308" width="944" height="28" rx="8" fill="#0D1524" stroke="#1E293B" stroke-width="1"/>
   <rect x="28" y="313" width="128" height="18" rx="9" fill="#0F2924" stroke="#34D399" stroke-opacity="0.45"/>
   <text x="92" y="325.2" text-anchor="middle" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.5" font-weight="700" letter-spacing="0.3">COMPUTE-AGNOSTIC</text>
-  <text x="168" y="325.5" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2" font-weight="500">Local CUDA or Colab (24 GB+ L4 for 33B MiniMax-H3 · 12 GB+ GEM-SOMA / 16 GB+ FlowHMR)  ·  Headless Blender (macOS / Linux / Win)</text>
+  <text x="168" y="325.5" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.9" font-weight="500">Local CUDA or Colab (24 GB+ L4 for 33B MiniMax-H3 · 16 GB+ GPU for 3D HMR; GEM-SOMA reported on 12 GB) · Headless Blender (macOS / Linux / Win)</text>
 </svg>
