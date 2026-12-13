@@ -1978,19 +1978,17 @@ def retarget_fbx_action(
                     guard_x_off = float(cfg.get("guard_x_offset_m", 0.0))
                     grip_mid = Vector((c_ch.x + cf.x * guard_dist + guard_x_off, c_ch.y + cf.y * guard_dist, guard_z + breath_dz))
                     r_tgt = (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
-                elif plan.anchor_mode == "wrist_r":
-                    r_tgt = pa["W_r"] + z_shift
-                    plane_z = cfg.get("plane_z")
-                    if plane_z is not None:
-                        pz_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.35)))
-                        r_tgt.z = r_tgt.z * (1.0 - pz_blend) + (float(plane_z) + r_off.z) * pz_blend
                 else:
-                    grip_mid = pa["W_r"].lerp(pa["W_l"], 0.5) + z_shift
+                    is_midpoint = plan.anchor_mode != "wrist_r"
+                    anchor = (pa["W_r"].lerp(pa["W_l"], 0.5) if is_midpoint else pa["W_r"]) + z_shift
                     plane_z = cfg.get("plane_z")
                     if plane_z is not None:
                         pz_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.35)))
-                        grip_mid.z = grip_mid.z * (1.0 - pz_blend) + (float(plane_z) + r_off.z) * pz_blend
-                    r_tgt = (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
+                        anchor.z = anchor.z * (1.0 - pz_blend) + (float(plane_z) + r_off.z) * pz_blend
+                    if is_midpoint:
+                        r_tgt = (anchor - sdir * (sep * 0.5)) if front_hand == "L" else (anchor + sdir * (sep * 0.5))
+                    else:
+                        r_tgt = anchor
 
                 if "s_l_rail_fixed" in cfg:
                     s_l_t = float(cfg["s_l_rail_fixed"])

@@ -527,16 +527,31 @@ def test_declarative_anchor_mode_validation_and_plan_override() -> None:
     for bad_am in ("custom", "", "  ", None, 123, "wrist_left"):
         with pytest.raises(ValueError, match="anchor_mode"):
             strat.validate_action_recipe(
-                {"action": "thrust", "npz": "clip.npz", "anchor_mode": bad_am},
+                {"action": "thrust", "npz": "clip.npz", "arm_mode": "weapon-2hand", "anchor_mode": bad_am},
                 solver="coupled_ik",
                 registry=reg,
             )
         with pytest.raises(ValueError, match="anchor_mode"):
             strat.validate_action_recipe(
-                {"fbx": "thrust.fbx", "anchor_mode": bad_am},
+                {"fbx": "thrust.fbx", "arm_mode": "weapon-2hand", "anchor_mode": bad_am},
                 solver="fbx",
                 registry=reg,
             )
+
+    # R2-2: anchor_mode fails closed when arm_mode != "weapon-2hand" (including FBX default arm_mode="fk")
+    for non_2h in ("fk", "ik-hand", "weapon-carry"):
+        with pytest.raises(ValueError, match="weapon-2hand"):
+            strat.validate_action_recipe(
+                {"action": "a", "npz": "clip.npz", "arm_mode": non_2h, "anchor_mode": "wrist_midpoint"},
+                solver="coupled_ik",
+                registry=reg,
+            )
+    with pytest.raises(ValueError, match="weapon-2hand"):
+        strat.validate_action_recipe(
+            {"fbx": "thrust.fbx", "anchor_mode": "wrist_midpoint"},
+            solver="fbx",
+            registry=reg,
+        )
 
     # Plan validation rejects unknown anchor_mode; apply_recipe_plan_overrides updates plan declaratively
     kin = _make_sample_kinematics(12)
@@ -549,13 +564,18 @@ def test_declarative_anchor_mode_validation_and_plan_override() -> None:
     strat.apply_recipe_plan_overrides(plan, {"action": "a", "npz": "x.npz"})
     assert plan.anchor_mode == "wrist_r"
 
-    # Explicit anchor_mode overrides declaratively without per-strategy hardcoding
-    strat.apply_recipe_plan_overrides(plan, {"anchor_mode": "wrist_midpoint"})
+    # Explicit anchor_mode strips whitespace and overrides declaratively; overriding "custom" clears custom_anchors
+    plan.anchor_mode = "custom"
+    plan.custom_anchors = np.zeros((12, 3), dtype=np.float64)
+    strat.apply_recipe_plan_overrides(plan, {"anchor_mode": " wrist_midpoint "})
     assert plan.anchor_mode == "wrist_midpoint"
+    assert plan.custom_anchors is None
 
-    # Unknown anchor_mode on WeaponTrajectoryPlan fails closed in validate_weapon_trajectory_plan
+    # Unknown anchor_mode on WeaponTrajectoryPlan and None/custom in apply_recipe_plan_overrides fail closed
     plan.anchor_mode = "bogus_mode"
     with pytest.raises(ValueError, match="anchor_mode"):
         strat.validate_weapon_trajectory_plan(plan, 12, strategy_name="linear_thrust")
     with pytest.raises(ValueError, match="anchor_mode"):
         strat.apply_recipe_plan_overrides(plan, {"anchor_mode": "custom"})
+    with pytest.raises(ValueError, match="anchor_mode"):
+        strat.apply_recipe_plan_overrides(plan, {"anchor_mode": None})

@@ -475,6 +475,24 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "posture_modifiers": ["weapon_floor_clamp"],
                     "gate4_contract": "horizontal_sweep",
                 },
+                {
+                    "tag": "ci_fbx_2hand_mid",
+                    "action": "ci_fbx_2hand_mid",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "anchor_mode": "wrist_midpoint",
+                    "plane_z": 0.95,
+                    "plane_z_blend": 0.45,
+                    "front_hand": "R",
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "posture_modifiers": ["weapon_floor_clamp"],
+                    "gate4_contract": "linear_thrust",
+                },
             ],
             indent=2,
         ),
@@ -518,6 +536,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
         "ci_fbx_carry_left": 10,
         "ci_fbx_carry_flip": 10,
         "ci_fbx_2hand": 14,
+        "ci_fbx_2hand_mid": 10,
     }
     _assert_anims_only_glb(fbx_glb, set(expected_fbx_actions.keys()))
     for act, exp_f in expected_fbx_actions.items():
@@ -917,6 +936,10 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         (eval_gem_fix / "ci_real_gem_fix_ci_real_gem_thrust_mid_scorecard.json").read_text(encoding="utf-8")
     )
     _assert_scorecard_valid(sc_gem_mid, expected_action="ci_real_gem_thrust_mid", expected_frames=12)
+    # R2-4: verify declarative anchor_mode="wrist_midpoint" measurably alters the solve vs default wrist_r
+    assert sc_gem_mid["G2_biomechanics"] != sc_gem["G2_biomechanics"], (
+        f"anchor_mode='wrist_midpoint' had no measurable effect vs wrist_r: {sc_gem_mid['G2_biomechanics']}"
+    )
 
     # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA & 24 fps FlowHMR Leap Slam) -> Blender Coupled IK + Gate-4 QA
     import extract_weapon_prior as ewp
@@ -1451,10 +1474,11 @@ print("FC_EDGE_PROBES_OK=1")
     edge_proc = _run_blender(blender_bin, [str(test_rig), "--python", str(probe_edge_script)])
     assert "FC_EDGE_PROBES_OK=1" in edge_proc.stdout
 
-    # Case C (REV-2): use_foot_contact_grounding + use_video_jump preserves jump_lift on ramp frames
+    # Case C (REV-2 + R2-1): use_foot_contact_grounding + use_video_jump preserves jump_lift even on
+    # frames where unlifted 3D soles are below floor_z (e.g. f01 crouch penetration)
     fc_jump_npz = tmp_path / "leap_slam_gem_fc_jump_v3.npz"
     m_fcj = mc.load_canonical_motion(fc_npz)
-    m_fcj.jump_z_m = np.linspace(0.0, 0.20, m_fcj.num_frames, dtype=np.float64)
+    m_fcj.jump_z_m = np.full(m_fcj.num_frames, 0.20, dtype=np.float64)
     mc.save_canonical_motion_v3(m_fcj, fc_jump_npz)
     fc_jump_cfg = tmp_path / "fc_jump_combo.json"
     fc_jump_cfg.write_text(
@@ -1524,14 +1548,25 @@ profile = base.load_rig_profile({str(canonical_profile)!r})
 arm = base.resolve_armature(profile)
 scene = bpy.context.scene
 mw = arm.matrix_world
+sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"), def_bones=profile.get("def_bones"))
 hips_z = {{}}
+sole_r_f1 = {{}}
 for an in ("ci_fc_no_vjump", "ci_fc_with_vjump"):
+    act = bpy.data.actions[an]
     arm.animation_data.use_nla = False
-    arm.animation_data.action = bpy.data.actions[an]
+    arm.animation_data.action = act
+    if act.slots:
+        arm.animation_data.action_slot = act.slots[0]
+    scene.frame_set(1)
+    bpy.context.view_layer.update()
+    sole_r_f1[an] = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"]
     scene.frame_set(18)
     bpy.context.view_layer.update()
     hips_z[an] = (mw @ arm.pose.bones["DEF-hips"].head).z
 assert hips_z["ci_fc_with_vjump"] > hips_z["ci_fc_no_vjump"] + 0.12, f"jump_lift cancelled: {{hips_z}}"
+# On f01 unlifted sole_r is ~-13 cm; +20 cm jump_lift puts true post-lift sole at ~+6.9 cm (unpinned).
+# If unlifted penetration falsely triggered floor-plant IK before hoisting, sole_r would jump to ~+20.2 cm!
+assert 0.04 < sole_r_f1["ci_fc_with_vjump"] < 0.12, f"f01 unlifted penetration falsely floor-planted before jump_lift: {{sole_r_f1}}"
 print("FC_VJUMP_OK=1")
 """,
         encoding="utf-8",

@@ -8,8 +8,8 @@ DDD Ubiquitous Language (shared across AI-video & FBX retargeters):
   - `RigProfile`        Target character skeleton + `weapon_spec` + export contract.
   - `SourceProfile`     External FBX/mocap source skeleton mapping & facing reference.
   - `ActionRecipe`      Declarative per-clip config (`arm_mode`, `weapon_strategy`,
-                        `denoise_mode`, `finger_mode`, `root_motion`, `foot_ik`,
-                        `posture_modifiers`, `gate4_contract`).
+                        `anchor_mode`, `denoise_mode`, `finger_mode`, `root_motion`,
+                        `foot_ik`, `posture_modifiers`, `gate4_contract`).
   - `WeaponSpec`        Resolved weapon dimensions and control/deform bone names from
                         `RigProfile["weapon_spec"]` (zero hardcoded staff constants).
   - `StrategyRegistry`  Stateless-per-run registry of `weapon_strategy`,
@@ -932,12 +932,15 @@ def validate_weapon_trajectory_plan(
 
 def apply_recipe_plan_overrides(plan: WeaponTrajectoryPlan, cfg: dict) -> WeaponTrajectoryPlan:
     """Apply declarative `ActionRecipe` overrides (such as `anchor_mode`) onto a validated plan."""
-    override_am = cfg.get("anchor_mode")
-    if override_am is not None:
-        if not isinstance(override_am, str) or override_am not in VALID_RECIPE_ANCHOR_MODES:
+    if "anchor_mode" in cfg:
+        raw_am = cfg["anchor_mode"]
+        if not isinstance(raw_am, str) or raw_am.strip() not in VALID_RECIPE_ANCHOR_MODES:
             raise ValueError(
-                f"Invalid anchor_mode={override_am!r}; expected one of {VALID_RECIPE_ANCHOR_MODES}"
+                f"Invalid anchor_mode={raw_am!r}; expected one of {VALID_RECIPE_ANCHOR_MODES}"
             )
+        override_am = raw_am.strip()
+        if plan.anchor_mode == "custom" and override_am != "custom":
+            plan.custom_anchors = None
         plan.anchor_mode = override_am
     return plan
 
@@ -1271,6 +1274,10 @@ def validate_action_recipe(
     out["weapon_strategy"] = weapon_strategy
 
     if "anchor_mode" in out:
+        if arm_mode != "weapon-2hand":
+            raise ValueError(
+                f"anchor_mode is only supported when arm_mode='weapon-2hand', got arm_mode={arm_mode!r}."
+            )
         raw_am = out["anchor_mode"]
         if not isinstance(raw_am, str) or raw_am.strip() not in VALID_RECIPE_ANCHOR_MODES:
             raise ValueError(

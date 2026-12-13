@@ -250,11 +250,26 @@ def test_gate_foot_contact_by_height_preserves_stance_and_unpins_airborne_apex()
     assert wr_mid == pytest.approx(0.25)
 
     # Unilateral anti-penetration: fast push-off foot penetrating below floor_z lifts even when w=0.0,
-    # while a hovering foot above floor_z with w=0.0 remains completely unpinned
+    # smoothstep midpoint at -penetration_ramp_m/2 equals 0.5, and hovering foot with w=0.0 stays 0.0
     wl_pen, wr_hov = mc.gate_foot_contact_by_height(0.0, 0.0, -0.025, 0.05, floor_z=0.002)
     assert wl_pen == pytest.approx(1.0)
     assert wr_hov == pytest.approx(0.0)
+    wl_pen_mid, wr_pen_mid = mc.gate_foot_contact_by_height(
+        0.0, 0.0, 0.002 - 0.0075, 0.002 - 0.0075, floor_z=0.002, penetration_ramp_m=0.015
+    )
+    assert wl_pen_mid == pytest.approx(0.5)
+    assert wr_pen_mid == pytest.approx(0.5)
 
-    # Invalid height bounds fail closed
+    # Invalid bounds, non-finite values, and booleans fail closed
     with pytest.raises(ValueError, match="height_low_m"):
         mc.gate_foot_contact_by_height(1.0, 1.0, 0.0, 0.0, height_low_m=0.11, height_high_m=0.05)
+    with pytest.raises(ValueError, match="height_low_m"):
+        mc.gate_foot_contact_by_height(1.0, 1.0, 0.0, 0.0, height_low_m=-0.01, height_high_m=0.11)
+    with pytest.raises(ValueError, match="penetration_ramp_m"):
+        mc.gate_foot_contact_by_height(1.0, 1.0, 0.0, 0.0, penetration_ramp_m=0.0)
+    with pytest.raises(ValueError, match="w_left"):
+        mc.gate_foot_contact_by_height(float("nan"), 0.0, 0.01, 0.01)
+    with pytest.raises(ValueError, match="height_low_m"):
+        mc.gate_foot_contact_by_height(1.0, 1.0, 0.20, 0.20, height_low_m=float("nan"))
+    with pytest.raises(ValueError, match="height_low_m"):
+        mc.gate_foot_contact_by_height(1.0, 1.0, 0.0, 0.0, height_low_m=False, height_high_m=True)

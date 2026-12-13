@@ -947,6 +947,15 @@ DEFAULT_FOOT_CONTACT_HEIGHT_HIGH_M = 0.11
 DEFAULT_FOOT_PENETRATION_RAMP_M = 0.015
 
 
+def _require_finite_float(val: Any, name: str) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a finite number, got {val!r}.")
+    fv = float(val)
+    if not math.isfinite(fv):
+        raise ValueError(f"{name} must be finite, got {val!r}.")
+    return fv
+
+
 def gate_foot_contact_by_height(
     w_left: float,
     w_right: float,
@@ -967,21 +976,29 @@ def gate_foot_contact_by_height(
     - **Airborne (`h_above >= height_high_m`)**: attenuates weight to `0.0` via C1 smoothstep
       so slow-motion jump apexes (`dz/dt ~= 0` at `>= 11 cm`) stay unpinned.
     """
-    if height_low_m < 0.0 or height_high_m <= height_low_m:
+    wl = _require_finite_float(w_left, "w_left")
+    wr = _require_finite_float(w_right, "w_right")
+    sz_l = _require_finite_float(sole_z_left, "sole_z_left")
+    sz_r = _require_finite_float(sole_z_right, "sole_z_right")
+    fz = _require_finite_float(floor_z, "floor_z")
+    h_lo = _require_finite_float(height_low_m, "height_low_m")
+    h_hi = _require_finite_float(height_high_m, "height_high_m")
+    pen_ramp = _require_finite_float(penetration_ramp_m, "penetration_ramp_m")
+    if h_lo < 0.0 or h_hi <= h_lo:
         raise ValueError(
             f"Expected 0.0 <= height_low_m < height_high_m, got ({height_low_m!r}, {height_high_m!r})."
         )
-    if penetration_ramp_m <= 0.0:
+    if pen_ramp <= 0.0:
         raise ValueError(f"Expected penetration_ramp_m > 0.0, got {penetration_ramp_m!r}.")
-    span = height_high_m - height_low_m
+    span = h_hi - h_lo
     gated: list[float] = []
-    for w_val, sole_z in ((float(w_left), float(sole_z_left)), (float(w_right), float(sole_z_right))):
-        h_above = sole_z - float(floor_z)
-        u = max(0.0, min(1.0, (h_above - height_low_m) / span))
+    for w_val, sole_z in ((wl, sz_l), (wr, sz_r)):
+        h_above = sole_z - fz
+        u = max(0.0, min(1.0, (h_above - h_lo) / span))
         prox = 1.0 - u * u * (3.0 - 2.0 * u)
         w_eff = max(0.0, min(1.0, w_val)) * prox
         if h_above < 0.0:
-            u_pen = max(0.0, min(1.0, (-h_above) / penetration_ramp_m))
+            u_pen = max(0.0, min(1.0, (-h_above) / pen_ramp))
             w_pen = u_pen * u_pen * (3.0 - 2.0 * u_pen)
             w_eff = max(w_eff, w_pen)
         gated.append(w_eff)
