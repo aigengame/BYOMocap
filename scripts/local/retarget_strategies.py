@@ -8,8 +8,8 @@ DDD Ubiquitous Language (shared across AI-video & FBX retargeters):
   - `RigProfile`        Target character skeleton + `weapon_spec` + export contract.
   - `SourceProfile`     External FBX/mocap source skeleton mapping & facing reference.
   - `ActionRecipe`      Declarative per-clip config (`arm_mode`, `weapon_strategy`,
-                        `denoise_mode`, `finger_mode`, `root_motion`, `foot_ik`,
-                        `posture_modifiers`, `gate4_contract`).
+                        `anchor_mode`, `denoise_mode`, `finger_mode`, `root_motion`,
+                        `foot_ik`, `posture_modifiers`, `gate4_contract`).
   - `WeaponSpec`        Resolved weapon dimensions and control/deform bone names from
                         `RigProfile["weapon_spec"]` (zero hardcoded staff constants).
   - `StrategyRegistry`  Stateless-per-run registry of `weapon_strategy`,
@@ -61,6 +61,15 @@ BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = (
 
 VALID_SOLVERS: tuple[str, ...] = ("coupled_ik", "fbx")
 
+VALID_RECIPE_ANCHOR_MODES: tuple[str, ...] = (
+    "wrist_r",
+    "wrist_midpoint",
+    "chest_arc",
+    "chest_guard",
+)
+
+VALID_PLAN_ANCHOR_MODES: tuple[str, ...] = (*VALID_RECIPE_ANCHOR_MODES, "custom")
+
 BUILTIN_DENOISE_STRATEGIES: tuple[str, ...] = ("fixed", "adaptive")
 
 BUILTIN_POSTURE_MODIFIERS: tuple[str, ...] = (
@@ -89,6 +98,7 @@ METADATA_ACTION_RECIPE_KEYS = frozenset({"tag", "notes", "status", "tuning_notes
 
 _SHARED_STRATEGY_KEYS = frozenset(
     {
+        "anchor_mode",
         "dir_smooth_sigma",
         "front_hand",
         "hand_sep",
@@ -896,6 +906,11 @@ def validate_weapon_trajectory_plan(
             raise ValueError(
                 f"weapon_strategy {strategy_name!r} returned {field_name} with shape {arr.shape}, expected {exp_shape}"
             )
+    if plan.anchor_mode not in VALID_PLAN_ANCHOR_MODES:
+        raise ValueError(
+            f"weapon_strategy {strategy_name!r} returned unknown anchor_mode={plan.anchor_mode!r}; "
+            f"expected one of {VALID_PLAN_ANCHOR_MODES}"
+        )
     if plan.anchor_mode == "custom" and plan.custom_anchors is None:
         raise ValueError(
             f"weapon_strategy {strategy_name!r} uses anchor_mode='custom' but returned custom_anchors=None"
@@ -912,6 +927,21 @@ def validate_weapon_trajectory_plan(
             raise ValueError(
                 f"weapon_strategy {strategy_name!r} returned body_yaws_rad with shape {by.shape}, expected {(T,)}"
             )
+    return plan
+
+
+def apply_recipe_plan_overrides(plan: WeaponTrajectoryPlan, cfg: dict) -> WeaponTrajectoryPlan:
+    """Apply declarative `ActionRecipe` overrides (such as `anchor_mode`) onto a validated plan."""
+    if "anchor_mode" in cfg:
+        raw_am = cfg["anchor_mode"]
+        if not isinstance(raw_am, str) or raw_am.strip() not in VALID_RECIPE_ANCHOR_MODES:
+            raise ValueError(
+                f"Invalid anchor_mode={raw_am!r}; expected one of {VALID_RECIPE_ANCHOR_MODES}"
+            )
+        override_am = raw_am.strip()
+        if plan.anchor_mode == "custom" and override_am != "custom":
+            plan.custom_anchors = None
+        plan.anchor_mode = override_am
     return plan
 
 
@@ -1243,6 +1273,18 @@ def validate_action_recipe(
     reg.get_weapon_strategy(weapon_strategy)
     out["weapon_strategy"] = weapon_strategy
 
+    if "anchor_mode" in out:
+        if arm_mode != "weapon-2hand":
+            raise ValueError(
+                f"anchor_mode is only supported when arm_mode='weapon-2hand', got arm_mode={arm_mode!r}."
+            )
+        raw_am = out["anchor_mode"]
+        if not isinstance(raw_am, str) or raw_am.strip() not in VALID_RECIPE_ANCHOR_MODES:
+            raise ValueError(
+                f"Invalid anchor_mode={raw_am!r}; expected one of {VALID_RECIPE_ANCHOR_MODES}"
+            )
+        out["anchor_mode"] = raw_am.strip()
+
     carry_hand = str(out.get("carry_hand", "R")).upper()
     if carry_hand not in ("L", "R"):
         raise ValueError(f"Invalid carry_hand={carry_hand!r}; expected 'L' or 'R'")
@@ -1341,6 +1383,19 @@ def validate_action_recipe(
         denoise_mode = raw_denoise.strip()
         reg.get_denoise_strategy(denoise_mode)
         out["denoise_mode"] = denoise_mode
+        if denoise_mode == "adaptive" and "smooth_sigma" in out:
+            raise ValueError(
+                'smooth_sigma is ignored under denoise_mode="adaptive" (default). '
+                'Set "denoise_mode": "fixed" to use smooth_sigma, or omit smooth_sigma '
+                "and tune denoise_tau_still_s / denoise_tau_fast_s / denoise_v_ref_mps."
+            )
+        if denoise_mode == "fixed":
+            bad_adp = [k for k in ("denoise_tau_still_s", "denoise_tau_fast_s", "denoise_v_ref_mps") if k in out]
+            if bad_adp:
+                raise ValueError(
+                    f"Adaptive denoise keys {bad_adp} are ignored under denoise_mode='fixed'. "
+                    'Use "denoise_mode": "adaptive" or remove those keys.'
+                )
         # Validate smooth_sigma and optional adaptive denoise parameters (fail-closed)
         mf.DenoiseConfig.from_recipe(out)
 

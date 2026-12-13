@@ -21,6 +21,12 @@ import run_gem_soma_extract as gem_runner  # noqa: E402
 
 def test_canonical_motion_v3_foot_contact_roundtrip_and_validation(tmp_path: Path) -> None:
     src = mc.load_canonical_motion(REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz")
+    # Bundled live Colab L4 GEM-SOMA showcase NPZ carries real foot_contact_prob from GEM-X static_conf_logits
+    assert src.has_foot_contact is True
+    assert src.foot_contact_prob is not None and src.foot_contact_prob.shape == (src.num_frames, 2)
+    assert float(src.foot_contact_prob.min()) >= 0.0 and float(src.foot_contact_prob.max()) <= 1.0
+
+    src.foot_contact_prob = None
     assert src.has_foot_contact is False
 
     T = src.num_frames
@@ -225,3 +231,45 @@ def test_action_recipe_foot_contact_grounding_validation() -> None:
     ):
         with pytest.raises(ValueError, match="Unknown or unsupported ActionRecipe key"):
             strat.validate_action_recipe({"fbx": "walk.fbx", key: val}, solver="fbx")
+
+
+def test_gate_foot_contact_by_height_preserves_stance_and_unpins_airborne_apex() -> None:
+    # Penetrating or near-floor stance (<= 0.05 m above floor_z) keeps full weight
+    wl, wr = mc.gate_foot_contact_by_height(1.0, 0.8, -0.04, 0.04, floor_z=0.002)
+    assert wl == pytest.approx(1.0)
+    assert wr == pytest.approx(0.8)
+
+    # Slow-mo airborne apex (>= 0.11 m above floor_z) is unpinned even when velocity-static fc=1.0
+    wl_air, wr_air = mc.gate_foot_contact_by_height(1.0, 1.0, 0.14, 0.22, floor_z=0.002)
+    assert wl_air == pytest.approx(0.0)
+    assert wr_air == pytest.approx(0.0)
+
+    # Midpoint of [0.05, 0.11] band gives exact C1 smoothstep 0.5
+    wl_mid, wr_mid = mc.gate_foot_contact_by_height(1.0, 0.5, 0.082, 0.082, floor_z=0.002)
+    assert wl_mid == pytest.approx(0.5)
+    assert wr_mid == pytest.approx(0.25)
+
+    # Unilateral anti-penetration: fast push-off foot penetrating below floor_z lifts even when w=0.0,
+    # smoothstep midpoint at -penetration_ramp_m/2 equals 0.5, and hovering foot with w=0.0 stays 0.0
+    wl_pen, wr_hov = mc.gate_foot_contact_by_height(0.0, 0.0, -0.025, 0.05, floor_z=0.002)
+    assert wl_pen == pytest.approx(1.0)
+    assert wr_hov == pytest.approx(0.0)
+    wl_pen_mid, wr_pen_mid = mc.gate_foot_contact_by_height(
+        0.0, 0.0, 0.002 - 0.0075, 0.002 - 0.0075, floor_z=0.002, penetration_ramp_m=0.015
+    )
+    assert wl_pen_mid == pytest.approx(0.5)
+    assert wr_pen_mid == pytest.approx(0.5)
+
+    # Invalid bounds, non-finite values, and booleans fail closed
+    with pytest.raises(ValueError, match="height_low_m"):
+        mc.gate_foot_contact_by_height(1.0, 1.0, 0.0, 0.0, height_low_m=0.11, height_high_m=0.05)
+    with pytest.raises(ValueError, match="height_low_m"):
+        mc.gate_foot_contact_by_height(1.0, 1.0, 0.0, 0.0, height_low_m=-0.01, height_high_m=0.11)
+    with pytest.raises(ValueError, match="penetration_ramp_m"):
+        mc.gate_foot_contact_by_height(1.0, 1.0, 0.0, 0.0, penetration_ramp_m=0.0)
+    with pytest.raises(ValueError, match="w_left"):
+        mc.gate_foot_contact_by_height(float("nan"), 0.0, 0.01, 0.01)
+    with pytest.raises(ValueError, match="height_low_m"):
+        mc.gate_foot_contact_by_height(1.0, 1.0, 0.20, 0.20, height_low_m=float("nan"))
+    with pytest.raises(ValueError, match="height_low_m"):
+        mc.gate_foot_contact_by_height(1.0, 1.0, 0.0, 0.0, height_low_m=False, height_high_m=True)

@@ -195,17 +195,16 @@ def _compute_anchor_from_plan(
         grip_mid = Vector((C_ch.x + cf.x * arc_r, C_ch.y + cf.y * arc_r, w_opt_z * (1.0 - z_blend) + arc_z * z_blend))
         return (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
 
-    if plan.anchor_mode == "wrist_midpoint":
-        grip_mid = mf["W_r"].lerp(mf["W_l"], 0.5) + Vector((0.0, 0.0, z_shift))
-        return (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
-
-    # Default: "wrist_r" (follows Pass-1 right wrist with optional plane_z blend)
-    r_tgt = mf["W_r"] + Vector((0.0, 0.0, z_shift))
+    # Wrist-anchored modes (`wrist_midpoint` or default `wrist_r`), both honoring optional `plane_z`
+    is_midpoint = plan.anchor_mode == "wrist_midpoint"
+    anchor = (mf["W_r"].lerp(mf["W_l"], 0.5) if is_midpoint else mf["W_r"]) + Vector((0.0, 0.0, z_shift))
     plane_z = cfg.get("plane_z")
     if plane_z is not None:
         pz_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.35)))
-        r_tgt.z = r_tgt.z * (1.0 - pz_blend) + float(plane_z) * pz_blend
-    return r_tgt
+        anchor.z = anchor.z * (1.0 - pz_blend) + float(plane_z) * pz_blend
+    if is_midpoint:
+        return (anchor - sdir * (sep * 0.5)) if front_hand == "L" else (anchor + sdir * (sep * 0.5))
+    return anchor
 
 
 def _resolve_npz_path(raw_path: str, config_dir: Path | None = None) -> str:
@@ -429,8 +428,6 @@ def retarget_decoupled_action(
     base.reset_all_ctrl_bones(arm)
     arm.animation_data.action = None
     sole_zs = []
-    sole_zl_list = []
-    sole_zr_list = []
     mocap_frames = []
     j3_wl_arr = np.zeros((target_frames, 3), dtype=np.float64)
     j3_wr_arr = np.zeros((target_frames, 3), dtype=np.float64)
@@ -451,8 +448,6 @@ def retarget_decoupled_action(
 
         zl = (mw @ arm.pose.bones[foot_l_def].head).z - sole_offsets["L"]
         zr = (mw @ arm.pose.bones[foot_r_def].head).z - sole_offsets["R"]
-        sole_zl_list.append(zl)
-        sole_zr_list.append(zr)
         sole_zs.append(min(zl, zr))
 
         wl_gv = R_yaw @ (base.R_GV2BL @ Vector((float(j3[t, idx_hand_l, 0]), float(j3[t, idx_hand_l, 1]), float(j3[t, idx_hand_l, 2]))))
@@ -474,13 +469,7 @@ def retarget_decoupled_action(
             }
         )
 
-    if fc_weights is not None:
-        contact_soles = [sole_zl_list[t] for t in range(target_frames) if fc_weights[t, 0] >= 0.5] + [
-            sole_zr_list[t] for t in range(target_frames) if fc_weights[t, 1] >= 0.5
-        ]
-        dz_gnd = 0.002 - (float(np.median(contact_soles)) if contact_soles else float(np.percentile(sole_zs, 10)))
-    else:
-        dz_gnd = 0.002 - float(np.percentile(sole_zs, 10))
+    dz_gnd = 0.002 - float(np.percentile(sole_zs, 10))
     w_mid_z_ref = float(np.mean([0.5 * (m["W_r"].z + m["W_l"].z) + dz_gnd for m in mocap_frames]))
 
     # Dispatch WeaponTrajectoryStrategy via StrategyRegistry (zero scattered if/elif!)
@@ -501,6 +490,7 @@ def retarget_decoupled_action(
         )
         plan = strategy_fn(kin_in, cfg, weapon_spec)
         strat.validate_weapon_trajectory_plan(plan, target_frames, strategy_name=weapon_strategy_name)
+        strat.apply_recipe_plan_overrides(plan, cfg)
 
         # Optional parametric body-yaw override (e.g. parametric_arc strategy)
         if plan.body_yaws_rad is not None:
@@ -670,9 +660,16 @@ def retarget_decoupled_action(
             bpy.context.view_layer.update()
 
         if fc_weights is not None:
-            w_l_fc = float(fc_weights[t, 0]) * w_gnd
-            w_r_fc = float(fc_weights[t, 1]) * w_gnd
-            w_air = 1.0 - max(w_l_fc, w_r_fc)
+            sole_z_l = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"] + jump_lift
+            sole_z_r = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"] + jump_lift
+            w_l_fc, w_r_fc = mc.gate_foot_contact_by_height(
+                float(fc_weights[t, 0]) * w_gnd,
+                float(fc_weights[t, 1]) * w_gnd,
+                sole_z_l,
+                sole_z_r,
+                floor_z=0.002,
+            )
+            w_air = max(w_air, 1.0 - max(w_l_fc, w_r_fc))
             # Solve contact-weighted leg grounding from unlifted hips first (matching legacy
             # plant_both_feet transition contract), then apply jump_lift so grounding never cancels lift.
             hip_drop = base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_l_fc, w_r_fc, floor_z=0.002)

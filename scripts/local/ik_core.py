@@ -809,15 +809,25 @@ def _solve_single_leg_ground_ik(arm, side: str, A_tgt, pole, fwd_xy, L1: float, 
     thigh_dir = (K_ik - H).normalized()
     shin_dir = (A_ik - K_ik).normalized()
 
+    # Rig-constant rest-pose +Z polarity (forward -Y => +1 toward knee pole, backward +Y => -1)
+    # prevents 180-deg axial flips during partial slerp without snapping on >90-deg hip turnout.
+    rest_t_z = arm.data.bones[f"DEF-thigh.{side}"].matrix_local.to_3x3().col[2]
+    thigh_z_sign = -1.0 if float(rest_t_z.y) > 0.0 else 1.0
     z_t = p_perp - thigh_dir * p_perp.dot(thigh_dir)
-    z_t.normalize()
+    if z_t.length < 1e-4:
+        z_t = fwd_xy - thigh_dir * fwd_xy.dot(thigh_dir)
+    if z_t.length < 1e-4:
+        z_t = Vector((0.0, -1.0, 0.0)) - thigh_dir * (-thigh_dir.y)
+    z_t = z_t.normalized() * thigh_z_sign
     x_t = thigh_dir.cross(z_t).normalized()
     z_t = x_t.cross(thigh_dir).normalized()
     R_thigh = Matrix((x_t, thigh_dir, z_t)).transposed()
 
+    rest_s_z = arm.data.bones[f"DEF-shin.{side}"].matrix_local.to_3x3().col[2]
+    shin_z_sign = -1.0 if float(rest_s_z.y) > 0.0 else 1.0
     z_s = x_t.cross(shin_dir)
     z_s = z_s.normalized() if z_s.length > 1e-4 else z_t
-    if z_s.dot(p_perp) < 0.0:
+    if z_s.dot(p_perp) * shin_z_sign < 0.0:
         z_s = -z_s
     x_s = shin_dir.cross(z_s).normalized()
     z_s = x_s.cross(shin_dir).normalized()
@@ -832,7 +842,9 @@ def _solve_single_leg_ground_ik(arm, side: str, A_tgt, pole, fwd_xy, L1: float, 
     rd = rest_b.tail_local - rest_b.head_local
     rest_pitch = math.atan2(rd.z, math.hypot(rd.x, rd.y))
     y_des = (fwd_xy * math.cos(rest_pitch) + Vector((0.0, 0.0, math.sin(rest_pitch)))).normalized()
-    z_des = Vector((0.0, 0.0, 1.0))
+    rest_foot_z_w = (mw.to_3x3() @ rest_b.matrix_local.to_3x3()).col[2]
+    rest_foot_z_sign = -1.0 if float(rest_foot_z_w.z) < 0.0 else 1.0
+    z_des = Vector((0.0, 0.0, rest_foot_z_sign))
     x_des = y_des.cross(z_des).normalized()
     z_des = x_des.cross(y_des).normalized()
     set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-foot.{side}"], Matrix((x_des, y_des, z_des)).transposed())

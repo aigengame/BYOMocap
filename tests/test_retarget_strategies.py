@@ -357,12 +357,13 @@ def test_carry_weapon_frame_yaw_pitch_roll_orthonormality_and_validation() -> No
 
 def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
     reg = strat.create_default_registry()
-    showcase = json.loads((REPO_ROOT / "configs" / "examples" / "thrust_leap_slam.json").read_text(encoding="utf-8"))
-    assert len(showcase) == 2
-    for item in showcase:
-        assert "weapon_mode" not in item
-        validated = strat.validate_action_recipe(item, solver="coupled_ik", registry=reg)
-        assert validated["arm_mode"] in strat.VALID_ARM_MODES
+    for ex_ik in ("thrust_leap_slam.json", "thrust_leap_slam_gem_soma.json"):
+        showcase = json.loads((REPO_ROOT / "configs" / "examples" / ex_ik).read_text(encoding="utf-8"))
+        assert len(showcase) == 2
+        for item in showcase:
+            assert "weapon_mode" not in item
+            validated = strat.validate_action_recipe(item, solver="coupled_ik", registry=reg)
+            assert validated["arm_mode"] in strat.VALID_ARM_MODES
 
     for ex_name in ("fbx_locomotion_combat.example.json", "fbx_locomotion_showcase.json"):
         fbx_ex = json.loads((REPO_ROOT / "configs" / "examples" / ex_name).read_text(encoding="utf-8"))
@@ -395,7 +396,27 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
             strat.validate_action_recipe({"fbx": "x.fbx", "fps_out": bad_fps}, solver="fbx", registry=reg)
     for bad_sig in (True, float("nan"), -0.1):
         with pytest.raises(ValueError, match="smooth_sigma"):
-            strat.validate_action_recipe({"action": "a", "npz": "x.npz", "smooth_sigma": bad_sig}, solver="coupled_ik", registry=reg)
+            strat.validate_action_recipe(
+                {"action": "a", "npz": "x.npz", "denoise_mode": "fixed", "smooth_sigma": bad_sig},
+                solver="coupled_ik",
+                registry=reg,
+            )
+
+    # REV-2 (PR #41): mismatched denoise parameters must fail closed instead of silently no-oping
+    with pytest.raises(ValueError, match="smooth_sigma"):
+        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "smooth_sigma": 0.9}, solver="coupled_ik", registry=reg)
+    with pytest.raises(ValueError, match="smooth_sigma"):
+        strat.validate_action_recipe(
+            {"action": "a", "npz": "x.npz", "denoise_mode": "adaptive", "smooth_sigma": 0.0},
+            solver="coupled_ik",
+            registry=reg,
+        )
+    with pytest.raises(ValueError, match="denoise_tau_still_s"):
+        strat.validate_action_recipe(
+            {"action": "a", "npz": "x.npz", "denoise_mode": "fixed", "denoise_tau_still_s": 0.08},
+            solver="coupled_ik",
+            registry=reg,
+        )
 
     # Valid coupled_ik recipe with non-functional metadata annotations
     ok_ik = strat.validate_action_recipe(
@@ -482,3 +503,79 @@ def test_fuse_body_hands_cli_accepts_generic_and_legacy_flags() -> None:
     assert a_legacy.flowhmr_fk == "fk.npz"
     assert a_legacy.wilor_fullbody == "w.npz"
     assert a_legacy.out_npz == "o.npz"
+
+
+def test_declarative_anchor_mode_validation_and_plan_override() -> None:
+    reg = strat.create_default_registry()
+
+    # Both coupled_ik and fbx accept all declarative anchor_modes (and strip whitespace)
+    for am in strat.VALID_RECIPE_ANCHOR_MODES:
+        ok_ik = strat.validate_action_recipe(
+            {"action": "thrust", "npz": "clip.npz", "weapon_strategy": "linear_thrust", "anchor_mode": f" {am} "},
+            solver="coupled_ik",
+            registry=reg,
+        )
+        assert ok_ik["anchor_mode"] == am
+        ok_fbx = strat.validate_action_recipe(
+            {"fbx": "thrust.fbx", "arm_mode": "weapon-2hand", "weapon_strategy": "linear_thrust", "anchor_mode": am},
+            solver="fbx",
+            registry=reg,
+        )
+        assert ok_fbx["anchor_mode"] == am
+
+    # Invalid values (including plugin-only "custom", empty, None, non-string, typo) fail closed
+    for bad_am in ("custom", "", "  ", None, 123, "wrist_left"):
+        with pytest.raises(ValueError, match="anchor_mode"):
+            strat.validate_action_recipe(
+                {"action": "thrust", "npz": "clip.npz", "arm_mode": "weapon-2hand", "anchor_mode": bad_am},
+                solver="coupled_ik",
+                registry=reg,
+            )
+        with pytest.raises(ValueError, match="anchor_mode"):
+            strat.validate_action_recipe(
+                {"fbx": "thrust.fbx", "arm_mode": "weapon-2hand", "anchor_mode": bad_am},
+                solver="fbx",
+                registry=reg,
+            )
+
+    # R2-2: anchor_mode fails closed when arm_mode != "weapon-2hand" (including FBX default arm_mode="fk")
+    for non_2h in ("fk", "ik-hand", "weapon-carry"):
+        with pytest.raises(ValueError, match="weapon-2hand"):
+            strat.validate_action_recipe(
+                {"action": "a", "npz": "clip.npz", "arm_mode": non_2h, "anchor_mode": "wrist_midpoint"},
+                solver="coupled_ik",
+                registry=reg,
+            )
+    with pytest.raises(ValueError, match="weapon-2hand"):
+        strat.validate_action_recipe(
+            {"fbx": "thrust.fbx", "anchor_mode": "wrist_midpoint"},
+            solver="fbx",
+            registry=reg,
+        )
+
+    # Plan validation rejects unknown anchor_mode; apply_recipe_plan_overrides updates plan declaratively
+    kin = _make_sample_kinematics(12)
+    spec = strat.WeaponSpec()
+    plan = reg.get_weapon_strategy("linear_thrust")(kin, {"front_hand": "R"}, spec)
+    assert plan.anchor_mode == "wrist_r"
+    strat.validate_weapon_trajectory_plan(plan, 12, strategy_name="linear_thrust")
+
+    # Omitted anchor_mode keeps strategy default untouched
+    strat.apply_recipe_plan_overrides(plan, {"action": "a", "npz": "x.npz"})
+    assert plan.anchor_mode == "wrist_r"
+
+    # Explicit anchor_mode strips whitespace and overrides declaratively; overriding "custom" clears custom_anchors
+    plan.anchor_mode = "custom"
+    plan.custom_anchors = np.zeros((12, 3), dtype=np.float64)
+    strat.apply_recipe_plan_overrides(plan, {"anchor_mode": " wrist_midpoint "})
+    assert plan.anchor_mode == "wrist_midpoint"
+    assert plan.custom_anchors is None
+
+    # Unknown anchor_mode on WeaponTrajectoryPlan and None/custom in apply_recipe_plan_overrides fail closed
+    plan.anchor_mode = "bogus_mode"
+    with pytest.raises(ValueError, match="anchor_mode"):
+        strat.validate_weapon_trajectory_plan(plan, 12, strategy_name="linear_thrust")
+    with pytest.raises(ValueError, match="anchor_mode"):
+        strat.apply_recipe_plan_overrides(plan, {"anchor_mode": "custom"})
+    with pytest.raises(ValueError, match="anchor_mode"):
+        strat.apply_recipe_plan_overrides(plan, {"anchor_mode": None})

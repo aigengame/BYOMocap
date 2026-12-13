@@ -50,15 +50,22 @@ def test_fixed_denoise_preserves_bit_for_bit_legacy_behavior() -> None:
     tr = m.root_transl[:40]
     grid = np.linspace(0.0, len(pos) - 1, 30, dtype=np.float64)
 
-    # Legacy path
+    # Legacy fixed-sigma Gaussian baseline
     legacy_tr = strat.gaussian_smooth_1d(tr, sigma=1.2)
     legacy_pos = strat.gaussian_smooth_1d(pos, sigma=1.2)
     legacy_rot_rs = mc.smooth_and_resample_rotations(rot, grid, sigma=1.2)
 
-    # New StrategyRegistry default fixed path
+    # Default ActionRecipe now uses `adaptive`; explicit `fixed` matches Gaussian smoothing bit-for-bit
     reg = strat.create_default_registry()
+    default_cfg = strat.validate_action_recipe(
+        {"action": "default_check", "npz": str(npz_path)},
+        solver="coupled_ik",
+        registry=reg,
+    )
+    assert default_cfg["denoise_mode"] == "adaptive"
+
     cfg = strat.validate_action_recipe(
-        {"action": "legacy_check", "npz": str(npz_path)},
+        {"action": "fixed_check", "npz": str(npz_path), "denoise_mode": "fixed"},
         solver="coupled_ik",
         registry=reg,
     )

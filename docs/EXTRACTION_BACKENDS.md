@@ -120,11 +120,11 @@ Both Jet 1080p combat showcase videos (`input_thrust_1080p.mp4` and `input_leap_
 > - Section 4 Gate-4 scorecards and visual keyframe sheets were rendered on the external showcase character `.blend` matching `configs/rig_profiles/biped_byorig_staff.json` (not bundled in the public MIT repo). CI validates end-to-end execution of real `thrust_gem_soma_canonical_v3.npz` on the bundled MIT procedural rig (`scripts/local/generate_test_rig.py` + `tests/test_blender_integration.py`).
 > - Lossless `*_gem_soma_raw.npz` SOMA-77 sidecars are emitted locally by `run_gem_soma_extract.py` (referenced in `native_sidecar_path`) but omitted from `showcase/data/` to keep git repository size small.
 > - Because `flowhmr_wilor` outputs `24.0 fps` while `gem_soma` outputs `30.0 fps` over identical clip durations (`3.000 s` / `3.833 s`), all cross-FPS velocity and acceleration comparisons below use rate-normalized units (`cm/s` for foot skate, `m/s²` for RMS body acceleration).
-> - Measured `gem_soma` Leap Slam runtime on Colab L4 (23 GB VRAM): **`129.82 s` inference / `136.05 s` total** (`Staff Thrust` FK export `1.33 s`). `peak_vram_gb` telemetry is now instrumented in `run_gem_soma_extract.py` for subsequent runs; the initial L4 capture and pre-bundled `flowhmr_wilor` NPZs did not record matched-GPU `peak_vram_gb` or `flowhmr_wilor` wall-clock runtime.
+> - Measured `gem_soma` Leap Slam runtime on the Issue #32 baseline Colab L4 (23 GB VRAM) capture: **`129.82 s` inference / `136.05 s` total** (`Staff Thrust` FK export `1.33 s`). `peak_vram_gb` telemetry was instrumented after that baseline capture; the Slice 5 Colab L4 re-extraction recorded **`3.9 GB` peak VRAM** and **`119.88 s` inference / `126.23 s` total** on the refreshed bundled NPZs (see §5 below). Pre-bundled `flowhmr_wilor` NPZs do not include matched-GPU `peak_vram_gb` or wall-clock logs.
 
 Bundled canonical v3 outputs & machine-readable benchmark report:
-- [`showcase/data/thrust_gem_soma_canonical_v3.npz`](../showcase/data/thrust_gem_soma_canonical_v3.npz) (`91f @ 30 fps`)
-- [`showcase/data/leap_slam_gem_soma_canonical_v3.npz`](../showcase/data/leap_slam_gem_soma_canonical_v3.npz) (`116f @ 30 fps`, L4 inference `129.82 s`, total `136.05 s`)
+- [`showcase/data/thrust_gem_soma_canonical_v3.npz`](../showcase/data/thrust_gem_soma_canonical_v3.npz) (`91f @ 30 fps`, refreshed in Issue #36 Slice 5 with real `cam_*` & `foot_contact_prob`)
+- [`showcase/data/leap_slam_gem_soma_canonical_v3.npz`](../showcase/data/leap_slam_gem_soma_canonical_v3.npz) (`116f @ 30 fps`, refreshed in Issue #36 Slice 5 at `119.88 s` infer / `126.23 s` total / `3.9 GB` peak VRAM; §4 table preserves the Issue #32 baseline run at `129.82 s` / `136.05 s` where `planted_skate_p95` was `26.33` vs `26.35 cm/s` on the refreshed capture)
 - [`showcase/data/extraction_ab_summary.json`](../showcase/data/extraction_ab_summary.json)
 - [`configs/examples/thrust_leap_slam_gem_soma.json`](../configs/examples/thrust_leap_slam_gem_soma.json)
 
@@ -180,3 +180,48 @@ uv run --no-sync python scripts/local/compare_extractions.py \
   --entry "flowhmr_wilor=showcase/data/thrust_flowhmr_wilor_fullbody.npz" \
   --entry "gem_soma=showcase/data/thrust_gem_soma_canonical_v3.npz"
 ```
+
+---
+
+## 5. Issue #36 Live 2×2 E2E Optimization Benchmark & Promoted Defaults
+
+Both bundled `showcase/data/*_gem_soma_canonical_v3.npz` clips were re-extracted on a live Colab NVIDIA L4 GPU (`dev@6065d06`, peak VRAM `3.9 GB`, Leap Slam `119.88 s` inference / `126.23 s` total), populating **real `cam_K` / `cam_R_w2c` / `cam_t_w2c` / `cam_wh`** (`K_fullimg` `fx = fy = 2202.91`, Kabsch `joints_global -> joints_incam`, `det(R) = 1.0`, `100.0%` in-bounds projection) and **real `foot_contact_prob`** (`static_conf_logits`).
+
+- **Real `foot_contact_prob` Airborne/Contact Separation**: On `0.5×` slow-motion `Leap Slam` (`T = 116`), raw velocity-static `GEM-X` `static_conf_logits` scores `fc_mean = (0.65, 0.80)` with `78/116` frames at both-feet `w >= 0.99` (including the slow-mo mid-air apex `f24..f65` where `dz/dt ≈ 0` despite soles hovering `+22.0 / +22.6 cm`) and only `3/116` takeoff frames (`f13..f15`) at `w <= 0.01`. On `Staff Thrust` (`T = 91`), `fc_mean = (0.63, 0.88)` with `57/91` both-grounded and `0/91` both-airborne. Pairing `foot_contact_prob` with Domain 3's unilateral floor-proximity gate (`motion_contract.gate_foot_contact_by_height`, attenuating airborne soles over `[0.05 m, 0.11 m]` while smoothly ramping penetrating soles below `floor_z` back to `1.0` over `0.015 m`) keeps near-floor stance/crouch and fast slide push-offs free of floor penetration (`min_sole_cm`: `-4.9 cm → +0.2 cm`) while leaving the mid-air apex 100% unpinned (`+22.0 cm` median apex sole, `+22.5 cm` peak min-sole—identical to the ungrounded baseline).
+
+### 5.1 Domain 2 — Speed-Adaptive Zero-Phase Denoise (`denoise_mode="adaptive"`, Shared Raw 40th-Percentile Low-Speed Mask)
+
+> **Baseline `Fixed` Sigma**: Matches the pre-promotion showcase example recipes (`smooth_sigma = 0.9` on Staff Thrust, `smooth_sigma = 0.8` on Leap Slam) rather than the internal fallback `1.2`.
+
+| Action & Backend | T @ FPS | Low-Speed Hips Jitter RMS (m/s²) (Raw → Fixed → **Adaptive**) | Peak Right-Wrist Velocity Retention (Fixed → **Adaptive**) |
+| --- | --- | --- | --- |
+| **Staff Thrust** (`flowhmr_wilor`) | 73 @ 24 fps | `0.55` → `0.50 (-9.4%)` → **`0.42 (-23.4%)`** | `90.7%` → **`97.8% (+7.1 pp)`** |
+| **Staff Thrust** (`gem_soma`) | 91 @ 30 fps | `1.76` → `0.73 (-58.3%)` → **`0.52 (-70.6%)`** | `82.9%` → **`90.4% (+7.5 pp)`** |
+| **Leap Slam** (`flowhmr_wilor`) | 93 @ 24 fps | `0.59` → `0.37 (-37.6%)` → **`0.27 (-54.7%)`** | `84.6%` → **`98.3% (+13.7 pp)`** |
+| **Leap Slam** (`gem_soma`) | 116 @ 30 fps | `0.90` → `0.52 (-41.5%)` → **`0.27 (-69.4%)`** | `85.9%` → **`95.3% (+9.3 pp)`** |
+
+### 5.2 Domain 3 — Headless Blender 5.2.1 LTS Gate-4 A/B (Bundled 54-Bone Procedural Test Rig)
+
+> **Rig Scope**: All Gate-4 numbers below were measured on the bundled MIT 54-bone procedural rig (`scripts/local/generate_test_rig.py` + `configs/rig_profiles/biped_arp_staff.json`) using exact example recipes (`configs/examples/thrust_leap_slam*.json`). External calibrated production rigs (e.g., 64-bone BYORig) differ in arm proportions and wrist-bend margins.
+
+| Action & Backend | Variant | G1 Max Elev / Tip Fwd | G2 `wb R/L` (°) | G2 `tw R/L` (°) | G2 `min_sole` (cm) | G3 Lock `R/L` (cm) | Gate-4 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Thrust** (`flowhmr_wilor`) | Baseline (`fixed`, `sigma=0.9`) | `1.5°` / `2.24 m` | `20.4 / 30.6` | `75.8 / 77.9` | `+0.2` | `0.00 / 0.00` | **PASS** |
+| **Thrust** (`flowhmr_wilor`) | **+ Slice 1 (`adaptive`)** | `1.5°` / `2.24 m` | `20.7 / 30.4` | **`74.8 / 77.2`** | `+0.2` | `0.00 / 0.00` | **PASS** |
+| **Thrust** (`gem_soma`) | Baseline (`fixed`, `plant_both_feet`) | `1.5°` / `2.25 m` | `29.1 / 20.5` | `89.0 / 89.8` | `+0.2` | `0.00 / 0.00` | **PASS** |
+| **Thrust** (`gem_soma`) | **+ Slice 1 (`adaptive`, `plant_both_feet`)** | `1.5°` / `2.25 m` | `29.6 / 20.6` | **`88.8 / 89.5`** | `+0.2` | `0.00 / 0.00` | **PASS** |
+| **Thrust** (`gem_soma`) | Slice 1 + Slice 4 (`use_foot_contact_grounding`) | `1.5°` / `2.25 m` | `31.0 / 15.3` | `81.9 / 85.5` | `+0.2` *(+3.1 cm slide lift)* | `0.00 / 0.00` | **PASS** |
+| **Leap Slam** (`gem_soma`, pure 3D) | Baseline (`fixed`, no contact grounding) | `39.5°` / `1.81 m` | `22.3 / 19.4` | `43.7 / 151.9` | **`-4.9`** | `0.00 / 0.00` | FAIL |
+| **Leap Slam** (`gem_soma`, pure 3D) | **+ Slice 1 & 4 (`adaptive` + `foot_contact_prob`)** | `39.6°` / `1.81 m` | `22.2 / 18.7` | `44.8 / 151.8` | **`+0.2`** *(apex `+22.0 cm`)* | `0.00 / 0.00` | **PASS** |
+| **Leap Slam** (`gem_soma`, +2D prior) | Slice 1 & 2 (`extract_weapon_prior`, `-12°`) | **`87.2°`** / `1.89 m` | `41.3 / 66.2` | `88.9 / 126.3` | `-4.8` | `0.00 / 0.00` | FAIL *(G2 rig + sole)* |
+| **Leap Slam** (`gem_soma`, +2D prior) | **Slice 1, 2 & 4** | **`87.2°`** / `1.89 m` | `42.6 / 71.0` | `89.0 / 127.6` | **`+0.2`** *(apex `+22.0 cm`)* | `0.00 / 0.00` | FAIL *(G2 test-rig wrist)* |
+| **Leap Slam** (`flowhmr_wilor`, `use_video_jump=true, plant_both_feet=true`) | Baseline (`fixed`, `use_video_pitch=false`) | `65.3°` / `1.83 m` | `1.6 / 42.1` | `49.7 / 84.3` | `+0.2` | `0.00 / 0.00` | FAIL *(G2 test-rig wrist)* |
+| **Leap Slam** (`flowhmr_wilor`, `use_video_jump=true, plant_both_feet=true`) | **+ Slice 1 & 2 (`adaptive` + 2D prior)** | **`87.3°`** / `1.87 m` | `60.8 / 98.9` | `87.4 / 122.0` | `+0.2` | `0.00 / 0.00` | FAIL *(G2 test-rig wrist)* |
+
+### 5.3 Evidence-Driven Promotion Decisions
+
+1. **Speed-Adaptive Zero-Phase Denoise (`denoise_mode: "adaptive"`) → Promoted as Default**: Pareto-dominates fixed Gaussian smoothing 4/4 across both 24 fps `flowhmr_wilor` and 30 fps `gem_soma` with zero Gate-4 regression. Promoted directly to `DEFAULT_DENOISE_MODE = "adaptive"` in `motion_filters.py` and across [`configs/examples/thrust_leap_slam.json`](../configs/examples/thrust_leap_slam.json) and [`configs/examples/thrust_leap_slam_gem_soma.json`](../configs/examples/thrust_leap_slam_gem_soma.json) (`"fixed"` remains available when explicitly requested; mismatched `smooth_sigma` under `"adaptive"` or `denoise_tau_*` under `"fixed"` fail closed).
+2. **Native Foot-Contact-Guided Grounding (`use_foot_contact_grounding: true`) → Promoted for Airborne `gem_soma` Example Recipe Only**: On airborne `Leap Slam`, real `GEM-X` `foot_contact_prob` combined with Domain 3's C1 floor-proximity gate (`[0.05 m, 0.11 m]`) lifts `min_sole_cm` from `-4.9 cm` (FAIL) to **`+0.2 cm` (PASS)** while preserving **`+22.0 cm`** mid-air apex median sole height (`+22.5 cm` peak min-sole), turning pure-3D `Leap Slam` to `OVERALL_HARD_PASS = True`. Conversely, on fully grounded lunging `Staff Thrust`, fast foot-sliding frames dip `GEM-X`'s velocity-static score (`fc_L`), allowing up to `+3.1 cm` slide-frame lift—so grounded strikes retain `plant_both_feet: true` (`+0.2 cm` locked stance, PASS).
+3. **2D Weapon-Axis Prior (`extract_weapon_prior.py`) → Retained as Explicit Opt-In for Overhead Cleaves**: Restores `gem_soma` `Leap Slam` elevation from `39.5°` to `87.2°` (matching `flowhmr_wilor`'s `87.3°`) and cuts left forearm twist by `25°`, while remaining opt-in (`use_video_pitch: true`) because `linear_thrust` does not use it and overhead reach trades off against wrist bend on stiff procedural rigs.
+4. **Matched-Camera `SourceCam` Overlay QA → Supported Out-of-the-Box on Bundled `gem_soma` NPZs (when `--source-video` is supplied)**: Live Colab L4 `cam_*` metadata is now baked into `showcase/data/*_gem_soma_canonical_v3.npz` and visually verified via native Blender VSE `side_by_side` and `overlay` sheets against both `1080p` Jet videos.
+5. **Declarative Weapon-Anchor Policy (`ActionRecipe["anchor_mode"]`) → Exposed as Optional Per-Recipe Override**: Dual-rig A/B testing on `linear_thrust` (using Slice 5 `adaptive`-denoised recipes) showed that anchoring at `"wrist_midpoint"` (instead of `linear_thrust`'s default `"wrist_r"`) resolves `gem_soma` chest clipping on the external 64-bone production `BYORig` (`adaptive` baseline `min_chest_cm`: `7.1 → 23.4 cm`, left wrist `58.2° → 25.2°`, right wrist `45.2° → 37.6°`; distinct from §4.2's `fixed`-sigma `7.2 cm / 58.3°` capture and §5.2's 54-bone procedural rig) while also improving `flowhmr_wilor` right wrist (`37.2° → 34.2°`) and forearm twist (`149.0/171.9° → 129.7/160.8°`), whereas on the narrower 54-bone procedural test rig `"wrist_r"` remains superior (`20.7/30.4°` & `29.6/20.6°` PASS vs rear-reach wrist bend under `"wrist_midpoint"`). Exposing `"anchor_mode"` declaratively in `ActionRecipe` (for `weapon-2hand` on both `coupled_ik` and `fbx` solvers, with `plane_z` honored consistently on `"wrist_midpoint"`) keeps the anchor choice data-driven per rig/clip with zero backend branching and zero hardcoded global default regressions.

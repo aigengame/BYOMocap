@@ -31,7 +31,7 @@ if _SCRIPT_DIR not in sys.path:
 
 import motion_contract as mc
 
-DEFAULT_DENOISE_MODE = "fixed"
+DEFAULT_DENOISE_MODE = "adaptive"
 DEFAULT_TAU_STILL_S = 0.08
 DEFAULT_TAU_FAST_S = 0.015
 DEFAULT_V_REF_MPS = 0.5

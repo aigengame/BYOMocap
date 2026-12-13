@@ -475,6 +475,24 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "posture_modifiers": ["weapon_floor_clamp"],
                     "gate4_contract": "horizontal_sweep",
                 },
+                {
+                    "tag": "ci_fbx_2hand_mid",
+                    "action": "ci_fbx_2hand_mid",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "anchor_mode": "wrist_midpoint",
+                    "plane_z": 0.95,
+                    "plane_z_blend": 0.45,
+                    "front_hand": "R",
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "posture_modifiers": ["weapon_floor_clamp"],
+                    "gate4_contract": "linear_thrust",
+                },
             ],
             indent=2,
         ),
@@ -518,6 +536,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
         "ci_fbx_carry_left": 10,
         "ci_fbx_carry_flip": 10,
         "ci_fbx_2hand": 14,
+        "ci_fbx_2hand_mid": 10,
     }
     _assert_anims_only_glb(fbx_glb, set(expected_fbx_actions.keys()))
     for act, exp_f in expected_fbx_actions.items():
@@ -843,35 +862,51 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     sc_gem = json.loads((eval_gem / "ci_real_gem_ci_real_gem_thrust_scorecard.json").read_text(encoding="utf-8"))
     _assert_scorecard_valid(sc_gem, expected_action="ci_real_gem_thrust", expected_frames=12)
 
-    # 7. Real GEM-SOMA v3 clip with opt-in `denoise_mode="adaptive"` -> Blender Coupled IK + GLB
-    gem_adp_cfg = tmp_path / "real_gem_adaptive_smoke.json"
-    gem_adp_cfg.write_text(
+    # 7. Real GEM-SOMA v3 clip with opt-in `denoise_mode="fixed"` + `smooth_sigma` AND a second action
+    #    exercising declarative `anchor_mode="wrist_midpoint"` with `plane_z` -> Blender Coupled IK + GLB
+    #    (Step 6 already exercises the default `denoise_mode="adaptive"` + `"wrist_r"` path end-to-end.)
+    gem_fix_cfg = tmp_path / "real_gem_fixed_smoke.json"
+    gem_fix_cfg.write_text(
         json.dumps(
             [
                 {
-                    "tag": "ci_real_gem_thrust_adp",
-                    "action": "ci_real_gem_thrust_adp",
+                    "tag": "ci_real_gem_thrust_fix",
+                    "action": "ci_real_gem_thrust_fix",
                     "npz": str(real_gem_npz),
                     "f_start": 0,
                     "f_end": 30,
                     "target_frames": 12,
                     "yaw_deg": -95.0,
-                    "denoise_mode": "adaptive",
-                    "denoise_tau_still_s": 0.08,
-                    "denoise_tau_fast_s": 0.015,
-                    "denoise_v_ref_mps": 0.5,
+                    "denoise_mode": "fixed",
+                    "smooth_sigma": 0.9,
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "linear_thrust",
                     "front_hand": "R",
                     "gate4_contract": "linear_thrust",
-                }
+                },
+                {
+                    "tag": "ci_real_gem_thrust_mid",
+                    "action": "ci_real_gem_thrust_mid",
+                    "npz": str(real_gem_npz),
+                    "f_start": 0,
+                    "f_end": 30,
+                    "target_frames": 12,
+                    "yaw_deg": -95.0,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "anchor_mode": "wrist_midpoint",
+                    "plane_z": 0.92,
+                    "plane_z_blend": 0.45,
+                    "front_hand": "R",
+                    "gate4_contract": "linear_thrust",
+                },
             ],
             indent=2,
         ),
         encoding="utf-8",
     )
-    gem_adp_glb = tmp_path / "anim_real_gem_adp.glb"
-    eval_gem_adp = tmp_path / "eval_real_gem_adp"
+    gem_fix_glb = tmp_path / "anim_real_gem_fix.glb"
+    eval_gem_fix = tmp_path / "eval_real_gem_fix"
     _run_blender(
         blender_bin,
         [
@@ -879,24 +914,32 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
             "--",
             "--config",
-            str(gem_adp_cfg),
+            str(gem_fix_cfg),
             "--blend-in",
             str(test_rig),
             "--rig-profile",
             str(canonical_profile),
             "--anims-out",
-            str(gem_adp_glb),
+            str(gem_fix_glb),
             "--eval-dir",
-            str(eval_gem_adp),
+            str(eval_gem_fix),
             "--tag",
-            "ci_real_gem_adp",
+            "ci_real_gem_fix",
         ],
     )
-    _assert_anims_only_glb(gem_adp_glb, {"ci_real_gem_thrust_adp"})
-    sc_gem_adp = json.loads(
-        (eval_gem_adp / "ci_real_gem_adp_ci_real_gem_thrust_adp_scorecard.json").read_text(encoding="utf-8")
+    _assert_anims_only_glb(gem_fix_glb, {"ci_real_gem_thrust_fix", "ci_real_gem_thrust_mid"})
+    sc_gem_fix = json.loads(
+        (eval_gem_fix / "ci_real_gem_fix_ci_real_gem_thrust_fix_scorecard.json").read_text(encoding="utf-8")
     )
-    _assert_scorecard_valid(sc_gem_adp, expected_action="ci_real_gem_thrust_adp", expected_frames=12)
+    _assert_scorecard_valid(sc_gem_fix, expected_action="ci_real_gem_thrust_fix", expected_frames=12)
+    sc_gem_mid = json.loads(
+        (eval_gem_fix / "ci_real_gem_fix_ci_real_gem_thrust_mid_scorecard.json").read_text(encoding="utf-8")
+    )
+    _assert_scorecard_valid(sc_gem_mid, expected_action="ci_real_gem_thrust_mid", expected_frames=12)
+    # R2-4: verify declarative anchor_mode="wrist_midpoint" measurably alters the solve vs default wrist_r
+    assert sc_gem_mid["G2_biomechanics"] != sc_gem["G2_biomechanics"], (
+        f"anchor_mode='wrist_midpoint' had no measurable effect vs wrist_r: {sc_gem_mid['G2_biomechanics']}"
+    )
 
     # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA & 24 fps FlowHMR Leap Slam) -> Blender Coupled IK + Gate-4 QA
     import extract_weapon_prior as ewp
@@ -1077,23 +1120,13 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
     proj_proc = _run_blender(blender_bin, ["--python", str(cam_probe_script)])
     assert "BLENDER_SOURCECAM_PROJ_OK=1" in proj_proc.stdout
 
-    cam_npz = tmp_path / "thrust_gem_with_cam_v3.npz"
-    m_cam = mc.load_canonical_motion(real_gem_npz)
-    W, H = 1920, 1080
-    K_test = np.array([[1500.0, 0.0, 960.0], [0.0, 1500.0, 540.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    C_yup = m_cam.root_transl[0] + np.array([1.8, 0.5, 2.4], dtype=np.float64)
-    z_cv = m_cam.root_transl[0] - C_yup
-    z_cv /= np.linalg.norm(z_cv)
-    x_cv = np.cross(z_cv, np.array([0.0, 1.0, 0.0]))
-    x_cv /= np.linalg.norm(x_cv)
-    y_cv = np.cross(z_cv, x_cv)
-    R_w2c = np.vstack([x_cv, y_cv, z_cv])
-    t_w2c = -(R_w2c @ C_yup)
-    m_cam.cam_K = K_test
-    m_cam.cam_R_w2c = R_w2c
-    m_cam.cam_t_w2c = t_w2c
-    m_cam.cam_wh = (W, H)
-    mc.save_canonical_motion_v3(m_cam, cam_npz)
+    # Use real bundled Colab L4 GEM-SOMA NPZ directly (already carries real cam_* metadata!)
+    m_real_cam = mc.load_canonical_motion(real_gem_npz)
+    assert m_real_cam.has_camera is True
+    cam_npz = real_gem_npz
+    nocam_npz = tmp_path / "thrust_gem_nocam_v3.npz"
+    m_real_cam.cam_K = m_real_cam.cam_R_w2c = m_real_cam.cam_t_w2c = m_real_cam.cam_wh = None
+    mc.save_canonical_motion_v3(m_real_cam, nocam_npz)
 
     # Deliberately omit `yaw_deg` (auto-yaw) and use a sub-clip [10..40] + timing_knots to verify REV-3 & REV-4
     thrust_video = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
@@ -1233,7 +1266,7 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
             "--rig-profile",
             str(canonical_profile),
             "--motion-npz",
-            str(real_gem_npz),
+            str(nocam_npz),
             "--source-video",
             str(thrust_video),
             "--out-dir",
@@ -1253,20 +1286,24 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
     #     - Verifies asymmetric single-foot grounding (REV-1), QUATERNION-mode Tier-3 safety (REV-4),
     #       use_video_jump + use_foot_contact_grounding composition (REV-2), and graceful degradation.
     real_gem_leap_npz = REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz"
+    m_real_fc = mc.load_canonical_motion(real_gem_leap_npz)
+    assert m_real_fc.has_foot_contact is True
+    # Stripped copy without foot_contact_prob to verify graceful degradation
+    nofc_npz = tmp_path / "leap_slam_gem_nofc_v3.npz"
+    m_nofc = mc.load_canonical_motion(real_gem_leap_npz)
+    m_nofc.foot_contact_prob = None
+    mc.save_canonical_motion_v3(m_nofc, nofc_npz)
+
+    # Also build a clean airborne-ramp copy to verify naive plant_both_feet vs contact-guided airborne preservation
     fc_npz = tmp_path / "leap_slam_gem_with_contact_v3.npz"
     m_fc = mc.load_canonical_motion(real_gem_leap_npz)
-    # Construct smooth stance/airborne/landing contact probabilities from the clip's true jump phase:
-    # f0..15 stance/takeoff (grounded), f20..78 mid-air leap (airborne), f84..115 landing/recovery (grounded)
     T_fc = m_fc.num_frames
     p_fc = np.full((T_fc, 2), 0.95, dtype=np.float64)
     p_fc[20:79, :] = 0.05
-    # Smooth 4-frame ramps at takeoff (16..19) and landing (79..83)
     for k, f_idx in enumerate(range(16, 20)):
-        val = 0.95 - 0.90 * ((k + 1) / 5.0)
-        p_fc[f_idx, :] = val
+        p_fc[f_idx, :] = 0.95 - 0.90 * ((k + 1) / 5.0)
     for k, f_idx in enumerate(range(79, 84)):
-        val = 0.05 + 0.90 * ((k + 1) / 6.0)
-        p_fc[f_idx, :] = val
+        p_fc[f_idx, :] = 0.05 + 0.90 * ((k + 1) / 6.0)
     m_fc.foot_contact_prob = p_fc
     mc.save_canonical_motion_v3(m_fc, fc_npz)
 
@@ -1278,13 +1315,25 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
                 {
                     "tag": "ci_fc_base",
                     "action": "ci_fc_base",
-                    "npz": str(fc_npz),
+                    "npz": str(real_gem_leap_npz),
                     "target_frames": 40,
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "sagittal_cleave",
                     "front_hand": "R",
                     "plant_both_feet": False,
                     "use_foot_contact_grounding": False,
+                    "gate4_contract": "vertical_cleave",
+                },
+                {
+                    "tag": "ci_fc_real_guided",
+                    "action": "ci_fc_real_guided",
+                    "npz": str(real_gem_leap_npz),
+                    "target_frames": 40,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "sagittal_cleave",
+                    "front_hand": "R",
+                    "plant_both_feet": False,
+                    "use_foot_contact_grounding": True,
                     "gate4_contract": "vertical_cleave",
                 },
                 {
@@ -1314,7 +1363,7 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
                 {
                     "tag": "ci_fc_degrade",
                     "action": "ci_fc_degrade",
-                    "npz": str(real_gem_leap_npz),
+                    "npz": str(nofc_npz),
                     "target_frames": 40,
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "sagittal_cleave",
@@ -1353,12 +1402,14 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
     assert "degrading to legacy grounding" in fc_proc.stdout
 
     sc_fc_base = json.loads((eval_fc / "ci_fc_ci_fc_base_scorecard.json").read_text(encoding="utf-8"))
+    sc_fc_real_guided = json.loads((eval_fc / "ci_fc_ci_fc_real_guided_scorecard.json").read_text(encoding="utf-8"))
     sc_fc_guided = json.loads((eval_fc / "ci_fc_ci_fc_guided_scorecard.json").read_text(encoding="utf-8"))
     sc_fc_degrade = json.loads((eval_fc / "ci_fc_ci_fc_degrade_scorecard.json").read_text(encoding="utf-8"))
 
     # Baseline reproduces GEM-SOMA Leap Slam landing/stance penetration (< -2.0 cm)
     assert sc_fc_base["G2_biomechanics"]["min_sole_cm"] < -2.0
-    # Contact-guided C1 grounding brings min_sole_cm squarely inside Gate-4 bounds (>= -2.0 cm)
+    # Real Colab L4 GEM-X foot_contact_prob AND synthetic ramp both bring min_sole_cm within Gate-4 bounds (>= -2.0 cm)
+    assert sc_fc_real_guided["G2_biomechanics"]["min_sole_cm"] >= -2.0
     assert sc_fc_guided["G2_biomechanics"]["min_sole_cm"] >= -2.0
     # Graceful degradation without foot_contact_prob matches legacy baseline min_sole_cm
     assert sc_fc_degrade["G2_biomechanics"]["min_sole_cm"] == pytest.approx(
@@ -1423,10 +1474,11 @@ print("FC_EDGE_PROBES_OK=1")
     edge_proc = _run_blender(blender_bin, [str(test_rig), "--python", str(probe_edge_script)])
     assert "FC_EDGE_PROBES_OK=1" in edge_proc.stdout
 
-    # Case C (REV-2): use_foot_contact_grounding + use_video_jump preserves jump_lift on ramp frames
+    # Case C (REV-2 + R2-1): use_foot_contact_grounding + use_video_jump preserves jump_lift even on
+    # frames where unlifted 3D soles are below floor_z (e.g. f01 crouch penetration)
     fc_jump_npz = tmp_path / "leap_slam_gem_fc_jump_v3.npz"
     m_fcj = mc.load_canonical_motion(fc_npz)
-    m_fcj.jump_z_m = np.linspace(0.0, 0.20, m_fcj.num_frames, dtype=np.float64)
+    m_fcj.jump_z_m = np.full(m_fcj.num_frames, 0.20, dtype=np.float64)
     mc.save_canonical_motion_v3(m_fcj, fc_jump_npz)
     fc_jump_cfg = tmp_path / "fc_jump_combo.json"
     fc_jump_cfg.write_text(
@@ -1496,14 +1548,25 @@ profile = base.load_rig_profile({str(canonical_profile)!r})
 arm = base.resolve_armature(profile)
 scene = bpy.context.scene
 mw = arm.matrix_world
+sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"), def_bones=profile.get("def_bones"))
 hips_z = {{}}
+sole_r_f1 = {{}}
 for an in ("ci_fc_no_vjump", "ci_fc_with_vjump"):
+    act = bpy.data.actions[an]
     arm.animation_data.use_nla = False
-    arm.animation_data.action = bpy.data.actions[an]
+    arm.animation_data.action = act
+    if act.slots:
+        arm.animation_data.action_slot = act.slots[0]
+    scene.frame_set(1)
+    bpy.context.view_layer.update()
+    sole_r_f1[an] = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"]
     scene.frame_set(18)
     bpy.context.view_layer.update()
     hips_z[an] = (mw @ arm.pose.bones["DEF-hips"].head).z
 assert hips_z["ci_fc_with_vjump"] > hips_z["ci_fc_no_vjump"] + 0.12, f"jump_lift cancelled: {{hips_z}}"
+# On f01 unlifted sole_r is ~-13 cm; +20 cm jump_lift puts true post-lift sole at ~+6.9 cm (unpinned).
+# If unlifted penetration falsely triggered floor-plant IK before hoisting, sole_r would jump to ~+20.2 cm!
+assert 0.04 < sole_r_f1["ci_fc_with_vjump"] < 0.12, f"f01 unlifted penetration falsely floor-planted before jump_lift: {{sole_r_f1}}"
 print("FC_VJUMP_OK=1")
 """,
         encoding="utf-8",
@@ -1511,11 +1574,12 @@ print("FC_VJUMP_OK=1")
     vj_proc = _run_blender(blender_bin, [str(fc_jump_blend), "--python", str(probe_vjump)])
     assert "FC_VJUMP_OK=1" in vj_proc.stdout
 
-    # Verify airborne sole lift is preserved on ci_fc_guided (unlike naive plant_both_feet which flattens it)
+    # Verify airborne sole lift is preserved on BOTH real Colab L4 GEM-X (`ci_fc_real_guided`) AND
+    # synthetic ramp (`ci_fc_guided`), including sustained mid-air apex height (unlike naive plant_both_feet)
     probe_air_script = tmp_path / "probe_fc_airborne.py"
     probe_air_script.write_text(
         f"""
-import json, sys
+import json, statistics, sys
 import bpy
 sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
 import ik_core as base
@@ -1526,10 +1590,12 @@ sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"
 scene = bpy.context.scene
 mw = arm.matrix_world
 res = {{}}
-for act_name in ("ci_fc_base", "ci_fc_naive_plant", "ci_fc_guided"):
+for act_name in ("ci_fc_base", "ci_fc_real_guided", "ci_fc_naive_plant", "ci_fc_guided"):
     act = bpy.data.actions[act_name]
     arm.animation_data.use_nla = False
     arm.animation_data.action = act
+    if act.slots:
+        arm.animation_data.action_slot = act.slots[0]
     f0, f1 = int(round(act.frame_range[0])), int(round(act.frame_range[1]))
     mins = []
     for fr in range(f0, f1 + 1):
@@ -1538,7 +1604,13 @@ for act_name in ("ci_fc_base", "ci_fc_naive_plant", "ci_fc_guided"):
         zl = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"]
         zr = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"]
         mins.append(min(zl, zr))
-    res[act_name] = {{"max_min_sole_m": max(mins), "min_min_sole_m": min(mins)}}
+    # Sustained mid-air apex window on 40-frame Leap Slam (src f24..f65 -> output f9..f23)
+    apex_slice = mins[8:23]
+    res[act_name] = {{
+        "max_min_sole_m": max(mins),
+        "min_min_sole_m": min(mins),
+        "apex_med_min_sole_m": statistics.median(apex_slice),
+    }}
 print("FC_AIR_PROBE=" + json.dumps(res))
 """,
         encoding="utf-8",
@@ -1546,10 +1618,16 @@ print("FC_AIR_PROBE=" + json.dumps(res))
     air_proc = _run_blender(blender_bin, [str(fc_blend), "--python", str(probe_air_script)])
     air_line = [ln for ln in air_proc.stdout.splitlines() if ln.startswith("FC_AIR_PROBE=")][0]
     air_res = json.loads(air_line.split("=", 1)[1])
-    # Naive plant_both_feet pins the entire jump near floor (~0.2 cm), while contact-guided preserves airborne lift!
+    # Naive plant_both_feet pins the entire jump near floor (~0.2 cm), while both real & synthetic
+    # contact-guided grounding eliminate crouch penetration AND preserve sustained mid-air apex lift!
     assert air_res["ci_fc_naive_plant"]["max_min_sole_m"] < 0.02
+    assert air_res["ci_fc_naive_plant"]["apex_med_min_sole_m"] < 0.02
     assert air_res["ci_fc_guided"]["max_min_sole_m"] >= 0.06
     assert air_res["ci_fc_guided"]["min_min_sole_m"] >= -0.02
+    assert air_res["ci_fc_real_guided"]["min_min_sole_m"] >= -0.02
+    assert air_res["ci_fc_real_guided"]["max_min_sole_m"] >= 0.12
+    assert air_res["ci_fc_real_guided"]["max_min_sole_m"] >= air_res["ci_fc_base"]["max_min_sole_m"] - 0.01
+    assert air_res["ci_fc_real_guided"]["apex_med_min_sole_m"] >= air_res["ci_fc_base"]["apex_med_min_sole_m"] - 0.01
 
 
 
