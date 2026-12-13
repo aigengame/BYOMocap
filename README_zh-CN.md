@@ -175,7 +175,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 > **基于实测固化的管线优化（[Issue #36](https://github.com/aigengame/BYOMocap/issues/36)，[完整 2×2 E2E 数据表](docs/EXTRACTION_BACKENDS.md#5-issue-36-live-22-e2e-optimization-benchmark--promoted-defaults)）**：
 > - **速度自适应零相位去噪（`denoise_mode: "adaptive"`）**：已直接提升为默认去噪模式（`DEFAULT_DENOISE_MODE = "adaptive"` 与 `configs/examples/thrust_leap_slam*.json`）——在 24 fps `flowhmr_wilor` 与 30 fps `gem_soma` 上同时将低速髋部抖动降低 **`23–71%`** 并提升爆发段右手腕峰值速度保留率 **`+7.1 ~ +13.7 pp`**（仍支持显式指定 `"fixed"`）。
 > - **原生足部接触门控接地（`use_foot_contact_grounding: true`）**：已固化至 `gem_soma` 腾空下劈示例配方——真机 Colab L4 导出的 `GEM-X` `foot_contact_prob` 结合 Domain 3 C1 离地高度门控（`[0.05 m, 0.11 m]`），在完整保留 **`+22.0 cm`** 腾空顶点高度的同时将测试骨架纯 3D `min_sole_cm` 由 `-4.9 cm`（未通过）提升至 **`+0.2 cm`（Gate-4 PASS）**；全程贴地弓步直刺（`Thrust`）按实测最优继续保持 `plant_both_feet: true`（`+0.2 cm`）。
-> - **独立 2D 武器轴先验与 `SourceCam` 叠画质检**：`extract_weapon_prior.py` 将 `gem_soma` 过顶劈砍仰角由 `39.5°` 恢复至 **`87.2°`**；随仓 `showcase/data/*_gem_soma_canonical_v3.npz` 已内置真机 Colab L4 `cam_*` 参数，传入 `--source-video` 即可开箱支持对齐原视频机位的 `SourceCam` 叠画质检。
+> - **独立 2D 武器轴先验、`SourceCam` 叠画质检与声明式 `anchor_mode`**：`extract_weapon_prior.py` 将 `gem_soma` 过顶劈砍仰角由 `39.5°` 恢复至 **`87.2°`**；随仓 `showcase/data/*_gem_soma_canonical_v3.npz` 已内置真机 Colab L4 `cam_*` 参数，传入 `--source-video` 即可开箱支持对齐原视频机位的 `SourceCam` 叠画质检；`ActionRecipe["anchor_mode"]`（`wrist_r` / `wrist_midpoint` / `chest_arc` / `chest_guard`）支持数据驱动按骨架/动作选配武器锚点（例如 64 骨展示骨架直刺启用 `"wrist_midpoint"` 即可在零后端特判下将 `gem_soma` 胸距由 `7.1 cm` 提升至 **`23.4 cm`**、左腕弯角由 `58.2°` 降至 **`25.2°`**）。
 
 ---
 

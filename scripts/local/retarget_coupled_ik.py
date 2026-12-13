@@ -197,6 +197,10 @@ def _compute_anchor_from_plan(
 
     if plan.anchor_mode == "wrist_midpoint":
         grip_mid = mf["W_r"].lerp(mf["W_l"], 0.5) + Vector((0.0, 0.0, z_shift))
+        plane_z = cfg.get("plane_z")
+        if plane_z is not None:
+            pz_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.35)))
+            grip_mid.z = grip_mid.z * (1.0 - pz_blend) + float(plane_z) * pz_blend
         return (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
 
     # Default: "wrist_r" (follows Pass-1 right wrist with optional plane_z blend)
@@ -491,6 +495,7 @@ def retarget_decoupled_action(
         )
         plan = strategy_fn(kin_in, cfg, weapon_spec)
         strat.validate_weapon_trajectory_plan(plan, target_frames, strategy_name=weapon_strategy_name)
+        strat.apply_recipe_plan_overrides(plan, cfg)
 
         # Optional parametric body-yaw override (e.g. parametric_arc strategy)
         if plan.body_yaws_rad is not None:

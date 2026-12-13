@@ -843,8 +843,9 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     sc_gem = json.loads((eval_gem / "ci_real_gem_ci_real_gem_thrust_scorecard.json").read_text(encoding="utf-8"))
     _assert_scorecard_valid(sc_gem, expected_action="ci_real_gem_thrust", expected_frames=12)
 
-    # 7. Real GEM-SOMA v3 clip with opt-in `denoise_mode="fixed"` + `smooth_sigma` -> Blender Coupled IK + GLB
-    #    (Step 6 already exercises the default `denoise_mode="adaptive"` path end-to-end in Blender.)
+    # 7. Real GEM-SOMA v3 clip with opt-in `denoise_mode="fixed"` + `smooth_sigma` AND a second action
+    #    exercising declarative `anchor_mode="wrist_midpoint"` with `plane_z` -> Blender Coupled IK + GLB
+    #    (Step 6 already exercises the default `denoise_mode="adaptive"` + `"wrist_r"` path end-to-end.)
     gem_fix_cfg = tmp_path / "real_gem_fixed_smoke.json"
     gem_fix_cfg.write_text(
         json.dumps(
@@ -863,7 +864,23 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
                     "weapon_strategy": "linear_thrust",
                     "front_hand": "R",
                     "gate4_contract": "linear_thrust",
-                }
+                },
+                {
+                    "tag": "ci_real_gem_thrust_mid",
+                    "action": "ci_real_gem_thrust_mid",
+                    "npz": str(real_gem_npz),
+                    "f_start": 0,
+                    "f_end": 30,
+                    "target_frames": 12,
+                    "yaw_deg": -95.0,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "anchor_mode": "wrist_midpoint",
+                    "plane_z": 0.92,
+                    "plane_z_blend": 0.45,
+                    "front_hand": "R",
+                    "gate4_contract": "linear_thrust",
+                },
             ],
             indent=2,
         ),
@@ -891,11 +908,15 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             "ci_real_gem_fix",
         ],
     )
-    _assert_anims_only_glb(gem_fix_glb, {"ci_real_gem_thrust_fix"})
+    _assert_anims_only_glb(gem_fix_glb, {"ci_real_gem_thrust_fix", "ci_real_gem_thrust_mid"})
     sc_gem_fix = json.loads(
         (eval_gem_fix / "ci_real_gem_fix_ci_real_gem_thrust_fix_scorecard.json").read_text(encoding="utf-8")
     )
     _assert_scorecard_valid(sc_gem_fix, expected_action="ci_real_gem_thrust_fix", expected_frames=12)
+    sc_gem_mid = json.loads(
+        (eval_gem_fix / "ci_real_gem_fix_ci_real_gem_thrust_mid_scorecard.json").read_text(encoding="utf-8")
+    )
+    _assert_scorecard_valid(sc_gem_mid, expected_action="ci_real_gem_thrust_mid", expected_frames=12)
 
     # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA & 24 fps FlowHMR Leap Slam) -> Blender Coupled IK + Gate-4 QA
     import extract_weapon_prior as ewp

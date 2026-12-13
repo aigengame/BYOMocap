@@ -217,9 +217,10 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 |---|---|
 | `RigProfile` | Target skeleton contract (`def_bones`, `ctrl_bones`, `finger_bones`, `weapon_spec`, `footwear_meshes`, `export_names`). |
 | `SourceProfile` | External FBX/mocap skeleton mapping (`body_map`, `finger_map`, prefix rules, facing/leg reference bones). |
-| `ActionRecipe` | Unified per-clip JSON recipe (`arm_mode`, `weapon_strategy`, `denoise_mode`, `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`, `gate4_contract`). |
+| `ActionRecipe` | Unified per-clip JSON recipe (`arm_mode`, `weapon_strategy`, `anchor_mode`, `denoise_mode`, `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`, `gate4_contract`). |
 | `arm_mode` | `fk` · `ik-hand` · `weapon-carry` · `weapon-2hand`. |
 | `weapon_strategy` | `StrategyRegistry` key for `weapon-2hand` (`wrist_diff`, `planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, or plugin key). |
+| `anchor_mode` | Optional per-recipe weapon-anchor override (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`; defaults to the selected `weapon_strategy`'s native anchor mode). Both `wrist_r` and `wrist_midpoint` honor optional `plane_z` / `plane_z_blend`. |
 | `denoise_mode` | `StrategyRegistry` temporal filter for canonical motion: `adaptive` (default, `denoise_tau_still_s`, `denoise_tau_fast_s`, `denoise_v_ref_mps`), `fixed` (`smooth_sigma`), or a `--plugin` key (`register_denoise_strategy`). Setting `smooth_sigma` under `adaptive` or `denoise_tau_*`/`denoise_v_ref_mps` under `fixed` fails closed. |
 | `finger_mode` | `retarget` (30-bone source retarget) · `preset` (`Grip_Tight`, `Grip_Slide`, `Grip_ThumbSupport`, `Grip_Open`). |
 | `root_motion` | `in-place` · `root-xy` · `root-xyz` · `hips`. |
@@ -233,6 +234,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 |---|---|---|
 | `arm_mode` | `fk`, `ik-hand`, `weapon-carry`, `weapon-2hand` (default: `weapon-2hand`) | `fk`, `ik-hand`, `weapon-carry` (optional `carry_yaw_deg` / `carry_pitch_deg` / `carry_roll_deg` / `carry_min_lateral_m` 3-DOF IK carry), `weapon-2hand` (default: `fk`) |
 | `weapon_strategy` | All 9 built-ins + `--plugin` (default: `planar_fit`) | All 9 built-ins + `--plugin` (default: `wrist_diff`; `sagittal_cleave` falls back to smoothed wrist axis when `video_weapon_pitch_deg` is absent) |
+| `anchor_mode` | Optional override (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`); omits to use strategy default; unknown values or plugin-only `"custom"` fail closed with `ValueError` | Optional override (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`); identical fail-closed contract |
 | `denoise_mode` | `adaptive` (default, FPS-invariant zero-phase SO(3) + position filter in `motion_filters.py`), `fixed` (explicit `smooth_sigma` Gaussian), or `--plugin` (`register_denoise_strategy`); mismatched `smooth_sigma` / `denoise_tau_*` keys fail closed with `ValueError` | Unsupported (FBX clips keep native optical keyframes; `denoise_*` keys fail closed with `ValueError`) |
 | `finger_mode` | Preset + optional WiLoR `finger_curl` modulation (`r_preset`/`l_preset`) | `retarget` (30-bone FBX fingers, default) or `preset` (`r_preset`/`l_preset`) |
 | `root_motion` | SMPL hips translation (`xy_motion_scale` + optional `use_video_jump`) | `in-place` (default), `root-xy`, `root-xyz`, `hips` |

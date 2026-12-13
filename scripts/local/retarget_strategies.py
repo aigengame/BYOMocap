@@ -61,6 +61,15 @@ BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = (
 
 VALID_SOLVERS: tuple[str, ...] = ("coupled_ik", "fbx")
 
+VALID_RECIPE_ANCHOR_MODES: tuple[str, ...] = (
+    "wrist_r",
+    "wrist_midpoint",
+    "chest_arc",
+    "chest_guard",
+)
+
+VALID_PLAN_ANCHOR_MODES: tuple[str, ...] = (*VALID_RECIPE_ANCHOR_MODES, "custom")
+
 BUILTIN_DENOISE_STRATEGIES: tuple[str, ...] = ("fixed", "adaptive")
 
 BUILTIN_POSTURE_MODIFIERS: tuple[str, ...] = (
@@ -89,6 +98,7 @@ METADATA_ACTION_RECIPE_KEYS = frozenset({"tag", "notes", "status", "tuning_notes
 
 _SHARED_STRATEGY_KEYS = frozenset(
     {
+        "anchor_mode",
         "dir_smooth_sigma",
         "front_hand",
         "hand_sep",
@@ -896,6 +906,11 @@ def validate_weapon_trajectory_plan(
             raise ValueError(
                 f"weapon_strategy {strategy_name!r} returned {field_name} with shape {arr.shape}, expected {exp_shape}"
             )
+    if plan.anchor_mode not in VALID_PLAN_ANCHOR_MODES:
+        raise ValueError(
+            f"weapon_strategy {strategy_name!r} returned unknown anchor_mode={plan.anchor_mode!r}; "
+            f"expected one of {VALID_PLAN_ANCHOR_MODES}"
+        )
     if plan.anchor_mode == "custom" and plan.custom_anchors is None:
         raise ValueError(
             f"weapon_strategy {strategy_name!r} uses anchor_mode='custom' but returned custom_anchors=None"
@@ -912,6 +927,18 @@ def validate_weapon_trajectory_plan(
             raise ValueError(
                 f"weapon_strategy {strategy_name!r} returned body_yaws_rad with shape {by.shape}, expected {(T,)}"
             )
+    return plan
+
+
+def apply_recipe_plan_overrides(plan: WeaponTrajectoryPlan, cfg: dict) -> WeaponTrajectoryPlan:
+    """Apply declarative `ActionRecipe` overrides (such as `anchor_mode`) onto a validated plan."""
+    override_am = cfg.get("anchor_mode")
+    if override_am is not None:
+        if not isinstance(override_am, str) or override_am not in VALID_RECIPE_ANCHOR_MODES:
+            raise ValueError(
+                f"Invalid anchor_mode={override_am!r}; expected one of {VALID_RECIPE_ANCHOR_MODES}"
+            )
+        plan.anchor_mode = override_am
     return plan
 
 
@@ -1242,6 +1269,14 @@ def validate_action_recipe(
     weapon_strategy = str(out.get("weapon_strategy", default_ws)).strip()
     reg.get_weapon_strategy(weapon_strategy)
     out["weapon_strategy"] = weapon_strategy
+
+    if "anchor_mode" in out:
+        raw_am = out["anchor_mode"]
+        if not isinstance(raw_am, str) or raw_am.strip() not in VALID_RECIPE_ANCHOR_MODES:
+            raise ValueError(
+                f"Invalid anchor_mode={raw_am!r}; expected one of {VALID_RECIPE_ANCHOR_MODES}"
+            )
+        out["anchor_mode"] = raw_am.strip()
 
     carry_hand = str(out.get("carry_hand", "R")).upper()
     if carry_hand not in ("L", "R"):
