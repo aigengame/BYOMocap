@@ -3,7 +3,7 @@
     "gem_soma_gpu": "Google Colab NVIDIA L4 (23 GB VRAM)",
     "gem_soma_stack": "NVlabs/GEM-X + SOMA-X 0.3.3 (IEEE FP32 FK, --camera-mode static --postprocess)",
     "domain3_blender": "Headless Blender 5.2.1 LTS (Coupled Weapon-Hand IK + Gate-4 QA on external showcase rig matching biped_byorig_staff.json)",
-    "telemetry_notes": "Leap Slam gem_soma wall-clock runtime measured on Colab L4 (129.82s infer / 136.05s total; fits inside 23 GB VRAM). peak_vram_gb telemetry was added to run_gem_soma_extract.py after the initial L4 capture; pre-bundled flowhmr_wilor showcase NPZs do not include matched-L4 runtime or peak_vram_gb logs."
+    "telemetry_notes": "Preserves the Issue #32 baseline Colab L4 capture (129.82s infer / 136.05s total; planted_skate_p95 26.33 cm/s). Bundled showcase/data/*_gem_soma_canonical_v3.npz were refreshed in Issue #36 Slice 5 on Colab L4 (119.88s infer / 126.23s total, 3.9 GB peak VRAM, planted_skate_p95 26.35 cm/s) adding real cam_* and foot_contact_prob arrays (see docs/EXTRACTION_BACKENDS.md §5). Pre-bundled flowhmr_wilor showcase NPZs do not include matched-L4 runtime or peak_vram_gb logs."
   },
   "postprocess_ablation_gem_soma": {
     "staff_thrust_floor_drift_cm": {

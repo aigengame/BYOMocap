@@ -231,3 +231,30 @@ def test_action_recipe_foot_contact_grounding_validation() -> None:
     ):
         with pytest.raises(ValueError, match="Unknown or unsupported ActionRecipe key"):
             strat.validate_action_recipe({"fbx": "walk.fbx", key: val}, solver="fbx")
+
+
+def test_gate_foot_contact_by_height_preserves_stance_and_unpins_airborne_apex() -> None:
+    # Penetrating or near-floor stance (<= 0.05 m above floor_z) keeps full weight
+    wl, wr = mc.gate_foot_contact_by_height(1.0, 0.8, -0.04, 0.04, floor_z=0.002)
+    assert wl == pytest.approx(1.0)
+    assert wr == pytest.approx(0.8)
+
+    # Slow-mo airborne apex (>= 0.11 m above floor_z) is unpinned even when velocity-static fc=1.0
+    wl_air, wr_air = mc.gate_foot_contact_by_height(1.0, 1.0, 0.14, 0.22, floor_z=0.002)
+    assert wl_air == pytest.approx(0.0)
+    assert wr_air == pytest.approx(0.0)
+
+    # Midpoint of [0.05, 0.11] band gives exact C1 smoothstep 0.5
+    wl_mid, wr_mid = mc.gate_foot_contact_by_height(1.0, 0.5, 0.082, 0.082, floor_z=0.002)
+    assert wl_mid == pytest.approx(0.5)
+    assert wr_mid == pytest.approx(0.25)
+
+    # Unilateral anti-penetration: fast push-off foot penetrating below floor_z lifts even when w=0.0,
+    # while a hovering foot above floor_z with w=0.0 remains completely unpinned
+    wl_pen, wr_hov = mc.gate_foot_contact_by_height(0.0, 0.0, -0.025, 0.05, floor_z=0.002)
+    assert wl_pen == pytest.approx(1.0)
+    assert wr_hov == pytest.approx(0.0)
+
+    # Invalid height bounds fail closed
+    with pytest.raises(ValueError, match="height_low_m"):
+        mc.gate_foot_contact_by_height(1.0, 1.0, 0.0, 0.0, height_low_m=0.11, height_high_m=0.05)

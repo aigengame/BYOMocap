@@ -1341,6 +1341,19 @@ def validate_action_recipe(
         denoise_mode = raw_denoise.strip()
         reg.get_denoise_strategy(denoise_mode)
         out["denoise_mode"] = denoise_mode
+        if denoise_mode == "adaptive" and "smooth_sigma" in out:
+            raise ValueError(
+                'smooth_sigma is ignored under denoise_mode="adaptive" (default). '
+                'Set "denoise_mode": "fixed" to use smooth_sigma, or omit smooth_sigma '
+                "and tune denoise_tau_still_s / denoise_tau_fast_s / denoise_v_ref_mps."
+            )
+        if denoise_mode == "fixed":
+            bad_adp = [k for k in ("denoise_tau_still_s", "denoise_tau_fast_s", "denoise_v_ref_mps") if k in out]
+            if bad_adp:
+                raise ValueError(
+                    f"Adaptive denoise keys {bad_adp} are ignored under denoise_mode='fixed'. "
+                    'Use "denoise_mode": "adaptive" or remove those keys.'
+                )
         # Validate smooth_sigma and optional adaptive denoise parameters (fail-closed)
         mf.DenoiseConfig.from_recipe(out)
 

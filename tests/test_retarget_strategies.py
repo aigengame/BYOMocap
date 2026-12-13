@@ -357,12 +357,13 @@ def test_carry_weapon_frame_yaw_pitch_roll_orthonormality_and_validation() -> No
 
 def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
     reg = strat.create_default_registry()
-    showcase = json.loads((REPO_ROOT / "configs" / "examples" / "thrust_leap_slam.json").read_text(encoding="utf-8"))
-    assert len(showcase) == 2
-    for item in showcase:
-        assert "weapon_mode" not in item
-        validated = strat.validate_action_recipe(item, solver="coupled_ik", registry=reg)
-        assert validated["arm_mode"] in strat.VALID_ARM_MODES
+    for ex_ik in ("thrust_leap_slam.json", "thrust_leap_slam_gem_soma.json"):
+        showcase = json.loads((REPO_ROOT / "configs" / "examples" / ex_ik).read_text(encoding="utf-8"))
+        assert len(showcase) == 2
+        for item in showcase:
+            assert "weapon_mode" not in item
+            validated = strat.validate_action_recipe(item, solver="coupled_ik", registry=reg)
+            assert validated["arm_mode"] in strat.VALID_ARM_MODES
 
     for ex_name in ("fbx_locomotion_combat.example.json", "fbx_locomotion_showcase.json"):
         fbx_ex = json.loads((REPO_ROOT / "configs" / "examples" / ex_name).read_text(encoding="utf-8"))
@@ -395,7 +396,27 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
             strat.validate_action_recipe({"fbx": "x.fbx", "fps_out": bad_fps}, solver="fbx", registry=reg)
     for bad_sig in (True, float("nan"), -0.1):
         with pytest.raises(ValueError, match="smooth_sigma"):
-            strat.validate_action_recipe({"action": "a", "npz": "x.npz", "smooth_sigma": bad_sig}, solver="coupled_ik", registry=reg)
+            strat.validate_action_recipe(
+                {"action": "a", "npz": "x.npz", "denoise_mode": "fixed", "smooth_sigma": bad_sig},
+                solver="coupled_ik",
+                registry=reg,
+            )
+
+    # REV-2 (PR #41): mismatched denoise parameters must fail closed instead of silently no-oping
+    with pytest.raises(ValueError, match="smooth_sigma"):
+        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "smooth_sigma": 0.9}, solver="coupled_ik", registry=reg)
+    with pytest.raises(ValueError, match="smooth_sigma"):
+        strat.validate_action_recipe(
+            {"action": "a", "npz": "x.npz", "denoise_mode": "adaptive", "smooth_sigma": 0.0},
+            solver="coupled_ik",
+            registry=reg,
+        )
+    with pytest.raises(ValueError, match="denoise_tau_still_s"):
+        strat.validate_action_recipe(
+            {"action": "a", "npz": "x.npz", "denoise_mode": "fixed", "denoise_tau_still_s": 0.08},
+            solver="coupled_ik",
+            registry=reg,
+        )
 
     # Valid coupled_ik recipe with non-functional metadata annotations
     ok_ik = strat.validate_action_recipe(

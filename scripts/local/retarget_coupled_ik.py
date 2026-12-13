@@ -660,8 +660,15 @@ def retarget_decoupled_action(
             bpy.context.view_layer.update()
 
         if fc_weights is not None:
-            w_l_fc = float(fc_weights[t, 0]) * w_gnd
-            w_r_fc = float(fc_weights[t, 1]) * w_gnd
+            sole_z_l = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"]
+            sole_z_r = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"]
+            w_l_fc, w_r_fc = mc.gate_foot_contact_by_height(
+                float(fc_weights[t, 0]) * w_gnd,
+                float(fc_weights[t, 1]) * w_gnd,
+                sole_z_l,
+                sole_z_r,
+                floor_z=0.002,
+            )
             w_air = 1.0 - max(w_l_fc, w_r_fc)
             # Solve contact-weighted leg grounding from unlifted hips first (matching legacy
             # plant_both_feet transition contract), then apply jump_lift so grounding never cancels lift.

@@ -843,23 +843,22 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     sc_gem = json.loads((eval_gem / "ci_real_gem_ci_real_gem_thrust_scorecard.json").read_text(encoding="utf-8"))
     _assert_scorecard_valid(sc_gem, expected_action="ci_real_gem_thrust", expected_frames=12)
 
-    # 7. Real GEM-SOMA v3 clip with explicit `denoise_mode="adaptive"` parameters -> Blender Coupled IK + GLB
-    gem_adp_cfg = tmp_path / "real_gem_adaptive_smoke.json"
-    gem_adp_cfg.write_text(
+    # 7. Real GEM-SOMA v3 clip with opt-in `denoise_mode="fixed"` + `smooth_sigma` -> Blender Coupled IK + GLB
+    #    (Step 6 already exercises the default `denoise_mode="adaptive"` path end-to-end in Blender.)
+    gem_fix_cfg = tmp_path / "real_gem_fixed_smoke.json"
+    gem_fix_cfg.write_text(
         json.dumps(
             [
                 {
-                    "tag": "ci_real_gem_thrust_adp",
-                    "action": "ci_real_gem_thrust_adp",
+                    "tag": "ci_real_gem_thrust_fix",
+                    "action": "ci_real_gem_thrust_fix",
                     "npz": str(real_gem_npz),
                     "f_start": 0,
                     "f_end": 30,
                     "target_frames": 12,
                     "yaw_deg": -95.0,
-                    "denoise_mode": "adaptive",
-                    "denoise_tau_still_s": 0.08,
-                    "denoise_tau_fast_s": 0.015,
-                    "denoise_v_ref_mps": 0.5,
+                    "denoise_mode": "fixed",
+                    "smooth_sigma": 0.9,
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "linear_thrust",
                     "front_hand": "R",
@@ -870,8 +869,8 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         ),
         encoding="utf-8",
     )
-    gem_adp_glb = tmp_path / "anim_real_gem_adp.glb"
-    eval_gem_adp = tmp_path / "eval_real_gem_adp"
+    gem_fix_glb = tmp_path / "anim_real_gem_fix.glb"
+    eval_gem_fix = tmp_path / "eval_real_gem_fix"
     _run_blender(
         blender_bin,
         [
@@ -879,24 +878,24 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
             "--",
             "--config",
-            str(gem_adp_cfg),
+            str(gem_fix_cfg),
             "--blend-in",
             str(test_rig),
             "--rig-profile",
             str(canonical_profile),
             "--anims-out",
-            str(gem_adp_glb),
+            str(gem_fix_glb),
             "--eval-dir",
-            str(eval_gem_adp),
+            str(eval_gem_fix),
             "--tag",
-            "ci_real_gem_adp",
+            "ci_real_gem_fix",
         ],
     )
-    _assert_anims_only_glb(gem_adp_glb, {"ci_real_gem_thrust_adp"})
-    sc_gem_adp = json.loads(
-        (eval_gem_adp / "ci_real_gem_adp_ci_real_gem_thrust_adp_scorecard.json").read_text(encoding="utf-8")
+    _assert_anims_only_glb(gem_fix_glb, {"ci_real_gem_thrust_fix"})
+    sc_gem_fix = json.loads(
+        (eval_gem_fix / "ci_real_gem_fix_ci_real_gem_thrust_fix_scorecard.json").read_text(encoding="utf-8")
     )
-    _assert_scorecard_valid(sc_gem_adp, expected_action="ci_real_gem_thrust_adp", expected_frames=12)
+    _assert_scorecard_valid(sc_gem_fix, expected_action="ci_real_gem_thrust_fix", expected_frames=12)
 
     # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA & 24 fps FlowHMR Leap Slam) -> Blender Coupled IK + Gate-4 QA
     import extract_weapon_prior as ewp
@@ -1519,11 +1518,12 @@ print("FC_VJUMP_OK=1")
     vj_proc = _run_blender(blender_bin, [str(fc_jump_blend), "--python", str(probe_vjump)])
     assert "FC_VJUMP_OK=1" in vj_proc.stdout
 
-    # Verify airborne sole lift is preserved on ci_fc_guided (unlike naive plant_both_feet which flattens it)
+    # Verify airborne sole lift is preserved on BOTH real Colab L4 GEM-X (`ci_fc_real_guided`) AND
+    # synthetic ramp (`ci_fc_guided`), including sustained mid-air apex height (unlike naive plant_both_feet)
     probe_air_script = tmp_path / "probe_fc_airborne.py"
     probe_air_script.write_text(
         f"""
-import json, sys
+import json, statistics, sys
 import bpy
 sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
 import ik_core as base
@@ -1534,10 +1534,12 @@ sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"
 scene = bpy.context.scene
 mw = arm.matrix_world
 res = {{}}
-for act_name in ("ci_fc_base", "ci_fc_naive_plant", "ci_fc_guided"):
+for act_name in ("ci_fc_base", "ci_fc_real_guided", "ci_fc_naive_plant", "ci_fc_guided"):
     act = bpy.data.actions[act_name]
     arm.animation_data.use_nla = False
     arm.animation_data.action = act
+    if act.slots:
+        arm.animation_data.action_slot = act.slots[0]
     f0, f1 = int(round(act.frame_range[0])), int(round(act.frame_range[1]))
     mins = []
     for fr in range(f0, f1 + 1):
@@ -1546,7 +1548,13 @@ for act_name in ("ci_fc_base", "ci_fc_naive_plant", "ci_fc_guided"):
         zl = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"]
         zr = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"]
         mins.append(min(zl, zr))
-    res[act_name] = {{"max_min_sole_m": max(mins), "min_min_sole_m": min(mins)}}
+    # Sustained mid-air apex window on 40-frame Leap Slam (src f24..f65 -> output f9..f23)
+    apex_slice = mins[8:23]
+    res[act_name] = {{
+        "max_min_sole_m": max(mins),
+        "min_min_sole_m": min(mins),
+        "apex_med_min_sole_m": statistics.median(apex_slice),
+    }}
 print("FC_AIR_PROBE=" + json.dumps(res))
 """,
         encoding="utf-8",
@@ -1554,10 +1562,16 @@ print("FC_AIR_PROBE=" + json.dumps(res))
     air_proc = _run_blender(blender_bin, [str(fc_blend), "--python", str(probe_air_script)])
     air_line = [ln for ln in air_proc.stdout.splitlines() if ln.startswith("FC_AIR_PROBE=")][0]
     air_res = json.loads(air_line.split("=", 1)[1])
-    # Naive plant_both_feet pins the entire jump near floor (~0.2 cm), while contact-guided preserves airborne lift!
+    # Naive plant_both_feet pins the entire jump near floor (~0.2 cm), while both real & synthetic
+    # contact-guided grounding eliminate crouch penetration AND preserve sustained mid-air apex lift!
     assert air_res["ci_fc_naive_plant"]["max_min_sole_m"] < 0.02
+    assert air_res["ci_fc_naive_plant"]["apex_med_min_sole_m"] < 0.02
     assert air_res["ci_fc_guided"]["max_min_sole_m"] >= 0.06
     assert air_res["ci_fc_guided"]["min_min_sole_m"] >= -0.02
+    assert air_res["ci_fc_real_guided"]["min_min_sole_m"] >= -0.02
+    assert air_res["ci_fc_real_guided"]["max_min_sole_m"] >= 0.12
+    assert air_res["ci_fc_real_guided"]["max_min_sole_m"] >= air_res["ci_fc_base"]["max_min_sole_m"] - 0.01
+    assert air_res["ci_fc_real_guided"]["apex_med_min_sole_m"] >= air_res["ci_fc_base"]["apex_med_min_sole_m"] - 0.01
 
 
 
