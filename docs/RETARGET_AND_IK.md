@@ -4,7 +4,7 @@
 In monocular 3D human recovery, even a small `2–3 cm` relative Z-depth error between left and right wrists (`~30 cm` apart) is amplified by a **~7× lever arm** on a `2.1 m` staff or polearm — causing the weapon tip to whip `15–20 cm` off-plane, hands to detach from the shaft, or wrists to snap past anatomical limits.
 
 **BYOMocap** solves this with a two-layer decoupled solver (`scripts/local/retarget_coupled_ik.py` + `scripts/local/ik_core.py`):
-1. **Pass 1 (Temporal Denoise & Authentic Body Prior)**: Applies the registered `denoise_mode` (`fixed` via `smooth_sigma`, or FPS-invariant speed-adaptive zero-phase `adaptive` in `motion_filters.py`) to canonical positions, root translation, and SO(3) rotations, then maps Y-up world poses to Blender Z-up using exact T-pose→A-pose rest-alignment matrices (`ik_core.compute_rest_alignment`), preserving authentic pelvis lunge, spine torque, and head gaze.
+1. **Pass 1 (Temporal Denoise & Authentic Body Prior)**: Applies the registered `denoise_mode` (default FPS-invariant speed-adaptive zero-phase `adaptive` in `motion_filters.py`, or explicit `fixed` via `smooth_sigma`) to canonical positions, root translation, and SO(3) rotations, then maps Y-up world poses to Blender Z-up using exact T-pose→A-pose rest-alignment matrices (`ik_core.compute_rest_alignment`), preserving authentic pelvis lunge, spine torque, and head gaze.
 2. **Pass 2 (Weapon-First Coupled IK & Foot Grounding)**:
    - Stabilizes `CTRL-weapon` via a registered `weapon_strategy` (`planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, `wrist_diff`, or a custom `--plugin` strategy) with weapon-direction smoothing (`dir_smooth_sigma`) and weapon dimensions read strictly from `RigProfile["weapon_spec"]`.
    - Slides grip targets (`MCH-grip.R` / `MCH-grip.L`) along the weapon's local `+Y` shaft rail with reachability clamping (`l_reach_ratio`).
@@ -220,7 +220,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | `ActionRecipe` | Unified per-clip JSON recipe (`arm_mode`, `weapon_strategy`, `denoise_mode`, `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`, `gate4_contract`). |
 | `arm_mode` | `fk` · `ik-hand` · `weapon-carry` · `weapon-2hand`. |
 | `weapon_strategy` | `StrategyRegistry` key for `weapon-2hand` (`wrist_diff`, `planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, or plugin key). |
-| `denoise_mode` | `StrategyRegistry` temporal filter for canonical motion: `fixed` (default, `smooth_sigma`), `adaptive` (`denoise_tau_still_s`, `denoise_tau_fast_s`, `denoise_v_ref_mps`), or a `--plugin` key (`register_denoise_strategy`). |
+| `denoise_mode` | `StrategyRegistry` temporal filter for canonical motion: `adaptive` (default, `denoise_tau_still_s`, `denoise_tau_fast_s`, `denoise_v_ref_mps`), `fixed` (`smooth_sigma`), or a `--plugin` key (`register_denoise_strategy`). |
 | `finger_mode` | `retarget` (30-bone source retarget) · `preset` (`Grip_Tight`, `Grip_Slide`, `Grip_ThumbSupport`, `Grip_Open`). |
 | `root_motion` | `in-place` · `root-xy` · `root-xyz` · `hips`. |
 | `foot_ik` | `none` · `ground` · `plant-lock`. |
@@ -233,7 +233,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 |---|---|---|
 | `arm_mode` | `fk`, `ik-hand`, `weapon-carry`, `weapon-2hand` (default: `weapon-2hand`) | `fk`, `ik-hand`, `weapon-carry` (optional `carry_yaw_deg` / `carry_pitch_deg` / `carry_roll_deg` / `carry_min_lateral_m` 3-DOF IK carry), `weapon-2hand` (default: `fk`) |
 | `weapon_strategy` | All 9 built-ins + `--plugin` (default: `planar_fit`) | All 9 built-ins + `--plugin` (default: `wrist_diff`; `sagittal_cleave` falls back to smoothed wrist axis when `video_weapon_pitch_deg` is absent) |
-| `denoise_mode` | `fixed` (default, bit-for-bit legacy `smooth_sigma`), `adaptive` (FPS-invariant zero-phase SO(3) + position filter in `motion_filters.py`), or `--plugin` (`register_denoise_strategy`) | Unsupported (FBX clips keep native optical keyframes; `denoise_*` keys fail closed with `ValueError`) |
+| `denoise_mode` | `adaptive` (default, FPS-invariant zero-phase SO(3) + position filter in `motion_filters.py`), `fixed` (explicit `smooth_sigma` Gaussian), or `--plugin` (`register_denoise_strategy`) | Unsupported (FBX clips keep native optical keyframes; `denoise_*` keys fail closed with `ValueError`) |
 | `finger_mode` | Preset + optional WiLoR `finger_curl` modulation (`r_preset`/`l_preset`) | `retarget` (30-bone FBX fingers, default) or `preset` (`r_preset`/`l_preset`) |
 | `root_motion` | SMPL hips translation (`xy_motion_scale` + optional `use_video_jump`) | `in-place` (default), `root-xy`, `root-xyz`, `hips` |
 | `foot_ik` | Dual-foot grounding (`plant_both_feet` + airborne C1 blend) or opt-in contact-guided per-foot C1 grounding (`use_foot_contact_grounding`, default `false`; `foot_contact_low = 0.25`, `foot_contact_high = 0.65`; takes precedence over `plant_both_feet` when `foot_contact_prob` is present and degrades to legacy grounding when absent) | `none`, `ground` (default, optional `plant_both_feet`), `plant-lock` (`use_foot_contact_grounding` / `foot_contact_*` fail closed with `ValueError`) |

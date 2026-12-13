@@ -843,7 +843,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     sc_gem = json.loads((eval_gem / "ci_real_gem_ci_real_gem_thrust_scorecard.json").read_text(encoding="utf-8"))
     _assert_scorecard_valid(sc_gem, expected_action="ci_real_gem_thrust", expected_frames=12)
 
-    # 7. Real GEM-SOMA v3 clip with opt-in `denoise_mode="adaptive"` -> Blender Coupled IK + GLB
+    # 7. Real GEM-SOMA v3 clip with explicit `denoise_mode="adaptive"` parameters -> Blender Coupled IK + GLB
     gem_adp_cfg = tmp_path / "real_gem_adaptive_smoke.json"
     gem_adp_cfg.write_text(
         json.dumps(
