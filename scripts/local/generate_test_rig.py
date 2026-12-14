@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Generate a minimal, MIT-licensed articulated biped + staff test rig (.blend).
 
-Produces `TestRig54`, a strict contract-compatible subset of canonical 64-DEF-bone BYORig
-Pure-LBS humanoid rigs (`BYORig64 ⊇ TestRig54`), matching `configs/rig_profiles/biped_arp_staff.json`:
-  - 54 Pure-`DEF-*` bones whose names and `(bone, parent)` edges match `BYORig64` 1:1
-    (including `DEF-weapon_root` parented under `DEF-spine.001`), omitting only `BYORig64`'s
-    10 production skinning twist/helper bones (`shoulder_helper`, `upper_arm_twist.01`,
-    `elbow_helper`, `forearm_twist.01/02`) and `MCH-clavicle_auto.L/R` mechanism layer.
-  - `BYORig64`-aligned limb local `+Z` roll polarity (`thigh/shin` -> `-Y`, `upper_arm/forearm/hand`
-    -> `+Y`, `clavicle/foot/toe` -> `+Z`) and `LOCAL` `LIMIT_LOCATION` weapon-rail constraints on
-    `MCH-grip.L/R` (`X=0, Z=0, Y∈[-0.963, +0.963]`).
-  - Explicit Pure-LBS Armature modifiers (`use_deform_preserve_volume = False`), low-poly proxy
-    body mesh, and 2.14m staff mesh so Step 7 (`retarget_coupled_ik.py`), `retarget_fbx.py`, and
-    decoupled glTF 2.0 export run without supplying a commercial character `.blend` file.
+Produces `TestRig54`, a contract-compatible subset of canonical 64-DEF-bone BYORig Pure-LBS
+humanoid rigs (`BYORig64 ⊇ TestRig54`), matching `configs/rig_profiles/biped_arp_staff.json`:
+  - `DEF-*` deformation tree: 54 Pure-`DEF-*` bones whose names and `(bone, parent)` edges
+    match `BYORig64` 1:1 (including `DEF-weapon_root` under `DEF-spine.001`), omitting only
+    `BYORig64`'s 10 production skinning twist/helper `DEF-*` bones (`shoulder_helper`,
+    `upper_arm_twist.01`, `elbow_helper`, `forearm_twist.01/02`).
+  - Control/mechanism layer: omits `BYORig64`'s auto-clavicle (`MCH-clavicle_auto.L/R`,
+    `MCH-arm_dir.L/R`), Blender IK helpers (`CTRL-hand_IK.L/R`, `CTRL-elbow_pole.L/R`), and
+    `CTRL-upper_arm` decoupling, while preserving `LOCAL` `LIMIT_LOCATION` weapon-rail
+    constraints on `MCH-grip.L/R` (`X=0, Z=0, Y∈[-0.963, +0.963]`).
+  - `BYORig64`-aligned limb local `+Z` axis orientation (`thigh/shin` -> `-Y`,
+    `upper_arm/forearm/hand` -> `+Y`, `clavicle/foot/toe` -> `+Z`), explicit Pure-LBS Armature
+    modifiers (`use_deform_preserve_volume = False`), low-poly proxy body mesh, and 2.14m staff
+    mesh for `retarget_coupled_ik.py`, `retarget_fbx.py`, and decoupled glTF 2.0 export.
 
 Usage:
     blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- \
@@ -107,8 +109,8 @@ def build_rig_and_meshes() -> bpy.types.Object:
         ])
 
         # 5 fingers x 3 segments extending outward along +X (L) / -X (R) with palm facing -Z (down in T-pose)
-        # and thumb/index toward -Y (anterior), matching BYORig64's anatomical hand frame
-        # (palm_n_loc ~= -X on L / +X on R, staff_ax_loc ~= -Z in hand-local space).
+        # and thumb/index toward -Y (anterior), matching palm-down BYORig64 humanoid rigs with DEF-hand
+        # aligned to elbow_out (palm_n_loc ~= -X on L / +X on R, staff_ax_loc ~= -Z in hand-local space).
         finger_layout = [
             ("thumb",  -0.035, -0.012, (0.030, 0.028, 0.024)),
             ("index",  -0.028,  0.000, (0.036, 0.026, 0.020)),
@@ -140,7 +142,7 @@ def build_rig_and_meshes() -> bpy.types.Object:
         base_seg = bname.rsplit(".", 1)[0] if bname.endswith((".L", ".R")) else bname
         # Align limb local +Z axes 1:1 with BYORig64; fingers keep roll=0.0 so local +Z is +Z (dorsal)
         # and negative local-X flexion curls fingers downward toward -Z (palm-down in T-pose,
-        # matching ik_core.HAND_PRESETS and BYORig64 hand-local palm_n_loc = -X_L / +X_R).
+        # matching ik_core.HAND_PRESETS and palm-down BYORig64 hand-local palm_n_loc = -X_L / +X_R).
         z_ax = _BYORIG_LIMB_Z_AXES.get(base_seg)
         ctrl_map[bname] = _add_bone(eb, f"CTRL-{bname}", h, t, parent=par_b, deform=False, roll=0.0, z_axis=z_ax)
 
@@ -248,7 +250,7 @@ def build_rig_and_meshes() -> bpy.types.Object:
     bpy.ops.mesh.primitive_cylinder_add(
         vertices=16,
         radius=0.019,
-        depth=2.14,
+        depth=DEFAULT_WEAPON_LENGTH_M,
         location=(0.0, 0.0, 1.00),
         rotation=(math.pi / 2.0, 0.0, 0.0),
     )

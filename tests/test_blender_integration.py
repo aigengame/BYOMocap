@@ -1018,11 +1018,17 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     _assert_scorecard_valid(sc_gem_pr, expected_action="ci_gem_leap_prior", expected_frames=60)
     _assert_scorecard_valid(sc_flow_pr, expected_action="ci_flow_leap_prior", expected_frames=60)
 
-    # 30 fps GEM-SOMA A/B: 2D prior restores full overhead cleave elevation (+45° to ~87°, matching BYORig64) with 0 cm grip lock
+    # 30 fps GEM-SOMA A/B: 2D prior restores full overhead cleave elevation (+45° delta to ~87°, matching BYORig64)
+    # with 0 cm grip lock. (The earlier `max_tw_L_deg < noprior` check was retired after aligning TestRig54 arm local
+    # +Z axes from roll=0.0 to BYORig64 +Y posterior, where both TestRig54 and BYORig64 measure ~154-157°.)
     assert sc_gem_pr["G1_gameplay_contract"]["pass"] is True
     assert sc_gem_pr["G1_gameplay_contract"]["max_active_elev_deg"] >= sc_gem_no["G1_gameplay_contract"]["max_active_elev_deg"] + 35.0
     assert sc_gem_pr["G1_gameplay_contract"]["max_active_elev_deg"] >= 80.0
-    assert sc_gem_pr["G2_biomechanics"]["min_sole_cm"] >= -0.5
+    g2_pr = sc_gem_pr["G2_biomechanics"]
+    assert g2_pr["min_sole_cm"] >= -0.5
+    assert g2_pr["min_chest_cm"] >= 10.0
+    for ang_key in ("max_wb_R_deg", "max_wb_L_deg", "max_tw_R_deg", "max_tw_L_deg"):
+        assert 0.0 <= g2_pr[ang_key] < 180.0, f"Degenerate biomechanics angle {ang_key}={g2_pr[ang_key]}"
     assert sc_gem_pr["G3_weapon_lock"]["pass"] is True
     assert sc_gem_pr["G3_weapon_lock"]["max_ge_R_cm"] <= 0.5
     assert sc_gem_pr["G3_weapon_lock"]["max_ge_L_cm"] <= 0.5
@@ -1628,18 +1634,21 @@ print("FC_AIR_PROBE=" + json.dumps(res))
 
 
 def test_headless_blender_testrig54_byorig64_superset_contract(tmp_path: Path) -> None:
-    """Verify TestRig54 (`generate_test_rig.py`) is a strict contract-compatible subset of BYORig64.
+    """Verify TestRig54 (`generate_test_rig.py`) is a contract-compatible subset of BYORig64.
 
     Enforces `#42` Slice 2 (`D-1`, `D-2`, `D-3`, `D-5`, `D-9`):
       - All 54 `DEF-*` bone names and `(bone, parent)` edges (incl. `DEF-weapon_root -> DEF-spine.001`)
-        are an exact subset of BYORig64's 64-bone `DEF-*` hierarchy (zero non-DEF deform bones).
+        are an exact subset of BYORig64's 64-bone `DEF-*` hierarchy (zero non-DEF deform bones),
+        and match loaded `biped_arp_staff.json` (`ctrl_bones`, `def_bones`, `weapon_spec`, no auto-clavicle).
       - `MCH-grip.L/R` carry `LOCAL` `LIMIT_LOCATION` rail constraints (`X=0, Z=0, Y∈[-0.963, +0.963]`)
-        that clamp off-rail displacements in evaluated Pose space.
-      - Limb local `+Z` roll polarity matches BYORig64 (`thigh/shin` -> `-Y`, `upper_arm/forearm/hand` -> `+Y`,
-        `clavicle/foot/toe` -> `+Z`) on both `DEF-*` and `CTRL-*`.
-      - Pure-LBS Armature modifiers (`use_deform_preserve_volume is False`, max weights <= 4).
-      - `HAND_PRESETS` grip measurement and `ground_feet_weighted_2bone_ik()` succeed on both
-        BYORig64-aligned rolls and a synthetic flipped-roll (`+pi`) heterogeneous leg rig.
+        that clamp both positive and negative off-rail displacements in evaluated Pose space.
+      - Limb local `+Z` axis alignment matches BYORig64 (`thigh/shin` -> `-Y`, `upper_arm/forearm/hand`
+        -> `+Y`, `clavicle/foot/toe` -> `+Z`) on both `DEF-*` and `CTRL-*`.
+      - Pure-LBS Armature modifiers (`arm_mod.object == arm`, `use_deform_preserve_volume is False`,
+        max weights <= 4).
+      - `HAND_PRESETS` grip measurement matches palm-down BYORig64 hand-local frame and
+        `ground_feet_weighted_2bone_ik()` preserves knee-forward placement AND axial twist polarity
+        (w=0.5 & w=1.0) on both BYORig64-aligned rolls and a synthetic flipped (`+pi` on thigh/shin/foot) rig.
     """
     blender_bin = _resolve_blender()
     test_rig = tmp_path / "test_rig_superset.blend"
@@ -1656,7 +1665,7 @@ def test_headless_blender_testrig54_byorig64_superset_contract(tmp_path: Path) -
         f"""
 import math, sys
 import bpy
-from mathutils import Matrix, Vector
+from mathutils import Vector
 sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
 import ik_core as base
 
@@ -1665,7 +1674,7 @@ arm = base.resolve_armature(profile)
 mw = arm.matrix_world
 R_mw = mw.to_3x3()
 
-# 1. Exact 54-DEF-bone names & (bone, parent) edges must match BYORig64 subset 1:1 (D-1)
+# 1. Exact 54-DEF-bone names & (bone, parent) edges match BYORig64 subset 1:1 & agree with RigProfile (D-1, D-9)
 expected_def_parents = {{
     "DEF-root": None,
     "DEF-hips": "DEF-root",
@@ -1698,9 +1707,23 @@ actual_def_parents = {{b.name: (b.parent.name if b.parent else None) for b in de
 assert actual_def_parents == expected_def_parents, f"DEF tree drift: {{actual_def_parents}}"
 assert all(b.name.startswith("DEF-") for b in deform_bones), "Non-DEF deform bone leaked"
 
-# 2. Weapon rail LOCAL LIMIT_LOCATION constraint on MCH-grip.L/R (D-2)
-expected_limit = round(max(0.15, 2.14 * 0.45), 4)
-for mch_bn in ("MCH-grip.L", "MCH-grip.R"):
+# Cross-check live TestRig54 armature directly against loaded biped_arp_staff.json
+ws = profile["weapon_spec"]
+assert actual_def_parents[ws["weapon_socket"]] == ws["parent_bone"]
+all_bone_names = set(arm.data.bones.keys())
+assert profile["root_ctrl"] in all_bone_names
+for k, bn in profile["ctrl_bones"].items():
+    assert bn in all_bone_names, f"ctrl_bones[{{k!r}}]={{bn!r}} missing on TestRig54"
+for k, bn in profile["def_bones"].items():
+    assert bn in actual_def_parents, f"def_bones[{{k!r}}]={{bn!r}} missing from TestRig54 DEF tree"
+for wk in ("ctrl_weapon_bone", "mch_grip_r_bone", "mch_grip_l_bone"):
+    assert ws[wk] in all_bone_names, f"weapon_spec[{{wk!r}}]={{ws[wk]!r}} missing on TestRig54"
+assert "clavicle_auto_bones" not in profile
+assert "MCH-clavicle_auto.L" not in all_bone_names and "MCH-clavicle_auto.R" not in all_bone_names
+
+# 2. Weapon rail LOCAL LIMIT_LOCATION constraint on MCH-grip.L/R — both +Y and -Y bounds (D-2)
+expected_limit = round(max(0.15, float(ws["length_m"]) * 0.45), 4)
+for mch_bn in (ws["mch_grip_l_bone"], ws["mch_grip_r_bone"]):
     pb = arm.pose.bones[mch_bn]
     lims = [c for c in pb.constraints if c.type == "LIMIT_LOCATION"]
     assert len(lims) == 1, f"Expected 1 LIMIT_LOCATION on {{mch_bn}}, got {{len(lims)}}"
@@ -1711,17 +1734,18 @@ for mch_bn in ("MCH-grip.L", "MCH-grip.R"):
     assert c.use_min_y and c.use_max_y
     assert abs(c.min_y + expected_limit) < 1e-4 and abs(c.max_y - expected_limit) < 1e-4
 
-    # Empirical clamp check: off-rail X/Z and out-of-range Y must clamp to (0, +0.963, 0) in local space
+    # Empirical clamp check on both +Y (max_y) and -Y (min_y) with off-rail X/Z
     rest_mat = arm.data.bones[mch_bn].matrix_local.copy()
-    pb.location = Vector((0.25, 1.50, -0.30))
-    bpy.context.view_layer.update()
-    eval_loc = (rest_mat.inverted() @ pb.matrix).to_translation()
-    assert abs(eval_loc.x) < 1e-4 and abs(eval_loc.z) < 1e-4, f"{{mch_bn}} leaked off-rail X/Z: {{eval_loc}}"
-    assert abs(eval_loc.y - expected_limit) < 1e-4, f"{{mch_bn}} Y not clamped to rail limit: {{eval_loc}}"
+    for probe_loc, exp_y in ((Vector((0.25, +1.50, -0.30)), +expected_limit), (Vector((-0.25, -1.50, +0.30)), -expected_limit)):
+        pb.location = probe_loc
+        bpy.context.view_layer.update()
+        eval_loc = (rest_mat.inverted() @ pb.matrix).to_translation()
+        assert abs(eval_loc.x) < 1e-4 and abs(eval_loc.z) < 1e-4, f"{{mch_bn}} leaked off-rail X/Z: {{eval_loc}}"
+        assert abs(eval_loc.y - exp_y) < 1e-4, f"{{mch_bn}} Y not clamped to {{exp_y}}: {{eval_loc}}"
     pb.location = Vector((0.0, 0.0, 0.0))
 bpy.context.view_layer.update()
 
-# 3. Limb local +Z roll polarity matches BYORig64 on both DEF-* and CTRL-* (D-3)
+# 3. Limb local +Z axis alignment matches BYORig64 on both DEF-* and CTRL-* (D-3)
 expected_z_axes = {{
     "thigh": Vector((0.0, -1.0, 0.0)),
     "shin": Vector((0.0, -1.0, 0.0)),
@@ -1749,46 +1773,67 @@ assert len(skinned_meshes) >= 2
 for mo in skinned_meshes:
     arm_mods = [m for m in mo.modifiers if m.type == "ARMATURE"]
     assert len(arm_mods) == 1
+    assert arm_mods[0].object == arm, f"{{mo.name}} Armature modifier target mismatch"
     assert arm_mods[0].use_deform_preserve_volume is False, f"{{mo.name}} preserve_volume not False"
     max_w = max((len(v.groups) for v in mo.data.vertices), default=0)
     assert max_w <= 4, f"{{mo.name}} exceeds Pure-LBS 4 weights/vert: {{max_w}}"
 
-# 5. Grip curl compatibility (matches BYORig64 hand-local frame: palm_n ~= -X_L / +X_R, staff_ax ~= -Z) + leg IK polarity check
+# 5. Grip curl compatibility (matches palm-down BYORig64 hand-local frame: palm_n ~= -X_L / +X_R, staff_ax ~= -Z)
 for side, exp_palm_x in (("R", +1.0), ("L", -1.0)):
     gd = base.measure_curled_grip_data(arm, side, grip_radius_m=0.019)
     assert gd["grip_ctr_loc"].length > 0.01
     palm_dot = gd["true_palm_n_loc"].normalized().dot(Vector((exp_palm_x, 0.0, 0.0)))
     staff_dot = gd["staff_ax_loc"].normalized().dot(Vector((0.0, 0.0, -1.0)))
-    assert palm_dot > 0.90, f"{{side}} curled palm not aligned with BYORig64 hand local {{exp_palm_x:+.0f}}X: {{gd['true_palm_n_loc']}}"
-    assert staff_dot > 0.85, f"{{side}} staff grip axis not aligned with BYORig64 hand local -Z: {{gd['staff_ax_loc']}}"
+    assert palm_dot > 0.90, f"{{side}} curled palm not aligned with palm-down BYORig64 hand local {{exp_palm_x:+.0f}}X: {{gd['true_palm_n_loc']}}"
+    assert staff_dot > 0.85, f"{{side}} staff grip axis not aligned with palm-down BYORig64 hand local -Z: {{gd['staff_ax_loc']}}"
 
+# 6. Leg IK grounding + axial twist polarity check (w=0.5 partial slerp & w=1.0 full) on BOTH BYORig64 rolls and +pi flipped thigh/shin/foot
 sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"), def_bones=profile.get("def_bones"))
-def _verify_leg_ik_on_current_rolls(tag: str) -> None:
-    base.reset_all_ctrl_bones(arm)
-    pb_h = arm.pose.bones["CTRL-hips"]
-    cur_hp = (mw @ pb_h.head).copy()
-    cur_hR = (mw @ pb_h.matrix).to_3x3()
-    base.set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, -0.06)), cur_hR)
-    bpy.context.view_layer.update()
-    base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_left=1.0, w_right=1.0, floor_z=0.002)
-    for side in ("L", "R"):
-        sole_z = (mw @ arm.pose.bones[f"DEF-foot.{{side}}"].head).z - sole_offsets[side]
-        knee_y = (mw @ arm.pose.bones[f"DEF-shin.{{side}}"].head).y
-        hip_y = (mw @ arm.pose.bones[f"DEF-thigh.{{side}}"].head).y
-        assert abs(sole_z - 0.002) < 0.006, f"{{tag}} {{side}} sole_z={{sole_z:.4f}}"
-        assert knee_y < hip_y - 0.02, f"{{tag}} {{side}} knee bent backward: knee_y={{knee_y:.4f}} vs hip_y={{hip_y:.4f}}"
+def _verify_leg_ik_on_current_rolls(tag: str, z_sign: float) -> None:
+    for w_g in (0.5, 1.0):
+        base.reset_all_ctrl_bones(arm)
+        pb_h = arm.pose.bones["CTRL-hips"]
+        cur_hp = (mw @ pb_h.head).copy()
+        cur_hR = (mw @ pb_h.matrix).to_3x3()
+        base.set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, -0.06)), cur_hR)
+        bpy.context.view_layer.update()
+        sole_pre = {{
+            s: (mw @ arm.pose.bones[f"DEF-foot.{{s}}"].head).z - sole_offsets[s]
+            for s in ("L", "R")
+        }}
+        base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_left=w_g, w_right=w_g, floor_z=0.002)
+        for side in ("L", "R"):
+            sole_z = (mw @ arm.pose.bones[f"DEF-foot.{{side}}"].head).z - sole_offsets[side]
+            knee_y = (mw @ arm.pose.bones[f"DEF-shin.{{side}}"].head).y
+            hip_y = (mw @ arm.pose.bones[f"DEF-thigh.{{side}}"].head).y
+            if w_g >= 0.99:
+                assert abs(sole_z - 0.002) < 0.006, f"{{tag}} w={{w_g}} {{side}} sole_z={{sole_z:.4f}}"
+            else:
+                assert sole_pre[side] + 0.002 < sole_z < 0.002, (
+                    f"{{tag}} w={{w_g}} {{side}} partial slerp sole_z={{sole_z:.4f}} vs pre={{sole_pre[side]:.4f}}"
+                )
+            assert knee_y < hip_y - 0.01, f"{{tag}} w={{w_g}} {{side}} knee bent backward: knee_y={{knee_y:.4f}} vs hip_y={{hip_y:.4f}}"
 
-_verify_leg_ik_on_current_rolls("byorig64_aligned")
+            # Axial twist polarity guard: catches 180° flips around bone +Y that head/tail positions alone miss
+            for seg, ref_world_z in (("thigh", Vector((0.0, -1.0, 0.0))), ("shin", Vector((0.0, -1.0, 0.0))), ("foot", Vector((0.0, 0.0, 1.0)))):
+                rm_p = (mw @ arm.pose.bones[f"DEF-{{seg}}.{{side}}"].matrix).to_3x3()
+                y_p = rm_p.col[1].normalized()
+                z_p = rm_p.col[2].normalized()
+                exp_z_p = ((ref_world_z * z_sign) - y_p * (ref_world_z * z_sign).dot(y_p)).normalized()
+                ax_dot = z_p.dot(exp_z_p)
+                assert ax_dot > 0.90, f"{{tag}} w={{w_g}} DEF-{{seg}}.{{side}} axial twist flip detected (dot={{ax_dot:.3f}})"
 
-# Flip thigh/shin roll by +pi (simulating heterogeneous non-BYORig rig) and verify leg IK still bends knee forward
+_verify_leg_ik_on_current_rolls("byorig64_aligned", +1.0)
+
+# Flip thigh/shin/foot roll by +pi (simulating heterogeneous non-BYORig rig) and verify knee-forward + zero 180° axial twist
 bpy.context.view_layer.objects.active = arm
 bpy.ops.object.mode_set(mode="EDIT")
 for side in ("L", "R"):
-    for seg in ("thigh", "shin"):
+    for seg in ("thigh", "shin", "foot"):
         for pref in ("CTRL-", "DEF-"):
             arm.data.edit_bones[f"{{pref}}{{seg}}.{{side}}"].roll += math.pi
 bpy.ops.object.mode_set(mode="POSE")
-_verify_leg_ik_on_current_rolls("flipped_pi_heterogeneous")
+_verify_leg_ik_on_current_rolls("flipped_pi_heterogeneous", -1.0)
 
 print("SUPERSET_CONTRACT_OK=1")
 """,

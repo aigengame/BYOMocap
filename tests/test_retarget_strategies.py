@@ -471,7 +471,9 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
     }
     assert strat.resolve_clavicle_def_bones({}) == {"L": "DEF-clavicle.L", "R": "DEF-clavicle.R"}
 
-    # TestRig54 (`biped_arp_staff.json`) must be a strict structural contract subset of BYORig64 (`biped_byorig_staff.json`)
+
+def test_testrig54_profile_strict_subset_of_byorig64() -> None:
+    """TestRig54 (`biped_arp_staff.json`) must match BYORig64 (`biped_byorig_staff.json`) on all shared contract keys."""
     byorig_p = json.loads((REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig_staff.json").read_text(encoding="utf-8"))
     testrig_p = json.loads((REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json").read_text(encoding="utf-8"))
     shared_contract_keys = (
