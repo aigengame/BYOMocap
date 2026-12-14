@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 """Generate a minimal, MIT-licensed articulated biped + staff test rig (.blend).
 
-Matches `configs/rig_profiles/biped_arp_staff.json` (CTRL+DEF hierarchy, fingers,
-`CTRL-weapon`, `MCH-grip.L/R`, low-poly skinned body mesh, and 2.14m staff mesh)
-so anyone can test Step 7 (`scripts/local/retarget_coupled_ik.py`) and decoupled
-glTF 2.0 export without supplying a commercial character .blend file.
+Produces `TestRig54`, a strict contract-compatible subset of canonical 64-DEF-bone BYORig
+Pure-LBS humanoid rigs (`BYORig64 ⊇ TestRig54`), matching `configs/rig_profiles/biped_arp_staff.json`:
+  - 54 Pure-`DEF-*` bones whose names and `(bone, parent)` edges match `BYORig64` 1:1
+    (including `DEF-weapon_root` parented under `DEF-spine.001`), omitting only `BYORig64`'s
+    10 production skinning twist/helper bones (`shoulder_helper`, `upper_arm_twist.01`,
+    `elbow_helper`, `forearm_twist.01/02`) and `MCH-clavicle_auto.L/R` mechanism layer.
+  - `BYORig64`-aligned limb local `+Z` roll polarity (`thigh/shin` -> `-Y`, `upper_arm/forearm/hand`
+    -> `+Y`, `clavicle/foot/toe` -> `+Z`) and `LOCAL` `LIMIT_LOCATION` weapon-rail constraints on
+    `MCH-grip.L/R` (`X=0, Z=0, Y∈[-0.963, +0.963]`).
+  - Explicit Pure-LBS Armature modifiers (`use_deform_preserve_volume = False`), low-poly proxy
+    body mesh, and 2.14m staff mesh so Step 7 (`retarget_coupled_ik.py`), `retarget_fbx.py`, and
+    decoupled glTF 2.0 export run without supplying a commercial character `.blend` file.
 
 Usage:
     blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- \
@@ -25,16 +33,44 @@ def _clear_scene() -> None:
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
-def _add_bone(eb, name: str, head, tail, parent=None, deform: bool = False, roll: float = 0.0):
+def _add_bone(
+    eb,
+    name: str,
+    head,
+    tail,
+    parent=None,
+    deform: bool = False,
+    roll: float = 0.0,
+    z_axis=None,
+):
     b = eb.new(name)
     b.head = Vector(head)
     b.tail = Vector(tail)
-    b.roll = roll
+    if z_axis is not None:
+        b.align_roll(Vector(z_axis))
+    else:
+        b.roll = roll
     b.use_deform = deform
     b.use_connect = False
     if parent is not None:
         b.parent = parent
     return b
+
+
+# Limb local +Z axis conventions matching BYORig `rig_biped_core.py` (`+X` left, `-Y` forward, `+Z` up).
+_BYORIG_LIMB_Z_AXES: dict[str, tuple[float, float, float]] = {
+    "thigh": (0.0, -1.0, 0.0),      # anterior (-Y)
+    "shin": (0.0, -1.0, 0.0),       # anterior (-Y)
+    "foot": (0.0, 0.0, 1.0),        # dorsal up (+Z)
+    "toe": (0.0, 0.0, 1.0),         # dorsal up (+Z)
+    "clavicle": (0.0, 0.0, 1.0),    # superior up (+Z)
+    "upper_arm": (0.0, 1.0, 0.0),   # posterior elbow_out (+Y)
+    "forearm": (0.0, 1.0, 0.0),     # posterior elbow_out (+Y)
+    "hand": (0.0, 1.0, 0.0),        # posterior elbow_out (+Y)
+}
+
+DEFAULT_WEAPON_LENGTH_M = 2.14
+WEAPON_RAIL_SLIDE_LIMIT_M = round(max(0.15, DEFAULT_WEAPON_LENGTH_M * 0.45), 4)  # 0.963 m (matches BYORig)
 
 
 def build_rig_and_meshes() -> bpy.types.Object:
@@ -71,6 +107,8 @@ def build_rig_and_meshes() -> bpy.types.Object:
         ])
 
         # 5 fingers x 3 segments extending outward along +X (L) / -X (R) with palm facing -Z (down in T-pose)
+        # and thumb/index toward -Y (anterior), matching BYORig64's anatomical hand frame
+        # (palm_n_loc ~= -X on L / +X on R, staff_ax_loc ~= -Z in hand-local space).
         finger_layout = [
             ("thumb",  -0.035, -0.012, (0.030, 0.028, 0.024)),
             ("index",  -0.028,  0.000, (0.036, 0.026, 0.020)),
@@ -99,26 +137,27 @@ def build_rig_and_meshes() -> bpy.types.Object:
     ctrl_map = {}
     for bname, h, t, par in core_specs:
         par_b = ctrl_map[par] if par else None
-        # Fingers extend along +X (.L) / -X (.R); roll=0.0 aligns local +X with
-        # world -Y (.L) / +Y (.R), so negative local-X flexion curls fingers
-        # downward toward -Z (palm-down in T-pose, matching ik_core.HAND_PRESETS).
-        roll = 0.0
-        ctrl_map[bname] = _add_bone(eb, f"CTRL-{bname}", h, t, parent=par_b, deform=False, roll=roll)
+        base_seg = bname.rsplit(".", 1)[0] if bname.endswith((".L", ".R")) else bname
+        # Align limb local +Z axes 1:1 with BYORig64; fingers keep roll=0.0 so local +Z is +Z (dorsal)
+        # and negative local-X flexion curls fingers downward toward -Z (palm-down in T-pose,
+        # matching ik_core.HAND_PRESETS and BYORig64 hand-local palm_n_loc = -X_L / +X_R).
+        z_ax = _BYORIG_LIMB_Z_AXES.get(base_seg)
+        ctrl_map[bname] = _add_bone(eb, f"CTRL-{bname}", h, t, parent=par_b, deform=False, roll=0.0, z_axis=z_ax)
 
     # Weapon rail & grip anchors under CTRL-root
     ctrl_w = _add_bone(eb, "CTRL-weapon", (0.0, 0.0, 1.00), (0.0, 1.00, 1.00), parent=ctrl_map["root"], deform=False)
     _add_bone(eb, "MCH-grip.R", (0.0, 0.00, 1.00), (0.0, 0.10, 1.00), parent=ctrl_w, deform=False)
     _add_bone(eb, "MCH-grip.L", (0.0, 0.28, 1.00), (0.0, 0.38, 1.00), parent=ctrl_w, deform=False)
 
-    # Create parallel DEF hierarchy (only DEF-* bones deform & export to glTF)
+    # Create parallel DEF hierarchy (only DEF-* bones deform & export to glTF; strict subset of BYORig64)
     def_map = {}
     for bname, h, t, par in core_specs:
         par_b = def_map[par] if par else None
         roll = ctrl_map[bname].roll
         def_map[bname] = _add_bone(eb, f"DEF-{bname}", h, t, parent=par_b, deform=True, roll=roll)
-    _add_bone(eb, "DEF-weapon_root", (0.0, 0.0, 1.00), (0.0, 1.00, 1.00), parent=def_map["root"], deform=True)
+    _add_bone(eb, "DEF-weapon_root", (0.0, 0.0, 1.00), (0.0, 1.00, 1.00), parent=def_map["spine.001"], deform=True)
 
-    # Wire COPY_TRANSFORMS constraints from DEF-* -> CTRL-* in Pose mode
+    # Wire COPY_TRANSFORMS constraints (DEF-* -> CTRL-*) and weapon-rail LIMIT_LOCATION constraints in Pose mode
     bpy.ops.object.mode_set(mode="POSE")
     for pb in arm.pose.bones:
         pb.rotation_mode = "XYZ"
@@ -128,6 +167,16 @@ def build_rig_and_meshes() -> bpy.types.Object:
                 con = pb.constraints.new("COPY_TRANSFORMS")
                 con.target = arm
                 con.subtarget = ctrl_name
+    for mch_bn in ("MCH-grip.L", "MCH-grip.R"):
+        c_lim = arm.pose.bones[mch_bn].constraints.new("LIMIT_LOCATION")
+        c_lim.use_min_x = c_lim.use_max_x = True
+        c_lim.min_x = c_lim.max_x = 0.0
+        c_lim.use_min_z = c_lim.use_max_z = True
+        c_lim.min_z = c_lim.max_z = 0.0
+        c_lim.use_min_y = c_lim.use_max_y = True
+        c_lim.min_y = -WEAPON_RAIL_SLIDE_LIMIT_M
+        c_lim.max_y = +WEAPON_RAIL_SLIDE_LIMIT_M
+        c_lim.owner_space = "LOCAL"
 
     bpy.ops.object.mode_set(mode="OBJECT")
 
@@ -193,6 +242,7 @@ def build_rig_and_meshes() -> bpy.types.Object:
     body_obj.parent = arm
     mod = body_obj.modifiers.new("Armature", "ARMATURE")
     mod.object = arm
+    mod.use_deform_preserve_volume = False
 
     # Build 2.14m rigid bo staff mesh skinned to DEF-weapon_root (aligned along +Y from y=-1.07 to +1.07)
     bpy.ops.mesh.primitive_cylinder_add(
@@ -217,6 +267,7 @@ def build_rig_and_meshes() -> bpy.types.Object:
     staff_obj.parent = arm
     mod_w = staff_obj.modifiers.new("Armature", "ARMATURE")
     mod_w.object = arm
+    mod_w.use_deform_preserve_volume = False
 
     return arm
 

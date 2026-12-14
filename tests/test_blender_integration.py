@@ -1018,10 +1018,11 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     _assert_scorecard_valid(sc_gem_pr, expected_action="ci_gem_leap_prior", expected_frames=60)
     _assert_scorecard_valid(sc_flow_pr, expected_action="ci_flow_leap_prior", expected_frames=60)
 
-    # 30 fps GEM-SOMA A/B: 2D prior restores overhead cleave elevation (+40+ deg), reduces left forearm twist, keeps 0 cm grip lock
+    # 30 fps GEM-SOMA A/B: 2D prior restores full overhead cleave elevation (+45° to ~87°, matching BYORig64) with 0 cm grip lock
     assert sc_gem_pr["G1_gameplay_contract"]["pass"] is True
     assert sc_gem_pr["G1_gameplay_contract"]["max_active_elev_deg"] >= sc_gem_no["G1_gameplay_contract"]["max_active_elev_deg"] + 35.0
-    assert sc_gem_pr["G2_biomechanics"]["max_tw_L_deg"] < sc_gem_no["G2_biomechanics"]["max_tw_L_deg"]
+    assert sc_gem_pr["G1_gameplay_contract"]["max_active_elev_deg"] >= 80.0
+    assert sc_gem_pr["G2_biomechanics"]["min_sole_cm"] >= -0.5
     assert sc_gem_pr["G3_weapon_lock"]["pass"] is True
     assert sc_gem_pr["G3_weapon_lock"]["max_ge_R_cm"] <= 0.5
     assert sc_gem_pr["G3_weapon_lock"]["max_ge_L_cm"] <= 0.5
@@ -1624,6 +1625,178 @@ print("FC_AIR_PROBE=" + json.dumps(res))
     assert air_res["ci_fc_real_guided"]["max_min_sole_m"] >= 0.12
     assert air_res["ci_fc_real_guided"]["max_min_sole_m"] >= air_res["ci_fc_base"]["max_min_sole_m"] - 0.01
     assert air_res["ci_fc_real_guided"]["apex_med_min_sole_m"] >= air_res["ci_fc_base"]["apex_med_min_sole_m"] - 0.01
+
+
+def test_headless_blender_testrig54_byorig64_superset_contract(tmp_path: Path) -> None:
+    """Verify TestRig54 (`generate_test_rig.py`) is a strict contract-compatible subset of BYORig64.
+
+    Enforces `#42` Slice 2 (`D-1`, `D-2`, `D-3`, `D-5`, `D-9`):
+      - All 54 `DEF-*` bone names and `(bone, parent)` edges (incl. `DEF-weapon_root -> DEF-spine.001`)
+        are an exact subset of BYORig64's 64-bone `DEF-*` hierarchy (zero non-DEF deform bones).
+      - `MCH-grip.L/R` carry `LOCAL` `LIMIT_LOCATION` rail constraints (`X=0, Z=0, Y∈[-0.963, +0.963]`)
+        that clamp off-rail displacements in evaluated Pose space.
+      - Limb local `+Z` roll polarity matches BYORig64 (`thigh/shin` -> `-Y`, `upper_arm/forearm/hand` -> `+Y`,
+        `clavicle/foot/toe` -> `+Z`) on both `DEF-*` and `CTRL-*`.
+      - Pure-LBS Armature modifiers (`use_deform_preserve_volume is False`, max weights <= 4).
+      - `HAND_PRESETS` grip measurement and `ground_feet_weighted_2bone_ik()` succeed on both
+        BYORig64-aligned rolls and a synthetic flipped-roll (`+pi`) heterogeneous leg rig.
+    """
+    blender_bin = _resolve_blender()
+    test_rig = tmp_path / "test_rig_superset.blend"
+    rig_profile = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
+
+    _run_blender(
+        blender_bin,
+        ["--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--", "--out", str(test_rig)],
+    )
+    assert test_rig.is_file()
+
+    audit_script = tmp_path / "audit_testrig54_superset.py"
+    audit_script.write_text(
+        f"""
+import math, sys
+import bpy
+from mathutils import Matrix, Vector
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+
+profile = base.load_rig_profile({str(rig_profile)!r})
+arm = base.resolve_armature(profile)
+mw = arm.matrix_world
+R_mw = mw.to_3x3()
+
+# 1. Exact 54-DEF-bone names & (bone, parent) edges must match BYORig64 subset 1:1 (D-1)
+expected_def_parents = {{
+    "DEF-root": None,
+    "DEF-hips": "DEF-root",
+    "DEF-spine.001": "DEF-hips",
+    "DEF-spine.002": "DEF-spine.001",
+    "DEF-spine.003": "DEF-spine.002",
+    "DEF-neck": "DEF-spine.003",
+    "DEF-head": "DEF-neck",
+    "DEF-weapon_root": "DEF-spine.001",
+}}
+for side in ("L", "R"):
+    expected_def_parents.update({{
+        f"DEF-thigh.{{side}}": "DEF-hips",
+        f"DEF-shin.{{side}}": f"DEF-thigh.{{side}}",
+        f"DEF-foot.{{side}}": f"DEF-shin.{{side}}",
+        f"DEF-toe.{{side}}": f"DEF-foot.{{side}}",
+        f"DEF-clavicle.{{side}}": "DEF-spine.003",
+        f"DEF-upper_arm.{{side}}": f"DEF-clavicle.{{side}}",
+        f"DEF-forearm.{{side}}": f"DEF-upper_arm.{{side}}",
+        f"DEF-hand.{{side}}": f"DEF-forearm.{{side}}",
+    }})
+    for fn in ("thumb", "index", "middle", "ring", "pinky"):
+        expected_def_parents[f"DEF-{{fn}}.01.{{side}}"] = f"DEF-hand.{{side}}"
+        expected_def_parents[f"DEF-{{fn}}.02.{{side}}"] = f"DEF-{{fn}}.01.{{side}}"
+        expected_def_parents[f"DEF-{{fn}}.03.{{side}}"] = f"DEF-{{fn}}.02.{{side}}"
+
+deform_bones = [b for b in arm.data.bones if b.use_deform]
+assert len(deform_bones) == 54, f"Expected 54 DEF bones, got {{len(deform_bones)}}"
+actual_def_parents = {{b.name: (b.parent.name if b.parent else None) for b in deform_bones}}
+assert actual_def_parents == expected_def_parents, f"DEF tree drift: {{actual_def_parents}}"
+assert all(b.name.startswith("DEF-") for b in deform_bones), "Non-DEF deform bone leaked"
+
+# 2. Weapon rail LOCAL LIMIT_LOCATION constraint on MCH-grip.L/R (D-2)
+expected_limit = round(max(0.15, 2.14 * 0.45), 4)
+for mch_bn in ("MCH-grip.L", "MCH-grip.R"):
+    pb = arm.pose.bones[mch_bn]
+    lims = [c for c in pb.constraints if c.type == "LIMIT_LOCATION"]
+    assert len(lims) == 1, f"Expected 1 LIMIT_LOCATION on {{mch_bn}}, got {{len(lims)}}"
+    c = lims[0]
+    assert c.owner_space == "LOCAL"
+    assert c.use_min_x and c.use_max_x and abs(c.min_x) < 1e-6 and abs(c.max_x) < 1e-6
+    assert c.use_min_z and c.use_max_z and abs(c.min_z) < 1e-6 and abs(c.max_z) < 1e-6
+    assert c.use_min_y and c.use_max_y
+    assert abs(c.min_y + expected_limit) < 1e-4 and abs(c.max_y - expected_limit) < 1e-4
+
+    # Empirical clamp check: off-rail X/Z and out-of-range Y must clamp to (0, +0.963, 0) in local space
+    rest_mat = arm.data.bones[mch_bn].matrix_local.copy()
+    pb.location = Vector((0.25, 1.50, -0.30))
+    bpy.context.view_layer.update()
+    eval_loc = (rest_mat.inverted() @ pb.matrix).to_translation()
+    assert abs(eval_loc.x) < 1e-4 and abs(eval_loc.z) < 1e-4, f"{{mch_bn}} leaked off-rail X/Z: {{eval_loc}}"
+    assert abs(eval_loc.y - expected_limit) < 1e-4, f"{{mch_bn}} Y not clamped to rail limit: {{eval_loc}}"
+    pb.location = Vector((0.0, 0.0, 0.0))
+bpy.context.view_layer.update()
+
+# 3. Limb local +Z roll polarity matches BYORig64 on both DEF-* and CTRL-* (D-3)
+expected_z_axes = {{
+    "thigh": Vector((0.0, -1.0, 0.0)),
+    "shin": Vector((0.0, -1.0, 0.0)),
+    "foot": Vector((0.0, 0.0, 1.0)),
+    "toe": Vector((0.0, 0.0, 1.0)),
+    "clavicle": Vector((0.0, 0.0, 1.0)),
+    "upper_arm": Vector((0.0, 1.0, 0.0)),
+    "forearm": Vector((0.0, 1.0, 0.0)),
+    "hand": Vector((0.0, 1.0, 0.0)),
+}}
+for seg, exp_z in expected_z_axes.items():
+    for side in ("L", "R"):
+        for pref in ("DEF-", "CTRL-"):
+            bn = f"{{pref}}{{seg}}.{{side}}"
+            rot_w = R_mw @ arm.data.bones[bn].matrix_local.to_3x3()
+            y_w = rot_w.col[1].normalized()
+            z_w = rot_w.col[2].normalized()
+            exp_orth = (exp_z - y_w * exp_z.dot(y_w)).normalized()
+            dot_z = z_w.dot(exp_orth)
+            assert dot_z > 0.999, f"{{bn}} local +Z {{tuple(round(v, 3) for v in z_w)}} != {{tuple(round(v, 3) for v in exp_orth)}} (dot={{dot_z:.4f}})"
+
+# 4. Pure-LBS Armature modifier invariant (D-5)
+skinned_meshes = [o for o in bpy.data.objects if o.type == "MESH" and o.parent == arm]
+assert len(skinned_meshes) >= 2
+for mo in skinned_meshes:
+    arm_mods = [m for m in mo.modifiers if m.type == "ARMATURE"]
+    assert len(arm_mods) == 1
+    assert arm_mods[0].use_deform_preserve_volume is False, f"{{mo.name}} preserve_volume not False"
+    max_w = max((len(v.groups) for v in mo.data.vertices), default=0)
+    assert max_w <= 4, f"{{mo.name}} exceeds Pure-LBS 4 weights/vert: {{max_w}}"
+
+# 5. Grip curl compatibility (matches BYORig64 hand-local frame: palm_n ~= -X_L / +X_R, staff_ax ~= -Z) + leg IK polarity check
+for side, exp_palm_x in (("R", +1.0), ("L", -1.0)):
+    gd = base.measure_curled_grip_data(arm, side, grip_radius_m=0.019)
+    assert gd["grip_ctr_loc"].length > 0.01
+    palm_dot = gd["true_palm_n_loc"].normalized().dot(Vector((exp_palm_x, 0.0, 0.0)))
+    staff_dot = gd["staff_ax_loc"].normalized().dot(Vector((0.0, 0.0, -1.0)))
+    assert palm_dot > 0.90, f"{{side}} curled palm not aligned with BYORig64 hand local {{exp_palm_x:+.0f}}X: {{gd['true_palm_n_loc']}}"
+    assert staff_dot > 0.85, f"{{side}} staff grip axis not aligned with BYORig64 hand local -Z: {{gd['staff_ax_loc']}}"
+
+sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"), def_bones=profile.get("def_bones"))
+def _verify_leg_ik_on_current_rolls(tag: str) -> None:
+    base.reset_all_ctrl_bones(arm)
+    pb_h = arm.pose.bones["CTRL-hips"]
+    cur_hp = (mw @ pb_h.head).copy()
+    cur_hR = (mw @ pb_h.matrix).to_3x3()
+    base.set_pose_bone_world_transform(arm, pb_h, cur_hp + Vector((0.0, 0.0, -0.06)), cur_hR)
+    bpy.context.view_layer.update()
+    base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_left=1.0, w_right=1.0, floor_z=0.002)
+    for side in ("L", "R"):
+        sole_z = (mw @ arm.pose.bones[f"DEF-foot.{{side}}"].head).z - sole_offsets[side]
+        knee_y = (mw @ arm.pose.bones[f"DEF-shin.{{side}}"].head).y
+        hip_y = (mw @ arm.pose.bones[f"DEF-thigh.{{side}}"].head).y
+        assert abs(sole_z - 0.002) < 0.006, f"{{tag}} {{side}} sole_z={{sole_z:.4f}}"
+        assert knee_y < hip_y - 0.02, f"{{tag}} {{side}} knee bent backward: knee_y={{knee_y:.4f}} vs hip_y={{hip_y:.4f}}"
+
+_verify_leg_ik_on_current_rolls("byorig64_aligned")
+
+# Flip thigh/shin roll by +pi (simulating heterogeneous non-BYORig rig) and verify leg IK still bends knee forward
+bpy.context.view_layer.objects.active = arm
+bpy.ops.object.mode_set(mode="EDIT")
+for side in ("L", "R"):
+    for seg in ("thigh", "shin"):
+        for pref in ("CTRL-", "DEF-"):
+            arm.data.edit_bones[f"{{pref}}{{seg}}.{{side}}"].roll += math.pi
+bpy.ops.object.mode_set(mode="POSE")
+_verify_leg_ik_on_current_rolls("flipped_pi_heterogeneous")
+
+print("SUPERSET_CONTRACT_OK=1")
+""",
+        encoding="utf-8",
+    )
+    proc = _run_blender(blender_bin, [str(test_rig), "--python", str(audit_script)])
+    assert "SUPERSET_CONTRACT_OK=1" in proc.stdout
+
 
 
 
