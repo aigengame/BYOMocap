@@ -1974,21 +1974,21 @@ print("AUTO_CLAV_RIG_READY=1")
     npz_22 = tmp_path / "clav_22_v3.npz"
     mc.save_canonical_motion_v3(motion_22, npz_22)
 
-    # Also build a 20-joint NPZ (without clavicles) to verify fail-closed rejection on source_2dof
+    # Also write a raw legacy 20-joint NPZ (without clavicles) directly to disk to verify fail-closed rejection
     keep_20 = [i for i, jn in enumerate(lifted.joint_names) if jn not in ("clavicle.L", "clavicle.R")]
-    motion_20 = mc.CanonicalMotion(
-        schema_version=3,
-        backend="gem_soma",
-        source_skeleton="somaskel77",
-        license_tier="commercial_clean",
-        fps=30.0,
-        joint_names=tuple(lifted.joint_names[i] for i in keep_20),
-        joint_pos_world=pos_sub[:, keep_20, :],
-        joint_rot_world=rot_sub[:, keep_20, :, :],
-        root_transl=tr_sub,
-    )
     npz_20 = tmp_path / "clav_20_v3.npz"
-    mc.save_canonical_motion_v3(motion_20, npz_20)
+    np.savez_compressed(
+        npz_20,
+        schema_version=np.asarray(mc.SCHEMA_VERSION_V3),
+        backend=np.asarray("gem_soma"),
+        source_skeleton=np.asarray("somaskel77"),
+        license_tier=np.asarray("commercial_clean"),
+        joint_names=np.asarray(tuple(lifted.joint_names[i] for i in keep_20)),
+        joint_rot_world=rot_sub[:, keep_20, :, :].astype(np.float32),
+        joint_pos_world=pos_sub[:, keep_20, :].astype(np.float32),
+        root_transl=tr_sub.astype(np.float32),
+        fps=np.array([30.0], dtype=np.float32),
+    )
 
     # 3. Run retarget_coupled_ik.py on BOTH TestRig54 and auto_clav_rig across modes & arm_modes
     recipes = [

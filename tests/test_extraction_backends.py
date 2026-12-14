@@ -255,7 +255,7 @@ def test_validate_canonical_motion_strict_guards() -> None:
         with pytest.raises(ValueError, match="finite and positive"):
             mc.validate_canonical_motion(m_bad)
 
-    # Missing required core joints rejected
+    # Missing required core joints rejected (including legacy 20-joint clips lacking clavicle.L/R)
     m_missing = mc.CanonicalMotion(
         joint_names=("hips",),
         joint_rot_world=m.joint_rot_world[:, :1],
@@ -265,6 +265,17 @@ def test_validate_canonical_motion_strict_guards() -> None:
     )
     with pytest.raises(ValueError, match="missing required core joint"):
         mc.validate_canonical_motion(m_missing)
+
+    keep_20 = [i for i, jn in enumerate(m.joint_names) if jn not in ("clavicle.L", "clavicle.R")]
+    m_legacy20 = mc.CanonicalMotion(
+        joint_names=tuple(m.joint_names[i] for i in keep_20),
+        joint_rot_world=m.joint_rot_world[:, keep_20],
+        joint_pos_world=m.joint_pos_world[:, keep_20],
+        root_transl=m.root_transl,
+        fps=m.fps,
+    )
+    with pytest.raises(ValueError, match="clavicle.L"):
+        mc.validate_canonical_motion(m_legacy20)
 
     # Duplicate joint names rejected
     m_dup = mc.CanonicalMotion(**{**m.__dict__, "joint_names": ("hips",) * m.num_joints})
@@ -622,6 +633,10 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
         assert m.source_skeleton == "somaskel77"
         assert m.license_tier == "commercial_clean"
         assert m.num_frames == expected_t
+        assert m.num_joints == 22
+        assert m.joint_names == mc.CANONICAL_JOINT_NAMES
+        assert m.has_camera is True
+        assert m.has_foot_contact is True
         assert m.hand_conf is not None and float(np.mean(m.hand_conf > 0.5)) == 1.0
 
     # REV-5: explicit nonexistent meta/scorecard must fail closed with FileNotFoundError
