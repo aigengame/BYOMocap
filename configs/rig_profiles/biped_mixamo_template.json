@@ -1,11 +1,10 @@
 {
   "name": "biped_mixamo_template",
   "archetype": "biped_weapon",
-  "description": "Starter 22-bone skeleton mapping profile for standard Adobe Mixamo humanoid rigs (`mixamorig:*`). Add optional weapon rail bones (`Weapon_Root`, `Grip_R`, `Grip_L`) if using two-handed weapon modes.",
+  "description": "Starter 22-bone skeleton mapping profile for standard Adobe Mixamo humanoid rigs (`mixamorig:*`, no separate root bone). Add optional weapon rail bones (`DEF-weapon_root`, `CTRL-weapon`, `MCH-grip.R`, `MCH-grip.L`) if using two-handed weapon modes.",
   "armature_name": "Armature",
   "weapon_mesh_name": "",
   "character_mesh_prefix": "",
-  "root_ctrl": "mixamorig:Hips",
   "footwear_meshes": {
     "L": "",
     "R": ""
@@ -68,5 +67,13 @@
     "thigh.R": "mixamorig:RightUpLeg",
     "shin.R": "mixamorig:RightLeg",
     "foot.R": "mixamorig:RightFoot"
+  },
+  "engine_contract": {
+    "def_prefix": "mixamorig:",
+    "pure_lbs_preserve_volume": false,
+    "pure_lbs_max_weights": 4,
+    "weapon_socket": "DEF-weapon_root",
+    "animations_importer": "animation_library",
+    "godot_humanoid_retarget": false
   }
 }

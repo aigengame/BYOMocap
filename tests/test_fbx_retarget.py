@@ -84,8 +84,26 @@ def test_rig_profiles_resolve_byorig_and_arp_native_ctrl_bones() -> None:
     assert rfbx.resolve_target_ctrl_bone("index.01.L", arp_prof, arp_bones) == "c_index1.l"
     assert rfbx.resolve_target_ctrl_bone("thumb.03.R", arp_prof, arp_bones) == "c_thumb3.r"
 
+    # Canonical body key order matches motion_contract.CANONICAL_JOINT_NAMES SSOT
+    import motion_contract as mc
+    assert rfbx.CANONICAL_BODY_KEYS == mc.CANONICAL_JOINT_NAMES
+
+    # Mixamo template has no separate Root bone -> resolve_target_ctrl_bone("root") returns None
+    mixamo_prof = json.loads(
+        (REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo_template.json").read_text(encoding="utf-8")
+    )
+    assert rfbx.resolve_target_ctrl_bone("root", mixamo_prof, ["mixamorig:Hips", "mixamorig:Spine"]) is None
+    assert rfbx.resolve_target_ctrl_bone("hips", mixamo_prof, ["mixamorig:Hips"]) == "mixamorig:Hips"
+
+    # Whitespace stripping & explicit empty prefix preservation + fail-closed contract validation
+    assert rfbx.resolve_target_ctrl_bone("hips", {"ctrl_bones": {"hips": "  CTRL-hips  "}}, ["CTRL-hips"]) == "CTRL-hips"
+    assert rfbx.resolve_target_ctrl_bone("hips", {"ctrl_prefixes": {"body_ctrl": ""}}, ["hips"]) == "hips"
     with pytest.raises(ValueError, match="smpl_to_ctrl"):
         rfbx.resolve_target_ctrl_bone("hips", {"smpl_to_ctrl": {"0": "CTRL-hips"}}, ["CTRL-hips"])
+    with pytest.raises(ValueError, match="clavicle_auto_bones"):
+        rfbx.resolve_target_ctrl_bone("hips", {"clavicle_auto_bones": {"L": "MCH-auto.L"}}, ["CTRL-hips"])
+    with pytest.raises(ValueError, match="ctrl_bones"):
+        rfbx.resolve_target_ctrl_bone("hips", {"ctrl_bones": ["CTRL-hips"]}, ["CTRL-hips"])
 
 
 def test_compute_facing_yaw_deg_handles_all_cardinal_directions_and_toe_out() -> None:

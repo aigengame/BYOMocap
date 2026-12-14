@@ -51,6 +51,18 @@ def resample_array_at_grid(arr: np.ndarray, grid: np.ndarray) -> np.ndarray:
     return out.reshape((len(grid),) + arr.shape[1:])
 
 
+def _resolve_body_map(profile: dict | None) -> list[tuple[str, str]]:
+    """Resolve canonical topological `(joint, ctrl_bone)` pairs from `profile` when present, else `base.CANONICAL_BODY_MAP`."""
+    raw_ctrl = (profile or {}).get("ctrl_bones")
+    if isinstance(raw_ctrl, dict) and raw_ctrl:
+        return [
+            (cj, raw_ctrl[cj].strip())
+            for cj in mc.CANONICAL_JOINT_NAMES
+            if cj in raw_ctrl and isinstance(raw_ctrl[cj], str) and raw_ctrl[cj].strip()
+        ]
+    return list(getattr(base, "CANONICAL_BODY_MAP", ()))
+
+
 def compute_smooth_clavicle_world_rot(
     arm,
     side: str,
@@ -60,7 +72,7 @@ def compute_smooth_clavicle_world_rot(
 ) -> Matrix:
     """Singularity-free anatomical clavicle elevation (0°..20° upward shrug) in world space."""
     mw = arm.matrix_world
-    ctrl_map = dict(base.CANONICAL_BODY_MAP)
+    ctrl_map = dict(_resolve_body_map(profile))
     spine3_ctrl = ctrl_map.get("spine.003", "CTRL-spine.003")
     clav_def = strat.resolve_clavicle_def_bones(profile)[side]
     pb_sp = arm.pose.bones[spine3_ctrl]
@@ -424,14 +436,15 @@ def retarget_decoupled_action(
     xy_origin = Vector((root_bl[0].x, root_bl[0].y, 0.0))
     xy_scale = float(cfg.get("xy_motion_scale", 0.35))
     z_base_src = float(np.percentile([p.z for p in root_bl], 12))
-    ctrl_map = dict(base.CANONICAL_BODY_MAP)
+    body_map = _resolve_body_map(profile)
+    ctrl_map = dict(body_map)
     hips_ctrl = ctrl_map.get("hips", "CTRL-hips")
     clav_ctrl = strat.resolve_clavicle_ctrl_bones(profile)
     clav_auto = strat.resolve_clavicle_auto_bones(profile)
     clavicle_canonical_joints = frozenset({"clavicle.L", "clavicle.R"})
     non_hip_body_map = [
         (cj, bn)
-        for cj, bn in base.CANONICAL_BODY_MAP
+        for cj, bn in body_map
         if cj != "hips" and cj not in clavicle_canonical_joints
     ]
     arm_canonical_joints = frozenset(
@@ -1052,12 +1065,17 @@ def main():
     )
     M_align = base.compute_rest_alignment(arm)
 
-    root_ctrl = str(profile.get("root_ctrl") or "CTRL-root")
-    finger_pref = str((profile.get("ctrl_prefixes") or {}).get("finger_ctrl") or "CTRL-")
+    raw_root_ctrl = profile.get("root_ctrl")
+    root_ctrl = raw_root_ctrl.strip() if isinstance(raw_root_ctrl, str) and raw_root_ctrl.strip() else "CTRL-root"
+    raw_fpref = (profile.get("ctrl_prefixes") or {}).get("finger_ctrl")
+    finger_pref = raw_fpref if isinstance(raw_fpref, str) else "CTRL-"
     clav_ctrls = strat.resolve_clavicle_ctrl_bones(profile)
-    body_ctrl_bones = [bn for _, bn in getattr(base, "CANONICAL_BODY_MAP", ())] or list(
-        (profile.get("ctrl_bones") or {}).values()
-    )
+    body_ctrl_bones = [bn for _, bn in _resolve_body_map(profile)]
+    explicit_fingers = [
+        v.strip()
+        for v in (profile.get("finger_bones") or {}).values()
+        if isinstance(v, str) and v.strip()
+    ]
     ctrl_candidates = [
         root_ctrl,
         *body_ctrl_bones,
@@ -1066,6 +1084,7 @@ def main():
         weapon_spec.ctrl_weapon_bone,
         weapon_spec.mch_grip_r_bone,
         weapon_spec.mch_grip_l_bone,
+        *explicit_fingers,
         *(
             b.name
             for b in arm.pose.bones

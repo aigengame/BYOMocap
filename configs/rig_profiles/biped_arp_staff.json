@@ -1,7 +1,7 @@
 {
   "name": "biped_arp_staff",
   "archetype": "biped_weapon",
-  "description": "Reference 54-DEF-bone CTRL+DEF humanoid smoke-test rig with two-handed staff rail (`CTRL-weapon`, `MCH-grip.L/R`) and no `clavicle_auto_bones`, matching `scripts/local/generate_test_rig.py`. Strict contract subset of canonical 64-bone BYORig Pure-LBS rigs (`biped_byorig_staff.json`); for experimental native Auto-Rig Pro bone-name templates (`c_root_master.x`) see `biped_arp_native.json`.",
+  "description": "Reference 54-DEF-bone CTRL+DEF humanoid smoke-test rig with two-handed staff rail (`CTRL-weapon`, `MCH-grip.L/R`) and no `clavicle_auto_bones`, matching `scripts/local/generate_test_rig.py`. Uses the 22-bone BYORig `RigProfile` schema (full `TestRig54 ⊆ BYORig64` armature alignment including `DEF-weapon_root` parent `DEF-spine.001` lands in #42 Slice 2); for canonical 64-DEF-bone BYORig Pure-LBS rigs see `biped_byorig_staff.json`; for experimental native Auto-Rig Pro bone-name templates (`c_root_master.x`) see `biped_arp_native.json`.",
   "armature_name": "Character_Rig",
   "weapon_mesh_name": "Weapon_Staff",
   "character_mesh_prefix": "Character_",
@@ -18,7 +18,7 @@
   "weapon_spec": {
     "enabled": true,
     "weapon_socket": "DEF-weapon_root",
-    "parent_bone": "DEF-spine.001",
+    "parent_bone": "DEF-root",
     "length_m": 2.14,
     "grip_radius_m": 0.019,
     "grip_l_rest_offset_y": 0.28,

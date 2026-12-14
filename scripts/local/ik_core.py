@@ -36,10 +36,7 @@ DEFAULT_CANONICAL_BODY_MAP: list[tuple[str, str]] = [
     (cj, f"CTRL-{cj}") for cj in mc.CANONICAL_JOINT_NAMES
 ]
 
-DEFAULT_BODY_MAP = [(mc.CANONICAL_TO_SMPL_INDEX[cj], bn) for cj, bn in DEFAULT_CANONICAL_BODY_MAP]
-
 CANONICAL_BODY_MAP: list[tuple[str, str]] = list(DEFAULT_CANONICAL_BODY_MAP)
-BODY_MAP = list(DEFAULT_BODY_MAP)
 DEFAULT_GRIP_RADIUS_M = 0.019  # Default fallback grip radius when RigProfile omits weapon_spec.grip_radius_m
 
 HAND_PRESETS = {
@@ -109,24 +106,18 @@ def load_rig_profile(path: str | None) -> dict:
             "ctrl_bones": dict(DEFAULT_CANONICAL_BODY_MAP),
         }
     strat.validate_rig_profile_contract(prof, source=resolved_path or "<default>")
-    global BODY_MAP, CANONICAL_BODY_MAP
+    global CANONICAL_BODY_MAP
     if "ctrl_bones" in prof and isinstance(prof["ctrl_bones"], dict):
         # Always preserve topological parent-before-child order from CANONICAL_JOINT_NAMES
         # regardless of JSON key order, because set_pose_bone_world_rot() reads parent world matrices.
         raw_ctrl = prof["ctrl_bones"]
         CANONICAL_BODY_MAP = [
-            (cj, str(raw_ctrl[cj]))
+            (cj, raw_ctrl[cj].strip())
             for cj in mc.CANONICAL_JOINT_NAMES
             if cj in raw_ctrl
         ]
-        BODY_MAP = [
-            (mc.CANONICAL_TO_SMPL_INDEX[cj], bn)
-            for cj, bn in CANONICAL_BODY_MAP
-            if cj in mc.CANONICAL_TO_SMPL_INDEX
-        ]
     else:
         CANONICAL_BODY_MAP = list(DEFAULT_CANONICAL_BODY_MAP)
-        BODY_MAP = list(DEFAULT_BODY_MAP)
     return prof
 
 
@@ -211,11 +202,10 @@ def compute_rest_alignment(arm, body_map=None) -> dict:
         "shin.R": Vector((0.0, 0.0, -1.0)),
         "foot.R": Vector((0.0, -1.0, 0.0)),
         "toe.R": Vector((0.0, -1.0, 0.0)),
-        "clavicle.L": Vector((+1.0, 0.0, 0.0)),
+        # Arm chain only: clavicles intentionally keep neutral M_align = R_rest (R_sp3.T @ R_clav == I in both T/A-pose)
         "upper_arm.L": Vector((+1.0, 0.0, 0.0)),
         "forearm.L": Vector((+1.0, 0.0, 0.0)),
         "hand.L": Vector((+1.0, 0.0, 0.0)),
-        "clavicle.R": Vector((-1.0, 0.0, 0.0)),
         "upper_arm.R": Vector((-1.0, 0.0, 0.0)),
         "forearm.R": Vector((-1.0, 0.0, 0.0)),
         "hand.R": Vector((-1.0, 0.0, 0.0)),

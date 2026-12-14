@@ -132,6 +132,31 @@ def test_legacy_v2_flattened_body_pose_and_missing_transl(tmp_path: Path) -> Non
         rel = np.matmul(np.swapaxes(m.joint_rot_world[:, idx_sp3], -1, -2), m.joint_rot_world[:, idx_c])
         assert np.allclose(rel, np.eye(3)[None, :, :], atol=1e-6)
 
+    # Non-zero asymmetric SMPL-22 L/R collar rotations verify exact index 13/14 mapping & chirality
+    aa_l = np.array([0.12, -0.25, 0.30], dtype=np.float64)
+    aa_r = np.array([-0.18, 0.22, -0.35], dtype=np.float64)
+    bp_asym = np.zeros((T, 21, 3), dtype=np.float64)
+    bp_asym[:, 8] = np.array([0.10, 0.05, -0.04])  # spine.003 (SMPL idx 9 -> body_pose[8])
+    bp_asym[:, 12] = aa_l  # clavicle.L (SMPL idx 13 -> body_pose[12])
+    bp_asym[:, 13] = aa_r  # clavicle.R (SMPL idx 14 -> body_pose[13])
+    p_asym = tmp_path / "v2_asym_collar.npz"
+    np.savez(
+        p_asym,
+        global_orient=np.zeros((T, 3), dtype=np.float32),
+        body_pose=bp_asym.astype(np.float32),
+        transl=np.zeros((T, 3), dtype=np.float32),
+        joints_3d=np.zeros((T, 24, 3), dtype=np.float32),
+        fps=np.array([30.0], dtype=np.float32),
+    )
+    m_asym = mc.load_canonical_motion(p_asym)
+    idx_sp3 = m_asym.joint_index("spine.003")
+    R_sp3_T = np.swapaxes(m_asym.joint_rot_world[:, idx_sp3], -1, -2)
+    rel_l = np.matmul(R_sp3_T, m_asym.joint_rot_world[:, m_asym.joint_index("clavicle.L")])
+    rel_r = np.matmul(R_sp3_T, m_asym.joint_rot_world[:, m_asym.joint_index("clavicle.R")])
+    assert np.allclose(rel_l, mc.rodrigues_batch(aa_l)[None, :, :], atol=1e-5)
+    assert np.allclose(rel_r, mc.rodrigues_batch(aa_r)[None, :, :], atol=1e-5)
+    assert not np.allclose(rel_l, rel_r, atol=1e-2)
+
     p_no_tr = tmp_path / "v2_missing_tr.npz"
     np.savez(
         p_no_tr,
@@ -199,6 +224,25 @@ def test_soma77_hand_contract_orthogonality_and_curl(tmp_path: Path) -> None:
         idx_c = m_tpose.joint_index(cj)
         rel = np.matmul(np.swapaxes(m_tpose.joint_rot_world[:, idx_sp3], -1, -2), m_tpose.joint_rot_world[:, idx_c])
         assert np.allclose(rel, np.eye(3)[None, :, :], atol=1e-6)
+
+    # Non-zero asymmetric SOMA-77 L/R clavicle deltas on top of non-identity rest ribcage offset
+    R_dl = mc.rodrigues_batch(np.array([0.14, 0.0, 0.28]))
+    R_dr = mc.rodrigues_batch(np.array([-0.10, 0.0, -0.32]))
+    R_pose_soma = R_tpose.copy()
+    R_pose_soma[:, mc.SOMA77_JOINT_INDEX["LeftShoulder"]] = R_dl @ R_rest[mc.SOMA77_JOINT_INDEX["LeftShoulder"]]
+    R_pose_soma[:, mc.SOMA77_JOINT_INDEX["RightShoulder"]] = R_dr @ R_rest[mc.SOMA77_JOINT_INDEX["RightShoulder"]]
+    m_soma_asym = mc.soma77_to_canonical_v3(R_pose_soma, P_tpose, fps=30.0, soma_rest_rot_world=R_rest)
+    R_sp3_sT = np.swapaxes(m_soma_asym.joint_rot_world[:, m_soma_asym.joint_index("spine.003")], -1, -2)
+    assert np.allclose(
+        np.matmul(R_sp3_sT, m_soma_asym.joint_rot_world[:, m_soma_asym.joint_index("clavicle.L")]),
+        R_dl[None, :, :],
+        atol=1e-6,
+    )
+    assert np.allclose(
+        np.matmul(R_sp3_sT, m_soma_asym.joint_rot_world[:, m_soma_asym.joint_index("clavicle.R")]),
+        R_dr[None, :, :],
+        atol=1e-6,
+    )
 
 
 def test_validate_canonical_motion_strict_guards() -> None:
