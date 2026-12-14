@@ -24,7 +24,6 @@ import numpy as np
 
 SCHEMA_VERSION_V3 = "3.0"
 VALID_LICENSE_TIERS = frozenset({"commercial_clean", "research_noncommercial"})
-REQUIRED_CORE_JOINTS = frozenset({"hips", "foot.L", "foot.R", "hand.L", "hand.R"})
 
 # Fixed 22-joint canonical humanoid topology (strict parent-before-child order,
 # matching BYORig `DEFAULT_BIPED_CTRL_BONES` and FBX `CANONICAL_BODY_KEYS`).
@@ -52,6 +51,8 @@ CANONICAL_JOINT_NAMES: tuple[str, ...] = (
     "foot.R",
     "toe.R",
 )
+
+REQUIRED_CORE_JOINTS: frozenset[str] = frozenset(CANONICAL_JOINT_NAMES)
 
 CANONICAL_JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(CANONICAL_JOINT_NAMES)}
 

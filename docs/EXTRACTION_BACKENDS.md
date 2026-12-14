@@ -24,12 +24,12 @@ BYOMocap itself ships **MIT-licensed code only** with zero bundled weights or bo
 `scripts/local/motion_contract.py` defines the unified intermediate contract between Domain 2 and Domain 3 (`scripts/local/retarget_coupled_ik.py`):
 
 - **Coordinate Frame**: Right-handed canonical Y-up world space (`+Y` up, `+Z` forward, `+X` character-left), meters.
-- **20 Canonical Humanoid Joints (`CANONICAL_JOINT_NAMES`)**:
-  `hips`, `spine.001`, `spine.002`, `spine.003`, `neck`, `head`, `thigh.L`, `shin.L`, `foot.L`, `toe.L`, `thigh.R`, `shin.R`, `foot.R`, `toe.R`, `upper_arm.L`, `forearm.L`, `hand.L`, `upper_arm.R`, `forearm.R`, `hand.R`.
+- **22 Canonical Humanoid Joints (`CANONICAL_JOINT_NAMES`, strict parent-before-child order matching `BYORig` & FBX)**:
+  `hips`, `spine.001`, `spine.002`, `spine.003`, `neck`, `head`, `clavicle.L`, `upper_arm.L`, `forearm.L`, `hand.L`, `clavicle.R`, `upper_arm.R`, `forearm.R`, `hand.R`, `thigh.L`, `shin.L`, `foot.L`, `toe.L`, `thigh.R`, `shin.R`, `foot.R`, `toe.R` (with T-pose `R_sp3.T @ R_clav == I`).
 - **Serialized `.npz` Keys (`schema_version = "3.0"`)**:
-  - `joint_names`: `(20,)` canonical joint names
-  - `joint_rot_world`: `(T, 20, 3, 3)` proper world rotation matrices (`det = +1`) relative to canonical T-pose
-  - `joint_pos_world`: `(T, 20, 3)` world joint positions in meters
+  - `joint_names`: `(22,)` canonical joint names for built-in extractors (`validate_canonical_motion()` enforces all 22 required `CANONICAL_JOINT_NAMES` core joints—failing closed on legacy 20-joint clips missing `clavicle.L`/`clavicle.R`—while permitting additional custom `--plugin` joints indexed by name)
+  - `joint_rot_world`: `(T, 22, 3, 3)` proper world rotation matrices (`det = +1`) relative to canonical T-pose
+  - `joint_pos_world`: `(T, 22, 3)` world joint positions in meters
   - `root_transl`: `(T, 3)` root world translation in meters
   - `fps`: `(1,)` clip frame rate
   - `backend`, `source_skeleton`, `license_tier`, `native_sidecar_path`: provenance metadata (preserving lossless `*_gem_soma_raw.npz` for future SOMA-native tools such as MotionBricks / Kimodo)
@@ -37,7 +37,7 @@ BYOMocap itself ships **MIT-licensed code only** with zero bundled weights or bo
   - Optional external video priors: `jump_z_m (T,)`, `weapon_pitch_deg (T,)`
   - Optional per-frame foot-contact probability: `foot_contact_prob (T, 2)` (`[L, R]` in `[0.0, 1.0]`, e.g., mapped via `max(sigmoid(ankle), sigmoid(foot))` from `GEM-X` static-joint confidence logits `static_conf_logits`)
   - Optional static virtual camera metadata (**all-or-none**, OpenCV pinhole convention `+X` right, `+Y` down, `+Z` forward): `cam_K (3, 3)` (zero-skew pinhole intrinsics, `fx, fy > 0`, bottom row `[0, 0, 1]`), `cam_R_w2c (3, 3)` (proper `SO(3)` world-to-camera rotation), `cam_t_w2c (3,)` (world-to-camera translation in meters), `cam_wh (2,)` (`[width, height]` positive integers)
-- **Backward Compatibility**: `load_canonical_motion()` seamlessly loads both `v3` canonical `.npz` files and legacy `v2` SMPL-H `.npz` files (`global_orient`, `body_pose`, `transl`/`trans`, `joints_3d`), lifting `v2` clips in-memory via exact SMPL-22 FK. `RigProfile` resolves the established `ctrl_bones` mapping first (see [RETARGET_AND_IK.md](RETARGET_AND_IK.md)) and retains legacy `smpl_to_ctrl` as a backward-compatible fallback.
+- **Legacy v2 Lifting & Strict `RigProfile` Contract**: `load_canonical_motion()` loads both `v3` canonical 22-joint `.npz` files and legacy `v2` SMPL-H `.npz` files (`global_orient`, `body_pose`, `transl`/`trans`, `joints_3d`), lifting `v2` clips in-memory via exact SMPL-22 FK (including `clavicle.L`/`clavicle.R`). `RigProfile` enforces the 22-key canonical `ctrl_bones` + 17-key `def_bones` + optional bilateral `clavicle_auto_bones` contract (see [RETARGET_AND_IK.md](RETARGET_AND_IK.md)) and fails closed on legacy `smpl_to_ctrl`.
 
 ---
 
@@ -120,11 +120,11 @@ Both Jet 1080p combat showcase videos (`input_thrust_1080p.mp4` and `input_leap_
 > - Section 4 Gate-4 scorecards and visual keyframe sheets were rendered on the external showcase character `.blend` matching `configs/rig_profiles/biped_byorig_staff.json` (not bundled in the public MIT repo). CI validates end-to-end execution of real `thrust_gem_soma_canonical_v3.npz` on the bundled MIT procedural rig (`scripts/local/generate_test_rig.py` + `tests/test_blender_integration.py`).
 > - Lossless `*_gem_soma_raw.npz` SOMA-77 sidecars are emitted locally by `run_gem_soma_extract.py` (referenced in `native_sidecar_path`) but omitted from `showcase/data/` to keep git repository size small.
 > - Because `flowhmr_wilor` outputs `24.0 fps` while `gem_soma` outputs `30.0 fps` over identical clip durations (`3.000 s` / `3.833 s`), all cross-FPS velocity and acceleration comparisons below use rate-normalized units (`cm/s` for foot skate, `m/s²` for RMS body acceleration).
-> - Measured `gem_soma` Leap Slam runtime on the Issue #32 baseline Colab L4 (23 GB VRAM) capture: **`129.82 s` inference / `136.05 s` total** (`Staff Thrust` FK export `1.33 s`). `peak_vram_gb` telemetry was instrumented after that baseline capture; the Slice 5 Colab L4 re-extraction recorded **`3.9 GB` peak VRAM** and **`119.88 s` inference / `126.23 s` total** on the refreshed bundled NPZs (see §5 below). Pre-bundled `flowhmr_wilor` NPZs do not include matched-GPU `peak_vram_gb` or wall-clock logs.
+> - Measured `gem_soma` Leap Slam runtime on the Issue #32 baseline Colab L4 (23 GB VRAM) capture: **`129.82 s` inference / `136.05 s` total** (`Staff Thrust` FK export `1.33 s`). `peak_vram_gb` telemetry was instrumented after that baseline capture; the historical Issue #36 Slice 5 20-joint Colab L4 re-extraction recorded **`3.9 GB` peak VRAM** and **`119.88 s` inference / `126.23 s` total** (see §5 below), before the bundled `.npz` binaries on disk were superseded by the 22-bone Issue #42 Slice 4 Colab L4 refresh listed below and in §6. Pre-bundled `flowhmr_wilor` NPZs do not include matched-GPU `peak_vram_gb` or wall-clock logs.
 
 Bundled canonical v3 outputs & machine-readable benchmark report:
-- [`showcase/data/thrust_gem_soma_canonical_v3.npz`](../showcase/data/thrust_gem_soma_canonical_v3.npz) (`91f @ 30 fps`, refreshed in Issue #36 Slice 5 with real `cam_*` & `foot_contact_prob`)
-- [`showcase/data/leap_slam_gem_soma_canonical_v3.npz`](../showcase/data/leap_slam_gem_soma_canonical_v3.npz) (`116f @ 30 fps`, refreshed in Issue #36 Slice 5 at `119.88 s` infer / `126.23 s` total / `3.9 GB` peak VRAM; §4 table preserves the Issue #32 baseline run at `129.82 s` / `136.05 s` where `planted_skate_p95` was `26.33` vs `26.35 cm/s` on the refreshed capture)
+- [`showcase/data/thrust_gem_soma_canonical_v3.npz`](../showcase/data/thrust_gem_soma_canonical_v3.npz) (`91f @ 30 fps`, refreshed in Issue #42 Slice 4 on Colab L4 as strict 22-bone SOMA-77 v3 at `146.03 s` infer / `3.9 GB` peak VRAM with real `cam_*` & `foot_contact_prob`)
+- [`showcase/data/leap_slam_gem_soma_canonical_v3.npz`](../showcase/data/leap_slam_gem_soma_canonical_v3.npz) (`116f @ 30 fps`, refreshed in Issue #42 Slice 4 on Colab L4 as strict 22-bone SOMA-77 v3 at `107.93 s` infer / `114.36 s` total / `3.9 GB` peak VRAM with real `cam_*` & `foot_contact_prob`; §4 table preserves the Issue #32 baseline run at `129.82 s` / `136.05 s`)
 - [`showcase/data/extraction_ab_summary.json`](../showcase/data/extraction_ab_summary.json)
 - [`configs/examples/thrust_leap_slam_gem_soma.json`](../configs/examples/thrust_leap_slam_gem_soma.json)
 
@@ -185,7 +185,7 @@ uv run --no-sync python scripts/local/compare_extractions.py \
 
 ## 5. Issue #36 Live 2×2 E2E Optimization Benchmark & Promoted Defaults
 
-Both bundled `showcase/data/*_gem_soma_canonical_v3.npz` clips were re-extracted on a live Colab NVIDIA L4 GPU (`dev@6065d06`, peak VRAM `3.9 GB`, Leap Slam `119.88 s` inference / `126.23 s` total), populating **real `cam_K` / `cam_R_w2c` / `cam_t_w2c` / `cam_wh`** (`K_fullimg` `fx = fy = 2202.91`, Kabsch `joints_global -> joints_incam`, `det(R) = 1.0`, `100.0%` in-bounds projection) and **real `foot_contact_prob`** (`static_conf_logits`).
+For the Issue #36 Slice 5 benchmark, both `showcase/data/*_gem_soma_canonical_v3.npz` clips were re-extracted on a live Colab NVIDIA L4 GPU (`dev@6065d06`, 20-joint v3 capture—later superseded on disk by the 22-bone Issue #42 Slice 4 refresh in §6; peak VRAM `3.9 GB`, Leap Slam `119.88 s` inference / `126.23 s` total), populating **real `cam_K` / `cam_R_w2c` / `cam_t_w2c` / `cam_wh`** (`K_fullimg` `fx = fy = 2202.91`, Kabsch `joints_global -> joints_incam`, `det(R) = 1.0`, `100.0%` in-bounds projection) and **real `foot_contact_prob`** (`static_conf_logits`).
 
 - **Real `foot_contact_prob` Airborne/Contact Separation**: On `0.5×` slow-motion `Leap Slam` (`T = 116`), raw velocity-static `GEM-X` `static_conf_logits` scores `fc_mean = (0.65, 0.80)` with `78/116` frames at both-feet `w >= 0.99` (including the slow-mo mid-air apex `f24..f65` where `dz/dt ≈ 0` despite soles hovering `+22.0 / +22.6 cm`) and only `3/116` takeoff frames (`f13..f15`) at `w <= 0.01`. On `Staff Thrust` (`T = 91`), `fc_mean = (0.63, 0.88)` with `57/91` both-grounded and `0/91` both-airborne. Pairing `foot_contact_prob` with Domain 3's unilateral floor-proximity gate (`motion_contract.gate_foot_contact_by_height`, attenuating airborne soles over `[0.05 m, 0.11 m]` while smoothly ramping penetrating soles below `floor_z` back to `1.0` over `0.015 m`) keeps near-floor stance/crouch and fast slide push-offs free of floor penetration (`min_sole_cm`: `-4.9 cm → +0.2 cm`) while leaving the mid-air apex 100% unpinned (`+22.0 cm` median apex sole, `+22.5 cm` peak min-sole—identical to the ungrounded baseline).
 
@@ -225,3 +225,46 @@ Both bundled `showcase/data/*_gem_soma_canonical_v3.npz` clips were re-extracted
 3. **2D Weapon-Axis Prior (`extract_weapon_prior.py`) → Retained as Explicit Opt-In for Overhead Cleaves**: Restores `gem_soma` `Leap Slam` elevation from `39.5°` to `87.2°` (matching `flowhmr_wilor`'s `87.3°`) and cuts left forearm twist by `25°`, while remaining opt-in (`use_video_pitch: true`) because `linear_thrust` does not use it and overhead reach trades off against wrist bend on stiff procedural rigs.
 4. **Matched-Camera `SourceCam` Overlay QA → Supported Out-of-the-Box on Bundled `gem_soma` NPZs (when `--source-video` is supplied)**: Live Colab L4 `cam_*` metadata is now baked into `showcase/data/*_gem_soma_canonical_v3.npz` and visually verified via native Blender VSE `side_by_side` and `overlay` sheets against both `1080p` Jet videos.
 5. **Declarative Weapon-Anchor Policy (`ActionRecipe["anchor_mode"]`) → Exposed as Optional Per-Recipe Override**: Dual-rig A/B testing on `linear_thrust` (using Slice 5 `adaptive`-denoised recipes) showed that anchoring at `"wrist_midpoint"` (instead of `linear_thrust`'s default `"wrist_r"`) resolves `gem_soma` chest clipping on the external 64-bone production `BYORig` (`adaptive` baseline `min_chest_cm`: `7.1 → 23.4 cm`, left wrist `58.2° → 25.2°`, right wrist `45.2° → 37.6°`; distinct from §4.2's `fixed`-sigma `7.2 cm / 58.3°` capture and §5.2's 54-bone procedural rig) while also improving `flowhmr_wilor` right wrist (`37.2° → 34.2°`) and forearm twist (`149.0/171.9° → 129.7/160.8°`), whereas on the narrower 54-bone procedural test rig `"wrist_r"` remains superior (`20.7/30.4°` & `29.6/20.6°` PASS vs rear-reach wrist bend under `"wrist_midpoint"`). Exposing `"anchor_mode"` declaratively in `ActionRecipe` (for `weapon-2hand` on both `coupled_ik` and `fbx` solvers, with `plane_z` honored consistently on `"wrist_midpoint"`) keeps the anchor choice data-driven per rig/clip with zero backend branching and zero hardcoded global default regressions.
+
+---
+
+## 6. Issue #42 — 22-Bone Topology, `TestRig54 ⊆ BYORig64` Superset Parity & `clavicle_mode` 2×2 E2E Benchmark
+
+To eliminate the historical 20-bone clavicle truncation and align the bundled MIT procedural rig (`TestRig54`) as a strict contract-compatible subset of production `BYORig64` (`TestRig54 ⊆ BYORig64`), [Issue #42](https://github.com/aigengame/BYOMocap/issues/42) upgraded the pipeline across four architectural boundaries:
+
+1. **Lossless 22-Bone `CanonicalMotion v3`**: Both `flowhmr_wilor` (v2 SMPL-22 lifted in-memory) and `gem_soma` (SOMA-77, refreshed on live Colab NVIDIA L4 in Slice 4: Thrust `146.03 s` infer / `3.9 GB` peak VRAM, Leap Slam `107.93 s` infer / `114.36 s` total / `3.9 GB` peak VRAM) emit identical 22-joint topologies (`+clavicle.L`, `+clavicle.R`, T-pose `R_sp3.T @ R_clav == I`). `validate_canonical_motion()` fails closed on legacy 20-joint clips.
+2. **Fail-Closed 22-Key `RigProfile` Alignment**: Target rig profiles enforce the 22-key canonical `ctrl_bones` + 17-key `def_bones` + optional bilateral `clavicle_auto_bones` contract (failing closed on legacy `smpl_to_ctrl`).
+3. **`TestRig54 ⊆ BYORig64` Superset Alignment**: `scripts/local/generate_test_rig.py` aligns all 54 `DEF-*` bone names and parent edges (`DEF-weapon_root -> DEF-spine.001`), adds `LOCAL` `LIMIT_LOCATION` weapon-rail constraints on `MCH-grip.L/R`, aligns limb `align_roll` local `+Z` axes to `BYORig64`, and enforces Pure-LBS `use_deform_preserve_volume = False` (guarded by `test_headless_blender_testrig54_byorig64_superset_contract`).
+4. **Declarative `ActionRecipe["clavicle_mode"]` (`rig_auto` | `ik_elevate` | `source_2dof`)**: Replaces legacy `posture_modifiers: ["clavicle_shrug"]` and FBX `--retarget-clavicles` across both solvers and all 4 `arm_mode`s, with twist-free (`0°` axial twist) clamped 2-DOF swing (`compute_clamped_clavicle_2dof_swing_np`) and automatic `RigProfile["clavicle_auto_bones"]` muting + post-IK counter-compensation.
+
+### 6.1 22-Bone `clavicle_mode` E2E Benchmark (Headless Blender 5.2.1 LTS, Aligned `TestRig54` & `BYORig64`)
+
+> **Notes**: All runs use the bundled `configs/examples/thrust_leap_slam*.json` recipes (`denoise_mode: "adaptive"`, Headless Blender 5.2.1 LTS)—consuming native 22-bone `v3` `.npz` files on disk for `gem_soma` and `v2` SMPL-H `.npz` clips lifted in-memory to 22 joints via exact SMPL-22 FK for `flowhmr_wilor`—varying only `clavicle_mode` (and optional `anchor_mode: "wrist_midpoint"` on `BYORig64` Thrust). Aligned `TestRig54` now reflects `BYORig64`'s palm-down hand roll and chest-clearance geometry directly (compare `gem_soma` Thrust `min_chest_cm`: `11.3 cm` on aligned `TestRig54` vs `7.1 cm` on `BYORig64`).
+
+| Rig & Clip | Backend | `clavicle_mode` | G1 Elev (°) | G2 `wb R/L` (°) | G2 `chest` (cm) | G2 `sole` (cm) | G3 Lock `R/L` (cm) | Gate-4 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **`TestRig54` · Thrust** | `flowhmr_wilor` | `rig_auto` / `ik_elevate` | `1.5` | `27.2 / 43.2` | `33.9` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`TestRig54` · Thrust** | `flowhmr_wilor` | **`source_2dof`** | `1.5` | **`22.1 / 26.5`** | **`34.3`** | `+0.2` | **`0.00 / 0.00`** | **PASS** |
+| **`TestRig54` · Thrust** | `gem_soma` | `rig_auto` / `ik_elevate` | `1.5` | `29.4 / 92.2` | `11.3` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`TestRig54` · Thrust** | `gem_soma` | `source_2dof` | `1.5` | **`26.2`** / `91.7` | `11.0` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`TestRig54` · Leap Slam** | `flowhmr_wilor` | `rig_auto` / `ik_elevate` | `85.6` | `69.3 / 102.0` | `15.4` | `+0.2` | `0.00 / 0.57` | FAIL |
+| **`TestRig54` · Leap Slam** | `flowhmr_wilor` | `source_2dof` | `85.6` | `73.6 / 106.1` | `16.7` | `+0.2` | **`0.00 / 0.19`** | FAIL |
+| **`TestRig54` · Leap Slam (pure 3D)** | `gem_soma` | `rig_auto` | `41.5` | `19.7 / 43.2` | `29.3` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`TestRig54` · Leap Slam (pure 3D)** | `gem_soma` | `ik_elevate` | `41.5` | `19.7 / 38.2` | `29.3` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`TestRig54` · Leap Slam (pure 3D)** | `gem_soma` | **`source_2dof`** | `41.5` | `21.7 /` **`36.5`** | `29.2` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`BYORig64` · Thrust** | `flowhmr_wilor` | `rig_auto` | `1.5` | `37.2 / 36.4` | `37.2` | `+0.2` | `0.00 / 0.33` | FAIL |
+| **`BYORig64` · Thrust** | `flowhmr_wilor` | `ik_elevate` | `1.5` | `38.7 / 54.0` | `24.6` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`BYORig64` · Thrust** | `flowhmr_wilor` | **`source_2dof`** | `1.5` | **`31.9`** / `40.9` | `28.7` | `+0.2` | **`0.00 / 0.00`** | FAIL |
+| **`BYORig64` · Thrust** | `gem_soma` | `rig_auto` | `1.5` | `45.2 / 58.2` | `7.1` | `+0.2` | `0.00 / 0.08` | FAIL |
+| **`BYORig64` · Thrust** | `gem_soma` | `ik_elevate` | `1.5` | `46.2 / 59.7` | `6.7` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`BYORig64` · Thrust** | `gem_soma` | `source_2dof` | `1.5` | `47.8 / 59.3` | `6.7` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`BYORig64` · Thrust (`wrist_midpoint`)** | `gem_soma` | **`rig_auto`** | `1.5` | **`37.6 / 25.2`** | **`23.4`** | `+0.2` | `0.00 / 0.47` | FAIL |
+| **`BYORig64` · Thrust (`wrist_midpoint`)** | `gem_soma` | `source_2dof` | `1.5` | `37.5 / 88.8` | `7.8` | `+0.2` | **`0.00 / 0.00`** | FAIL |
+| **`BYORig64` · Leap Slam** | `flowhmr_wilor` | `rig_auto` | `85.6` | `73.8 / 97.7` | `13.1` | `+0.2` | `0.00 / 12.90` | FAIL |
+| **`BYORig64` · Leap Slam** | `flowhmr_wilor` | **`ik_elevate`** | `85.6` | **`56.9`** / `116.0` | `11.6` | `+0.2` | **`0.00 / 1.06`** | FAIL |
+| **`BYORig64` · Leap Slam** | `flowhmr_wilor` | `source_2dof` | `85.6` | `60.3 / 134.4` | `9.7` | `+0.2` | `0.00 / 3.22` | FAIL |
+| **`BYORig64` · Leap Slam (pure 3D)** | `gem_soma` | `rig_auto` | `32.6` | `76.3 / 20.9` | `22.9` | `+0.2` | `0.00 / 0.36` | FAIL |
+| **`BYORig64` · Leap Slam (pure 3D)** | `gem_soma` | `ik_elevate` | `32.6` | `85.4 / 30.6` | `24.1` | `+0.2` | **`0.00 / 0.00`** | FAIL |
+| **`BYORig64` · Leap Slam (pure 3D)** | `gem_soma` | **`source_2dof`** | `32.6` | `81.9 /` **`8.8`** | `22.7` | `+0.2` | **`0.00 / 0.00`** | FAIL |
+
+- **Empirical Takeaway**: Keeping the data layer uniformly **22-bone** while exposing **`ActionRecipe["clavicle_mode"]`** declaratively gives each rig/action its optimal control law with zero backend branching: `"rig_auto"` stays the safest default on rigs with `MCH-clavicle_auto` (`BYORig64` `gem_soma` `wrist_midpoint` Thrust: `23.4 cm` chest, `25.2°` left wrist), `"ik_elevate"` wins on extreme overhead arcs (`BYORig64` `flowhmr_wilor` Leap Slam: muting `MCH-clavicle_auto` plus pre-`overhead_torso_align` target elevation cuts grip slip from `12.90 cm` to **`1.06 cm` G3 PASS**), and twist-free `"source_2dof"` delivers large wrist-bend and grip-lock gains where shoulder protraction helps (`TestRig54` `flowhmr_wilor` Thrust flips FAIL → **PASS** `22.1/26.5°`; `BYORig64` `flowhmr_wilor` Thrust cuts right wrist `37.2° → 31.9°` and slip `0.33 → 0.00 cm`; `BYORig64` pure-3D `gem_soma` Leap Slam cuts left wrist `20.9° → 8.8°` at `0.00/0.00 cm` lock).

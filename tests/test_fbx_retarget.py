@@ -397,10 +397,16 @@ def test_cli_mutual_exclusivity_rejects_bad_combinations(tmp_path: Path) -> None
 
 def test_cli_clavicle_mode_replaces_legacy_retarget_clavicles() -> None:
     ap = rfbx.build_arg_parser()
-    for mode in ("auto_rig", "shrug", "source_2dof"):
+    for mode in ("rig_auto", "ik_elevate", "source_2dof"):
         args = ap.parse_args(["--blend-in", "rig.blend", "--fbx", "clip.fbx", "--clavicle-mode", mode])
         cfgs = rfbx._load_clip_configs_from_args(args, ap)
         assert cfgs[0]["clavicle_mode"] == mode
+
+    # Removed pre-v1.0 enum names fail closed in CLI parser
+    for old_mode in ("auto_rig", "shrug"):
+        with pytest.raises(SystemExit) as exc:
+            ap.parse_args(["--blend-in", "rig.blend", "--fbx", "clip.fbx", "--clavicle-mode", old_mode])
+        assert exc.value.code == 2
 
     # Legacy CLI flag --retarget-clavicles is removed pre-v1.0
     with pytest.raises(SystemExit) as exc:

@@ -1844,7 +1844,7 @@ print("SUPERSET_CONTRACT_OK=1")
 
 
 def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:
-    """Verify declarative `clavicle_mode` (`auto_rig` | `shrug` | `source_2dof`) end-to-end in Blender 5.2+
+    """Verify declarative `clavicle_mode` (`rig_auto` | `ik_elevate` | `source_2dof`) end-to-end in Blender 5.2+
 
     Covers:
       - `TestRig54` (no `clavicle_auto_bones`, `CTRL-upper_arm` child of `CTRL-clavicle`)
@@ -1853,7 +1853,7 @@ def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:
       - Twist-free (`< 1°` axial twist despite `-59.6°` source collar twist), clamped 2-DOF swing
       - Post-IK counter-compensation on `MCH-clavicle_auto` + unmuted constraint invariant
       - No `CTRL-upper_arm` double-rotation under `arm_mode="fk"` on `TestRig54`
-      - Fail-closed rejection when `clavicle_mode="source_2dof"` is requested on a 20-joint clip
+      - Contract-level fail-closed rejection of a legacy 20-joint clip even under default `clavicle_mode="rig_auto"`
       - Parity across both `retarget_coupled_ik.py` and `retarget_fbx.py`
     """
     if str(SCRIPTS_LOCAL) not in sys.path:
@@ -1921,7 +1921,7 @@ print("AUTO_CLAV_RIG_READY=1")
     prof_auto_path.write_text(json.dumps(prof_auto_data, indent=2), encoding="utf-8")
 
     # 2. Build 22-joint CanonicalMotion v3 NPZ with known clavicle elevation (+28°), protraction (+24°),
-    #    and severe spurious axial collar twist (-59.6°) + elevated hands for shrug testing.
+    #    and severe spurious axial collar twist (-59.6°) + elevated hands for ik_elevate testing.
     lifted = mc.load_canonical_motion(sample_v2)
     T = 16
     rot_sub = lifted.joint_rot_world[:T].copy()
@@ -1952,7 +1952,7 @@ print("AUTO_CLAV_RIG_READY=1")
         for ti in range(T):
             rot_sub[ti, idx_c] = rot_sub[ti, idx_sp3] @ R_rel_yup
 
-    # Raise wrists in Y-up (+Y up) so clavicle_mode="shrug" produces clear upward shrug (> 5°)
+    # Raise wrists in Y-up (+Y up) so clavicle_mode="ik_elevate" produces clear upward elevation (> 5°)
     pos_sub[:, lifted.joint_index("hand.L"), 1] += 0.55
     pos_sub[:, lifted.joint_index("hand.R"), 1] += 0.55
 
@@ -1974,21 +1974,21 @@ print("AUTO_CLAV_RIG_READY=1")
     npz_22 = tmp_path / "clav_22_v3.npz"
     mc.save_canonical_motion_v3(motion_22, npz_22)
 
-    # Also build a 20-joint NPZ (without clavicles) to verify fail-closed rejection on source_2dof
+    # Also write a raw legacy 20-joint NPZ (without clavicles) directly to disk to verify fail-closed rejection
     keep_20 = [i for i, jn in enumerate(lifted.joint_names) if jn not in ("clavicle.L", "clavicle.R")]
-    motion_20 = mc.CanonicalMotion(
-        schema_version=3,
-        backend="gem_soma",
-        source_skeleton="somaskel77",
-        license_tier="commercial_clean",
-        fps=30.0,
-        joint_names=tuple(lifted.joint_names[i] for i in keep_20),
-        joint_pos_world=pos_sub[:, keep_20, :],
-        joint_rot_world=rot_sub[:, keep_20, :, :],
-        root_transl=tr_sub,
-    )
     npz_20 = tmp_path / "clav_20_v3.npz"
-    mc.save_canonical_motion_v3(motion_20, npz_20)
+    np.savez_compressed(
+        npz_20,
+        schema_version=np.asarray(mc.SCHEMA_VERSION_V3),
+        backend=np.asarray("gem_soma"),
+        source_skeleton=np.asarray("somaskel77"),
+        license_tier=np.asarray("commercial_clean"),
+        joint_names=np.asarray(tuple(lifted.joint_names[i] for i in keep_20)),
+        joint_rot_world=rot_sub[:, keep_20, :, :].astype(np.float32),
+        joint_pos_world=pos_sub[:, keep_20, :].astype(np.float32),
+        root_transl=tr_sub.astype(np.float32),
+        fps=np.array([30.0], dtype=np.float32),
+    )
 
     # 3. Run retarget_coupled_ik.py on BOTH TestRig54 and auto_clav_rig across modes & arm_modes
     recipes = [
@@ -1998,7 +1998,7 @@ print("AUTO_CLAV_RIG_READY=1")
             "target_frames": 10,
             "yaw_deg": 0.0,
             "arm_mode": "fk",
-            "clavicle_mode": "auto_rig",
+            "clavicle_mode": "rig_auto",
             "gate4_contract": "unarmed",
         },
         {
@@ -2040,11 +2040,11 @@ print("AUTO_CLAV_RIG_READY=1")
             "arm_mode": "weapon-2hand",
             "weapon_strategy": "linear_thrust",
             "front_hand": "R",
-            "clavicle_mode": "auto_rig",
+            "clavicle_mode": "rig_auto",
             "gate4_contract": "linear_thrust",
         },
         {
-            "action": "ik_2h_shrug",
+            "action": "ik_2h_elev",
             "npz": str(npz_22),
             "target_frames": 10,
             "yaw_deg": 0.0,
@@ -2053,7 +2053,7 @@ print("AUTO_CLAV_RIG_READY=1")
             "plane_z": 1.70,
             "plane_z_blend": 1.0,
             "front_hand": "R",
-            "clavicle_mode": "shrug",
+            "clavicle_mode": "ik_elevate",
             "gate4_contract": "linear_thrust",
         },
         {
@@ -2147,12 +2147,12 @@ r_fk_s2 = _eval_clav("ik_fk_s2")
 r_ik_s2 = _eval_clav("ik_hand_s2")
 r_carry_s2 = _eval_clav("ik_carry_s2")
 r_2h_auto = _eval_clav("ik_2h_auto")
-r_2h_shrug = _eval_clav("ik_2h_shrug")
+r_2h_elev = _eval_clav("ik_2h_elev")
 r_2h_s2 = _eval_clav("ik_2h_s2")
 r_para_s2 = _eval_clav("ik_2h_para_s2")
 
 for side in ("L", "R"):
-    # auto_rig keeps CTRL-clavicle at 0 deg
+    # rig_auto keeps CTRL-clavicle at 0 deg
     assert r_fk_auto[side]["ctrl_eul_deg"] < 0.05, (side, r_fk_auto[side])
     assert r_2h_auto[side]["ctrl_eul_deg"] < 0.05, (side, r_2h_auto[side])
 
@@ -2171,8 +2171,8 @@ for side in ("L", "R"):
     ua_diff_deg = math.degrees(math.acos(tr_u))
     assert ua_diff_deg < 0.5, f"fk upper_arm double-rotated on {{side}}: {{ua_diff_deg:.3f}} deg"
 
-    # shrug mode produces positive upward clavicle elevation with < 1 deg axial twist
-    ms = r_2h_shrug[side]
+    # ik_elevate mode produces positive upward clavicle elevation with < 1 deg axial twist
+    ms = r_2h_elev[side]
     assert ms["elev_deg"] > 2.0, (side, ms)
     assert ms["twist_deg"] < 1.0, (side, ms)
     if has_auto:
@@ -2210,13 +2210,13 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
                 tag,
             ],
         )
-        for act_name in ("ik_carry_s2", "ik_2h_shrug", "ik_2h_s2"):
+        for act_name in ("ik_carry_s2", "ik_2h_elev", "ik_2h_s2"):
             sc = json.loads((eval_d / f"{tag}_{act_name}_scorecard.json").read_text(encoding="utf-8"))
             assert sc["G3_weapon_lock"]["pass"] is True, (tag, act_name, sc["G3_weapon_lock"])
         insp = _run_blender(blender_bin, [str(out_b), "--python", str(inspect_script), "--", has_auto_flag])
         assert "CLAVICLE_INSPECT_OK=1" in insp.stdout
 
-    # 4. Fail-closed check: source_2dof on 20-joint NPZ (missing clavicles) must exit non-zero
+    # 4. Contract-level fail-closed check: legacy 20-joint NPZ (missing clavicles) must exit non-zero even under default rig_auto
     bad_cfg = tmp_path / "clav_20_fail.json"
     bad_cfg.write_text(
         json.dumps(
@@ -2225,7 +2225,7 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
                 "npz": str(npz_20),
                 "target_frames": 8,
                 "arm_mode": "fk",
-                "clavicle_mode": "source_2dof",
+                "clavicle_mode": "rig_auto",
             }
         ),
         encoding="utf-8",
@@ -2363,7 +2363,7 @@ for fr in range(1, 17):
         pb_c.rotation_euler = (basis.transposed() @ R_des_w).to_euler("XYZ")
         pb_c.keyframe_insert(data_path="rotation_euler", frame=fr)
 
-        # Raise arms overhead (+45 deg above horizontal) so fbx_fk_shrug triggers genuine upward shrug
+        # Raise arms overhead (+45 deg above horizontal) so fbx_fk_elev triggers genuine upward elevation
         bn_a = f"mixamorig:{{side}}Arm"
         pb_a = arm.pose.bones[bn_a]
         R_arm_w = R_sp_delta @ Matrix.Rotation(math.radians(sgn * 45.0), 3, Vector((0.0, 1.0, 0.0))) @ R_src_rest[bn_a]
@@ -2427,10 +2427,10 @@ print("CM_MIXAMO_FBX_READY=1", flush=True)
                     "gate4_contract": "unarmed",
                 },
                 {
-                    "action": "fbx_fk_shrug",
+                    "action": "fbx_fk_elev",
                     "fbx": str(synth_fbx),
                     "arm_mode": "fk",
-                    "clavicle_mode": "shrug",
+                    "clavicle_mode": "ik_elevate",
                     "finger_mode": "preset",
                     "root_motion": "in-place",
                     "foot_ik": "ground",
@@ -2439,14 +2439,14 @@ print("CM_MIXAMO_FBX_READY=1", flush=True)
                     "gate4_contract": "unarmed",
                 },
                 {
-                    "action": "fbx_2h_shrug",
+                    "action": "fbx_2h_elev",
                     "fbx": str(synth_fbx),
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "linear_thrust",
                     "anchor_mode": "wrist_midpoint",
                     "plane_z": 1.72,
                     "plane_z_blend": 1.0,
-                    "clavicle_mode": "shrug",
+                    "clavicle_mode": "ik_elevate",
                     "front_hand": "R",
                     "finger_mode": "preset",
                     "root_motion": "in-place",
@@ -2504,7 +2504,7 @@ print("CM_MIXAMO_FBX_READY=1", flush=True)
             "fbx_clav",
         ],
     )
-    for act_name in ("fbx_2h_shrug", "fbx_2h_s2"):
+    for act_name in ("fbx_2h_elev", "fbx_2h_s2"):
         rep = json.loads((eval_fbx / f"fbx_clav_{act_name}_report.json").read_text(encoding="utf-8"))
         assert rep["gate4"]["G3_weapon_lock"]["pass"] is True, (act_name, rep["gate4"]["G3_weapon_lock"])
 
@@ -2548,8 +2548,8 @@ for an in ("fbx_fk_s2", "fbx_fk_s2_yaw90", "fbx_2h_s2"):
         assert 10.0 <= m[side]["prot"] <= 14.0, (an, side, m[side])
         assert m[side]["twist"] < 1.0, (an, side, m[side])
 
-# REV-6: shrug verified under BOTH fk and weapon-2hand
-for an in ("fbx_fk_shrug", "fbx_2h_shrug"):
+# REV-6: ik_elevate verified under BOTH fk and weapon-2hand
+for an in ("fbx_fk_elev", "fbx_2h_elev"):
     m = _eval_fbx_clav(an)
     for side in ("L", "R"):
         assert m[side]["elev"] > 2.0, (an, side, m[side])
