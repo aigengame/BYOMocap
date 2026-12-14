@@ -271,6 +271,173 @@ def set_pose_bone_world_transform(arm, pb, world_pos, world_rot_3x3):
     pb.rotation_euler = local_m.to_3x3().to_euler('XYZ', pb.rotation_euler)
 
 
+def _resolve_profile_ctrl_bone(canonical_joint: str, profile: dict | None = None, default_name: str | None = None) -> str:
+    raw_ctrl = (profile or {}).get("ctrl_bones")
+    if isinstance(raw_ctrl, dict):
+        val = raw_ctrl.get(canonical_joint)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    for cj, bn in CANONICAL_BODY_MAP:
+        if cj == canonical_joint:
+            return bn
+    return default_name or f"CTRL-{canonical_joint}"
+
+
+def _is_pose_bone_ancestor(pb_child, pb_ancestor) -> bool:
+    cur = pb_child.parent
+    while cur is not None:
+        if cur == pb_ancestor:
+            return True
+        cur = cur.parent
+    return False
+
+
+def _mat3_to_np(m) -> np.ndarray:
+    if isinstance(m, np.ndarray):
+        return np.asarray(m, dtype=np.float64)
+    return np.array(
+        [
+            [float(m[0][0]), float(m[0][1]), float(m[0][2])],
+            [float(m[1][0]), float(m[1][1]), float(m[1][2])],
+            [float(m[2][0]), float(m[2][1]), float(m[2][2])],
+        ],
+        dtype=np.float64,
+    )
+
+
+def compute_smooth_clavicle_world_rot(
+    arm,
+    side: str,
+    hand_target_w: Vector,
+    *,
+    profile: dict | None = None,
+) -> Matrix:
+    """Singularity-free anatomical clavicle elevation (0°..20° upward shrug) in world space."""
+    mw = arm.matrix_world
+    spine3_ctrl = _resolve_profile_ctrl_bone("spine.003", profile, "CTRL-spine.003")
+    clav_ctrl = strat.resolve_clavicle_ctrl_bones(profile)[side]
+    clav_ref = clav_ctrl if clav_ctrl in arm.data.bones else strat.resolve_clavicle_def_bones(profile)[side]
+    pb_sp = arm.pose.bones[spine3_ctrl]
+    R_sp = (mw @ pb_sp.matrix).to_3x3()
+    R_sp_rest = (mw @ arm.data.bones[spine3_ctrl].matrix_local).to_3x3()
+    R_clav_rest = (mw @ arm.data.bones[clav_ref].matrix_local).to_3x3()
+    R_clav_neutral = (R_sp @ R_sp_rest.transposed()) @ R_clav_rest
+
+    S_ref = mw @ pb_sp.tail
+    dz = hand_target_w.z - S_ref.z
+    u = max(0.0, min(1.0, (dz + 0.04) / 0.48))
+    shrug_deg = 20.0 * (u * u * (3.0 - 2.0 * u))
+    ch_fwd_w = (R_sp @ (R_sp_rest.transposed() @ Vector((0.0, -1.0, 0.0)))).normalized()
+    sgn = +1.0 if side == "L" else -1.0
+    R_shrug = Matrix.Rotation(math.radians(shrug_deg * sgn), 3, ch_fwd_w)
+    return R_shrug @ R_clav_neutral
+
+
+def compute_source_2dof_clavicle_world_rot(
+    arm,
+    side: str,
+    R_sp3_bl,
+    R_clav_bl,
+    *,
+    profile: dict | None = None,
+    gain: float = strat.DEFAULT_CLAVICLE_GAIN,
+    elev_limits_deg: tuple[float, float] = strat.DEFAULT_CLAVICLE_ELEV_LIMITS_DEG,
+    protract_limits_deg: tuple[float, float] = strat.DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG,
+) -> Matrix:
+    """Apply twist-free clamped 2-DOF source clavicle swing onto the live posed torso in world space."""
+    mw = arm.matrix_world
+    spine3_ctrl = _resolve_profile_ctrl_bone("spine.003", profile, "CTRL-spine.003")
+    clav_ctrl = strat.resolve_clavicle_ctrl_bones(profile)[side]
+    clav_ref = clav_ctrl if clav_ctrl in arm.data.bones else strat.resolve_clavicle_def_bones(profile)[side]
+
+    R_swing_np = strat.compute_clamped_clavicle_2dof_swing_np(
+        _mat3_to_np(R_sp3_bl),
+        _mat3_to_np(R_clav_bl),
+        side,
+        gain=gain,
+        elev_limits_deg=elev_limits_deg,
+        protract_limits_deg=protract_limits_deg,
+    )
+    R_swing = Matrix(
+        (
+            (float(R_swing_np[0, 0]), float(R_swing_np[0, 1]), float(R_swing_np[0, 2])),
+            (float(R_swing_np[1, 0]), float(R_swing_np[1, 1]), float(R_swing_np[1, 2])),
+            (float(R_swing_np[2, 0]), float(R_swing_np[2, 1]), float(R_swing_np[2, 2])),
+        )
+    )
+    R_sp_live = (mw @ arm.pose.bones[spine3_ctrl].matrix).to_3x3()
+    R_sp_rest = (mw @ arm.data.bones[spine3_ctrl].matrix_local).to_3x3()
+    R_clav_rest = (mw @ arm.data.bones[clav_ref].matrix_local).to_3x3()
+    R_sp_delta = R_sp_live @ R_sp_rest.transposed()
+    return R_sp_delta @ R_swing @ R_clav_rest
+
+
+def mute_clavicle_auto_bones(arm, clav_auto: dict[str, str]) -> list[tuple[object, bool]]:
+    """Temporarily mute all constraints on rig-profile `clavicle_auto_bones`; pair with `try ... finally`."""
+    saved_cons: list[tuple[object, bool]] = []
+    for side in ("L", "R"):
+        auto_bn = clav_auto.get(side)
+        pb_auto = arm.pose.bones.get(auto_bn) if auto_bn else None
+        if pb_auto is not None:
+            for c in pb_auto.constraints:
+                saved_cons.append((c, bool(c.mute)))
+                c.mute = True
+    return saved_cons
+
+
+def apply_clavicle_world_targets(
+    arm,
+    clav_rots: dict[str, Matrix],
+    clav_ctrl: dict[str, str],
+    *,
+    preserve_upper_arm_ctrls: dict[str, str] | None = None,
+) -> None:
+    """Apply world-space clavicle targets, preserving child upper-arm world rotations when hierarchically parented."""
+    mw = arm.matrix_world
+    saved_arms: list[tuple[object, Matrix]] = []
+    if preserve_upper_arm_ctrls:
+        bpy.context.view_layer.update()
+        for side in clav_rots:
+            pb_clav = arm.pose.bones.get(clav_ctrl.get(side, ""))
+            pb_arm = arm.pose.bones.get(preserve_upper_arm_ctrls.get(side, ""))
+            if pb_clav is not None and pb_arm is not None and _is_pose_bone_ancestor(pb_arm, pb_clav):
+                saved_arms.append((pb_arm, (mw @ pb_arm.matrix).to_3x3().copy()))
+
+    for side, R_tgt in clav_rots.items():
+        pb_clav = arm.pose.bones.get(clav_ctrl.get(side, ""))
+        if pb_clav is not None:
+            set_pose_bone_world_rot(arm, pb_clav, R_tgt)
+
+    for pb_arm, R_u_saved in saved_arms:
+        set_pose_bone_world_rot(arm, pb_arm, R_u_saved)
+
+    bpy.context.view_layer.update()
+
+
+def restore_and_compensate_clavicle_auto(
+    arm,
+    saved_cons: list[tuple[object, bool]],
+    clav_rots: dict[str, Matrix],
+    clav_ctrl: dict[str, str],
+    *,
+    preserve_upper_arm_ctrls: dict[str, str] | None = None,
+    compensate: bool = True,
+) -> None:
+    """Restore muted `clavicle_auto_bones` constraints and counter-compensate `CTRL-clavicle` to hold `clav_rots` 1:1."""
+    if not saved_cons:
+        return
+    for c, was_muted in saved_cons:
+        c.mute = was_muted
+    bpy.context.view_layer.update()
+    if compensate and clav_rots:
+        apply_clavicle_world_targets(
+            arm,
+            clav_rots,
+            clav_ctrl,
+            preserve_upper_arm_ctrls=preserve_upper_arm_ctrls,
+        )
+
+
 def set_hand_pose_preset(arm, side, preset_a, preset_b=None, blend=0.0):
     sgn = +1.0 if side == "R" else -1.0
     pa = HAND_PRESETS[preset_a]

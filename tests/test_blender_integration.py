@@ -1843,5 +1843,524 @@ print("SUPERSET_CONTRACT_OK=1")
     assert "SUPERSET_CONTRACT_OK=1" in proc.stdout
 
 
+def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:
+    """Verify declarative `clavicle_mode` (`auto_rig` | `shrug` | `source_2dof`) end-to-end in Blender 5.2+
+
+    Covers:
+      - `TestRig54` (no `clavicle_auto_bones`, `CTRL-upper_arm` child of `CTRL-clavicle`)
+      - Procedural `BYORig64`-topology auto-clavicle rig (`MCH-clavicle_auto.L/R` with `ClavicleAutoFollow`,
+        `CTRL-clavicle` child of `MCH-clavicle_auto`, `CTRL-upper_arm` child of `CTRL-spine.003`)
+      - Twist-free (`< 1°` axial twist despite `-59.6°` source collar twist), clamped 2-DOF swing
+      - Post-IK counter-compensation on `MCH-clavicle_auto` + unmuted constraint invariant
+      - No `CTRL-upper_arm` double-rotation under `arm_mode="fk"` on `TestRig54`
+      - Fail-closed rejection when `clavicle_mode="source_2dof"` is requested on a 20-joint clip
+      - Parity across both `retarget_coupled_ik.py` and `retarget_fbx.py`
+    """
+    if str(SCRIPTS_LOCAL) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_LOCAL))
+    import numpy as np
+    import motion_contract as mc
+
+    blender_bin = _resolve_blender()
+    base_profile_path = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
+    source_profile = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
+    sample_v2 = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    assert sample_v2.is_file(), f"Missing bundled showcase sample: {sample_v2}"
+
+    # 1. Generate TestRig54 and a procedural BYORig64-topology auto-clavicle rig
+    rig54_blend = tmp_path / "rig54.blend"
+    _run_blender(
+        blender_bin,
+        ["--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--", "--out", str(rig54_blend)],
+    )
+
+    rig_auto_blend = tmp_path / "rig_auto_clav.blend"
+    build_auto_script = tmp_path / "build_auto_clav_rig.py"
+    build_auto_script.write_text(
+        f"""import bpy
+arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+bpy.context.view_layer.objects.active = arm
+bpy.ops.object.mode_set(mode="EDIT")
+eb = arm.data.edit_bones
+for side in ("L", "R"):
+    src = eb[f"CTRL-clavicle.{{side}}"]
+    mch = eb.new(f"MCH-clavicle_auto.{{side}}")
+    mch.head = src.head.copy()
+    mch.tail = src.tail.copy()
+    mch.roll = src.roll
+    mch.use_deform = False
+    mch.use_connect = False
+    mch.parent = eb["CTRL-spine.003"]
+    src.use_connect = False
+    src.parent = mch
+    ua = eb[f"CTRL-upper_arm.{{side}}"]
+    ua.use_connect = False
+    ua.parent = eb["CTRL-spine.003"]
+bpy.ops.object.mode_set(mode="POSE")
+for side in ("L", "R"):
+    pb = arm.pose.bones[f"MCH-clavicle_auto.{{side}}"]
+    c = pb.constraints.new("COPY_ROTATION")
+    c.name = "ClavicleAutoFollow"
+    c.target = arm
+    c.subtarget = f"CTRL-upper_arm.{{side}}"
+    c.target_space = "WORLD"
+    c.owner_space = "WORLD"
+    c.influence = 0.35
+bpy.ops.object.mode_set(mode="OBJECT")
+bpy.ops.wm.save_as_mainfile(filepath={str(rig_auto_blend)!r})
+print("AUTO_CLAV_RIG_READY=1")
+""",
+        encoding="utf-8",
+    )
+    proc_auto = _run_blender(blender_bin, [str(rig54_blend), "--python", str(build_auto_script)])
+    assert "AUTO_CLAV_RIG_READY=1" in proc_auto.stdout
+
+    prof_auto_data = json.loads(base_profile_path.read_text(encoding="utf-8"))
+    prof_auto_data["clavicle_auto_bones"] = {"L": "MCH-clavicle_auto.L", "R": "MCH-clavicle_auto.R"}
+    prof_auto_path = tmp_path / "profile_auto_clav.json"
+    prof_auto_path.write_text(json.dumps(prof_auto_data, indent=2), encoding="utf-8")
+
+    # 2. Build 22-joint CanonicalMotion v3 NPZ with known clavicle elevation (+28°), protraction (+24°),
+    #    and severe spurious axial collar twist (-59.6°) + elevated hands for shrug testing.
+    lifted = mc.load_canonical_motion(sample_v2)
+    T = 16
+    rot_sub = lifted.joint_rot_world[:T].copy()
+    pos_sub = lifted.joint_pos_world[:T].copy()
+    tr_sub = lifted.root_transl[:T].copy()
+
+    def _rot_aa_np(axis: tuple[float, float, float], deg: float) -> np.ndarray:
+        ax = np.asarray(axis, dtype=np.float64)
+        ax /= np.linalg.norm(ax)
+        th = math.radians(deg)
+        K = np.array([[0.0, -ax[2], ax[1]], [ax[2], 0.0, -ax[0]], [-ax[1], ax[0], 0.0]], dtype=np.float64)
+        return np.eye(3) + math.sin(th) * K + (1.0 - math.cos(th)) * (K @ K)
+
+    # Convert desired Blender Z-up relative clavicle rotation back to canonical Y-up:
+    # R_gv2bl maps Y-up -> Z-up; R_yup = R_gv2bl.T @ R_bl @ R_gv2bl.
+    R_gv2bl = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+    idx_sp3 = lifted.joint_index("spine.003")
+    for side, sgn in (("L", +1.0), ("R", -1.0)):
+        idx_c = lifted.joint_index(f"clavicle.{side}")
+        # In Blender Z-up (+X left, -Y forward, +Z up):
+        # elevation +28° around (-Y) * sgn, protraction +24° around (+Z) * (-sgn), axial twist -59.6° around (+X)
+        R_rel_bl = (
+            _rot_aa_np((0.0, -1.0, 0.0), sgn * 28.0)
+            @ _rot_aa_np((0.0, 0.0, 1.0), -sgn * 24.0)
+            @ _rot_aa_np((1.0, 0.0, 0.0), -59.6)
+        )
+        R_rel_yup = R_gv2bl.T @ R_rel_bl @ R_gv2bl
+        for ti in range(T):
+            rot_sub[ti, idx_c] = rot_sub[ti, idx_sp3] @ R_rel_yup
+
+    # Raise wrists in Y-up (+Y up) so clavicle_mode="shrug" produces clear upward shrug (> 5°)
+    pos_sub[:, lifted.joint_index("hand.L"), 1] += 0.55
+    pos_sub[:, lifted.joint_index("hand.R"), 1] += 0.55
+
+    motion_22 = mc.CanonicalMotion(
+        schema_version=3,
+        backend="gem_soma",
+        source_skeleton="somaskel77",
+        license_tier="commercial_clean",
+        fps=30.0,
+        joint_names=lifted.joint_names,
+        joint_pos_world=pos_sub,
+        joint_rot_world=rot_sub,
+        root_transl=tr_sub,
+        palm_normal_world=lifted.palm_normal_world[:T].copy() if lifted.palm_normal_world is not None else None,
+        thumb_axis_world=lifted.thumb_axis_world[:T].copy() if lifted.thumb_axis_world is not None else None,
+        hand_conf=lifted.hand_conf[:T].copy() if lifted.hand_conf is not None else None,
+        finger_curl=lifted.finger_curl[:T].copy() if lifted.finger_curl is not None else None,
+    )
+    npz_22 = tmp_path / "clav_22_v3.npz"
+    mc.save_canonical_motion_v3(motion_22, npz_22)
+
+    # Also build a 20-joint NPZ (without clavicles) to verify fail-closed rejection on source_2dof
+    keep_20 = [i for i, jn in enumerate(lifted.joint_names) if jn not in ("clavicle.L", "clavicle.R")]
+    motion_20 = mc.CanonicalMotion(
+        schema_version=3,
+        backend="gem_soma",
+        source_skeleton="somaskel77",
+        license_tier="commercial_clean",
+        fps=30.0,
+        joint_names=tuple(lifted.joint_names[i] for i in keep_20),
+        joint_pos_world=pos_sub[:, keep_20, :],
+        joint_rot_world=rot_sub[:, keep_20, :, :],
+        root_transl=tr_sub,
+    )
+    npz_20 = tmp_path / "clav_20_v3.npz"
+    mc.save_canonical_motion_v3(motion_20, npz_20)
+
+    # 3. Run retarget_coupled_ik.py on BOTH TestRig54 and auto_clav_rig across modes & arm_modes
+    recipes = [
+        {
+            "action": "ik_fk_auto",
+            "npz": str(npz_22),
+            "target_frames": 10,
+            "yaw_deg": 0.0,
+            "arm_mode": "fk",
+            "clavicle_mode": "auto_rig",
+            "gate4_contract": "unarmed",
+        },
+        {
+            "action": "ik_fk_s2",
+            "npz": str(npz_22),
+            "target_frames": 10,
+            "yaw_deg": 0.0,
+            "arm_mode": "fk",
+            "clavicle_mode": "source_2dof",
+            "clavicle_gain": 0.5,
+            "clavicle_elev_limits_deg": [-6.0, 22.0],
+            "clavicle_protract_limits_deg": [-15.0, 20.0],
+            "gate4_contract": "unarmed",
+        },
+        {
+            "action": "ik_hand_s2",
+            "npz": str(npz_22),
+            "target_frames": 10,
+            "yaw_deg": 0.0,
+            "arm_mode": "ik-hand",
+            "clavicle_mode": "source_2dof",
+            "gate4_contract": "unarmed",
+        },
+        {
+            "action": "ik_carry_s2",
+            "npz": str(npz_22),
+            "target_frames": 10,
+            "yaw_deg": 0.0,
+            "arm_mode": "weapon-carry",
+            "carry_hand": "R",
+            "clavicle_mode": "source_2dof",
+            "gate4_contract": "single_hand_carry",
+        },
+        {
+            "action": "ik_2h_auto",
+            "npz": str(npz_22),
+            "target_frames": 10,
+            "yaw_deg": 0.0,
+            "arm_mode": "weapon-2hand",
+            "weapon_strategy": "linear_thrust",
+            "front_hand": "R",
+            "clavicle_mode": "auto_rig",
+            "gate4_contract": "linear_thrust",
+        },
+        {
+            "action": "ik_2h_shrug",
+            "npz": str(npz_22),
+            "target_frames": 10,
+            "yaw_deg": 0.0,
+            "arm_mode": "weapon-2hand",
+            "weapon_strategy": "linear_thrust",
+            "plane_z": 1.70,
+            "plane_z_blend": 1.0,
+            "front_hand": "R",
+            "clavicle_mode": "shrug",
+            "gate4_contract": "linear_thrust",
+        },
+        {
+            "action": "ik_2h_s2",
+            "npz": str(npz_22),
+            "target_frames": 10,
+            "yaw_deg": 0.0,
+            "arm_mode": "weapon-2hand",
+            "weapon_strategy": "linear_thrust",
+            "front_hand": "R",
+            "clavicle_mode": "source_2dof",
+            "clavicle_gain": 0.5,
+            "clavicle_elev_limits_deg": [-6.0, 22.0],
+            "clavicle_protract_limits_deg": [-15.0, 20.0],
+            "gate4_contract": "linear_thrust",
+        },
+    ]
+    ik_cfg = tmp_path / "clav_ik_cfg.json"
+    ik_cfg.write_text(json.dumps(recipes, indent=2), encoding="utf-8")
+
+    inspect_script = tmp_path / "inspect_clavicles.py"
+    inspect_script.write_text(
+        f"""import json, math, sys, bpy
+from mathutils import Vector
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+
+argv = sys.argv[sys.argv.index("--") + 1:]
+has_auto = argv[0] == "1"
+
+arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+mw = arm.matrix_world
+arm.animation_data.use_nla = False
+
+def _eval_clav(action_name: str, frame: int = 5):
+    arm.animation_data.action = bpy.data.actions[action_name]
+    bpy.context.scene.frame_set(frame)
+    bpy.context.view_layer.update()
+    R_sp_live = (mw @ arm.pose.bones["CTRL-spine.003"].matrix).to_3x3()
+    R_sp_rest = (mw @ arm.data.bones["CTRL-spine.003"].matrix_local).to_3x3()
+    R_sp_delta = R_sp_live @ R_sp_rest.transposed()
+    out = {{}}
+    for side, sgn in (("L", +1.0), ("R", -1.0)):
+        pb_c = arm.pose.bones[f"CTRL-clavicle.{{side}}"]
+        pb_d = arm.pose.bones[f"DEF-clavicle.{{side}}"]
+        R_c_rest = (mw @ arm.data.bones[f"DEF-clavicle.{{side}}"].matrix_local).to_3x3()
+        R_d_live = (mw @ pb_d.matrix).to_3x3()
+        # Swing in torso-canonical Blender Z-up frame: R_swing = R_sp_delta.T @ R_d_live @ R_c_rest.T
+        R_sw = R_sp_delta.transposed() @ R_d_live @ R_c_rest.transposed()
+        u0 = Vector((sgn, 0.0, 0.0))
+        u1 = (R_sw @ u0).normalized()
+        elev = math.degrees(math.atan2(u1.z, math.hypot(max(sgn * u1.x, 1e-4), -u1.y)))
+        prot = math.degrees(math.atan2(-u1.y, max(sgn * u1.x, 1e-4)))
+        # Axial twist around clavicle bone +Y (canonical u0)
+        q_sw = u0.rotation_difference(u1).to_matrix()
+        R_tw = q_sw.transposed() @ R_sw
+        tr = max(-1.0, min(1.0, 0.5 * (R_tw[0][0] + R_tw[1][1] + R_tw[2][2] - 1.0)))
+        twist_deg = math.degrees(math.acos(tr))
+        ctrl_eul_deg = math.degrees(Vector(pb_c.rotation_euler).length)
+        R_ua = (mw @ arm.pose.bones[f"DEF-upper_arm.{{side}}"].matrix).to_3x3()
+        auto_muted = None
+        if has_auto:
+            pb_a = arm.pose.bones[f"MCH-clavicle_auto.{{side}}"]
+            auto_muted = any(c.mute for c in pb_a.constraints)
+        out[side] = {{
+            "elev_deg": elev,
+            "prot_deg": prot,
+            "twist_deg": twist_deg,
+            "ctrl_eul_deg": ctrl_eul_deg,
+            "auto_muted": auto_muted,
+            "R_ua": R_ua,
+        }}
+    return out
+
+r_fk_auto = _eval_clav("ik_fk_auto")
+r_fk_s2 = _eval_clav("ik_fk_s2")
+r_ik_s2 = _eval_clav("ik_hand_s2")
+r_carry_s2 = _eval_clav("ik_carry_s2")
+r_2h_auto = _eval_clav("ik_2h_auto")
+r_2h_shrug = _eval_clav("ik_2h_shrug")
+r_2h_s2 = _eval_clav("ik_2h_s2")
+
+for side in ("L", "R"):
+    # auto_rig keeps CTRL-clavicle at 0 deg
+    assert r_fk_auto[side]["ctrl_eul_deg"] < 0.05, (side, r_fk_auto[side])
+    assert r_2h_auto[side]["ctrl_eul_deg"] < 0.05, (side, r_2h_auto[side])
+
+    # source_2dof hits clamped ~14 deg elevation, ~12 deg protraction, < 1 deg axial twist across ALL 4 arm_modes
+    for tag, res in (("fk", r_fk_s2), ("ik-hand", r_ik_s2), ("carry", r_carry_s2), ("2hand", r_2h_s2)):
+        m = res[side]
+        assert 12.0 <= m["elev_deg"] <= 16.0, (tag, side, m)
+        assert 10.0 <= m["prot_deg"] <= 14.0, (tag, side, m)
+        assert m["twist_deg"] < 1.0, (tag, side, m)
+        if has_auto:
+            assert m["auto_muted"] is False, (tag, side, m)
+
+    # fk mode preserves DEF-upper_arm world rotation (no double-rotation when CTRL-upper_arm is child of CTRL-clavicle!)
+    R_diff = r_fk_auto[side]["R_ua"].transposed() @ r_fk_s2[side]["R_ua"]
+    tr_u = max(-1.0, min(1.0, 0.5 * (R_diff[0][0] + R_diff[1][1] + R_diff[2][2] - 1.0)))
+    ua_diff_deg = math.degrees(math.acos(tr_u))
+    assert ua_diff_deg < 0.5, f"fk upper_arm double-rotated on {{side}}: {{ua_diff_deg:.3f}} deg"
+
+    # shrug mode produces positive upward clavicle elevation with < 1 deg axial twist
+    ms = r_2h_shrug[side]
+    assert ms["elev_deg"] > 2.0, (side, ms)
+    assert ms["twist_deg"] < 1.0, (side, ms)
+    if has_auto:
+        assert ms["auto_muted"] is False, (side, ms)
+
+print("CLAVICLE_INSPECT_OK=1", flush=True)
+""",
+        encoding="utf-8",
+    )
+
+    for tag, blend_in, prof_in, has_auto_flag in (
+        ("rig54", rig54_blend, base_profile_path, "0"),
+        ("auto_clav", rig_auto_blend, prof_auto_path, "1"),
+    ):
+        out_b = tmp_path / f"out_{tag}.blend"
+        eval_d = tmp_path / f"eval_{tag}"
+        _run_blender(
+            blender_bin,
+            [
+                "--python",
+                str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+                "--",
+                "--config",
+                str(ik_cfg),
+                "--blend-in",
+                str(blend_in),
+                "--blend-out",
+                str(out_b),
+                "--save",
+                "--rig-profile",
+                str(prof_in),
+                "--eval-dir",
+                str(eval_d),
+                "--tag",
+                tag,
+            ],
+        )
+        for act_name in ("ik_carry_s2", "ik_2h_shrug", "ik_2h_s2"):
+            sc = json.loads((eval_d / f"{tag}_{act_name}_scorecard.json").read_text(encoding="utf-8"))
+            assert sc["G3_weapon_lock"]["pass"] is True, (tag, act_name, sc["G3_weapon_lock"])
+        insp = _run_blender(blender_bin, [str(out_b), "--python", str(inspect_script), "--", has_auto_flag])
+        assert "CLAVICLE_INSPECT_OK=1" in insp.stdout
+
+    # 4. Fail-closed check: source_2dof on 20-joint NPZ (missing clavicles) must exit non-zero
+    bad_cfg = tmp_path / "clav_20_fail.json"
+    bad_cfg.write_text(
+        json.dumps(
+            {
+                "action": "should_fail_20j",
+                "npz": str(npz_20),
+                "target_frames": 8,
+                "arm_mode": "fk",
+                "clavicle_mode": "source_2dof",
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc_fail = subprocess.run(
+        [
+            blender_bin,
+            "-b",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(bad_cfg),
+            "--blend-in",
+            str(rig54_blend),
+            "--rig-profile",
+            str(base_profile_path),
+            "--eval-dir",
+            str(tmp_path / "eval_fail"),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert proc_fail.returncode != 0
+    assert "clavicle.L" in (proc_fail.stdout + proc_fail.stderr)
+
+    # 5. FBX solver parity on auto_clav_rig (`source_2dof` + `shrug`, `fk` + `weapon-2hand`)
+    synth_fbx = tmp_path / "synth_clav.fbx"
+    fbx_gen = tmp_path / "gen_synth_fbx_clav.py"
+    fbx_gen.write_text(_SYNTH_MIXAMO_FBX_SCRIPT, encoding="utf-8")
+    _run_blender(blender_bin, ["--python", str(fbx_gen), "--", str(synth_fbx)])
+
+    fbx_cfg = tmp_path / "clav_fbx_cfg.json"
+    fbx_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "action": "fbx_fk_s2",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "fk",
+                    "clavicle_mode": "source_2dof",
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "gate4_contract": "unarmed",
+                },
+                {
+                    "action": "fbx_2h_shrug",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "anchor_mode": "wrist_midpoint",
+                    "plane_z": 1.72,
+                    "plane_z_blend": 1.0,
+                    "clavicle_mode": "shrug",
+                    "front_hand": "R",
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "gate4_contract": "linear_thrust",
+                },
+                {
+                    "action": "fbx_2h_s2",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "linear_thrust",
+                    "anchor_mode": "wrist_midpoint",
+                    "plane_z": 1.05,
+                    "plane_z_blend": 0.65,
+                    "clavicle_mode": "source_2dof",
+                    "front_hand": "R",
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "gate4_contract": "linear_thrust",
+                },
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    fbx_out = tmp_path / "fbx_clav_out.blend"
+    eval_fbx = tmp_path / "eval_fbx_clav"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_fbx.py"),
+            "--",
+            "--config",
+            str(fbx_cfg),
+            "--blend-in",
+            str(rig_auto_blend),
+            "--blend-out",
+            str(fbx_out),
+            "--save",
+            "--rig-profile",
+            str(prof_auto_path),
+            "--source-profile",
+            str(source_profile),
+            "--run-gate4",
+            "--eval-dir",
+            str(eval_fbx),
+            "--tag",
+            "fbx_clav",
+        ],
+    )
+    for act_name in ("fbx_2h_shrug", "fbx_2h_s2"):
+        rep = json.loads((eval_fbx / f"fbx_clav_{act_name}_report.json").read_text(encoding="utf-8"))
+        assert rep["gate4"]["G3_weapon_lock"]["pass"] is True, (act_name, rep["gate4"]["G3_weapon_lock"])
+
+    fbx_check = tmp_path / "check_fbx_clav.py"
+    fbx_check.write_text(
+        """import math, bpy
+from mathutils import Vector
+arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+mw = arm.matrix_world
+arm.animation_data.use_nla = False
+arm.animation_data.action = bpy.data.actions["fbx_2h_shrug"]
+bpy.context.scene.frame_set(5)
+bpy.context.view_layer.update()
+R_sp_delta = (mw @ arm.pose.bones["CTRL-spine.003"].matrix).to_3x3() @ (mw @ arm.data.bones["CTRL-spine.003"].matrix_local).to_3x3().transposed()
+for side, sgn in (("L", +1.0), ("R", -1.0)):
+    pb_a = arm.pose.bones[f"MCH-clavicle_auto.{side}"]
+    assert not any(c.mute for c in pb_a.constraints), f"MCH-clavicle_auto.{side} left muted!"
+    R_c_rest = (mw @ arm.data.bones[f"DEF-clavicle.{side}"].matrix_local).to_3x3()
+    R_sw = R_sp_delta.transposed() @ (mw @ arm.pose.bones[f"DEF-clavicle.{side}"].matrix).to_3x3() @ R_c_rest.transposed()
+    u1 = (R_sw @ Vector((sgn, 0.0, 0.0))).normalized()
+    elev = math.degrees(math.atan2(u1.z, math.hypot(max(sgn * u1.x, 1e-4), -u1.y)))
+    assert elev > 2.0, (side, elev)
+print("FBX_CLAV_CHECK_OK=1", flush=True)
+""",
+        encoding="utf-8",
+    )
+    proc_fbx_chk = _run_blender(blender_bin, [str(fbx_out), "--python", str(fbx_check)])
+    assert "FBX_CLAV_CHECK_OK=1" in proc_fbx_chk.stdout
+
+
+
 
 

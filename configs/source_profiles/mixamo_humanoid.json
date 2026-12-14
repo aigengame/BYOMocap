@@ -32,10 +32,6 @@
     "forearm.R",
     "hand.R"
   ],
-  "protected_clavicle_keys": [
-    "clavicle.L",
-    "clavicle.R"
-  ],
   "body_map": {
     "hips": ["Hips"],
     "spine.001": ["Spine"],

@@ -70,10 +70,20 @@ VALID_RECIPE_ANCHOR_MODES: tuple[str, ...] = (
 
 VALID_PLAN_ANCHOR_MODES: tuple[str, ...] = (*VALID_RECIPE_ANCHOR_MODES, "custom")
 
+VALID_CLAVICLE_MODES: tuple[str, ...] = ("auto_rig", "shrug", "source_2dof")
+DEFAULT_CLAVICLE_MODE = "auto_rig"
+DEFAULT_CLAVICLE_GAIN = 0.5
+DEFAULT_CLAVICLE_ELEV_LIMITS_DEG: tuple[float, float] = (-6.0, 22.0)
+DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG: tuple[float, float] = (-15.0, 20.0)
+_CLAVICLE_SOURCE_2DOF_PARAM_KEYS: tuple[str, ...] = (
+    "clavicle_gain",
+    "clavicle_elev_limits_deg",
+    "clavicle_protract_limits_deg",
+)
+
 BUILTIN_DENOISE_STRATEGIES: tuple[str, ...] = ("fixed", "adaptive")
 
 BUILTIN_POSTURE_MODIFIERS: tuple[str, ...] = (
-    "clavicle_shrug",
     "head_forward_gaze",
     "overhead_torso_align",
     "weapon_floor_clamp",
@@ -89,7 +99,8 @@ LEGACY_ACTION_RECIPE_KEYS: dict[str, str] = {
     "axis_source": "weapon_strategy",
     "staff_chest_angle_deg": "weapon_chest_angle_deg",
     "staff_elev_deg": "weapon_elev_deg",
-    "stabilize_clavicles": "posture_modifiers (['clavicle_shrug'])",
+    "stabilize_clavicles": "clavicle_mode ('shrug')",
+    "retarget_clavicles": "clavicle_mode ('source_2dof')",
     "overhead_cleave_align": "posture_modifiers (['overhead_torso_align'])",
     "head_forward_align": "posture_modifiers (['head_forward_gaze'])",
 }
@@ -99,6 +110,10 @@ METADATA_ACTION_RECIPE_KEYS = frozenset({"tag", "notes", "status", "tuning_notes
 _SHARED_STRATEGY_KEYS = frozenset(
     {
         "anchor_mode",
+        "clavicle_elev_limits_deg",
+        "clavicle_gain",
+        "clavicle_mode",
+        "clavicle_protract_limits_deg",
         "dir_smooth_sigma",
         "front_hand",
         "hand_sep",
@@ -218,7 +233,6 @@ FBX_RECIPE_KEYS = frozenset(
         "plant_speed_thresh_mps",
         "r_grip_sign",
         "r_preset",
-        "retarget_clavicles",
         "root_motion",
         "root_xy_scale",
         "s_l_rail_fixed",
@@ -523,6 +537,70 @@ def validate_rig_profile_contract(rig_profile: dict | None, *, source: str = "")
         resolve_weapon_spec(rig_profile)
     resolve_clavicle_auto_bones(rig_profile, source=source)
     return rig_profile
+
+
+def compute_clamped_clavicle_2dof_swing_np(
+    R_sp3_bl: np.ndarray,
+    R_clav_bl: np.ndarray,
+    side: str,
+    *,
+    gain: float = DEFAULT_CLAVICLE_GAIN,
+    elev_limits_deg: tuple[float, float] = DEFAULT_CLAVICLE_ELEV_LIMITS_DEG,
+    protract_limits_deg: tuple[float, float] = DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG,
+) -> np.ndarray:
+    """Compute a strictly twist-free (`0°` axial twist), anatomically clamped 2-DOF clavicle swing `(3, 3)`.
+
+    Operates in `spine.003` T-pose-canonical Blender Z-up coordinates (`+X` left, `-Y` forward, `+Z` up):
+      - `R_sp3_bl`, `R_clav_bl`: `(3, 3)` world delta rotation matrices (neutral T-pose == `I_3`).
+      - Extracts elevation (+Z upward) and protraction (-Y forward) purely from the rotated clavicle axis
+        `u = (R_sp3_bl.T @ R_clav_bl) @ u0`, annihilating any spurious axial collar twist by construction.
+      - Scales by `gain`, clamps to `(elev_limits_deg, protract_limits_deg)`, and reconstructs the unique
+        minimum-angle (zero-twist) SO(3) swing matrix `R_swing` mapping `u0 -> u_clamped`.
+    """
+    if side not in ("L", "R"):
+        raise ValueError(f"Invalid clavicle side={side!r}; expected 'L' or 'R'.")
+    r_sp = np.asarray(R_sp3_bl, dtype=np.float64)
+    r_cl = np.asarray(R_clav_bl, dtype=np.float64)
+    if r_sp.shape != (3, 3) or r_cl.shape != (3, 3) or not (np.all(np.isfinite(r_sp)) and np.all(np.isfinite(r_cl))):
+        raise ValueError("R_sp3_bl and R_clav_bl must be finite (3, 3) matrices.")
+    sgn = +1.0 if side == "L" else -1.0
+    u0 = np.array([sgn, 0.0, 0.0], dtype=np.float64)
+    R_rel = r_sp.T @ r_cl
+    u = R_rel @ u0
+    u_lat = max(float(sgn * u[0]), 1e-4)
+    u_fwd = float(-u[1])  # -Y is character forward in Blender Z-up
+    u_up = float(u[2])
+    elev_deg = math.degrees(math.atan2(u_up, math.hypot(u_lat, u_fwd)))
+    prot_deg = math.degrees(math.atan2(u_fwd, u_lat))
+
+    g = float(gain)
+    e_lo, e_hi = float(elev_limits_deg[0]), float(elev_limits_deg[1])
+    p_lo, p_hi = float(protract_limits_deg[0]), float(protract_limits_deg[1])
+    elev_c = math.radians(max(e_lo, min(e_hi, elev_deg * g)))
+    prot_c = math.radians(max(p_lo, min(p_hi, prot_deg * g)))
+
+    u_tgt = np.array(
+        [
+            sgn * math.cos(elev_c) * math.cos(prot_c),
+            -math.cos(elev_c) * math.sin(prot_c),
+            math.sin(elev_c),
+        ],
+        dtype=np.float64,
+    )
+    u_tgt /= max(float(np.linalg.norm(u_tgt)), 1e-12)
+    c = np.cross(u0, u_tgt)
+    d = float(np.dot(u0, u_tgt))
+    if float(np.linalg.norm(c)) < 1e-12 or d >= 1.0 - 1e-12:
+        return np.eye(3, dtype=np.float64)
+    K = np.array(
+        [
+            [0.0, -c[2], c[1]],
+            [c[2], 0.0, -c[0]],
+            [-c[1], c[0], 0.0],
+        ],
+        dtype=np.float64,
+    )
+    return np.eye(3, dtype=np.float64) + K + (K @ K) / (1.0 + max(d, -0.999999))
 
 
 def resolve_default_hand_presets(arm_mode: str, carry_hand: str = "R") -> tuple[str, str]:
@@ -1261,6 +1339,11 @@ def resolve_posture_modifiers(
         mods = [str(m).strip() for m in raw if str(m).strip()]
     else:
         raise ValueError(f"posture_modifiers must be a list of modifier names, got {type(raw).__name__}")
+    if "clavicle_shrug" in mods:
+        raise ValueError(
+            "Legacy posture_modifier 'clavicle_shrug' is no longer supported; "
+            'set "clavicle_mode": "shrug" on the ActionRecipe.'
+        )
     if registry is not None:
         for m in mods:
             registry.get_posture_modifier(m)
@@ -1425,6 +1508,45 @@ def validate_action_recipe(
         out, reg, default_modifiers=("weapon_floor_clamp",), solver=solver
     )
 
+    raw_cm = out.get("clavicle_mode", DEFAULT_CLAVICLE_MODE)
+    if not isinstance(raw_cm, str) or raw_cm.strip() not in VALID_CLAVICLE_MODES:
+        raise ValueError(f"Invalid clavicle_mode={raw_cm!r}; expected one of {VALID_CLAVICLE_MODES}")
+    clavicle_mode = raw_cm.strip()
+    out["clavicle_mode"] = clavicle_mode
+    if clavicle_mode != "source_2dof":
+        bad_clav_params = [k for k in _CLAVICLE_SOURCE_2DOF_PARAM_KEYS if k in out]
+        if bad_clav_params:
+            raise ValueError(
+                f"Clavicle tuning parameter(s) {bad_clav_params} are only valid under "
+                f'clavicle_mode="source_2dof", got clavicle_mode={clavicle_mode!r}.'
+            )
+    else:
+        raw_gain = out.get("clavicle_gain", DEFAULT_CLAVICLE_GAIN)
+        if isinstance(raw_gain, bool) or not isinstance(raw_gain, (int, float)):
+            raise ValueError(f"clavicle_gain must be a finite number in (0.0, 1.5], got {raw_gain!r}")
+        gain_f = float(raw_gain)
+        if not math.isfinite(gain_f) or gain_f <= 0.0 or gain_f > 1.5:
+            raise ValueError(f"clavicle_gain must lie in (0.0, 1.5], got {raw_gain!r}")
+        out["clavicle_gain"] = gain_f
+
+        for lim_key, default_lim in (
+            ("clavicle_elev_limits_deg", DEFAULT_CLAVICLE_ELEV_LIMITS_DEG),
+            ("clavicle_protract_limits_deg", DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG),
+        ):
+            raw_lim = out.get(lim_key, list(default_lim))
+            if not isinstance(raw_lim, (list, tuple)) or len(raw_lim) != 2:
+                raise ValueError(f"{lim_key} must be a 2-element [min_deg, max_deg] pair, got {raw_lim!r}")
+            if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in raw_lim):
+                raise ValueError(f"{lim_key} values must be finite numbers, got {raw_lim!r}")
+            lo, hi = float(raw_lim[0]), float(raw_lim[1])
+            if not (math.isfinite(lo) and math.isfinite(hi)):
+                raise ValueError(f"{lim_key} values must be finite, got {raw_lim!r}")
+            if lo < -90.0 or hi > 90.0 or lo > hi:
+                raise ValueError(
+                    f"{lim_key} must satisfy -90.0 <= min_deg <= max_deg <= 90.0, got [{lo}, {hi}]"
+                )
+            out[lim_key] = [lo, hi]
+
     if out.get("gate4_contract") is not None:
         reg.resolve_gate4_contract(out["gate4_contract"])
 
@@ -1456,7 +1578,6 @@ def validate_action_recipe(
         out.setdefault("floor_z", 0.002)
         out.setdefault("loop_seamless", False)
         out.setdefault("loop_blend_frames", 4)
-        out.setdefault("retarget_clavicles", False)
         out.setdefault("plant_both_feet", False)
         out.setdefault("max_wrist_bend_deg", 30.0)
         out.setdefault("carry_rail_pos", -0.35)
