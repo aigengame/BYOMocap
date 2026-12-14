@@ -20,7 +20,7 @@ Capabilities:
   4. Selective per-foot 2-bone leg IK grounding & stance-foot XY plant lock
      (`--foot-ik none | ground | plant-lock`) to eliminate foot skating across leg proportions.
   5. Four arm retargeting modes (`--arm-mode fk | ik-hand | weapon-carry | weapon-2hand`):
-     - `fk`: Pure FK with 0° forearm twist & declarative clavicle control (`--clavicle-mode auto_rig | shrug | source_2dof`).
+     - `fk`: Pure FK with 0° forearm twist & declarative clavicle control (`--clavicle-mode rig_auto | ik_elevate | source_2dof`).
      - `ik-hand`: Proportional torso-relative 2-bone arm IK + chest clearance for unarmed actions.
      - `weapon-carry`: Single-hand weapon carry driving `CTRL-weapon` with thigh clearance & wrist clamp.
      - `weapon-2hand`: Two-handed weapon-first coupled IK reusing `ik_core.place_weapon_and_solve_hands()`.
@@ -1098,7 +1098,7 @@ def retarget_fbx_action(
         clav_ctrl = strat.resolve_clavicle_ctrl_bones(rig_profile)
         clav_auto = strat.resolve_clavicle_auto_bones(rig_profile)
         clavicle_canonical_joints = frozenset({"clavicle.L", "clavicle.R"})
-        if clavicle_mode != "auto_rig":
+        if clavicle_mode != "rig_auto":
             base.validate_clavicle_target_bones(arm, rig_profile)
         if clavicle_mode == "source_2dof":
             missing_clav = [j for j in ("spine.003", "clavicle.L", "clavicle.R") if j not in resolved["body"]]
@@ -1668,7 +1668,7 @@ def retarget_fbx_action(
                 m_fn(arm, {"frame": t, "total_frames": T, "cfg": cfg, "w_air": 0.0, "phase": "pre_arm"})
 
             # Arm Mode Solver (with shared clavicle_mode + auto-clavicle protection)
-            saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "auto_rig" else []
+            saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "rig_auto" else []
             clav_rots: dict[str, object] = {}
             arm_solve_ok = False
             if clavicle_mode == "source_2dof":
@@ -1682,7 +1682,7 @@ def retarget_fbx_action(
                 r_clav_src = None
             try:
                 if arm_mode == "fk":
-                    if clavicle_mode != "auto_rig":
+                    if clavicle_mode != "rig_auto":
                         clav_rots = base.compute_clavicle_world_targets(
                             arm,
                             clavicle_mode,
@@ -1698,7 +1698,7 @@ def retarget_fbx_action(
                         )
 
                 elif arm_mode == "ik-hand":
-                    if clavicle_mode != "auto_rig":
+                    if clavicle_mode != "rig_auto":
                         pre_hand_tgts = {}
                         for side in ("L", "R"):
                             s_sh, _, s_wr = sf["arm_pts"][side]
@@ -1748,7 +1748,7 @@ def retarget_fbx_action(
                         )
 
                 elif arm_mode == "weapon-carry":
-                    if clavicle_mode != "auto_rig":
+                    if clavicle_mode != "rig_auto":
                         clav_rots = base.compute_clavicle_world_targets(
                             arm,
                             clavicle_mode,
@@ -2084,7 +2084,7 @@ def retarget_fbx_action(
 
                     l_reach = float(cfg.get("l_reach_ratio", plan.defaults.get("l_reach_ratio", 0.89)))
 
-                    if clavicle_mode != "auto_rig":
+                    if clavicle_mode != "rig_auto":
                         l_tgt_approx = r_tgt - sdir * sep if front_hand == "R" else r_tgt + sdir * sep
                         clav_rots = base.compute_clavicle_world_targets(
                             arm,
@@ -2268,7 +2268,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--clavicle-mode",
         default=strat.DEFAULT_CLAVICLE_MODE,
         choices=VALID_CLAVICLE_MODES,
-        help="Declarative clavicle control strategy (auto_rig | shrug | source_2dof)",
+        help="Declarative clavicle control strategy (rig_auto | ik_elevate | source_2dof)",
     )
     ap.add_argument("--plant-both-feet", action="store_true", help="Pin both feet to floor on every frame when --foot-ik ground")
 

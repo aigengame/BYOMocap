@@ -400,8 +400,8 @@ def compute_clavicle_world_targets(
     elev_limits_deg: tuple[float, float] = strat.DEFAULT_CLAVICLE_ELEV_LIMITS_DEG,
     protract_limits_deg: tuple[float, float] = strat.DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG,
 ) -> dict[str, Matrix]:
-    """Dispatch bilateral world-space clavicle targets for `clavicle_mode` (`auto_rig` | `shrug` | `source_2dof`)."""
-    if clavicle_mode == "auto_rig":
+    """Dispatch bilateral world-space clavicle targets for `clavicle_mode` (`rig_auto` | `ik_elevate` | `source_2dof`)."""
+    if clavicle_mode == "rig_auto":
         return {}
     if clavicle_mode == "source_2dof":
         if R_sp3_bl is None or not R_clav_bl_map or "L" not in R_clav_bl_map or "R" not in R_clav_bl_map:
@@ -419,7 +419,7 @@ def compute_clavicle_world_targets(
             )
             for side in ("L", "R")
         }
-    if clavicle_mode == "shrug":
+    if clavicle_mode == "ik_elevate":
         mw = arm.matrix_world
         def_bones = (profile or {}).get("def_bones") or {}
         ht_map = hand_targets_w

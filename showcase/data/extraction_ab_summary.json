@@ -167,50 +167,50 @@
     }
   },
   "issue42_clavicle_mode_2x2_benchmark": {
-    "notes": "22-bone CanonicalMotion v3 E2E benchmark in Headless Blender 5.2.1 LTS comparing ActionRecipe.clavicle_mode (auto_rig | shrug | source_2dof) on aligned TestRig54 (TestRig54 <= BYORig64 superset) and external 64-bone BYORig64.",
+    "notes": "22-bone CanonicalMotion v3 E2E benchmark in Headless Blender 5.2.1 LTS comparing ActionRecipe.clavicle_mode (rig_auto | ik_elevate | source_2dof) on aligned TestRig54 (TestRig54 <= BYORig64 superset) and external 64-bone BYORig64.",
     "TestRig54": {
       "flowhmr_wilor_thrust": {
-        "auto_rig": {"pass": false, "wb_R_deg": 27.2, "wb_L_deg": 43.2, "chest_cm": 33.9, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
-        "shrug": {"pass": false, "wb_R_deg": 27.2, "wb_L_deg": 43.2, "chest_cm": 33.9, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "rig_auto": {"pass": false, "wb_R_deg": 27.2, "wb_L_deg": 43.2, "chest_cm": 33.9, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "ik_elevate": {"pass": false, "wb_R_deg": 27.2, "wb_L_deg": 43.2, "chest_cm": 33.9, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
         "source_2dof": {"pass": true, "wb_R_deg": 22.1, "wb_L_deg": 26.5, "chest_cm": 34.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
       },
       "gem_soma_thrust": {
-        "auto_rig": {"pass": false, "wb_R_deg": 29.4, "wb_L_deg": 92.2, "chest_cm": 11.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
-        "shrug": {"pass": false, "wb_R_deg": 29.4, "wb_L_deg": 92.2, "chest_cm": 11.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "rig_auto": {"pass": false, "wb_R_deg": 29.4, "wb_L_deg": 92.2, "chest_cm": 11.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "ik_elevate": {"pass": false, "wb_R_deg": 29.4, "wb_L_deg": 92.2, "chest_cm": 11.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
         "source_2dof": {"pass": false, "wb_R_deg": 26.2, "wb_L_deg": 91.7, "chest_cm": 11.0, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
       },
       "flowhmr_wilor_leap_slam": {
-        "auto_rig": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 69.3, "wb_L_deg": 102.0, "chest_cm": 15.4, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.57},
-        "shrug": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 69.3, "wb_L_deg": 102.0, "chest_cm": 15.4, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.57},
+        "rig_auto": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 69.3, "wb_L_deg": 102.0, "chest_cm": 15.4, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.57},
+        "ik_elevate": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 69.3, "wb_L_deg": 102.0, "chest_cm": 15.4, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.57},
         "source_2dof": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 73.6, "wb_L_deg": 106.1, "chest_cm": 16.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.19}
       },
       "gem_soma_leap_slam_pure3d": {
-        "auto_rig": {"pass": false, "elev_deg": 41.5, "wb_R_deg": 19.7, "wb_L_deg": 43.2, "chest_cm": 29.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
-        "shrug": {"pass": false, "elev_deg": 41.5, "wb_R_deg": 19.7, "wb_L_deg": 38.2, "chest_cm": 29.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "rig_auto": {"pass": false, "elev_deg": 41.5, "wb_R_deg": 19.7, "wb_L_deg": 43.2, "chest_cm": 29.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "ik_elevate": {"pass": false, "elev_deg": 41.5, "wb_R_deg": 19.7, "wb_L_deg": 38.2, "chest_cm": 29.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
         "source_2dof": {"pass": false, "elev_deg": 41.5, "wb_R_deg": 21.7, "wb_L_deg": 36.5, "chest_cm": 29.2, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
       }
     },
     "BYORig64": {
       "flowhmr_wilor_thrust": {
-        "auto_rig": {"pass": false, "wb_R_deg": 37.2, "wb_L_deg": 36.4, "chest_cm": 37.2, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.33},
-        "shrug": {"pass": false, "wb_R_deg": 38.7, "wb_L_deg": 54.0, "chest_cm": 24.6, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "rig_auto": {"pass": false, "wb_R_deg": 37.2, "wb_L_deg": 36.4, "chest_cm": 37.2, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.33},
+        "ik_elevate": {"pass": false, "wb_R_deg": 38.7, "wb_L_deg": 54.0, "chest_cm": 24.6, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
         "source_2dof": {"pass": false, "wb_R_deg": 31.9, "wb_L_deg": 40.9, "chest_cm": 28.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
       },
       "gem_soma_thrust": {
-        "auto_rig": {"pass": false, "wb_R_deg": 45.2, "wb_L_deg": 58.2, "chest_cm": 7.1, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.08},
-        "shrug": {"pass": false, "wb_R_deg": 46.2, "wb_L_deg": 59.7, "chest_cm": 6.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "rig_auto": {"pass": false, "wb_R_deg": 45.2, "wb_L_deg": 58.2, "chest_cm": 7.1, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.08},
+        "ik_elevate": {"pass": false, "wb_R_deg": 46.2, "wb_L_deg": 59.7, "chest_cm": 6.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
         "source_2dof": {"pass": false, "wb_R_deg": 47.8, "wb_L_deg": 59.3, "chest_cm": 6.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
-        "wrist_midpoint_auto_rig": {"pass": false, "wb_R_deg": 37.6, "wb_L_deg": 25.2, "chest_cm": 23.4, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.47},
+        "wrist_midpoint_rig_auto": {"pass": false, "wb_R_deg": 37.6, "wb_L_deg": 25.2, "chest_cm": 23.4, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.47},
         "wrist_midpoint_source_2dof": {"pass": false, "wb_R_deg": 37.5, "wb_L_deg": 88.8, "chest_cm": 7.8, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
       },
       "flowhmr_wilor_leap_slam": {
-        "auto_rig": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 73.8, "wb_L_deg": 97.7, "chest_cm": 13.1, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 12.9},
-        "shrug": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 56.9, "wb_L_deg": 116.0, "chest_cm": 11.6, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 1.06},
+        "rig_auto": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 73.8, "wb_L_deg": 97.7, "chest_cm": 13.1, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 12.9},
+        "ik_elevate": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 56.9, "wb_L_deg": 116.0, "chest_cm": 11.6, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 1.06},
         "source_2dof": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 60.3, "wb_L_deg": 134.4, "chest_cm": 9.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 3.22}
       },
       "gem_soma_leap_slam_pure3d": {
-        "auto_rig": {"pass": false, "elev_deg": 32.6, "wb_R_deg": 76.3, "wb_L_deg": 20.9, "chest_cm": 22.9, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.36},
-        "shrug": {"pass": false, "elev_deg": 32.6, "wb_R_deg": 85.4, "wb_L_deg": 30.6, "chest_cm": 24.1, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "rig_auto": {"pass": false, "elev_deg": 32.6, "wb_R_deg": 76.3, "wb_L_deg": 20.9, "chest_cm": 22.9, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.36},
+        "ik_elevate": {"pass": false, "elev_deg": 32.6, "wb_R_deg": 85.4, "wb_L_deg": 30.6, "chest_cm": 24.1, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
         "source_2dof": {"pass": false, "elev_deg": 32.6, "wb_R_deg": 81.9, "wb_L_deg": 8.8, "chest_cm": 22.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
       }
     }

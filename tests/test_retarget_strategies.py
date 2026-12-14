@@ -540,7 +540,7 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
             "action": "staff_thrust",
             "npz": "clip.npz",
             "weapon_strategy": "linear_thrust",
-            "clavicle_mode": "shrug",
+            "clavicle_mode": "ik_elevate",
             "posture_modifiers": ["overhead_torso_align", "weapon_floor_clamp"],
             "timing_knots": [[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]],
             "notes": "tuning run",
@@ -552,7 +552,7 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
         registry=reg,
     )
     assert ok_ik["arm_mode"] == "weapon-2hand"
-    assert ok_ik["clavicle_mode"] == "shrug"
+    assert ok_ik["clavicle_mode"] == "ik_elevate"
 
     # Legacy keys must fail closed with migration hint
     for bad_key in (
@@ -710,15 +710,15 @@ def test_declarative_anchor_mode_validation_and_plan_override() -> None:
 def test_clavicle_mode_recipe_validation() -> None:
     reg = strat.create_default_registry()
 
-    # Default clavicle_mode is "auto_rig" across both solvers
+    # Default clavicle_mode is "rig_auto" across both solvers
     ik_def = strat.validate_action_recipe({"action": "a", "npz": "x.npz"}, solver="coupled_ik", registry=reg)
     fbx_def = strat.validate_action_recipe({"fbx": "x.fbx"}, solver="fbx", registry=reg)
-    assert ik_def["clavicle_mode"] == "auto_rig"
-    assert fbx_def["clavicle_mode"] == "auto_rig"
+    assert ik_def["clavicle_mode"] == "rig_auto"
+    assert fbx_def["clavicle_mode"] == "rig_auto"
     assert "clavicle_gain" not in ik_def
 
     # All 3 clavicle modes validate across both solvers
-    for mode in ("auto_rig", "shrug", "source_2dof"):
+    for mode in ("rig_auto", "ik_elevate", "source_2dof"):
         ik_ok = strat.validate_action_recipe(
             {"action": "a", "npz": "x.npz", "clavicle_mode": mode}, solver="coupled_ik", registry=reg
         )
@@ -750,8 +750,8 @@ def test_clavicle_mode_recipe_validation() -> None:
     assert ik_custom["clavicle_elev_limits_deg"] == [-10.0, 25.0]
     assert ik_custom["clavicle_protract_limits_deg"] == [-12.0, 18.0]
 
-    # Tuning parameters fail closed under auto_rig and shrug
-    for mode in ("auto_rig", "shrug"):
+    # Tuning parameters fail closed under rig_auto and ik_elevate
+    for mode in ("rig_auto", "ik_elevate"):
         for k, v in (
             ("clavicle_gain", 0.5),
             ("clavicle_elev_limits_deg", [-6.0, 22.0]),
@@ -764,8 +764,8 @@ def test_clavicle_mode_recipe_validation() -> None:
                     registry=reg,
                 )
 
-    # Invalid mode / gain / limits fail closed
-    for bad_mode in ("", "raw_3dof", None, 123):
+    # Invalid mode (including pre-v1.0 removed names "auto_rig" / "shrug") / gain / limits fail closed
+    for bad_mode in ("", "raw_3dof", "auto_rig", "shrug", None, 123):
         with pytest.raises(ValueError, match="clavicle_mode"):
             strat.validate_action_recipe(
                 {"action": "a", "npz": "x.npz", "clavicle_mode": bad_mode}, solver="coupled_ik", registry=reg
@@ -786,12 +786,12 @@ def test_clavicle_mode_recipe_validation() -> None:
                     registry=reg,
                 )
 
-    # Bundled example recipes validate cleanly with declarative clavicle_mode="shrug" on Leap Slam
+    # Bundled example recipes validate cleanly with declarative clavicle_mode="ik_elevate" on Leap Slam
     for ex_name in ("thrust_leap_slam.json", "thrust_leap_slam_gem_soma.json"):
         entries = json.loads((REPO_ROOT / "configs" / "examples" / ex_name).read_text(encoding="utf-8"))
         validated = [strat.validate_action_recipe(e, solver="coupled_ik", registry=reg) for e in entries]
-        assert validated[0]["clavicle_mode"] == "auto_rig"
-        assert validated[1]["clavicle_mode"] == "shrug"
+        assert validated[0]["clavicle_mode"] == "rig_auto"
+        assert validated[1]["clavicle_mode"] == "ik_elevate"
         assert "clavicle_shrug" not in validated[1]["posture_modifiers"]
 
 

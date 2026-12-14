@@ -70,8 +70,8 @@ VALID_RECIPE_ANCHOR_MODES: tuple[str, ...] = (
 
 VALID_PLAN_ANCHOR_MODES: tuple[str, ...] = (*VALID_RECIPE_ANCHOR_MODES, "custom")
 
-VALID_CLAVICLE_MODES: tuple[str, ...] = ("auto_rig", "shrug", "source_2dof")
-DEFAULT_CLAVICLE_MODE = "auto_rig"
+VALID_CLAVICLE_MODES: tuple[str, ...] = ("rig_auto", "ik_elevate", "source_2dof")
+DEFAULT_CLAVICLE_MODE = "rig_auto"
 DEFAULT_CLAVICLE_GAIN = 0.5
 DEFAULT_CLAVICLE_ELEV_LIMITS_DEG: tuple[float, float] = (-6.0, 22.0)
 DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG: tuple[float, float] = (-15.0, 20.0)
@@ -99,7 +99,7 @@ LEGACY_ACTION_RECIPE_KEYS: dict[str, str] = {
     "axis_source": "weapon_strategy",
     "staff_chest_angle_deg": "weapon_chest_angle_deg",
     "staff_elev_deg": "weapon_elev_deg",
-    "stabilize_clavicles": "clavicle_mode ('shrug')",
+    "stabilize_clavicles": "clavicle_mode ('ik_elevate')",
     "retarget_clavicles": "clavicle_mode ('source_2dof')",
     "overhead_cleave_align": "posture_modifiers (['overhead_torso_align'])",
     "head_forward_align": "posture_modifiers (['head_forward_gaze'])",
@@ -1361,7 +1361,7 @@ def resolve_posture_modifiers(
     if "clavicle_shrug" in mods:
         raise ValueError(
             "Legacy posture_modifier 'clavicle_shrug' is no longer supported; "
-            'set "clavicle_mode": "shrug" on the ActionRecipe.'
+            'set "clavicle_mode": "ik_elevate" on the ActionRecipe.'
         )
     if registry is not None:
         for m in mods:

@@ -234,7 +234,7 @@ To eliminate the historical 20-bone clavicle truncation and align the bundled MI
 
 1. **Lossless 22-Bone `CanonicalMotion v3`**: Both `flowhmr_wilor` (SMPL-22) and `gem_soma` (SOMA-77, refreshed on live Colab NVIDIA L4 in Slice 4: Thrust `146.03 s` infer / `3.9 GB` peak VRAM, Leap Slam `107.93 s` infer / `114.36 s` total / `3.9 GB` peak VRAM) emit identical 22-joint topologies (`+clavicle.L`, `+clavicle.R`, T-pose `R_sp3.T @ R_clav == I`). `validate_canonical_motion()` fails closed on legacy 20-joint clips.
 2. **`TestRig54 ⊆ BYORig64` Superset Alignment**: `scripts/local/generate_test_rig.py` aligns all 54 `DEF-*` bone names and parent edges (`DEF-weapon_root -> DEF-spine.001`), adds `LOCAL` `LIMIT_LOCATION` weapon-rail constraints on `MCH-grip.L/R`, aligns limb `align_roll` local `+Z` axes to `BYORig64`, and enforces Pure-LBS `use_deform_preserve_volume = False` (guarded by `test_headless_blender_testrig54_byorig64_superset_contract`).
-3. **Declarative `ActionRecipe["clavicle_mode"]` (`auto_rig` | `shrug` | `source_2dof`)**: Replaces legacy `posture_modifiers: ["clavicle_shrug"]` and FBX `--retarget-clavicles` across both solvers and all 4 `arm_mode`s, with twist-free (`0°` axial twist) clamped 2-DOF swing (`compute_clamped_clavicle_2dof_swing_np`) and automatic `RigProfile["clavicle_auto_bones"]` muting + post-IK counter-compensation.
+3. **Declarative `ActionRecipe["clavicle_mode"]` (`rig_auto` | `ik_elevate` | `source_2dof`)**: Replaces legacy `posture_modifiers: ["clavicle_shrug"]` and FBX `--retarget-clavicles` across both solvers and all 4 `arm_mode`s, with twist-free (`0°` axial twist) clamped 2-DOF swing (`compute_clamped_clavicle_2dof_swing_np`) and automatic `RigProfile["clavicle_auto_bones"]` muting + post-IK counter-compensation.
 
 ### 6.1 22-Bone `clavicle_mode` E2E Benchmark (Headless Blender 5.2.1 LTS, Aligned `TestRig54` & `BYORig64`)
 
@@ -242,25 +242,25 @@ To eliminate the historical 20-bone clavicle truncation and align the bundled MI
 
 | Rig & Clip | Backend | `clavicle_mode` | G1 Elev (°) | G2 `wb R/L` (°) | G2 `chest` (cm) | G2 `sole` (cm) | G3 Lock `R/L` (cm) | Gate-4 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **`TestRig54` · Thrust** | `flowhmr_wilor` | `auto_rig` / `shrug` | `1.5` | `27.2 / 43.2` | `33.9` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`TestRig54` · Thrust** | `flowhmr_wilor` | `rig_auto` / `ik_elevate` | `1.5` | `27.2 / 43.2` | `33.9` | `+0.2` | `0.00 / 0.00` | FAIL |
 | **`TestRig54` · Thrust** | `flowhmr_wilor` | **`source_2dof`** | `1.5` | **`22.1 / 26.5`** | **`34.3`** | `+0.2` | **`0.00 / 0.00`** | **PASS** |
-| **`TestRig54` · Thrust** | `gem_soma` | `auto_rig` / `shrug` | `1.5` | `29.4 / 92.2` | `11.3` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`TestRig54` · Thrust** | `gem_soma` | `rig_auto` / `ik_elevate` | `1.5` | `29.4 / 92.2` | `11.3` | `+0.2` | `0.00 / 0.00` | FAIL |
 | **`TestRig54` · Thrust** | `gem_soma` | `source_2dof` | `1.5` | **`26.2`** / `91.7` | `11.0` | `+0.2` | `0.00 / 0.00` | FAIL |
-| **`TestRig54` · Leap Slam** | `flowhmr_wilor` | `auto_rig` / `shrug` | `85.6` | `69.3 / 102.0` | `15.4` | `+0.2` | `0.00 / 0.57` | FAIL |
+| **`TestRig54` · Leap Slam** | `flowhmr_wilor` | `rig_auto` / `ik_elevate` | `85.6` | `69.3 / 102.0` | `15.4` | `+0.2` | `0.00 / 0.57` | FAIL |
 | **`TestRig54` · Leap Slam** | `flowhmr_wilor` | `source_2dof` | `85.6` | `73.6 / 106.1` | `16.7` | `+0.2` | **`0.00 / 0.19`** | FAIL |
-| **`TestRig54` · Leap Slam (pure 3D)** | `gem_soma` | `auto_rig` | `41.5` | `19.7 / 43.2` | `29.3` | `+0.2` | `0.00 / 0.00` | FAIL |
-| **`TestRig54` · Leap Slam (pure 3D)** | `gem_soma` | `shrug` | `41.5` | `19.7 / 38.2` | `29.3` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`TestRig54` · Leap Slam (pure 3D)** | `gem_soma` | `rig_auto` | `41.5` | `19.7 / 43.2` | `29.3` | `+0.2` | `0.00 / 0.00` | FAIL |
+| **`TestRig54` · Leap Slam (pure 3D)** | `gem_soma` | `ik_elevate` | `41.5` | `19.7 / 38.2` | `29.3` | `+0.2` | `0.00 / 0.00` | FAIL |
 | **`TestRig54` · Leap Slam (pure 3D)** | `gem_soma` | **`source_2dof`** | `41.5` | `21.7 /` **`36.5`** | `29.2` | `+0.2` | `0.00 / 0.00` | FAIL |
-| **`BYORig64` · Thrust** | `flowhmr_wilor` | `auto_rig` | `1.5` | `37.2 / 36.4` | `37.2` | `+0.2` | `0.00 / 0.33` | FAIL |
+| **`BYORig64` · Thrust** | `flowhmr_wilor` | `rig_auto` | `1.5` | `37.2 / 36.4` | `37.2` | `+0.2` | `0.00 / 0.33` | FAIL |
 | **`BYORig64` · Thrust** | `flowhmr_wilor` | **`source_2dof`** | `1.5` | **`31.9`** / `40.9` | `28.7` | `+0.2` | **`0.00 / 0.00`** | FAIL |
-| **`BYORig64` · Thrust** | `gem_soma` | `auto_rig` | `1.5` | `45.2 / 58.2` | `7.1` | `+0.2` | `0.00 / 0.08` | FAIL |
-| **`BYORig64` · Thrust (`wrist_midpoint`)** | `gem_soma` | **`auto_rig`** | `1.5` | **`37.6 / 25.2`** | **`23.4`** | `+0.2` | `0.00 / 0.47` | FAIL |
+| **`BYORig64` · Thrust** | `gem_soma` | `rig_auto` | `1.5` | `45.2 / 58.2` | `7.1` | `+0.2` | `0.00 / 0.08` | FAIL |
+| **`BYORig64` · Thrust (`wrist_midpoint`)** | `gem_soma` | **`rig_auto`** | `1.5` | **`37.6 / 25.2`** | **`23.4`** | `+0.2` | `0.00 / 0.47` | FAIL |
 | **`BYORig64` · Thrust (`wrist_midpoint`)** | `gem_soma` | `source_2dof` | `1.5` | `37.5 / 88.8` | `7.8` | `+0.2` | **`0.00 / 0.00`** | FAIL |
-| **`BYORig64` · Leap Slam** | `flowhmr_wilor` | `auto_rig` | `85.6` | `73.8 / 97.7` | `13.1` | `+0.2` | `0.00 / 12.90` | FAIL |
-| **`BYORig64` · Leap Slam** | `flowhmr_wilor` | **`shrug`** | `85.6` | **`56.9`** / `116.0` | `11.6` | `+0.2` | **`0.00 / 1.06`** | FAIL |
+| **`BYORig64` · Leap Slam** | `flowhmr_wilor` | `rig_auto` | `85.6` | `73.8 / 97.7` | `13.1` | `+0.2` | `0.00 / 12.90` | FAIL |
+| **`BYORig64` · Leap Slam** | `flowhmr_wilor` | **`ik_elevate`** | `85.6` | **`56.9`** / `116.0` | `11.6` | `+0.2` | **`0.00 / 1.06`** | FAIL |
 | **`BYORig64` · Leap Slam** | `flowhmr_wilor` | `source_2dof` | `85.6` | `60.3 / 134.4` | `9.7` | `+0.2` | `0.00 / 3.22` | FAIL |
-| **`BYORig64` · Leap Slam (pure 3D)** | `gem_soma` | `auto_rig` | `32.6` | `76.3 / 20.9` | `22.9` | `+0.2` | `0.00 / 0.36` | FAIL |
-| **`BYORig64` · Leap Slam (pure 3D)** | `gem_soma` | `shrug` | `32.6` | `85.4 / 30.6` | `24.1` | `+0.2` | **`0.00 / 0.00`** | FAIL |
+| **`BYORig64` · Leap Slam (pure 3D)** | `gem_soma` | `rig_auto` | `32.6` | `76.3 / 20.9` | `22.9` | `+0.2` | `0.00 / 0.36` | FAIL |
+| **`BYORig64` · Leap Slam (pure 3D)** | `gem_soma` | `ik_elevate` | `32.6` | `85.4 / 30.6` | `24.1` | `+0.2` | **`0.00 / 0.00`** | FAIL |
 | **`BYORig64` · Leap Slam (pure 3D)** | `gem_soma` | **`source_2dof`** | `32.6` | `81.9 /` **`8.8`** | `22.7` | `+0.2` | **`0.00 / 0.00`** | FAIL |
 
-- **Empirical Takeaway**: Keeping the data layer uniformly **22-bone** while exposing **`ActionRecipe["clavicle_mode"]`** declaratively gives each rig/action its optimal control law with zero backend branching: `"auto_rig"` stays the safest default on rigs with `MCH-clavicle_auto` (`BYORig64` `wrist_midpoint` Thrust: `23.4 cm` chest, `25.2°` left wrist), `"shrug"` wins on extreme overhead arcs (`BYORig64` `flowhmr_wilor` Leap Slam: cuts grip slip from `12.90 cm` to **`1.06 cm` G3 PASS**), and twist-free `"source_2dof"` delivers large wrist-bend and grip-lock gains where shoulder protraction helps (`TestRig54` `flowhmr_wilor` Thrust flips FAIL → **PASS** `22.1/26.5°`; `BYORig64` `flowhmr_wilor` Thrust cuts right wrist `37.2° → 31.9°` and slip `0.33 → 0.00 cm`; `BYORig64` pure-3D `gem_soma` Leap Slam cuts left wrist `20.9° → 8.8°` at `0.00/0.00 cm` lock).
+- **Empirical Takeaway**: Keeping the data layer uniformly **22-bone** while exposing **`ActionRecipe["clavicle_mode"]`** declaratively gives each rig/action its optimal control law with zero backend branching: `"rig_auto"` stays the safest default on rigs with `MCH-clavicle_auto` (`BYORig64` `wrist_midpoint` Thrust: `23.4 cm` chest, `25.2°` left wrist), `"ik_elevate"` wins on extreme overhead arcs (`BYORig64` `flowhmr_wilor` Leap Slam: cuts grip slip from `12.90 cm` to **`1.06 cm` G3 PASS**), and twist-free `"source_2dof"` delivers large wrist-bend and grip-lock gains where shoulder protraction helps (`TestRig54` `flowhmr_wilor` Thrust flips FAIL → **PASS** `22.1/26.5°`; `BYORig64` `flowhmr_wilor` Thrust cuts right wrist `37.2° → 31.9°` and slip `0.33 → 0.00 cm`; `BYORig64` pure-3D `gem_soma` Leap Slam cuts left wrist `20.9° → 8.8°` at `0.00/0.00 cm` lock).

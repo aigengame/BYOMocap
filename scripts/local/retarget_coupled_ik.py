@@ -281,7 +281,7 @@ def retarget_decoupled_action(
     npz_path = _resolve_npz_path(cfg["npz"], config_dir=config_dir)
     motion = mc.load_canonical_motion(npz_path)
 
-    if clavicle_mode != "auto_rig":
+    if clavicle_mode != "rig_auto":
         base.validate_clavicle_target_bones(arm, profile)
 
     if clavicle_mode == "source_2dof":
@@ -745,14 +745,14 @@ def retarget_decoupled_action(
             m_fn(arm, {"frame": t, "total_frames": target_frames, "cfg": cfg, "w_air": w_air, "phase": "pre_arm"})
 
         # Arm & Weapon Solve by arm_mode (with shared clavicle_mode + auto-clavicle protection)
-        saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "auto_rig" else []
+        saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "rig_auto" else []
         clav_rots: dict[str, Matrix] = {}
         arm_solve_ok = False
         r_clav_src = {"L": R_bl["clavicle.L"], "R": R_bl["clavicle.R"]} if clavicle_mode == "source_2dof" else None
         r_sp3_src = R_bl["spine.003"] if clavicle_mode == "source_2dof" else None
         try:
             if arm_mode == "fk":
-                if clavicle_mode != "auto_rig":
+                if clavicle_mode != "rig_auto":
                     clav_rots = base.compute_clavicle_world_targets(
                         arm,
                         clavicle_mode,
@@ -772,7 +772,7 @@ def retarget_decoupled_action(
                     side: mf[f"W_{side.lower()}"] + Vector((0.0, 0.0, dz_gnd - hip_drop + jump_lift))
                     for side in ("L", "R")
                 }
-                if clavicle_mode != "auto_rig":
+                if clavicle_mode != "rig_auto":
                     clav_rots = base.compute_clavicle_world_targets(
                         arm,
                         clavicle_mode,
@@ -792,7 +792,7 @@ def retarget_decoupled_action(
                     base.solve_relaxed_free_arm_ik(arm, side, hand_tgts[side], gd_eff, pole, forearm_roll_deg=0.0)
 
             elif arm_mode == "weapon-carry":
-                if clavicle_mode != "auto_rig":
+                if clavicle_mode != "rig_auto":
                     clav_rots = base.compute_clavicle_world_targets(
                         arm,
                         clavicle_mode,
@@ -909,7 +909,7 @@ def retarget_decoupled_action(
                 tw_free = float(cfg.get("tw_free_deg", 148.0 if palm_bl is not None else 95.0))
                 l_reach = float(cfg.get("l_reach_ratio", plan.defaults.get("l_reach_ratio", 0.89)))
 
-                if clavicle_mode != "auto_rig":
+                if clavicle_mode != "rig_auto":
                     l_tgt_approx = r_tgt - sdir * sep if front_hand == "R" else r_tgt + sdir * sep
                     clav_rots = base.compute_clavicle_world_targets(
                         arm,
