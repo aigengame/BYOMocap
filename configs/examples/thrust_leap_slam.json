@@ -61,7 +61,8 @@
     "jump_scale": 2.1,
     "airborne_thresh_m": 0.018,
     "plant_both_feet": true,
-    "posture_modifiers": ["clavicle_shrug", "overhead_torso_align", "weapon_floor_clamp"],
+    "clavicle_mode": "shrug",
+    "posture_modifiers": ["overhead_torso_align", "weapon_floor_clamp"],
     "gate4_contract": "vertical_cleave"
   }
 ]

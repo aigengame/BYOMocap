@@ -540,7 +540,8 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
             "action": "staff_thrust",
             "npz": "clip.npz",
             "weapon_strategy": "linear_thrust",
-            "posture_modifiers": ["clavicle_shrug", "overhead_torso_align", "weapon_floor_clamp"],
+            "clavicle_mode": "shrug",
+            "posture_modifiers": ["overhead_torso_align", "weapon_floor_clamp"],
             "timing_knots": [[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]],
             "notes": "tuning run",
             "status": "production",
@@ -551,6 +552,7 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
         registry=reg,
     )
     assert ok_ik["arm_mode"] == "weapon-2hand"
+    assert ok_ik["clavicle_mode"] == "shrug"
 
     # Legacy keys must fail closed with migration hint
     for bad_key in (
@@ -559,6 +561,7 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
         "staff_chest_angle_deg",
         "staff_elev_deg",
         "stabilize_clavicles",
+        "retarget_clavicles",
         "overhead_cleave_align",
         "head_forward_align",
     ):
@@ -571,13 +574,20 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
     with pytest.raises(ValueError, match="Unknown or unsupported"):
         strat.validate_action_recipe({"fbx": "a.fbx", "typo_field": 123}, solver="fbx", registry=reg)
 
-    # FBX rejects built-in posture_modifiers unsupported by FBX solver, while accepting timing_knots & metadata
-    with pytest.raises(ValueError, match="not supported by solver='fbx'"):
+    # Legacy posture_modifier 'clavicle_shrug' fails closed across BOTH solvers
+    with pytest.raises(ValueError, match="clavicle_mode"):
+        strat.validate_action_recipe(
+            {"action": "a", "npz": "x.npz", "posture_modifiers": ["clavicle_shrug"]},
+            solver="coupled_ik",
+            registry=reg,
+        )
+    with pytest.raises(ValueError, match="clavicle_mode"):
         strat.validate_action_recipe(
             {"fbx": "a.fbx", "posture_modifiers": ["clavicle_shrug"]},
             solver="fbx",
             registry=reg,
         )
+    # FBX rejects built-in posture_modifiers unsupported by FBX solver, while accepting timing_knots & metadata
     with pytest.raises(ValueError, match="not supported by solver='fbx'"):
         strat.validate_action_recipe(
             {"fbx": "a.fbx", "posture_modifiers": ["overhead_torso_align"]},
@@ -695,3 +705,192 @@ def test_declarative_anchor_mode_validation_and_plan_override() -> None:
         strat.apply_recipe_plan_overrides(plan, {"anchor_mode": "custom"})
     with pytest.raises(ValueError, match="anchor_mode"):
         strat.apply_recipe_plan_overrides(plan, {"anchor_mode": None})
+
+
+def test_clavicle_mode_recipe_validation() -> None:
+    reg = strat.create_default_registry()
+
+    # Default clavicle_mode is "auto_rig" across both solvers
+    ik_def = strat.validate_action_recipe({"action": "a", "npz": "x.npz"}, solver="coupled_ik", registry=reg)
+    fbx_def = strat.validate_action_recipe({"fbx": "x.fbx"}, solver="fbx", registry=reg)
+    assert ik_def["clavicle_mode"] == "auto_rig"
+    assert fbx_def["clavicle_mode"] == "auto_rig"
+    assert "clavicle_gain" not in ik_def
+
+    # All 3 clavicle modes validate across both solvers
+    for mode in ("auto_rig", "shrug", "source_2dof"):
+        ik_ok = strat.validate_action_recipe(
+            {"action": "a", "npz": "x.npz", "clavicle_mode": mode}, solver="coupled_ik", registry=reg
+        )
+        fbx_ok = strat.validate_action_recipe({"fbx": "x.fbx", "clavicle_mode": mode}, solver="fbx", registry=reg)
+        assert ik_ok["clavicle_mode"] == mode
+        assert fbx_ok["clavicle_mode"] == mode
+
+    # source_2dof populates anatomical defaults and accepts valid custom bounds
+    ik_s2 = strat.validate_action_recipe(
+        {"action": "a", "npz": "x.npz", "clavicle_mode": "source_2dof"}, solver="coupled_ik", registry=reg
+    )
+    assert ik_s2["clavicle_gain"] == pytest.approx(0.5)
+    assert ik_s2["clavicle_elev_limits_deg"] == [-6.0, 22.0]
+    assert ik_s2["clavicle_protract_limits_deg"] == [-15.0, 20.0]
+
+    ik_custom = strat.validate_action_recipe(
+        {
+            "action": "a",
+            "npz": "x.npz",
+            "clavicle_mode": "source_2dof",
+            "clavicle_gain": 0.8,
+            "clavicle_elev_limits_deg": [-10.0, 25.0],
+            "clavicle_protract_limits_deg": [-12.0, 18.0],
+        },
+        solver="coupled_ik",
+        registry=reg,
+    )
+    assert ik_custom["clavicle_gain"] == pytest.approx(0.8)
+    assert ik_custom["clavicle_elev_limits_deg"] == [-10.0, 25.0]
+    assert ik_custom["clavicle_protract_limits_deg"] == [-12.0, 18.0]
+
+    # Tuning parameters fail closed under auto_rig and shrug
+    for mode in ("auto_rig", "shrug"):
+        for k, v in (
+            ("clavicle_gain", 0.5),
+            ("clavicle_elev_limits_deg", [-6.0, 22.0]),
+            ("clavicle_protract_limits_deg", [-15.0, 20.0]),
+        ):
+            with pytest.raises(ValueError, match="source_2dof"):
+                strat.validate_action_recipe(
+                    {"action": "a", "npz": "x.npz", "clavicle_mode": mode, k: v},
+                    solver="coupled_ik",
+                    registry=reg,
+                )
+
+    # Invalid mode / gain / limits fail closed
+    for bad_mode in ("", "raw_3dof", None, 123):
+        with pytest.raises(ValueError, match="clavicle_mode"):
+            strat.validate_action_recipe(
+                {"action": "a", "npz": "x.npz", "clavicle_mode": bad_mode}, solver="coupled_ik", registry=reg
+            )
+    for bad_gain in (0.0, -0.5, 1.6, True, float("nan"), float("inf"), "0.5"):
+        with pytest.raises(ValueError, match="clavicle_gain"):
+            strat.validate_action_recipe(
+                {"action": "a", "npz": "x.npz", "clavicle_mode": "source_2dof", "clavicle_gain": bad_gain},
+                solver="coupled_ik",
+                registry=reg,
+            )
+    for lim_key in ("clavicle_elev_limits_deg", "clavicle_protract_limits_deg"):
+        for bad_lim in ([10.0], [10.0, 20.0, 30.0], [20.0, 10.0], [-95.0, 20.0], [-10.0, 95.0], [True, 10.0], [float("nan"), 10.0]):
+            with pytest.raises(ValueError, match=lim_key):
+                strat.validate_action_recipe(
+                    {"action": "a", "npz": "x.npz", "clavicle_mode": "source_2dof", lim_key: bad_lim},
+                    solver="coupled_ik",
+                    registry=reg,
+                )
+
+    # Bundled example recipes validate cleanly with declarative clavicle_mode="shrug" on Leap Slam
+    for ex_name in ("thrust_leap_slam.json", "thrust_leap_slam_gem_soma.json"):
+        entries = json.loads((REPO_ROOT / "configs" / "examples" / ex_name).read_text(encoding="utf-8"))
+        validated = [strat.validate_action_recipe(e, solver="coupled_ik", registry=reg) for e in entries]
+        assert validated[0]["clavicle_mode"] == "auto_rig"
+        assert validated[1]["clavicle_mode"] == "shrug"
+        assert "clavicle_shrug" not in validated[1]["posture_modifiers"]
+
+
+def _rot_axis_angle_np(axis: tuple[float, float, float], deg: float) -> np.ndarray:
+    ax = np.asarray(axis, dtype=np.float64)
+    ax /= np.linalg.norm(ax)
+    th = math.radians(deg)
+    K = np.array([[0.0, -ax[2], ax[1]], [ax[2], 0.0, -ax[0]], [-ax[1], ax[0], 0.0]], dtype=np.float64)
+    return np.eye(3) + math.sin(th) * K + (1.0 - math.cos(th)) * (K @ K)
+
+
+def _measure_axial_twist_deg_np(R_swing: np.ndarray, u0: np.ndarray) -> float:
+    """Decompose `R_swing` around `u0` via swing-twist: pure swing around axis perp to `u0` has 0° twist."""
+    u1 = R_swing @ u0
+    c = np.cross(u0, u1)
+    d = float(np.dot(u0, u1))
+    if np.linalg.norm(c) < 1e-12:
+        R_pure_swing = np.eye(3)
+    else:
+        K = np.array([[0.0, -c[2], c[1]], [c[2], 0.0, -c[0]], [-c[1], c[0], 0.0]], dtype=np.float64)
+        R_pure_swing = np.eye(3) + K + (K @ K) / (1.0 + d)
+    R_twist = R_pure_swing.T @ R_swing
+    tr = max(-1.0, min(1.0, 0.5 * (float(np.trace(R_twist)) - 1.0)))
+    return math.degrees(math.acos(tr))
+
+
+def test_compute_clamped_clavicle_2dof_swing_np() -> None:
+    I3 = np.eye(3, dtype=np.float64)
+
+    for side in ("L", "R"):
+        sgn = +1.0 if side == "L" else -1.0
+        u0 = np.array([sgn, 0.0, 0.0], dtype=np.float64)
+
+        # 1. Neutral T-pose -> identity
+        R_neu = strat.compute_clamped_clavicle_2dof_swing_np(I3, I3, side)
+        assert np.allclose(R_neu, I3, atol=1e-12)
+
+        # 2. Pure axial twist (-59.6° SMPL-H collar twist or +120°) -> completely annihilated (exact I3)
+        for twist_deg in (-59.6, +45.0, +120.0):
+            R_tw = _rot_axis_angle_np((1.0, 0.0, 0.0), twist_deg)
+            R_out = strat.compute_clamped_clavicle_2dof_swing_np(I3, R_tw, side, gain=1.0)
+            assert np.allclose(R_out, I3, atol=1e-12)
+
+        # 3. Pure elevation (+30° upward) with gain=0.5 -> +15° elevation, 0° twist
+        R_elev30 = _rot_axis_angle_np((0.0, -1.0, 0.0), sgn * 30.0)
+        R_out = strat.compute_clamped_clavicle_2dof_swing_np(I3, R_elev30, side, gain=0.5)
+        assert np.allclose(R_out.T @ R_out, I3, atol=1e-10)
+        assert np.linalg.det(R_out) == pytest.approx(1.0, abs=1e-10)
+        u_out = R_out @ u0
+        assert math.degrees(math.asin(float(u_out[2]))) == pytest.approx(15.0, abs=1e-6)
+        assert abs(float(u_out[1])) < 1e-10
+        assert _measure_axial_twist_deg_np(R_out, u0) < 1e-6
+
+        # 4. Extreme elevation (+60°) & depression (-40°) clamp cleanly to [-6°, +22°]
+        R_hi = _rot_axis_angle_np((0.0, -1.0, 0.0), sgn * 60.0)
+        u_hi = strat.compute_clamped_clavicle_2dof_swing_np(I3, R_hi, side, gain=1.0) @ u0
+        assert math.degrees(math.asin(float(u_hi[2]))) == pytest.approx(22.0, abs=1e-6)
+
+        R_lo = _rot_axis_angle_np((0.0, -1.0, 0.0), sgn * -40.0)
+        u_lo = strat.compute_clamped_clavicle_2dof_swing_np(I3, R_lo, side, gain=1.0) @ u0
+        assert math.degrees(math.asin(float(u_lo[2]))) == pytest.approx(-6.0, abs=1e-6)
+
+        # 5. Extreme protraction (+60° forward toward -Y) & retraction (-50° toward +Y) clamp to [-15°, +20°]
+        R_pro = _rot_axis_angle_np((0.0, 0.0, 1.0), -sgn * 60.0)
+        u_pro = strat.compute_clamped_clavicle_2dof_swing_np(I3, R_pro, side, gain=1.0) @ u0
+        assert math.degrees(math.atan2(-float(u_pro[1]), sgn * float(u_pro[0]))) == pytest.approx(20.0, abs=1e-6)
+
+        R_ret = _rot_axis_angle_np((0.0, 0.0, 1.0), sgn * 50.0)
+        u_ret = strat.compute_clamped_clavicle_2dof_swing_np(I3, R_ret, side, gain=1.0) @ u0
+        assert math.degrees(math.atan2(-float(u_ret[1]), sgn * float(u_ret[0]))) == pytest.approx(-15.0, abs=1e-6)
+
+        # 6. Torso frame invariance + combined 2-DOF + -59.6° axial twist -> strictly 0° twist
+        R_sp3 = _rot_axis_angle_np((0.2, 0.4, 0.9), 47.0)
+        R_rel = (
+            _rot_axis_angle_np((0.0, -1.0, 0.0), sgn * 24.0)
+            @ _rot_axis_angle_np((0.0, 0.0, 1.0), -sgn * 18.0)
+            @ _rot_axis_angle_np((1.0, 0.0, 0.0), -59.6)
+        )
+        R_from_world = strat.compute_clamped_clavicle_2dof_swing_np(R_sp3, R_sp3 @ R_rel, side, gain=0.6)
+        R_from_local = strat.compute_clamped_clavicle_2dof_swing_np(I3, R_rel, side, gain=0.6)
+        assert np.allclose(R_from_world, R_from_local, atol=1e-10)
+        assert _measure_axial_twist_deg_np(R_from_world, u0) < 1e-6
+
+    # Scale invariance (REV-1): cm-scaled (0.01) source matrices produce identical swing to unit SO(3)
+    R_e30 = _rot_axis_angle_np((0.0, -1.0, 0.0), 30.0)
+    R_unit = strat.compute_clamped_clavicle_2dof_swing_np(I3, R_e30, "L", gain=0.5)
+    R_cm = strat.compute_clamped_clavicle_2dof_swing_np(0.01 * I3, 0.01 * R_e30, "L", gain=0.5)
+    assert np.allclose(R_cm, R_unit, atol=1e-10)
+
+    # Invalid direct-caller inputs fail closed (REV-7)
+    with pytest.raises(ValueError, match="side"):
+        strat.compute_clamped_clavicle_2dof_swing_np(I3, I3, "C")
+    with pytest.raises(ValueError, match="finite"):
+        strat.compute_clamped_clavicle_2dof_swing_np(np.full((3, 3), np.nan), I3, "L")
+    with pytest.raises(ValueError, match="Degenerate"):
+        strat.compute_clamped_clavicle_2dof_swing_np(I3, np.zeros((3, 3)), "L")
+    for bad_g in (0.0, -0.5, 2.0, True, float("nan")):
+        with pytest.raises(ValueError, match="clavicle_gain"):
+            strat.compute_clamped_clavicle_2dof_swing_np(I3, I3, "L", gain=bad_g)
+    for bad_lim in ([20.0, 10.0], [-95.0, 20.0], [float("nan"), 10.0], [True, 10.0]):
+        with pytest.raises(ValueError, match="elev_limits_deg"):
+            strat.compute_clamped_clavicle_2dof_swing_np(I3, I3, "L", elev_limits_deg=bad_lim)

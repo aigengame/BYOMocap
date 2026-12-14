@@ -393,3 +393,22 @@ def test_cli_mutual_exclusivity_rejects_bad_combinations(tmp_path: Path) -> None
     with pytest.raises(SystemExit) as exc:
         rfbx._load_clip_configs_from_args(args_exp, ap)
     assert exc.value.code == 2
+
+
+def test_cli_clavicle_mode_replaces_legacy_retarget_clavicles() -> None:
+    ap = rfbx.build_arg_parser()
+    for mode in ("auto_rig", "shrug", "source_2dof"):
+        args = ap.parse_args(["--blend-in", "rig.blend", "--fbx", "clip.fbx", "--clavicle-mode", mode])
+        cfgs = rfbx._load_clip_configs_from_args(args, ap)
+        assert cfgs[0]["clavicle_mode"] == mode
+
+    # Legacy CLI flag --retarget-clavicles is removed pre-v1.0
+    with pytest.raises(SystemExit) as exc:
+        ap.parse_args(["--blend-in", "rig.blend", "--fbx", "clip.fbx", "--retarget-clavicles"])
+    assert exc.value.code == 2
+
+    # Legacy JSON keys fail closed in validate_clip_config
+    with pytest.raises(ValueError, match="Deprecated legacy"):
+        rfbx.validate_clip_config({"fbx": "clip.fbx", "retarget_clavicles": True})
+    with pytest.raises(ValueError, match="clavicle_mode"):
+        rfbx.validate_clip_config({"fbx": "clip.fbx", "posture_modifiers": ["clavicle_shrug"]})

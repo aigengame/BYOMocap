@@ -61,7 +61,8 @@
     "use_video_pitch": false,
     "plant_both_feet": false,
     "use_foot_contact_grounding": true,
-    "posture_modifiers": ["clavicle_shrug", "overhead_torso_align", "weapon_floor_clamp"],
+    "clavicle_mode": "shrug",
+    "posture_modifiers": ["overhead_torso_align", "weapon_floor_clamp"],
     "gate4_contract": "vertical_cleave",
     "notes": "Commercial-clean GEM-SOMA pure-3D leap slam example (zero external 2D video jump/pitch priors; speed-adaptive zero-phase denoise + native foot_contact_prob C1 grounding brings min_sole_cm within Gate-4 bounds while preserving airborne leap arc)."
   }
