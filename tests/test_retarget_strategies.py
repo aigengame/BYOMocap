@@ -472,6 +472,29 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
     assert strat.resolve_clavicle_def_bones({}) == {"L": "DEF-clavicle.L", "R": "DEF-clavicle.R"}
 
 
+def test_testrig54_profile_strict_subset_of_byorig64() -> None:
+    """TestRig54 (`biped_arp_staff.json`) must match BYORig64 (`biped_byorig_staff.json`) on all shared contract keys."""
+    byorig_p = json.loads((REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig_staff.json").read_text(encoding="utf-8"))
+    testrig_p = json.loads((REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json").read_text(encoding="utf-8"))
+    shared_contract_keys = (
+        "archetype",
+        "armature_name",
+        "weapon_mesh_name",
+        "character_mesh_prefix",
+        "root_ctrl",
+        "footwear_meshes",
+        "ctrl_prefixes",
+        "weapon_spec",
+        "ctrl_bones",
+        "def_bones",
+        "engine_contract",
+    )
+    for k in shared_contract_keys:
+        assert testrig_p[k] == byorig_p[k], f"TestRig54 vs BYORig64 RigProfile drift on key {k!r}"
+    assert set(byorig_p.keys()) - set(testrig_p.keys()) == {"clavicle_auto_bones"}
+    assert set(testrig_p.keys()) - set(byorig_p.keys()) == set()
+
+
 def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4_strict() -> None:
     reg = strat.create_default_registry()
 
