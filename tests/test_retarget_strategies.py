@@ -372,11 +372,104 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
             assert "weapon_axis_source" not in item
             rfbx.validate_clip_config(item, registry=reg)
 
-    # Verify bundled RigProfiles use weapon_socket (zero weapon_bone drift)
-    for prof_name in ("biped_byorig_staff.json", "biped_arp_staff.json", "biped_mixamo_template.json"):
+    # Verify all bundled RigProfiles conform to BYORig#33 22-bone contract (zero smpl_to_ctrl / weapon_bone)
+    expected_ctrl_keys = [
+        "hips", "spine.001", "spine.002", "spine.003", "neck", "head",
+        "clavicle.L", "upper_arm.L", "forearm.L", "hand.L",
+        "clavicle.R", "upper_arm.R", "forearm.R", "hand.R",
+        "thigh.L", "shin.L", "foot.L", "toe.L",
+        "thigh.R", "shin.R", "foot.R", "toe.R",
+    ]
+    expected_def_keys = [
+        "root", "hips", "chest",
+        "clavicle.L", "upper_arm.L", "forearm.L", "hand.L",
+        "clavicle.R", "upper_arm.R", "forearm.R", "hand.R",
+        "thigh.L", "shin.L", "foot.L",
+        "thigh.R", "shin.R", "foot.R",
+    ]
+    for prof_name in (
+        "biped_byorig_staff.json",
+        "biped_arp_staff.json",
+        "biped_arp_native.json",
+        "biped_mixamo_template.json",
+    ):
         p_data = json.loads((REPO_ROOT / "configs" / "rig_profiles" / prof_name).read_text(encoding="utf-8"))
-        assert "weapon_bone" not in p_data["weapon_spec"]
-        assert strat.resolve_weapon_spec(p_data).weapon_socket == "DEF-weapon_root"
+        strat.validate_rig_profile_contract(p_data, source=prof_name)
+        assert "smpl_to_ctrl" not in p_data
+        assert list(p_data["ctrl_bones"].keys()) == expected_ctrl_keys
+        assert list(p_data["def_bones"].keys()) == expected_def_keys
+        assert "body_ctrl" in p_data["ctrl_prefixes"]
+        if prof_name == "biped_mixamo_template.json":
+            # Standard Mixamo has no separate Root bone; root_ctrl must NOT alias hips
+            assert not p_data.get("root_ctrl")
+            assert "engine_contract" in p_data
+        else:
+            assert p_data.get("root_ctrl")
+            assert p_data["root_ctrl"] != p_data["ctrl_bones"]["hips"]
+        if prof_name != "biped_arp_native.json":
+            assert "weapon_bone" not in p_data["weapon_spec"]
+            assert strat.resolve_weapon_spec(p_data).weapon_socket == "DEF-weapon_root"
+        if prof_name == "biped_byorig_staff.json":
+            assert strat.resolve_clavicle_auto_bones(p_data) == {
+                "L": "MCH-clavicle_auto.L",
+                "R": "MCH-clavicle_auto.R",
+            }
+        else:
+            assert "clavicle_auto_bones" not in p_data
+            assert strat.resolve_clavicle_auto_bones(p_data) == {}
+
+    # Fail-closed RigProfile contract validation: legacy smpl_to_ctrl, weapon_bone, non-dict / empty values, partial clavicle_auto_bones
+    with pytest.raises(ValueError, match="smpl_to_ctrl"):
+        strat.validate_rig_profile_contract({"name": "legacy", "smpl_to_ctrl": {"0": "CTRL-hips"}})
+    with pytest.raises(ValueError, match="weapon_socket"):
+        strat.validate_rig_profile_contract({"weapon_spec": {"weapon_bone": "DEF-weapon_root"}})
+    for bad_prof in (
+        {"ctrl_bones": ["CTRL-hips"]},
+        {"def_bones": "DEF-hips"},
+        {"ctrl_prefixes": ["CTRL-"]},
+        {"engine_contract": "invalid"},
+        {"root_ctrl": 123},
+        {"ctrl_bones": {"hips": None}},
+        {"ctrl_bones": {"hips": 123}},
+        {"ctrl_bones": {"hips": ""}},
+        {"ctrl_bones": {"hips": "   "}},
+        {"def_bones": {"clavicle.L": None}},
+        {"def_bones": {"clavicle.L": "  "}},
+        {"ctrl_prefixes": {"body_ctrl": 42}},
+        {"engine_contract": {"def_prefix": 99}},
+    ):
+        with pytest.raises(ValueError):
+            strat.validate_rig_profile_contract(bad_prof)
+    for bad_clav in (
+        ["MCH-clavicle_auto.L", "MCH-clavicle_auto.R"],
+        {"C": "MCH-clavicle_auto.C"},
+        {"L": "", "R": "MCH-clavicle_auto.R"},
+        {"L": "   ", "R": "MCH-clavicle_auto.R"},
+        {"L": "MCH-clavicle_auto.L"},
+        {"R": "MCH-clavicle_auto.R"},
+    ):
+        with pytest.raises(ValueError, match="clavicle_auto_bones"):
+            strat.validate_rig_profile_contract({"clavicle_auto_bones": bad_clav})
+    assert strat.resolve_clavicle_auto_bones({"clavicle_auto_bones": {}}) == {}
+    assert strat.resolve_clavicle_auto_bones(
+        {"clavicle_auto_bones": {"L": " MCH-auto.L ", "R": "\tMCH-auto.R\n"}}
+    ) == {"L": "MCH-auto.L", "R": "MCH-auto.R"}
+    assert strat.resolve_clavicle_ctrl_bones(
+        {"ctrl_bones": {"clavicle.L": " c_clav.l ", "clavicle.R": "c_clav.r"}}
+    ) == {"L": "c_clav.l", "R": "c_clav.r"}
+    assert strat.resolve_clavicle_ctrl_bones({"ctrl_prefixes": {"body_ctrl": ""}}) == {
+        "L": "clavicle.L",
+        "R": "clavicle.R",
+    }
+    assert strat.resolve_clavicle_ctrl_bones({}) == {"L": "CTRL-clavicle.L", "R": "CTRL-clavicle.R"}
+    assert strat.resolve_clavicle_def_bones(
+        {"def_bones": {"clavicle.L": " d_clav.l ", "clavicle.R": "d_clav.r"}}
+    ) == {"L": "d_clav.l", "R": "d_clav.r"}
+    assert strat.resolve_clavicle_def_bones({"engine_contract": {"def_prefix": ""}}) == {
+        "L": "clavicle.L",
+        "R": "clavicle.R",
+    }
+    assert strat.resolve_clavicle_def_bones({}) == {"L": "DEF-clavicle.L", "R": "DEF-clavicle.R"}
 
 
 def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4_strict() -> None:

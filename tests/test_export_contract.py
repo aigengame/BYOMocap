@@ -451,3 +451,40 @@ def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:
         bad_prof_p.write_text(json.dumps({"export_names": {"anims": bad_anims}}), encoding="utf-8")
         with pytest.raises(ValueError):
             nmod._resolve_profile_export_names(str(bad_prof_p))
+
+
+def test_ik_core_load_rig_profile_validates_fail_closed_and_strips_ctrl_bones(tmp_path: Path) -> None:
+    ik_mod, _ = _load_ik_core_with_mock_bpy([], [])
+
+    # Valid profile strips bone names and preserves topological parent-before-child order
+    good_p = tmp_path / "good_prof.json"
+    good_p.write_text(
+        json.dumps(
+            {
+                "name": "good",
+                "ctrl_bones": {"upper_arm.L": " CTRL-upper_arm.L ", "clavicle.L": " CTRL-clavicle.L ", "hips": " CTRL-hips "},
+            }
+        ),
+        encoding="utf-8",
+    )
+    ik_mod.load_rig_profile(str(good_p))
+    assert ik_mod.CANONICAL_BODY_MAP == [
+        ("hips", "CTRL-hips"),
+        ("clavicle.L", "CTRL-clavicle.L"),
+        ("upper_arm.L", "CTRL-upper_arm.L"),
+    ]
+
+    # Fail-closed rejections: legacy smpl_to_ctrl, partial clavicle_auto_bones, non-string/empty ctrl_bones
+    for idx, bad_payload in enumerate(
+        (
+            {"smpl_to_ctrl": {"0": "CTRL-hips"}},
+            {"clavicle_auto_bones": {"L": "MCH-clavicle_auto.L"}},
+            {"ctrl_bones": {"hips": None}},
+            {"ctrl_bones": {"hips": "   "}},
+            {"ctrl_prefixes": {"body_ctrl": 42}},
+        )
+    ):
+        bad_p = tmp_path / f"bad_prof_{idx}.json"
+        bad_p.write_text(json.dumps(bad_payload), encoding="utf-8")
+        with pytest.raises(ValueError):
+            ik_mod.load_rig_profile(str(bad_p))

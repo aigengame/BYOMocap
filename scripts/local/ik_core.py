@@ -19,6 +19,7 @@ if _IK_CORE_DIR not in sys.path:
     sys.path.insert(0, _IK_CORE_DIR)
 
 import motion_contract as mc
+import retarget_strategies as strat
 
 # SMPL 22-joint parent indices: 0=Pelvis, 1..21 correspond to body_pose[0..20]
 SMPL_PARENTS = list(mc.SMPL22_PARENTS)
@@ -32,32 +33,10 @@ R_GV2BL = Matrix((
 R_GV2BL_T = R_GV2BL.transposed()
 
 DEFAULT_CANONICAL_BODY_MAP: list[tuple[str, str]] = [
-    ("hips", "CTRL-hips"),
-    ("spine.001", "CTRL-spine.001"),
-    ("spine.002", "CTRL-spine.002"),
-    ("spine.003", "CTRL-spine.003"),
-    ("neck", "CTRL-neck"),
-    ("head", "CTRL-head"),
-    ("thigh.L", "CTRL-thigh.L"),
-    ("shin.L", "CTRL-shin.L"),
-    ("foot.L", "CTRL-foot.L"),
-    ("toe.L", "CTRL-toe.L"),
-    ("thigh.R", "CTRL-thigh.R"),
-    ("shin.R", "CTRL-shin.R"),
-    ("foot.R", "CTRL-foot.R"),
-    ("toe.R", "CTRL-toe.R"),
-    ("upper_arm.L", "CTRL-upper_arm.L"),
-    ("forearm.L", "CTRL-forearm.L"),
-    ("hand.L", "CTRL-hand.L"),
-    ("upper_arm.R", "CTRL-upper_arm.R"),
-    ("forearm.R", "CTRL-forearm.R"),
-    ("hand.R", "CTRL-hand.R"),
+    (cj, f"CTRL-{cj}") for cj in mc.CANONICAL_JOINT_NAMES
 ]
 
-DEFAULT_BODY_MAP = [(mc.CANONICAL_TO_SMPL_INDEX[cj], bn) for cj, bn in DEFAULT_CANONICAL_BODY_MAP]
-
 CANONICAL_BODY_MAP: list[tuple[str, str]] = list(DEFAULT_CANONICAL_BODY_MAP)
-BODY_MAP = list(DEFAULT_BODY_MAP)
 DEFAULT_GRIP_RADIUS_M = 0.019  # Default fallback grip radius when RigProfile omits weapon_spec.grip_radius_m
 
 HAND_PRESETS = {
@@ -93,6 +72,7 @@ HAND_PRESETS = {
 
 
 def load_rig_profile(path: str | None) -> dict:
+    resolved_path = ""
     if path:
         resolved_path = path
         if not os.path.isfile(resolved_path):
@@ -108,7 +88,13 @@ def load_rig_profile(path: str | None) -> dict:
             "armature_name": "",
             "weapon_mesh_name": "",
             "character_mesh_prefix": "",
+            "root_ctrl": "CTRL-root",
             "footwear_meshes": {"L": "", "R": ""},
+            "ctrl_prefixes": {
+                "body_ctrl": "CTRL-",
+                "finger_ctrl": "CTRL-",
+                "finger_def": "DEF-",
+            },
             "weapon_spec": {
                 "length_m": 2.14,
                 "grip_radius_m": DEFAULT_GRIP_RADIUS_M,
@@ -118,37 +104,20 @@ def load_rig_profile(path: str | None) -> dict:
                 "mch_grip_l_bone": "MCH-grip.L",
             },
             "ctrl_bones": dict(DEFAULT_CANONICAL_BODY_MAP),
-            "smpl_to_ctrl": {str(k): v for k, v in DEFAULT_BODY_MAP},
         }
-    global BODY_MAP, CANONICAL_BODY_MAP
+    strat.validate_rig_profile_contract(prof, source=resolved_path or "<default>")
+    global CANONICAL_BODY_MAP
     if "ctrl_bones" in prof and isinstance(prof["ctrl_bones"], dict):
         # Always preserve topological parent-before-child order from CANONICAL_JOINT_NAMES
         # regardless of JSON key order, because set_pose_bone_world_rot() reads parent world matrices.
         raw_ctrl = prof["ctrl_bones"]
         CANONICAL_BODY_MAP = [
-            (cj, str(raw_ctrl[cj]))
+            (cj, raw_ctrl[cj].strip())
             for cj in mc.CANONICAL_JOINT_NAMES
             if cj in raw_ctrl
         ]
-        BODY_MAP = [
-            (mc.CANONICAL_TO_SMPL_INDEX[cj], bn)
-            for cj, bn in CANONICAL_BODY_MAP
-            if cj in mc.CANONICAL_TO_SMPL_INDEX
-        ]
-    elif "smpl_to_ctrl" in prof and isinstance(prof["smpl_to_ctrl"], dict):
-        smpl_by_int = {int(k): str(v) for k, v in prof["smpl_to_ctrl"].items()}
-        CANONICAL_BODY_MAP = [
-            (cj, smpl_by_int[mc.CANONICAL_TO_SMPL_INDEX[cj]])
-            for cj in mc.CANONICAL_JOINT_NAMES
-            if mc.CANONICAL_TO_SMPL_INDEX[cj] in smpl_by_int
-        ]
-        BODY_MAP = [
-            (mc.CANONICAL_TO_SMPL_INDEX[cj], bn)
-            for cj, bn in CANONICAL_BODY_MAP
-        ]
     else:
         CANONICAL_BODY_MAP = list(DEFAULT_CANONICAL_BODY_MAP)
-        BODY_MAP = list(DEFAULT_BODY_MAP)
     return prof
 
 
@@ -233,6 +202,7 @@ def compute_rest_alignment(arm, body_map=None) -> dict:
         "shin.R": Vector((0.0, 0.0, -1.0)),
         "foot.R": Vector((0.0, -1.0, 0.0)),
         "toe.R": Vector((0.0, -1.0, 0.0)),
+        # Arm chain only: clavicles intentionally keep neutral M_align = R_rest (R_sp3.T @ R_clav == I in both T/A-pose)
         "upper_arm.L": Vector((+1.0, 0.0, 0.0)),
         "forearm.L": Vector((+1.0, 0.0, 0.0)),
         "hand.L": Vector((+1.0, 0.0, 0.0)),

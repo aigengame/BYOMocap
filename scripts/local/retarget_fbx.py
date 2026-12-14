@@ -20,7 +20,7 @@ Capabilities:
   4. Selective per-foot 2-bone leg IK grounding & stance-foot XY plant lock
      (`--foot-ik none | ground | plant-lock`) to eliminate foot skating across leg proportions.
   5. Four arm retargeting modes (`--arm-mode fk | ik-hand | weapon-carry | weapon-2hand`):
-     - `fk`: Pure FK with 0° forearm twist & `MCH-clavicle_auto` protection.
+     - `fk`: Pure FK with 0° forearm twist & clavicle auto-follow protection (via `RigProfile["clavicle_auto_bones"]` / `--retarget-clavicles`).
      - `ik-hand`: Proportional torso-relative 2-bone arm IK + chest clearance for unarmed actions.
      - `weapon-carry`: Single-hand weapon carry driving `CTRL-weapon` with thigh clearance & wrist clamp.
      - `weapon-2hand`: Two-handed weapon-first coupled IK reusing `ik_core.place_weapon_and_solve_hands()`.
@@ -63,6 +63,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import motion_contract as mc  # noqa: E402
 import retarget_strategies as strat  # noqa: E402
 
 DEFAULT_SOURCE_PROFILE_PATH = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
@@ -74,30 +75,7 @@ VALID_FOOT_IK_MODES = strat.VALID_FOOT_IK_MODES
 VALID_WEAPON_STRATEGIES = strat.BUILTIN_WEAPON_STRATEGIES
 VALID_HAND_PRESETS = strat.VALID_HAND_PRESETS
 
-CANONICAL_BODY_KEYS: tuple[str, ...] = (
-    "hips",
-    "spine.001",
-    "spine.002",
-    "spine.003",
-    "neck",
-    "head",
-    "thigh.L",
-    "shin.L",
-    "foot.L",
-    "toe.L",
-    "thigh.R",
-    "shin.R",
-    "foot.R",
-    "toe.R",
-    "clavicle.L",
-    "upper_arm.L",
-    "forearm.L",
-    "hand.L",
-    "clavicle.R",
-    "upper_arm.R",
-    "forearm.R",
-    "hand.R",
-)
+CANONICAL_BODY_KEYS: tuple[str, ...] = mc.CANONICAL_JOINT_NAMES
 
 CANONICAL_FINGER_KEYS: tuple[str, ...] = tuple(
     f"{fname}.{seg:02d}.{side}"
@@ -105,29 +83,6 @@ CANONICAL_FINGER_KEYS: tuple[str, ...] = tuple(
     for fname in ("thumb", "index", "middle", "ring", "pinky")
     for seg in (1, 2, 3)
 )
-
-SMPL_KEY_TO_INDEX: dict[str, str] = {
-    "hips": "0",
-    "spine.001": "3",
-    "spine.002": "6",
-    "spine.003": "9",
-    "neck": "12",
-    "head": "15",
-    "thigh.L": "1",
-    "shin.L": "4",
-    "foot.L": "7",
-    "toe.L": "10",
-    "thigh.R": "2",
-    "shin.R": "5",
-    "foot.R": "8",
-    "toe.R": "11",
-    "upper_arm.L": "16",
-    "forearm.L": "18",
-    "hand.L": "20",
-    "upper_arm.R": "17",
-    "forearm.R": "19",
-    "hand.R": "21",
-}
 
 REQUIRED_BODY_KEYS: tuple[str, ...] = (
     "hips",
@@ -281,32 +236,33 @@ def resolve_target_ctrl_bone(
     available_target_bones: Iterable[str],
 ) -> str | None:
     """Resolve a canonical body/finger/root key to a target rig control bone name."""
+    strat.validate_rig_profile_contract(rig_profile)
     avail_set = set(available_target_bones)
 
     if canon_key == "root":
         rc = rig_profile.get("root_ctrl")
-        if rc and rc in avail_set:
-            return rc
+        if isinstance(rc, str) and rc.strip() and rc.strip() in avail_set:
+            return rc.strip()
         if "CTRL-root" in avail_set:
             return "CTRL-root"
         return None
 
     ctrl_bones = rig_profile.get("ctrl_bones") or {}
-    if canon_key in ctrl_bones and ctrl_bones[canon_key] in avail_set:
-        return ctrl_bones[canon_key]
+    if canon_key in ctrl_bones:
+        cand_ctrl = ctrl_bones[canon_key].strip()
+        if cand_ctrl in avail_set:
+            return cand_ctrl
 
     finger_bones = rig_profile.get("finger_bones") or {}
-    if canon_key in finger_bones and finger_bones[canon_key] in avail_set:
-        return finger_bones[canon_key]
-
-    smpl_idx = SMPL_KEY_TO_INDEX.get(canon_key)
-    smpl_map = rig_profile.get("smpl_to_ctrl") or {}
-    if smpl_idx and smpl_idx in smpl_map and smpl_map[smpl_idx] in avail_set:
-        return smpl_map[smpl_idx]
+    if canon_key in finger_bones and isinstance(finger_bones[canon_key], str):
+        cand_finger = finger_bones[canon_key].strip()
+        if cand_finger in avail_set:
+            return cand_finger
 
     prefixes = rig_profile.get("ctrl_prefixes") or {}
     is_finger = canon_key in CANONICAL_FINGER_KEYS
-    pref = prefixes.get("finger_ctrl", "CTRL-") if is_finger else prefixes.get("body_ctrl", "CTRL-")
+    raw_pref = prefixes.get("finger_ctrl") if is_finger else prefixes.get("body_ctrl")
+    pref = raw_pref if isinstance(raw_pref, str) else "CTRL-"
     cand = f"{pref}{canon_key}"
     if cand in avail_set:
         return cand
@@ -1020,6 +976,7 @@ def retarget_fbx_action(
     bpy, Vector, Matrix, Euler, Quaternion, base = _import_blender_deps()
     reg = registry if registry is not None else strat.create_default_registry()
     cfg = validate_clip_config(cfg, registry=reg)
+    strat.validate_rig_profile_contract(rig_profile)
     weapon_spec = strat.resolve_weapon_spec(rig_profile)
     fbx_path = os.path.abspath(str(cfg["fbx"]))
     if not os.path.isfile(fbx_path):
@@ -2153,7 +2110,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=f"Left hand preset when --finger-mode preset ({', '.join(VALID_HAND_PRESETS)}; mode-aware default if omitted)",
     )
     ap.add_argument("--loop-seamless", action="store_true", help="Blend tail frames to match frame 0 for seamless looping")
-    ap.add_argument("--retarget-clavicles", action="store_true", help="Retarget source clavicles instead of zeroing for MCH-clavicle_auto")
+    ap.add_argument("--retarget-clavicles", action="store_true", help="Retarget source clavicles instead of zeroing for auto-clavicle rigs (see RigProfile.clavicle_auto_bones)")
     ap.add_argument("--plant-both-feet", action="store_true", help="Pin both feet to floor on every frame when --foot-ik ground")
 
     # Save / Export / Telemetry options (matches retarget_coupled_ik.py contract)
