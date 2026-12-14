@@ -21,6 +21,7 @@ DDD Ubiquitous Language (shared across AI-video & FBX retargeters):
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import importlib.util
 import math
 import os
@@ -35,6 +36,15 @@ _STRAT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _STRAT_DIR not in sys.path:
     sys.path.insert(0, _STRAT_DIR)
 
+from contract_schemas import (
+    DEFAULT_PURE_LBS_MAX_WEIGHTS as DEFAULT_PURE_LBS_MAX_WEIGHTS,
+    DEFAULT_WEAPON_RAIL_SLIDE_RATIO as DEFAULT_WEAPON_RAIL_SLIDE_RATIO,
+    MAX_WEAPON_RAIL_SLIDE_RATIO as MAX_WEAPON_RAIL_SLIDE_RATIO,
+    EngineContract as EngineContract,
+    RigProfile as RigProfile,
+    WeaponSpec as WeaponSpec,
+    compute_grip_local_y_bounds as compute_grip_local_y_bounds,
+)
 import motion_filters as mf
 
 # ---------------------------------------------------------------------------
@@ -326,24 +336,7 @@ BUILTIN_GATE4_CONTRACTS: tuple[str, ...] = tuple(DEFAULT_GATE4_CONTRACTS.keys())
 # ---------------------------------------------------------------------------
 # Pure-Python Domain Value Objects & Scoped Solver State
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class WeaponSpec:
-    """Resolved weapon dimensions & rig bone names sourced strictly from `RigProfile["weapon_spec"]`."""
-
-    enabled: bool = True
-    length_m: float = 2.14
-    grip_radius_m: float = 0.019
-    grip_l_rest_offset_y: float = 0.28
-    weapon_socket: str = "DEF-weapon_root"
-    ctrl_weapon_bone: str = "CTRL-weapon"
-    mch_grip_r_bone: str = "MCH-grip.R"
-    mch_grip_l_bone: str = "MCH-grip.L"
-
-    @property
-    def half_length_m(self) -> float:
-        return self.length_m * 0.5
+# Note: `WeaponSpec`, `EngineContract`, and `RigProfile` live in `contract_schemas.py` (re-exported above).
 
 
 @dataclass
@@ -394,149 +387,60 @@ class WeaponTrajectoryPlan:
 # ---------------------------------------------------------------------------
 
 
-def resolve_weapon_spec(rig_profile: dict | None) -> WeaponSpec:
-    """Extract canonical `WeaponSpec` from a `RigProfile` dict without hardcoded magic literals."""
-    ws_raw = (rig_profile or {}).get("weapon_spec")
-    if ws_raw is not None and not isinstance(ws_raw, dict):
-        raise ValueError(f"weapon_spec must be a dict, got {type(ws_raw).__name__}")
-    ws = ws_raw or {}
-    if "weapon_bone" in ws:
-        raise ValueError(
-            "Legacy key 'weapon_spec.weapon_bone' is no longer supported; use 'weapon_spec.weapon_socket'."
-        )
-    enabled = bool(ws.get("enabled", True))
-    raw_len = ws.get("length_m", 2.14)
-    raw_rad = ws.get("grip_radius_m", 0.019)
-    if isinstance(raw_len, bool) or not isinstance(raw_len, (int, float)):
-        raise ValueError(f"weapon_spec.length_m must be positive finite number, got {raw_len!r}")
-    if isinstance(raw_rad, bool) or not isinstance(raw_rad, (int, float)):
-        raise ValueError(f"weapon_spec.grip_radius_m must be positive finite number, got {raw_rad!r}")
-    length_m = float(raw_len)
-    grip_radius_m = float(raw_rad)
-    if not math.isfinite(length_m) or length_m <= 0.0:
-        raise ValueError(f"weapon_spec.length_m must be positive, got {length_m}")
-    if not math.isfinite(grip_radius_m) or grip_radius_m <= 0.0:
-        raise ValueError(f"weapon_spec.grip_radius_m must be positive, got {grip_radius_m}")
-    weapon_socket = str(ws.get("weapon_socket") or "").strip() or "DEF-weapon_root"
-    return WeaponSpec(
-        enabled=enabled,
-        length_m=length_m,
-        grip_radius_m=grip_radius_m,
-        grip_l_rest_offset_y=float(ws.get("grip_l_rest_offset_y", 0.28)),
-        weapon_socket=weapon_socket,
-        ctrl_weapon_bone=str(ws.get("ctrl_weapon_bone") or "").strip() or "CTRL-weapon",
-        mch_grip_r_bone=str(ws.get("mch_grip_r_bone") or "").strip() or "MCH-grip.R",
-        mch_grip_l_bone=str(ws.get("mch_grip_l_bone") or "").strip() or "MCH-grip.L",
-    )
+def resolve_weapon_spec(rig_profile: RigProfile | Mapping[str, Any] | None) -> WeaponSpec:
+    """Extract canonical `WeaponSpec` from a `RigProfile` (or raw dict) without hardcoded staff fallbacks."""
+    if isinstance(rig_profile, RigProfile):
+        return rig_profile.weapon_spec
+    if rig_profile is None:
+        return WeaponSpec(enabled=False)
+    if not isinstance(rig_profile, Mapping):
+        raise ValueError(f"RigProfile must be a RigProfile or dict, got {type(rig_profile).__name__}.")
+    if "weapon_spec" not in rig_profile:
+        return WeaponSpec(enabled=False)
+    return WeaponSpec.from_dict(rig_profile["weapon_spec"], default_enabled=False)
 
 
-def resolve_clavicle_auto_bones(rig_profile: dict | None, *, source: str = "") -> dict[str, str]:
+def resolve_clavicle_auto_bones(
+    rig_profile: RigProfile | Mapping[str, Any] | None, *, source: str = ""
+) -> dict[str, str]:
     """Validate and return optional bilateral `clavicle_auto_bones` (`{'L': ..., 'R': ...}`) or `{}`."""
-    ctx = f" in {source}" if source else ""
-    raw = (rig_profile or {}).get("clavicle_auto_bones")
-    if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        raise ValueError(f"clavicle_auto_bones{ctx} must be a dict, got {type(raw).__name__}.")
-    clean: dict[str, str] = {}
-    for side_k, bone_v in raw.items():
-        if side_k not in ("L", "R"):
-            raise ValueError(f"clavicle_auto_bones{ctx} keys must be 'L' or 'R', got {side_k!r}.")
-        if not isinstance(bone_v, str) or not bone_v.strip():
-            raise ValueError(
-                f"clavicle_auto_bones[{side_k!r}]{ctx} must be a non-empty bone name, got {bone_v!r}."
-            )
-        clean[side_k] = bone_v.strip()
-    if clean and set(clean) != {"L", "R"}:
-        raise ValueError(
-            f"clavicle_auto_bones{ctx} must specify both 'L' and 'R' when non-empty, got {sorted(clean)}."
-        )
-    return clean
-
-
-def resolve_clavicle_ctrl_bones(rig_profile: dict | None) -> dict[str, str]:
-    """Resolve bilateral clavicle control bone names from `RigProfile['ctrl_bones']` or `ctrl_prefixes`."""
-    prof = rig_profile or {}
-    ctrl_bones = prof.get("ctrl_bones") if isinstance(prof.get("ctrl_bones"), dict) else {}
-    prefixes = prof.get("ctrl_prefixes") if isinstance(prof.get("ctrl_prefixes"), dict) else {}
-    raw_pref = prefixes.get("body_ctrl")
-    body_pref = raw_pref if isinstance(raw_pref, str) else "CTRL-"
-    out: dict[str, str] = {}
-    for side in ("L", "R"):
-        val = ctrl_bones.get(f"clavicle.{side}")
-        out[side] = val.strip() if isinstance(val, str) and val.strip() else f"{body_pref}clavicle.{side}"
-    return out
-
-
-def resolve_clavicle_def_bones(rig_profile: dict | None) -> dict[str, str]:
-    """Resolve bilateral clavicle deform bone names from `RigProfile['def_bones']` or `engine_contract`."""
-    prof = rig_profile or {}
-    def_bones = prof.get("def_bones") if isinstance(prof.get("def_bones"), dict) else {}
-    ec = prof.get("engine_contract") if isinstance(prof.get("engine_contract"), dict) else {}
-    raw_pref = ec.get("def_prefix")
-    def_pref = raw_pref if isinstance(raw_pref, str) else "DEF-"
-    out: dict[str, str] = {}
-    for side in ("L", "R"):
-        val = def_bones.get(f"clavicle.{side}")
-        out[side] = val.strip() if isinstance(val, str) and val.strip() else f"{def_pref}clavicle.{side}"
-    return out
-
-
-def validate_rig_profile_contract(rig_profile: dict | None, *, source: str = "") -> dict[str, Any]:
-    """Validate `RigProfile` schema keys and value types fail-closed.
-
-    Checks performed:
-      - Rejects non-dict profiles and legacy `smpl_to_ctrl` / `weapon_spec.weapon_bone` keys.
-      - Requires `ctrl_bones` / `def_bones` (when present) to map non-empty strings to non-empty bone names.
-      - Requires `ctrl_prefixes` / `engine_contract` (when present) to be dicts with string prefix values
-        (explicit empty `""` allowed for prefix-less rigs), and `root_ctrl` (when non-null) to be a string.
-      - Validates `weapon_spec` (when present) and bilateral `clavicle_auto_bones` (`{'L': ..., 'R': ...}`).
-    """
-    ctx = f" in {source}" if source else ""
+    if isinstance(rig_profile, RigProfile):
+        return rig_profile.resolve_clavicle_auto_bones()
     if rig_profile is None:
         return {}
-    if not isinstance(rig_profile, dict):
-        raise ValueError(f"RigProfile{ctx} must be a JSON object, got {type(rig_profile).__name__}.")
-    if "smpl_to_ctrl" in rig_profile:
-        raise ValueError(
-            f"Legacy key 'smpl_to_ctrl'{ctx} is no longer supported; use 22-key canonical 'ctrl_bones'."
-        )
-    root_ctrl = rig_profile.get("root_ctrl")
-    if root_ctrl is not None and not isinstance(root_ctrl, str):
-        raise ValueError(f"root_ctrl{ctx} must be a string, got {type(root_ctrl).__name__}.")
-    for bone_map_field in ("ctrl_bones", "def_bones"):
-        val = rig_profile.get(bone_map_field)
-        if val is not None:
-            if not isinstance(val, dict):
-                raise ValueError(f"{bone_map_field}{ctx} must be a dict, got {type(val).__name__}.")
-            for k, v in val.items():
-                if not isinstance(k, str) or not k.strip():
-                    raise ValueError(f"{bone_map_field}{ctx} keys must be non-empty strings, got {k!r}.")
-                if not isinstance(v, str) or not v.strip():
-                    raise ValueError(
-                        f"{bone_map_field}[{k!r}]{ctx} must be a non-empty bone name, got {v!r}."
-                    )
-    prefixes = rig_profile.get("ctrl_prefixes")
-    if prefixes is not None:
-        if not isinstance(prefixes, dict):
-            raise ValueError(f"ctrl_prefixes{ctx} must be a dict, got {type(prefixes).__name__}.")
-        for k, v in prefixes.items():
-            if not isinstance(k, str) or not k.strip():
-                raise ValueError(f"ctrl_prefixes{ctx} keys must be non-empty strings, got {k!r}.")
-            if not isinstance(v, str):
-                raise ValueError(f"ctrl_prefixes[{k!r}]{ctx} must be a string, got {type(v).__name__}.")
-    ec = rig_profile.get("engine_contract")
-    if ec is not None:
-        if not isinstance(ec, dict):
-            raise ValueError(f"engine_contract{ctx} must be a dict, got {type(ec).__name__}.")
-        if "def_prefix" in ec and ec["def_prefix"] is not None and not isinstance(ec["def_prefix"], str):
-            raise ValueError(
-                f"engine_contract.def_prefix{ctx} must be a string, got {type(ec['def_prefix']).__name__}."
-            )
-    if "weapon_spec" in rig_profile:
-        resolve_weapon_spec(rig_profile)
-    resolve_clavicle_auto_bones(rig_profile, source=source)
-    return rig_profile
+    if not isinstance(rig_profile, Mapping):
+        ctx = f" in {source}" if source else ""
+        raise ValueError(f"RigProfile{ctx} must be a RigProfile or dict, got {type(rig_profile).__name__}.")
+    if "clavicle_auto_bones" not in rig_profile:
+        return {}
+    return RigProfile.from_dict(
+        {"clavicle_auto_bones": rig_profile["clavicle_auto_bones"]}, source=source
+    ).resolve_clavicle_auto_bones()
+
+
+def resolve_clavicle_ctrl_bones(rig_profile: RigProfile | Mapping[str, Any] | None) -> dict[str, str]:
+    """Resolve bilateral clavicle control bone names from `RigProfile['ctrl_bones']` or `ctrl_prefixes`."""
+    if isinstance(rig_profile, RigProfile):
+        return rig_profile.resolve_clavicle_ctrl_bones()
+    if rig_profile is None:
+        return RigProfile().resolve_clavicle_ctrl_bones()
+    return RigProfile.from_dict(rig_profile).resolve_clavicle_ctrl_bones()
+
+
+def resolve_clavicle_def_bones(rig_profile: RigProfile | Mapping[str, Any] | None) -> dict[str, str]:
+    """Resolve bilateral clavicle deform bone names from `RigProfile['def_bones']` or `engine_contract`."""
+    if isinstance(rig_profile, RigProfile):
+        return rig_profile.resolve_clavicle_def_bones()
+    if rig_profile is None:
+        return RigProfile().resolve_clavicle_def_bones()
+    return RigProfile.from_dict(rig_profile).resolve_clavicle_def_bones()
+
+
+def validate_rig_profile_contract(rig_profile: RigProfile | Mapping[str, Any], *, source: str = "") -> RigProfile:
+    """Validate a `RigProfile` fail-closed and return a frozen `RigProfile` dataclass."""
+    if isinstance(rig_profile, RigProfile):
+        return rig_profile
+    return RigProfile.from_dict(rig_profile, source=source)
 
 
 def compute_clamped_clavicle_2dof_swing_np(

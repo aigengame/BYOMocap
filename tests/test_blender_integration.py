@@ -562,8 +562,9 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
         f"""import math, sys, bpy
 sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
 import ik_core as base
+profile = base.load_rig_profile({str(rig_profile)!r})
 arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
-gr = base.measure_curled_grip_data(arm, "R")
+gr = base.measure_curled_grip_data(arm, "R", grip_radius_m=profile.weapon_spec.grip_radius_m)
 arm.animation_data.use_nla = False
 res = {{}}
 for an in ("ci_fbx_carry_roll0", "ci_fbx_carry_roll45"):
@@ -1431,7 +1432,7 @@ import ik_core as base
 
 profile = base.load_rig_profile({str(canonical_profile)!r})
 arm = base.resolve_armature(profile)
-sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"), def_bones=profile.get("def_bones"))
+sole_offsets = base.measure_rest_sole_offsets(arm, profile.footwear_meshes, def_bones=profile.def_bones)
 mw = arm.matrix_world
 
 # Case A (REV-1): Elevated + tilted pelvis with asymmetric w_L=1.0, w_R=0.0 -> swing foot R must not penetrate floor
@@ -1551,7 +1552,7 @@ profile = base.load_rig_profile({str(canonical_profile)!r})
 arm = base.resolve_armature(profile)
 scene = bpy.context.scene
 mw = arm.matrix_world
-sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"), def_bones=profile.get("def_bones"))
+sole_offsets = base.measure_rest_sole_offsets(arm, profile.footwear_meshes, def_bones=profile.def_bones)
 hips_z = {{}}
 sole_r_f1 = {{}}
 for an in ("ci_fc_no_vjump", "ci_fc_with_vjump"):
@@ -1589,7 +1590,7 @@ import ik_core as base
 
 profile = base.load_rig_profile({str(canonical_profile)!r})
 arm = base.resolve_armature(profile)
-sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"), def_bones=profile.get("def_bones"))
+sole_offsets = base.measure_rest_sole_offsets(arm, profile.footwear_meshes, def_bones=profile.def_bones)
 scene = bpy.context.scene
 mw = arm.matrix_world
 res = {{}}
@@ -1640,8 +1641,10 @@ def test_headless_blender_testrig54_byorig64_superset_contract(tmp_path: Path) -
       - All 54 `DEF-*` bone names and `(bone, parent)` edges (incl. `DEF-weapon_root -> DEF-spine.001`)
         are an exact subset of BYORig64's 64-bone `DEF-*` hierarchy (zero non-DEF deform bones),
         and match loaded `biped_arp_staff.json` (`ctrl_bones`, `def_bones`, `weapon_spec`, no auto-clavicle).
-      - `MCH-grip.L/R` carry `LOCAL` `LIMIT_LOCATION` rail constraints (`X=0, Z=0, Y∈[-0.963, +0.963]`)
-        that clamp both positive and negative off-rail displacements in evaluated Pose space.
+      - `MCH-grip.L/R` carry `LOCAL` `LIMIT_LOCATION` rail constraints (`X=0, Z=0`), with `MCH-grip.L`
+        rest-offset-compensated (`[min_m - grip_l_rest_offset_y, max_m - grip_l_rest_offset_y]`) so BOTH
+        grips clamp symmetrically to `weapon_spec.rail_bounds_y` in `CTRL-weapon` space (including unclipped
+        rear grip `s_L = -0.82 m`, closing `#45`), and custom/unarmed `RigProfile` configs drive rig generation.
       - Limb local `+Z` axis alignment matches BYORig64 (`thigh/shin` -> `-Y`, `upper_arm/forearm/hand`
         -> `+Y`, `clavicle/foot/toe` -> `+Z`) on both `DEF-*` and `CTRL-*`.
       - Pure-LBS Armature modifiers (`arm_mod.object == arm`, `use_deform_preserve_volume is False`,
@@ -1708,22 +1711,31 @@ assert actual_def_parents == expected_def_parents, f"DEF tree drift: {{actual_de
 assert all(b.name.startswith("DEF-") for b in deform_bones), "Non-DEF deform bone leaked"
 
 # Cross-check live TestRig54 armature directly against loaded biped_arp_staff.json
-ws = profile["weapon_spec"]
-assert actual_def_parents[ws["weapon_socket"]] == ws["parent_bone"]
+ws = profile.weapon_spec
+assert ws.enabled is True
+assert ws.rail_bounds_y is not None
+assert actual_def_parents[ws.weapon_socket] == ws.parent_bone
 all_bone_names = set(arm.data.bones.keys())
-assert profile["root_ctrl"] in all_bone_names
-for k, bn in profile["ctrl_bones"].items():
+assert profile.root_ctrl in all_bone_names
+assert profile.ctrl_bones is not None and profile.def_bones is not None
+for k, bn in profile.ctrl_bones.items():
     assert bn in all_bone_names, f"ctrl_bones[{{k!r}}]={{bn!r}} missing on TestRig54"
-for k, bn in profile["def_bones"].items():
+for k, bn in profile.def_bones.items():
     assert bn in actual_def_parents, f"def_bones[{{k!r}}]={{bn!r}} missing from TestRig54 DEF tree"
 for wk in ("ctrl_weapon_bone", "mch_grip_r_bone", "mch_grip_l_bone"):
-    assert ws[wk] in all_bone_names, f"weapon_spec[{{wk!r}}]={{ws[wk]!r}} missing on TestRig54"
-assert "clavicle_auto_bones" not in profile
+    wbn = getattr(ws, wk)
+    assert wbn in all_bone_names, f"weapon_spec.{{wk}}={{wbn!r}} missing on TestRig54"
+assert profile.clavicle_auto_bones is None
 assert "MCH-clavicle_auto.L" not in all_bone_names and "MCH-clavicle_auto.R" not in all_bone_names
 
-# 2. Weapon rail LOCAL LIMIT_LOCATION constraint on MCH-grip.L/R — both +Y and -Y bounds (D-2)
-expected_limit = round(max(0.15, float(ws["length_m"]) * 0.45), 4)
-for mch_bn in (ws["mch_grip_l_bone"], ws["mch_grip_r_bone"]):
+# 2. Weapon rail LOCAL LIMIT_LOCATION constraint on MCH-grip.L/R — rest-offset-compensated symmetric rail_bounds_y (#45)
+rail_min_m, rail_max_m = ws.rail_bounds_y
+ctrl_w_rest_inv = arm.data.bones[ws.ctrl_weapon_bone].matrix_local.inverted()
+grip_specs = (
+    (ws.mch_grip_r_bone, 0.0),
+    (ws.mch_grip_l_bone, ws.grip_l_rest_offset_y),
+)
+for mch_bn, rest_off_y in grip_specs:
     pb = arm.pose.bones[mch_bn]
     lims = [c for c in pb.constraints if c.type == "LIMIT_LOCATION"]
     assert len(lims) == 1, f"Expected 1 LIMIT_LOCATION on {{mch_bn}}, got {{len(lims)}}"
@@ -1732,17 +1744,35 @@ for mch_bn in (ws["mch_grip_l_bone"], ws["mch_grip_r_bone"]):
     assert c.use_min_x and c.use_max_x and abs(c.min_x) < 1e-6 and abs(c.max_x) < 1e-6
     assert c.use_min_z and c.use_max_z and abs(c.min_z) < 1e-6 and abs(c.max_z) < 1e-6
     assert c.use_min_y and c.use_max_y
-    assert abs(c.min_y + expected_limit) < 1e-4 and abs(c.max_y - expected_limit) < 1e-4
+    exp_loc_min, exp_loc_max = ws.grip_local_y_bounds(rest_off_y)
+    assert abs(c.min_y - exp_loc_min) < 1e-4, f"{{mch_bn}} min_y={{c.min_y}} != {{exp_loc_min}}"
+    assert abs(c.max_y - exp_loc_max) < 1e-4, f"{{mch_bn}} max_y={{c.max_y}} != {{exp_loc_max}}"
 
-    # Empirical clamp check on both +Y (max_y) and -Y (min_y) with off-rail X/Z
-    rest_mat = arm.data.bones[mch_bn].matrix_local.copy()
-    for probe_loc, exp_y in ((Vector((0.25, +1.50, -0.30)), +expected_limit), (Vector((-0.25, -1.50, +0.30)), -expected_limit)):
+    # Empirical clamp check in CTRL-weapon space on both +Y and -Y overflow with off-rail X/Z
+    for probe_loc, exp_w_y in (
+        (Vector((0.25, +2.00, -0.30)), rail_max_m),
+        (Vector((-0.25, -2.00, +0.30)), rail_min_m),
+    ):
         pb.location = probe_loc
         bpy.context.view_layer.update()
-        eval_loc = (rest_mat.inverted() @ pb.matrix).to_translation()
-        assert abs(eval_loc.x) < 1e-4 and abs(eval_loc.z) < 1e-4, f"{{mch_bn}} leaked off-rail X/Z: {{eval_loc}}"
-        assert abs(eval_loc.y - exp_y) < 1e-4, f"{{mch_bn}} Y not clamped to {{exp_y}}: {{eval_loc}}"
+        eval_in_weapon = (ctrl_w_rest_inv @ pb.matrix).to_translation()
+        assert abs(eval_in_weapon.x) < 1e-4 and abs(eval_in_weapon.z) < 1e-4, (
+            f"{{mch_bn}} leaked off-rail X/Z in CTRL-weapon space: {{eval_in_weapon}}"
+        )
+        assert abs(eval_in_weapon.y - exp_w_y) < 1e-4, (
+            f"{{mch_bn}} CTRL-weapon Y not clamped to {{exp_w_y}}: {{eval_in_weapon}}"
+        )
     pb.location = Vector((0.0, 0.0, 0.0))
+
+# Issue #45 regression probe: rear grip s_L = -0.82 m must NOT be clipped to -0.683 m
+pb_gl = arm.pose.bones[ws.mch_grip_l_bone]
+pb_gl.location = Vector((0.0, -0.82 - ws.grip_l_rest_offset_y, 0.0))
+bpy.context.view_layer.update()
+rear_in_weapon = (ctrl_w_rest_inv @ pb_gl.matrix).to_translation()
+assert abs(rear_in_weapon.y - (-0.82)) < 1e-4, (
+    f"MCH-grip.L rear grip s_L=-0.82 m was clipped: {{rear_in_weapon}}"
+)
+pb_gl.location = Vector((0.0, 0.0, 0.0))
 bpy.context.view_layer.update()
 
 # 3. Limb local +Z axis alignment matches BYORig64 on both DEF-* and CTRL-* (D-3)
@@ -1780,7 +1810,7 @@ for mo in skinned_meshes:
 
 # 5. Grip curl compatibility (matches palm-down BYORig64 hand-local frame: palm_n ~= -X_L / +X_R, staff_ax ~= -Z)
 for side, exp_palm_x in (("R", +1.0), ("L", -1.0)):
-    gd = base.measure_curled_grip_data(arm, side, grip_radius_m=0.019)
+    gd = base.measure_curled_grip_data(arm, side, grip_radius_m=ws.grip_radius_m)
     assert gd["grip_ctr_loc"].length > 0.01
     palm_dot = gd["true_palm_n_loc"].normalized().dot(Vector((exp_palm_x, 0.0, 0.0)))
     staff_dot = gd["staff_ax_loc"].normalized().dot(Vector((0.0, 0.0, -1.0)))
@@ -1788,7 +1818,7 @@ for side, exp_palm_x in (("R", +1.0), ("L", -1.0)):
     assert staff_dot > 0.85, f"{{side}} staff grip axis not aligned with palm-down BYORig64 hand local -Z: {{gd['staff_ax_loc']}}"
 
 # 6. Leg IK grounding + axial twist polarity check (w=0.5 partial slerp & w=1.0 full) on BOTH BYORig64 rolls and +pi flipped thigh/shin/foot
-sole_offsets = base.measure_rest_sole_offsets(arm, profile.get("footwear_meshes"), def_bones=profile.get("def_bones"))
+sole_offsets = base.measure_rest_sole_offsets(arm, profile.footwear_meshes, def_bones=profile.def_bones)
 def _verify_leg_ik_on_current_rolls(tag: str, z_sign: float) -> None:
     for w_g in (0.5, 1.0):
         base.reset_all_ctrl_bones(arm)
@@ -1841,6 +1871,113 @@ print("SUPERSET_CONTRACT_OK=1")
     )
     proc = _run_blender(blender_bin, [str(test_rig), "--python", str(audit_script)])
     assert "SUPERSET_CONTRACT_OK=1" in proc.stdout
+
+    # 7. Data-driven generate_test_rig.py verification: custom asymmetric weapon profile + unarmed profile (#49 Slice 1)
+    base_prof_raw = json.loads(rig_profile.read_text(encoding="utf-8"))
+    custom_prof_data = json.loads(json.dumps(base_prof_raw))
+    custom_prof_data["name"] = "ci_asymmetric_polearm"
+    custom_prof_data["weapon_spec"] = {
+        **base_prof_raw["weapon_spec"],
+        "length_m": 1.90,
+        "grip_radius_m": 0.016,
+        "grip_l_rest_offset_y": 0.50,
+        "rail_bounds_y": [-0.35, 1.45],
+    }
+    custom_prof_path = tmp_path / "custom_polearm_profile.json"
+    custom_prof_path.write_text(json.dumps(custom_prof_data, indent=2), encoding="utf-8")
+    custom_rig = tmp_path / "custom_polearm_rig.blend"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--rig-profile",
+            str(custom_prof_path),
+            "--out",
+            str(custom_rig),
+        ],
+    )
+    assert custom_rig.is_file()
+
+    unarmed_prof_data = json.loads(json.dumps(base_prof_raw))
+    unarmed_prof_data["name"] = "ci_unarmed"
+    unarmed_prof_data["weapon_mesh_name"] = ""
+    unarmed_prof_data["weapon_spec"] = {"enabled": False}
+    unarmed_prof_path = tmp_path / "unarmed_profile.json"
+    unarmed_prof_path.write_text(json.dumps(unarmed_prof_data, indent=2), encoding="utf-8")
+    unarmed_rig = tmp_path / "unarmed_rig.blend"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--rig-profile",
+            str(unarmed_prof_path),
+            "--out",
+            str(unarmed_rig),
+        ],
+    )
+    assert unarmed_rig.is_file()
+
+    custom_audit = tmp_path / "audit_custom_and_unarmed.py"
+    custom_audit.write_text(
+        f"""
+import sys, bpy
+from mathutils import Vector
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+
+# A. Custom asymmetric polearm rig
+bpy.ops.wm.open_mainfile(filepath={str(custom_rig)!r})
+prof = base.load_rig_profile({str(custom_prof_path)!r})
+arm = base.resolve_armature(prof)
+ws = prof.weapon_spec
+assert ws.enabled and ws.rail_bounds_y == (-0.35, 1.45)
+ctrl_w_inv = arm.data.bones[ws.ctrl_weapon_bone].matrix_local.inverted()
+
+# Verify rest head of MCH-grip.L sits at +0.50 m along CTRL-weapon Y
+gl_rest_in_w = (ctrl_w_inv @ arm.data.bones[ws.mch_grip_l_bone].matrix_local).to_translation()
+assert abs(gl_rest_in_w.y - 0.50) < 1e-4, f"Custom MCH-grip.L rest offset mismatch: {{gl_rest_in_w}}"
+
+# Verify LOCAL bounds & CTRL-weapon space clamping for both grips
+for mch_bn, off_y in ((ws.mch_grip_r_bone, 0.0), (ws.mch_grip_l_bone, ws.grip_l_rest_offset_y)):
+    pb = arm.pose.bones[mch_bn]
+    c = [x for x in pb.constraints if x.type == "LIMIT_LOCATION"][0]
+    exp_lo, exp_hi = ws.grip_local_y_bounds(off_y)
+    assert abs(c.min_y - exp_lo) < 1e-4 and abs(c.max_y - exp_hi) < 1e-4
+    for dy, exp_wy in ((+3.0, 1.45), (-3.0, -0.35)):
+        pb.location = Vector((0.0, dy, 0.0))
+        bpy.context.view_layer.update()
+        wy = (ctrl_w_inv @ pb.matrix).to_translation().y
+        assert abs(wy - exp_wy) < 1e-4, f"{{mch_bn}} custom clamp got {{wy}} != {{exp_wy}}"
+    pb.location = Vector((0.0, 0.0, 0.0))
+
+# Verify weapon mesh length (along shaft +Y axis) and diameter (along X/Z) match custom length_m=1.90 m, grip_radius_m=0.016 m
+w_obj = bpy.data.objects[prof.weapon_mesh_name]
+y_coords = [v.co.y for v in w_obj.data.vertices]
+z_coords = [v.co.z for v in w_obj.data.vertices]
+w_len = max(y_coords) - min(y_coords)
+w_diam = max(z_coords) - min(z_coords)
+assert abs(w_len - 1.90) < 1e-3, f"Custom weapon length {{w_len}} != 1.90"
+assert abs(w_diam - 0.032) < 1e-3, f"Custom weapon diameter {{w_diam}} != 0.032"
+
+# B. Unarmed rig: 53 DEF bones, no weapon bones, no weapon mesh
+bpy.ops.wm.open_mainfile(filepath={str(unarmed_rig)!r})
+u_prof = base.load_rig_profile({str(unarmed_prof_path)!r})
+u_arm = base.resolve_armature(u_prof)
+u_defs = [b.name for b in u_arm.data.bones if b.use_deform]
+assert len(u_defs) == 53, f"Expected 53 DEF bones on unarmed rig, got {{len(u_defs)}}"
+for absent_bn in ("DEF-weapon_root", "CTRL-weapon", "MCH-grip.R", "MCH-grip.L"):
+    assert absent_bn not in u_arm.data.bones, f"Unarmed rig unexpectedly has {{absent_bn}}"
+assert "TestWeapon_Staff" not in bpy.data.objects
+print("CUSTOM_AND_UNARMED_OK=1")
+""",
+        encoding="utf-8",
+    )
+    c_proc = _run_blender(blender_bin, ["--python", str(custom_audit)])
+    assert "CUSTOM_AND_UNARMED_OK=1" in c_proc.stdout
 
 
 def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:
@@ -2557,7 +2694,7 @@ for an in ("fbx_fk_elev", "fbx_2h_elev"):
 
 # REV-5: validate_clavicle_target_bones fails closed when a required clavicle control bone is missing
 try:
-    base.validate_clavicle_target_bones(arm, {{"ctrl_bones": {{"spine.003": "CTRL-spine.003", "clavicle.L": "MISSING-clav.L", "clavicle.R": "CTRL-clavicle.R"}}}})
+    base.validate_clavicle_target_bones(arm, base.cs.RigProfile(ctrl_bones={{"spine.003": "CTRL-spine.003", "clavicle.L": "MISSING-clav.L", "clavicle.R": "CTRL-clavicle.R"}}))
     raise AssertionError("Expected ValueError for missing target clavicle control bone")
 except ValueError as exc:
     assert "MISSING-clav.L" in str(exc)

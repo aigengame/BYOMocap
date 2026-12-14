@@ -5,10 +5,11 @@ Bone names and weapon specs are read from a JSON rig profile (`configs/rig_profi
 """
 from __future__ import annotations
 
-import json
+from collections.abc import Mapping
 import math
 import ntpath
 import os
+from pathlib import Path
 import sys
 import numpy as np
 import bpy
@@ -18,6 +19,7 @@ _IK_CORE_DIR = os.path.dirname(os.path.abspath(__file__))
 if _IK_CORE_DIR not in sys.path:
     sys.path.insert(0, _IK_CORE_DIR)
 
+import contract_schemas as cs
 import motion_contract as mc
 import retarget_strategies as strat
 
@@ -31,13 +33,6 @@ R_GV2BL = Matrix((
     (0.0,  1.0,  0.0),
 ))
 R_GV2BL_T = R_GV2BL.transposed()
-
-DEFAULT_CANONICAL_BODY_MAP: list[tuple[str, str]] = [
-    (cj, f"CTRL-{cj}") for cj in mc.CANONICAL_JOINT_NAMES
-]
-
-CANONICAL_BODY_MAP: list[tuple[str, str]] = list(DEFAULT_CANONICAL_BODY_MAP)
-DEFAULT_GRIP_RADIUS_M = 0.019  # Default fallback grip radius when RigProfile omits weapon_spec.grip_radius_m
 
 HAND_PRESETS = {
     "Grip_Tight": {
@@ -71,58 +66,22 @@ HAND_PRESETS = {
 }
 
 
-def load_rig_profile(path: str | None) -> dict:
-    resolved_path = ""
-    if path:
-        resolved_path = path
-        if not os.path.isfile(resolved_path):
-            repo_alt = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", path))
-            if os.path.isfile(repo_alt):
-                resolved_path = repo_alt
-            else:
-                raise FileNotFoundError(f"Rig profile not found: {path}")
-        with open(resolved_path, "r", encoding="utf-8") as f:
-            prof = json.load(f)
-    else:
-        prof = {
-            "armature_name": "",
-            "weapon_mesh_name": "",
-            "character_mesh_prefix": "",
-            "root_ctrl": "CTRL-root",
-            "footwear_meshes": {"L": "", "R": ""},
-            "ctrl_prefixes": {
-                "body_ctrl": "CTRL-",
-                "finger_ctrl": "CTRL-",
-                "finger_def": "DEF-",
-            },
-            "weapon_spec": {
-                "length_m": 2.14,
-                "grip_radius_m": DEFAULT_GRIP_RADIUS_M,
-                "grip_l_rest_offset_y": 0.28,
-                "ctrl_weapon_bone": "CTRL-weapon",
-                "mch_grip_r_bone": "MCH-grip.R",
-                "mch_grip_l_bone": "MCH-grip.L",
-            },
-            "ctrl_bones": dict(DEFAULT_CANONICAL_BODY_MAP),
-        }
-    strat.validate_rig_profile_contract(prof, source=resolved_path or "<default>")
-    global CANONICAL_BODY_MAP
-    if "ctrl_bones" in prof and isinstance(prof["ctrl_bones"], dict):
-        # Always preserve topological parent-before-child order from CANONICAL_JOINT_NAMES
-        # regardless of JSON key order, because set_pose_bone_world_rot() reads parent world matrices.
-        raw_ctrl = prof["ctrl_bones"]
-        CANONICAL_BODY_MAP = [
-            (cj, raw_ctrl[cj].strip())
-            for cj in mc.CANONICAL_JOINT_NAMES
-            if cj in raw_ctrl
-        ]
-    else:
-        CANONICAL_BODY_MAP = list(DEFAULT_CANONICAL_BODY_MAP)
-    return prof
+def load_rig_profile(path: str | Path) -> cs.RigProfile:
+    """Load and validate an explicit `RigProfile` JSON into a frozen `contract_schemas.RigProfile`."""
+    if not path or not str(path).strip():
+        raise ValueError("RigProfile path is required; zero hardcoded default rig profile fallback.")
+    resolved_path = str(path).strip()
+    if not os.path.isfile(resolved_path):
+        repo_alt = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", resolved_path))
+        if os.path.isfile(repo_alt):
+            resolved_path = repo_alt
+        else:
+            raise FileNotFoundError(f"Rig profile not found: {path}")
+    return cs.RigProfile.from_json_file(resolved_path)
 
 
-def resolve_armature(profile: dict):
-    name = profile.get("armature_name")
+def resolve_armature(profile: cs.RigProfile):
+    name = profile.armature_name
     if name and name in bpy.data.objects and bpy.data.objects[name].type == "ARMATURE":
         return bpy.data.objects[name]
     arms = [o for o in bpy.data.objects if o.type == "ARMATURE"]
@@ -182,11 +141,16 @@ def build_canonical_global_rots_bl(
     return out
 
 
-def compute_rest_alignment(arm, body_map=None) -> dict:
+def compute_rest_alignment(arm, body_map=None, *, profile: cs.RigProfile | None = None) -> dict:
     """Compute exact rest-pose matrices mapping canonical T-pose to any A-pose/T-pose rig."""
     mw = arm.matrix_world
     R_mw = mw.to_3x3()
-    bmap = body_map if body_map is not None else CANONICAL_BODY_MAP
+    if body_map is not None:
+        bmap = body_map
+    elif profile is not None:
+        bmap = profile.resolve_body_map()
+    else:
+        bmap = cs.RigProfile().resolve_body_map()
     canonical_t_by_name = {
         "hips": Vector((0.0, 0.0, 1.0)),
         "spine.001": Vector((0.0, 0.0, 1.0)),
@@ -271,23 +235,20 @@ def set_pose_bone_world_transform(arm, pb, world_pos, world_rot_3x3):
     pb.rotation_euler = local_m.to_3x3().to_euler('XYZ', pb.rotation_euler)
 
 
-def _resolve_profile_ctrl_bone(canonical_joint: str, profile: dict | None = None, default_name: str | None = None) -> str:
-    prof = profile or {}
-    raw_ctrl = prof.get("ctrl_bones")
-    if isinstance(raw_ctrl, dict):
-        val = raw_ctrl.get(canonical_joint)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    prefixes = prof.get("ctrl_prefixes")
-    if isinstance(prefixes, dict) and isinstance(prefixes.get("body_ctrl"), str):
-        return f"{prefixes['body_ctrl']}{canonical_joint}"
-    for cj, bn in CANONICAL_BODY_MAP:
-        if cj == canonical_joint:
-            return bn
-    return default_name or f"CTRL-{canonical_joint}"
+def _resolve_profile_ctrl_bone(
+    canonical_joint: str,
+    profile: cs.RigProfile | None = None,
+    default_name: str | None = None,
+) -> str:
+    if profile is not None:
+        if profile.ctrl_bones and canonical_joint in profile.ctrl_bones:
+            return profile.ctrl_bones[canonical_joint]
+        if profile.ctrl_prefixes and "body_ctrl" in profile.ctrl_prefixes:
+            return f"{profile.ctrl_prefixes['body_ctrl']}{canonical_joint}"
+    return default_name or f"{cs.DEFAULT_BODY_CTRL_PREFIX}{canonical_joint}"
 
 
-def validate_clavicle_target_bones(arm, profile: dict | None = None) -> tuple[str, dict[str, str]]:
+def validate_clavicle_target_bones(arm, profile: cs.RigProfile | None = None) -> tuple[str, dict[str, str]]:
     """Fail-closed check that the target armature has `spine.003` and `clavicle.L/R` control bones."""
     spine3_ctrl = _resolve_profile_ctrl_bone("spine.003", profile, "CTRL-spine.003")
     clav_ctrl = strat.resolve_clavicle_ctrl_bones(profile)
@@ -421,11 +382,16 @@ def compute_clavicle_world_targets(
         }
     if clavicle_mode == "ik_elevate":
         mw = arm.matrix_world
-        def_bones = (profile or {}).get("def_bones") or {}
+        if profile is None:
+            prof = cs.RigProfile()
+        elif isinstance(profile, cs.RigProfile):
+            prof = profile
+        else:
+            raise TypeError(f"profile must be a RigProfile or None, got {type(profile).__name__}.")
         ht_map = hand_targets_w
         if ht_map is None:
             ht_map = {
-                side: (mw @ arm.pose.bones[def_bones.get(f"hand.{side}", f"DEF-hand.{side}")].head).copy()
+                side: (mw @ arm.pose.bones[prof.resolve_def_bone(f"hand.{side}", f"DEF-hand.{side}")].head).copy()
                 for side in ("L", "R")
             }
         return {
@@ -535,7 +501,8 @@ def set_hand_pose_preset(arm, side, preset_a, preset_b=None, blend=0.0):
             pbn.rotation_euler = tuple(math.radians(v) for v in eul)
 
 
-def measure_curled_grip_data(arm, side="R", grip_radius_m: float | None = None):
+def measure_curled_grip_data(arm, side: str = "R", *, grip_radius_m: float):
+    radius = cs.validate_finite_float(grip_radius_m, "grip_radius_m", positive=True)
     reset_all_ctrl_bones(arm)
     mw = arm.matrix_world
     R_fa_rest = (mw @ arm.data.bones[f"DEF-forearm.{side}"].matrix_local).to_3x3()
@@ -576,7 +543,6 @@ def measure_curled_grip_data(arm, side="R", grip_radius_m: float | None = None):
     rel_mcp = grip_ctr_loc - m_mcp
     rel_perp = rel_mcp - staff_ax_loc * rel_mcp.dot(staff_ax_loc)
     cur_r = rel_perp.length
-    radius = float(grip_radius_m) if grip_radius_m is not None else DEFAULT_GRIP_RADIUS_M
     min_r = radius + 0.0025
     if cur_r > 1e-4 and cur_r < min_r:
         grip_ctr_loc = grip_ctr_loc + rel_perp.normalized() * (min_r - cur_r)
@@ -597,7 +563,11 @@ def measure_curled_grip_data(arm, side="R", grip_radius_m: float | None = None):
     }
 
 
-def measure_rest_sole_offsets(arm, footwear_meshes: dict | None = None, def_bones: dict | None = None) -> dict:
+def measure_rest_sole_offsets(
+    arm,
+    footwear_meshes: Mapping[str, str] | None = None,
+    def_bones: Mapping[str, str] | None = None,
+) -> dict:
     """Measure exact ankle-to-sole vertical offset at rest pose (profile mesh or auto-fallback)."""
     reset_all_ctrl_bones(arm)
     mw = arm.matrix_world
@@ -863,9 +833,12 @@ def place_weapon_and_solve_hands(
     two_handed=True, pref_r_palm=None, pref_l_palm=None, prev_palms=None,
     r_grip_sign=+1.0, l_grip_sign=+1.0, lock_r_palm=False, lock_l_palm=False,
     l_free_wrist=None, max_swivel_deg=32, palm_weight=4.0, tw_free_deg=95.0, l_reach_ratio=0.89,
-    ctrl_weapon_bone="CTRL-weapon", mch_grip_r_bone="MCH-grip.R", mch_grip_l_bone="MCH-grip.L",
-    grip_l_rest_offset_y=0.28,
+    ctrl_weapon_bone=cs.DEFAULT_CTRL_WEAPON_BONE, mch_grip_r_bone=cs.DEFAULT_MCH_GRIP_R_BONE,
+    mch_grip_l_bone=cs.DEFAULT_MCH_GRIP_L_BONE,
+    *,
+    grip_l_rest_offset_y: float,
 ):
+    grip_l_off = cs.validate_finite_float(grip_l_rest_offset_y, "grip_l_rest_offset_y")
     mw = arm.matrix_world
     s_ax = staff_dir_w.normalized()
     up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < 0.92 else Vector((1.0, 0.0, 0.0))
@@ -880,7 +853,7 @@ def place_weapon_and_solve_hands(
     pb_gr = arm.pose.bones[mch_grip_r_bone]
     pb_gl = arm.pose.bones[mch_grip_l_bone]
     pb_gr.location = Vector((0.0, float(s_R), 0.0))
-    pb_gl.location = Vector((0.0, float(s_L) - float(grip_l_rest_offset_y), 0.0))
+    pb_gl.location = Vector((0.0, float(s_L) - grip_l_off, 0.0))
     bpy.context.view_layer.update()
 
     prev_r = prev_palms.get("R") if prev_palms is not None else None
@@ -926,7 +899,7 @@ def place_weapon_and_solve_hands(
                     best_sep = sgn_sep * sc
             s_sep = best_sep
             l_tgt = live_r_grip + s_ax * s_sep
-            pb_gl.location = Vector((0.0, float(s_R + s_sep) - float(grip_l_rest_offset_y), 0.0))
+            pb_gl.location = Vector((0.0, float(s_R + s_sep) - grip_l_off, 0.0))
             bpy.context.view_layer.update()
 
         prev_l = prev_palms.get("L") if prev_palms is not None else None
@@ -1246,10 +1219,10 @@ def _normalize_glb_path(raw_path: str) -> str:
 
 
 def _resolve_export_filename(export_names, key: str, default: str) -> str:
-    """Validate an optional single-segment `.glb` filename inside `profile['export_names']`."""
+    """Validate an optional single-segment `.glb` filename inside `profile.export_names`."""
     if export_names is None:
         return default
-    if not isinstance(export_names, dict):
+    if not isinstance(export_names, Mapping):
         raise ValueError(f"profile['export_names'] must be a dict, got {type(export_names).__name__}")
     raw = export_names.get(key)
     if raw is None:
@@ -1300,23 +1273,28 @@ def export_anims_only_glb(arm, anims_glb: str) -> str:
     return out_path
 
 
-def export_decoupled_gltf_files(arm, out_dir: str, profile: dict | None = None):
+def export_decoupled_gltf_files(arm, out_dir: str, profile: cs.RigProfile | None = None):
     """Export decoupled game-engine glTF 2.0 files (`character_model.glb` + `character_anims.glb`).
 
     Supports optional single-segment filename overrides via
-    `profile["export_names"] = {"model": ..., "anims": ...}` (defaults:
+    `profile.export_names = {"model": ..., "anims": ...}` (defaults:
     `character_model.glb` and `character_anims.glb`).
     """
     abs_out_dir = os.path.abspath(out_dir)
     os.makedirs(abs_out_dir, exist_ok=True)
-    prof = profile or {}
-    export_names = prof.get("export_names")
+    if profile is None:
+        prof = cs.RigProfile()
+    elif isinstance(profile, cs.RigProfile):
+        prof = profile
+    else:
+        raise TypeError(f"profile must be a RigProfile or None, got {type(profile).__name__}.")
+    export_names = prof.export_names
     model_name = _resolve_export_filename(export_names, "model", "character_model.glb")
     anims_name = _resolve_export_filename(export_names, "anims", "character_anims.glb")
     model_glb = _normalize_glb_path(os.path.join(abs_out_dir, model_name))
     anims_glb = _normalize_glb_path(os.path.join(abs_out_dir, anims_name))
-    prefix = prof.get("character_mesh_prefix", "")
-    weapon_name = prof.get("weapon_mesh_name", "")
+    prefix = prof.character_mesh_prefix
+    weapon_name = prof.weapon_mesh_name
 
     reset_all_ctrl_bones(arm)
     if arm.animation_data is not None:

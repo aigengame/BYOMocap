@@ -53,8 +53,9 @@ import math
 import os
 import re
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
@@ -63,6 +64,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import contract_schemas as cs  # noqa: E402
 import motion_contract as mc  # noqa: E402
 import retarget_strategies as strat  # noqa: E402
 
@@ -232,41 +234,39 @@ def resolve_source_bones(
 
 def resolve_target_ctrl_bone(
     canon_key: str,
-    rig_profile: dict,
+    rig_profile: cs.RigProfile | Mapping[str, Any],
     available_target_bones: Iterable[str],
 ) -> str | None:
     """Resolve a canonical body/finger/root key to a target rig control bone name."""
-    strat.validate_rig_profile_contract(rig_profile)
+    prof = strat.validate_rig_profile_contract(rig_profile)
     avail_set = set(available_target_bones)
 
     if canon_key == "root":
-        rc = rig_profile.get("root_ctrl")
-        if isinstance(rc, str) and rc.strip() and rc.strip() in avail_set:
-            return rc.strip()
+        rc = prof.root_ctrl.strip()
+        if rc and rc in avail_set:
+            return rc
         if "CTRL-root" in avail_set:
             return "CTRL-root"
         return None
 
-    ctrl_bones = rig_profile.get("ctrl_bones") or {}
-    if canon_key in ctrl_bones:
-        cand_ctrl = ctrl_bones[canon_key].strip()
+    if prof.ctrl_bones and canon_key in prof.ctrl_bones:
+        cand_ctrl = prof.ctrl_bones[canon_key]
         if cand_ctrl in avail_set:
             return cand_ctrl
 
-    finger_bones = rig_profile.get("finger_bones") or {}
-    if canon_key in finger_bones and isinstance(finger_bones[canon_key], str):
-        cand_finger = finger_bones[canon_key].strip()
+    if prof.finger_bones and canon_key in prof.finger_bones:
+        cand_finger = prof.finger_bones[canon_key]
         if cand_finger in avail_set:
             return cand_finger
 
-    prefixes = rig_profile.get("ctrl_prefixes") or {}
+    prefixes = prof.ctrl_prefixes or {}
     is_finger = canon_key in CANONICAL_FINGER_KEYS
     raw_pref = prefixes.get("finger_ctrl") if is_finger else prefixes.get("body_ctrl")
-    pref = raw_pref if isinstance(raw_pref, str) else "CTRL-"
+    pref = raw_pref if isinstance(raw_pref, str) else cs.DEFAULT_BODY_CTRL_PREFIX
     cand = f"{pref}{canon_key}"
     if cand in avail_set:
         return cand
-    fallback = f"CTRL-{canon_key}"
+    fallback = f"{cs.DEFAULT_BODY_CTRL_PREFIX}{canon_key}"
     if fallback in avail_set:
         return fallback
     return None
@@ -534,10 +534,9 @@ def _np_to_mat3(arr: np.ndarray, Matrix):
     )
 
 
-def _apply_head_forward_gaze_fbx(arm, rig_profile: dict, avail_dst: Sequence[str], weight: float, bpy, Vector, Matrix, base) -> None:
+def _apply_head_forward_gaze_fbx(arm, rig_profile: cs.RigProfile, avail_dst: Sequence[str], weight: float, bpy, Vector, Matrix, base) -> None:
     """Align neck/head yaw smoothly toward dead-forward (-Y)."""
-    def_bones = rig_profile.get("def_bones") or {}
-    head_def = def_bones.get("head", "DEF-head")
+    head_def = rig_profile.resolve_def_bone("head", "DEF-head")
     if head_def not in arm.pose.bones or head_def not in arm.data.bones:
         return
     mw = arm.matrix_world
@@ -582,7 +581,7 @@ def _solve_single_foot_2bone_ik(
     side: str,
     ankle_target_w,
     flatten_weight: float,
-    rig_profile: dict,
+    rig_profile: cs.RigProfile,
     bpy,
     Vector,
     Matrix,
@@ -590,10 +589,9 @@ def _solve_single_foot_2bone_ik(
 ) -> float:
     """Solve analytical 2-bone leg IK for ONE leg, preserving swing-phase freedom on the other leg."""
     mw = arm.matrix_world
-    def_bones = rig_profile.get("def_bones") or {}
-    thigh_def = def_bones.get(f"thigh.{side}", f"DEF-thigh.{side}")
-    shin_def = def_bones.get(f"shin.{side}", f"DEF-shin.{side}")
-    foot_def = def_bones.get(f"foot.{side}", f"DEF-foot.{side}")
+    thigh_def = rig_profile.resolve_def_bone(f"thigh.{side}", f"DEF-thigh.{side}")
+    shin_def = rig_profile.resolve_def_bone(f"shin.{side}", f"DEF-shin.{side}")
+    foot_def = rig_profile.resolve_def_bone(f"foot.{side}", f"DEF-foot.{side}")
 
     avail = [b.name for b in arm.pose.bones]
     thigh_ctrl = resolve_target_ctrl_bone(f"thigh.{side}", rig_profile, avail)
@@ -682,7 +680,7 @@ def _solve_unarmed_hand_ik(
     desired_hand_rot_w,
     grip_data: dict,
     max_wrist_bend_deg: float,
-    rig_profile: dict,
+    rig_profile: cs.RigProfile,
     bpy,
     Vector,
     Quaternion,
@@ -690,10 +688,9 @@ def _solve_unarmed_hand_ik(
 ) -> None:
     """Proportional torso-relative 2-bone arm IK with chest clearance & safe wrist bend."""
     mw = arm.matrix_world
-    def_bones = rig_profile.get("def_bones") or {}
-    u_def = def_bones.get(f"upper_arm.{side}", f"DEF-upper_arm.{side}")
-    f_def = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
-    c_def = def_bones.get("chest", "DEF-spine.002")
+    u_def = rig_profile.resolve_def_bone(f"upper_arm.{side}", f"DEF-upper_arm.{side}")
+    f_def = rig_profile.resolve_def_bone(f"forearm.{side}", f"DEF-forearm.{side}")
+    c_def = rig_profile.resolve_def_bone("chest", "DEF-spine.002")
 
     avail = [b.name for b in arm.pose.bones]
     pb_u = arm.pose.bones[resolve_target_ctrl_bone(f"upper_arm.{side}", rig_profile, avail)]
@@ -747,11 +744,10 @@ def _solve_unarmed_hand_ik(
     bpy.context.view_layer.update()
 
 
-def _compute_hand_to_forearm_rest(arm, side: str, rig_profile: dict):
+def _compute_hand_to_forearm_rest(arm, side: str, rig_profile: cs.RigProfile):
     """Compute `R_hand_to_forearm_rest` directly from `def_bones` (no finger bones required)."""
-    def_bones = rig_profile.get("def_bones") or {}
-    f_def = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
-    h_def = def_bones.get(f"hand.{side}", f"DEF-hand.{side}")
+    f_def = rig_profile.resolve_def_bone(f"forearm.{side}", f"DEF-forearm.{side}")
+    h_def = rig_profile.resolve_def_bone(f"hand.{side}", f"DEF-hand.{side}")
     if f_def not in arm.data.bones or h_def not in arm.data.bones:
         return None
     mw = arm.matrix_world
@@ -828,7 +824,7 @@ def evaluate_fbx_action(
     arm,
     action_name: str,
     cfg: dict,
-    rig_profile: dict,
+    rig_profile: cs.RigProfile,
     sole_offsets: dict,
     grip_r: dict | None,
     grip_l: dict | None,
@@ -840,12 +836,12 @@ def evaluate_fbx_action(
         raise ValueError(f"Action {action_name!r} not found in bpy.data.actions")
 
     mw = arm.matrix_world
-    def_bones = rig_profile.get("def_bones") or {}
-    root_def = def_bones.get("root", "DEF-root")
-    hips_def = def_bones.get("hips", "DEF-hips")
-    foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
-    foot_r_def = def_bones.get("foot.R", "DEF-foot.R")
-    weapon_def = strat.resolve_weapon_spec(rig_profile).weapon_socket
+    def_bones = rig_profile.def_bones or {}
+    root_def = rig_profile.resolve_def_bone("root", "DEF-root")
+    hips_def = rig_profile.resolve_def_bone("hips", "DEF-hips")
+    foot_l_def = rig_profile.resolve_def_bone("foot.L", "DEF-foot.L")
+    foot_r_def = rig_profile.resolve_def_bone("foot.R", "DEF-foot.R")
+    weapon_def = rig_profile.weapon_spec.weapon_socket
 
     arm.animation_data.use_nla = False
     arm.animation_data.action = act
@@ -964,7 +960,7 @@ def evaluate_fbx_action(
 def retarget_fbx_action(
     arm,
     cfg: dict,
-    rig_profile: dict,
+    rig_profile: cs.RigProfile | Mapping[str, Any],
     source_profile: dict,
     sole_offsets: dict,
     grip_r: dict | None,
@@ -976,8 +972,8 @@ def retarget_fbx_action(
     bpy, Vector, Matrix, Euler, Quaternion, base = _import_blender_deps()
     reg = registry if registry is not None else strat.create_default_registry()
     cfg = validate_clip_config(cfg, registry=reg)
-    strat.validate_rig_profile_contract(rig_profile)
-    weapon_spec = strat.resolve_weapon_spec(rig_profile)
+    rig_profile = strat.validate_rig_profile_contract(rig_profile)
+    weapon_spec = rig_profile.weapon_spec
     fbx_path = os.path.abspath(str(cfg["fbx"]))
     if not os.path.isfile(fbx_path):
         raise FileNotFoundError(f"FBX file not found: {fbx_path}")
@@ -1004,8 +1000,8 @@ def retarget_fbx_action(
     if arm_mode in ("weapon-carry", "weapon-2hand"):
         if not weapon_spec.enabled:
             raise ValueError(
-                f"arm_mode={arm_mode!r} is disabled by rig_profile['weapon_spec']['enabled']=False "
-                f"on profile {rig_profile.get('name', '<unnamed>')!r}."
+                f"arm_mode={arm_mode!r} is disabled by rig_profile.weapon_spec.enabled=False "
+                f"on profile {(rig_profile.name or '<unnamed>')!r}."
             )
         if ctrl_weapon_bn not in arm.pose.bones:
             raise ValueError(
@@ -1181,7 +1177,7 @@ def retarget_fbx_action(
                 )
 
         # Measure leg ratio & arm lengths for proportional scaling
-        def_bones = rig_profile.get("def_bones") or {}
+        def_bones = rig_profile.def_bones or {}
         src_hips_bn = resolved["leg_ref"].get("hips") or resolved["body"]["hips"]
         src_ank_l_bn = resolved["leg_ref"].get("ankle_l") or resolved["body"]["foot.L"]
         src_ank_r_bn = resolved["leg_ref"].get("ankle_r") or resolved["body"]["foot.R"]
@@ -1585,7 +1581,7 @@ def retarget_fbx_action(
             pelvis_headings = raw_hdg
         max_wb_deg = float(cfg["max_wrist_bend_deg"])
         s_r_rail = float(cfg["s_r_rail"])
-        half_w_len = weapon_spec.half_length_m
+        half_w_len = weapon_spec.half_length_m if weapon_spec.enabled else 0.0
         chest_def_bn = def_bones.get("chest", "DEF-spine.002")
         default_chest_z = (dmw @ arm.data.bones[chest_def_bn].head_local).z if chest_def_bn in arm.data.bones else hips_rest_w.z + 0.09
         w_mid_z_ref = float(np.mean([0.5 * (pa["W_r"].z + pa["W_l"].z) + dz_gnd for pa in p1_arms])) if p1_arms else default_chest_z
@@ -2207,7 +2203,7 @@ def retarget_fbx_action(
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="BYOMocap Generic FBX / Mixamo Humanoid Retargeter")
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
-    ap.add_argument("--rig-profile", default="", help="Optional target RigProfile JSON (configs/rig_profiles/*.json)")
+    ap.add_argument("--rig-profile", required=True, help="Required target RigProfile JSON (configs/rig_profiles/*.json)")
     ap.add_argument("--source-profile", default="", help="Optional SourceProfile JSON (default: mixamo_humanoid.json)")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom strategies/contracts")
     ap.add_argument("--config", default="", help="Batch ActionRecipe JSON (single dict or list of dicts); mutually exclusive with --fbx")
@@ -2369,14 +2365,14 @@ def main() -> None:
         )
 
     rig_profile_arg = args.rig_profile.strip()
-    if rig_profile_arg and not Path(rig_profile_arg).is_file():
+    if not Path(rig_profile_arg).is_file():
         alt_rp = REPO_ROOT / rig_profile_arg
         if alt_rp.is_file():
             rig_profile_arg = str(alt_rp)
         else:
             raise FileNotFoundError(f"Rig profile not found: {rig_profile_arg}")
-    rig_profile = base.load_rig_profile(rig_profile_arg or None)
-    weapon_spec = strat.resolve_weapon_spec(rig_profile)
+    rig_profile = base.load_rig_profile(rig_profile_arg)
+    weapon_spec = rig_profile.weapon_spec
     default_src_profile = load_source_profile(args.source_profile or None)
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
@@ -2387,16 +2383,18 @@ def main() -> None:
     arm = base.resolve_armature(rig_profile)
     sole_offsets = base.measure_rest_sole_offsets(
         arm,
-        rig_profile.get("footwear_meshes"),
-        def_bones=rig_profile.get("def_bones"),
+        rig_profile.footwear_meshes,
+        def_bones=rig_profile.def_bones,
     )
     grip_r = grip_l = None
-    try:
-        grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
-        grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
-    except KeyError:
-        # Target rig without standard DEF-index..pinky finger bones still supports FK/ik-hand/root-motion/foot-IK
-        pass
+    if weapon_spec.enabled:
+        assert weapon_spec.grip_radius_m is not None
+        try:
+            grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
+            grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
+        except KeyError:
+            # Target rig without standard DEF-index..pinky finger bones still supports FK/ik-hand/root-motion/foot-IK
+            pass
 
     built_actions: list[str] = []
     failed_gate4: list[str] = []

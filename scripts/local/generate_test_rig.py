@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
-"""Generate a minimal, MIT-licensed articulated biped + staff test rig (.blend).
+"""Generate a minimal, MIT-licensed articulated biped + data-driven weapon test rig (.blend).
 
 Produces `TestRig54`, a contract-compatible subset of canonical 64-DEF-bone BYORig Pure-LBS
-humanoid rigs (`BYORig64 ⊇ TestRig54`), matching `configs/rig_profiles/biped_arp_staff.json`:
+humanoid rigs (`BYORig64 ⊇ TestRig54`), driven by `--rig-profile` (defaulting to
+`configs/rig_profiles/biped_arp_staff.json`):
   - `DEF-*` deformation tree: 54 Pure-`DEF-*` bones whose names and `(bone, parent)` edges
     match `BYORig64` 1:1 (including `DEF-weapon_root` under `DEF-spine.001`), omitting only
     `BYORig64`'s 10 production skinning twist/helper `DEF-*` bones (`shoulder_helper`,
     `upper_arm_twist.01`, `elbow_helper`, `forearm_twist.01/02`).
   - Control/mechanism layer: omits `BYORig64`'s auto-clavicle (`MCH-clavicle_auto.L/R`,
     `MCH-arm_dir.L/R`), Blender IK helpers (`CTRL-hand_IK.L/R`, `CTRL-elbow_pole.L/R`), and
-    `CTRL-upper_arm` decoupling, while preserving `LOCAL` `LIMIT_LOCATION` weapon-rail
-    constraints on `MCH-grip.L/R` (`X=0, Z=0, Y∈[-0.963, +0.963]`).
+    `CTRL-upper_arm` decoupling, while preserving rest-offset-compensated `LOCAL`
+    `LIMIT_LOCATION` weapon-rail constraints on `MCH-grip.R` (`[min_m, max_m]`) and
+    `MCH-grip.L` (`[min_m - grip_l_rest_offset_y, max_m - grip_l_rest_offset_y]`) sourced
+    strictly from `RigProfile.weapon_spec`.
   - `BYORig64`-aligned limb local `+Z` axis orientation (`thigh/shin` -> `-Y`,
     `upper_arm/forearm/hand` -> `+Y`, `clavicle/foot/toe` -> `+Z`), explicit Pure-LBS Armature
-    modifiers (`use_deform_preserve_volume = False`), low-poly proxy body mesh, and 2.14m staff
-    mesh for `retarget_coupled_ik.py`, `retarget_fbx.py`, and decoupled glTF 2.0 export.
+    modifiers (`use_deform_preserve_volume = False`), low-poly proxy body mesh, and optional
+    data-driven rigid weapon cylinder mesh for `retarget_coupled_ik.py`, `retarget_fbx.py`,
+    and decoupled glTF 2.0 export.
 
 Usage:
     blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- \
+        --rig-profile configs/rig_profiles/biped_arp_staff.json \
         --out /tmp/byomocap_test_rig.blend
 """
 from __future__ import annotations
@@ -29,6 +34,90 @@ from pathlib import Path
 
 import bpy
 from mathutils import Vector
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = _SCRIPT_DIR.parents[1]
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import contract_schemas as cs  # noqa: E402
+
+DEFAULT_TEST_RIG_PROFILE = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
+DEFAULT_ARMATURE_NAME = "Character_Rig"
+DEFAULT_WEAPON_MESH_NAME = "Weapon_Staff"
+
+# Limb local +Z axis conventions matching BYORig `rig_biped_core.py` (`+X` left, `-Y` forward, `+Z` up).
+_BYORIG_LIMB_Z_AXES: dict[str, tuple[float, float, float]] = {
+    "thigh": (0.0, -1.0, 0.0),      # anterior (-Y)
+    "shin": (0.0, -1.0, 0.0),       # anterior (-Y)
+    "foot": (0.0, 0.0, 1.0),        # dorsal up (+Z)
+    "toe": (0.0, 0.0, 1.0),         # dorsal up (+Z)
+    "clavicle": (0.0, 0.0, 1.0),    # superior up (+Z)
+    "upper_arm": (0.0, 1.0, 0.0),   # posterior elbow_out (+Y)
+    "forearm": (0.0, 1.0, 0.0),     # posterior elbow_out (+Y)
+    "hand": (0.0, 1.0, 0.0),        # posterior elbow_out (+Y)
+}
+
+# TestRig54 proxy mannequin anatomical bone layout (asset-independent smoke-test skeleton geometry, meters)
+TEST_RIG_SPINE_BONES: tuple[tuple[str, tuple[float, float, float], tuple[float, float, float], str | None], ...] = (
+    ("root",        (0.00, 0.00, 0.00), (0.00, 0.20, 0.00), None),
+    ("hips",        (0.00, 0.00, 0.95), (0.00, 0.00, 1.07), "root"),
+    ("spine.001",   (0.00, 0.00, 1.07), (0.00, 0.00, 1.21), "hips"),
+    ("spine.002",   (0.00, 0.00, 1.21), (0.00, 0.00, 1.37), "spine.001"),
+    ("spine.003",   (0.00, 0.00, 1.37), (0.00, 0.00, 1.49), "spine.002"),
+    ("neck",        (0.00, 0.00, 1.49), (0.00, 0.00, 1.58), "spine.003"),
+    ("head",        (0.00, 0.00, 1.58), (0.00, 0.00, 1.78), "neck"),
+)
+TEST_RIG_LIMB_BONES_L: tuple[tuple[str, tuple[float, float, float], tuple[float, float, float], str], ...] = (
+    ("thigh",     (0.10,  0.00, 0.93), (0.10,  0.00, 0.51), "hips"),
+    ("shin",      (0.10,  0.00, 0.51), (0.10,  0.01, 0.08), "thigh"),
+    ("foot",      (0.10,  0.01, 0.08), (0.10, -0.14, 0.02), "shin"),
+    ("toe",       (0.10, -0.14, 0.02), (0.10, -0.22, 0.02), "foot"),
+    ("clavicle",  (0.03,  0.00, 1.45), (0.18,  0.00, 1.45), "spine.003"),
+    ("upper_arm", (0.18,  0.00, 1.45), (0.46,  0.01, 1.45), "clavicle"),
+    ("forearm",   (0.46,  0.01, 1.45), (0.72,  0.00, 1.45), "upper_arm"),
+    ("hand",      (0.72,  0.00, 1.45), (0.81,  0.00, 1.45), "forearm"),
+)
+TEST_RIG_HAND_Z_M = 1.45  # Rest T-pose hand elevation (m)
+TEST_RIG_THUMB_BASE_X_M = 0.75  # Thumb metacarpal X anchor (m)
+TEST_RIG_FINGER_BASE_X_M = 0.805  # Fingers 2-5 MCP X anchor (m)
+# 5 fingers x 3 phalanges extending outward along +X (L) / -X (R) with palm facing -Z (palm-down BYORig64 parity)
+TEST_RIG_FINGER_LAYOUT: tuple[tuple[str, float, float, tuple[float, float, float]], ...] = (
+    ("thumb",  -0.035, -0.012, (0.030, 0.028, 0.024)),
+    ("index",  -0.028,  0.000, (0.036, 0.026, 0.020)),
+    ("middle", -0.008,  0.003, (0.040, 0.028, 0.021)),
+    ("ring",    0.012,  0.000, (0.037, 0.026, 0.020)),
+    ("pinky",   0.030, -0.004, (0.030, 0.021, 0.017)),
+)
+
+# Weapon rail & helper anchor viewport placement constants (asset-independent)
+TEST_RIG_WEAPON_REST_Z_M = 1.00  # Neutral waist height (m) for TestRig54 weapon rail axis
+TEST_RIG_GRIP_DISPLAY_LEN_M = 0.10  # Viewport display length (m) for MCH-grip.L/R helper bones
+
+# Proxy mannequin mesh & material constants (asset-independent smoke-test visuals)
+PROXY_MIN_BONE_LEN_M = 0.03  # Lower clamp (m) on proxy body limb cone depth
+PROXY_BODY_CONE_VERTS = 12  # Radial segments for proxy mannequin limb cones
+PROXY_WEAPON_CYL_VERTS = 16  # Radial segments for proxy weapon cylinder
+PROXY_BODY_COLOR_RGBA: tuple[float, float, float, float] = (0.16, 0.20, 0.27, 1.0)
+PROXY_BODY_ROUGHNESS = 0.65
+PROXY_WEAPON_COLOR_RGBA: tuple[float, float, float, float] = (0.48, 0.24, 0.12, 1.0)
+PROXY_WEAPON_ROUGHNESS = 0.50
+PROXY_BODY_RADII_TORSO: tuple[tuple[str, float, float], ...] = (
+    ("DEF-hips",      0.13,  0.13),
+    ("DEF-spine.001", 0.13,  0.14),
+    ("DEF-spine.002", 0.15,  0.16),
+    ("DEF-spine.003", 0.14,  0.12),
+    ("DEF-neck",      0.055, 0.055),
+    ("DEF-head",      0.10,  0.10),
+)
+PROXY_BODY_RADII_LIMB: tuple[tuple[str, float, float], ...] = (
+    ("thigh",     0.075, 0.060),
+    ("shin",      0.055, 0.042),
+    ("foot",      0.045, 0.040),
+    ("upper_arm", 0.050, 0.042),
+    ("forearm",   0.040, 0.032),
+    ("hand",      0.032, 0.026),
+)
 
 
 def _clear_scene() -> None:
@@ -59,79 +148,57 @@ def _add_bone(
     return b
 
 
-# Limb local +Z axis conventions matching BYORig `rig_biped_core.py` (`+X` left, `-Y` forward, `+Z` up).
-_BYORIG_LIMB_Z_AXES: dict[str, tuple[float, float, float]] = {
-    "thigh": (0.0, -1.0, 0.0),      # anterior (-Y)
-    "shin": (0.0, -1.0, 0.0),       # anterior (-Y)
-    "foot": (0.0, 0.0, 1.0),        # dorsal up (+Z)
-    "toe": (0.0, 0.0, 1.0),         # dorsal up (+Z)
-    "clavicle": (0.0, 0.0, 1.0),    # superior up (+Z)
-    "upper_arm": (0.0, 1.0, 0.0),   # posterior elbow_out (+Y)
-    "forearm": (0.0, 1.0, 0.0),     # posterior elbow_out (+Y)
-    "hand": (0.0, 1.0, 0.0),        # posterior elbow_out (+Y)
-}
-
-DEFAULT_WEAPON_LENGTH_M = 2.14
-WEAPON_RAIL_SLIDE_LIMIT_M = round(max(0.15, DEFAULT_WEAPON_LENGTH_M * 0.45), 4)  # 0.963 m (matches BYORig)
+def _resolve_profile_path(raw_path: str) -> Path:
+    p = Path(raw_path)
+    if p.is_file():
+        return p.resolve()
+    alt = REPO_ROOT / p
+    if alt.is_file():
+        return alt.resolve()
+    raise FileNotFoundError(f"RigProfile not found: {raw_path}")
 
 
-def build_rig_and_meshes() -> bpy.types.Object:
+def build_rig_and_meshes(rig_profile: cs.RigProfile) -> bpy.types.Object:
+    """Build `TestRig54` armature, proxy body, and data-driven weapon rail from `rig_profile`."""
+    arm_name = rig_profile.armature_name or DEFAULT_ARMATURE_NAME
+    ws = rig_profile.weapon_spec
+
     # Standard facing -Y, +Z up, +X character's left (matches Blender humanoid convention)
-    arm_data = bpy.data.armatures.new("Character_Rig")
-    arm = bpy.data.objects.new("Character_Rig", arm_data)
+    arm_data = bpy.data.armatures.new(arm_name)
+    arm = bpy.data.objects.new(arm_name, arm_data)
     bpy.context.collection.objects.link(arm)
     bpy.context.view_layer.objects.active = arm
     bpy.ops.object.mode_set(mode="EDIT")
     eb = arm_data.edit_bones
 
-    # Core skeleton definition: (base_name, head, tail, parent_base_name)
-    core_specs = [
-        ("root",        (0.00, 0.00, 0.00), (0.00, 0.20, 0.00), None),
-        ("hips",        (0.00, 0.00, 0.95), (0.00, 0.00, 1.07), "root"),
-        ("spine.001",   (0.00, 0.00, 1.07), (0.00, 0.00, 1.21), "hips"),
-        ("spine.002",   (0.00, 0.00, 1.21), (0.00, 0.00, 1.37), "spine.001"),
-        ("spine.003",   (0.00, 0.00, 1.37), (0.00, 0.00, 1.49), "spine.002"),
-        ("neck",        (0.00, 0.00, 1.49), (0.00, 0.00, 1.58), "spine.003"),
-        ("head",        (0.00, 0.00, 1.58), (0.00, 0.00, 1.78), "neck"),
-    ]
+    core_specs: list[tuple[str, tuple[float, float, float], tuple[float, float, float], str | None]] = list(
+        TEST_RIG_SPINE_BONES
+    )
 
-    # Legs & arms (mirror X: +X is L, -X is R)
+    # Legs, arms, and articulated 5-finger hands (mirror X: +X is L, -X is R)
     for side, sx in (("L", 1.0), ("R", -1.0)):
-        core_specs.extend([
-            (f"thigh.{side}",     (sx * 0.10, 0.00, 0.93), (sx * 0.10, 0.00, 0.51), "hips"),
-            (f"shin.{side}",      (sx * 0.10, 0.00, 0.51), (sx * 0.10, 0.01, 0.08), f"thigh.{side}"),
-            (f"foot.{side}",      (sx * 0.10, 0.01, 0.08), (sx * 0.10, -0.14, 0.02), f"shin.{side}"),
-            (f"toe.{side}",       (sx * 0.10, -0.14, 0.02), (sx * 0.10, -0.22, 0.02), f"foot.{side}"),
-            (f"clavicle.{side}",  (sx * 0.03, 0.00, 1.45), (sx * 0.18, 0.00, 1.45), "spine.003"),
-            (f"upper_arm.{side}", (sx * 0.18, 0.00, 1.45), (sx * 0.46, 0.01, 1.45), f"clavicle.{side}"),
-            (f"forearm.{side}",   (sx * 0.46, 0.01, 1.45), (sx * 0.72, 0.00, 1.45), f"upper_arm.{side}"),
-            (f"hand.{side}",      (sx * 0.72, 0.00, 1.45), (sx * 0.81, 0.00, 1.45), f"forearm.{side}"),
-        ])
+        for seg_name, h, t, par_base in TEST_RIG_LIMB_BONES_L:
+            par_name = par_base if par_base in ("hips", "spine.003") else f"{par_base}.{side}"
+            core_specs.append(
+                (f"{seg_name}.{side}", (sx * h[0], h[1], h[2]), (sx * t[0], t[1], t[2]), par_name)
+            )
 
-        # 5 fingers x 3 segments extending outward along +X (L) / -X (R) with palm facing -Z (down in T-pose)
-        # and thumb/index toward -Y (anterior), matching palm-down BYORig64 humanoid rigs with DEF-hand
-        # aligned to elbow_out (palm_n_loc ~= -X on L / +X on R, staff_ax_loc ~= -Z in hand-local space).
-        finger_layout = [
-            ("thumb",  -0.035, -0.012, (0.030, 0.028, 0.024)),
-            ("index",  -0.028,  0.000, (0.036, 0.026, 0.020)),
-            ("middle", -0.008,  0.003, (0.040, 0.028, 0.021)),
-            ("ring",    0.012,  0.000, (0.037, 0.026, 0.020)),
-            ("pinky",   0.030, -0.004, (0.030, 0.021, 0.017)),
-        ]
-        for fname, fy, fz, lens in finger_layout:
-            base_x = 0.75 if fname == "thumb" else 0.805
+        for fname, fy, fz, lens in TEST_RIG_FINGER_LAYOUT:
+            base_x = TEST_RIG_THUMB_BASE_X_M if fname == "thumb" else TEST_RIG_FINGER_BASE_X_M
             p_name = f"hand.{side}"
             cx = base_x
             for seg_idx, seg_len in enumerate(lens, 1):
                 seg = f"{seg_idx:02d}"
                 nx = cx + seg_len
                 bname = f"{fname}.{seg}.{side}"
-                core_specs.append((
-                    bname,
-                    (sx * cx, fy, 1.45 + fz),
-                    (sx * nx, fy, 1.45 + fz),
-                    p_name,
-                ))
+                core_specs.append(
+                    (
+                        bname,
+                        (sx * cx, fy, TEST_RIG_HAND_Z_M + fz),
+                        (sx * nx, fy, TEST_RIG_HAND_Z_M + fz),
+                        p_name,
+                    )
+                )
                 p_name = bname
                 cx = nx
 
@@ -140,84 +207,117 @@ def build_rig_and_meshes() -> bpy.types.Object:
     for bname, h, t, par in core_specs:
         par_b = ctrl_map[par] if par else None
         base_seg = bname.rsplit(".", 1)[0] if bname.endswith((".L", ".R")) else bname
-        # Align limb local +Z axes 1:1 with BYORig64; fingers keep roll=0.0 so local +Z is +Z (dorsal)
-        # and negative local-X flexion curls fingers downward toward -Z (palm-down in T-pose,
-        # matching ik_core.HAND_PRESETS and palm-down BYORig64 hand-local palm_n_loc = -X_L / +X_R).
         z_ax = _BYORIG_LIMB_Z_AXES.get(base_seg)
-        ctrl_map[bname] = _add_bone(eb, f"CTRL-{bname}", h, t, parent=par_b, deform=False, roll=0.0, z_axis=z_ax)
-
-    # Weapon rail & grip anchors under CTRL-root
-    ctrl_w = _add_bone(eb, "CTRL-weapon", (0.0, 0.0, 1.00), (0.0, 1.00, 1.00), parent=ctrl_map["root"], deform=False)
-    _add_bone(eb, "MCH-grip.R", (0.0, 0.00, 1.00), (0.0, 0.10, 1.00), parent=ctrl_w, deform=False)
-    _add_bone(eb, "MCH-grip.L", (0.0, 0.28, 1.00), (0.0, 0.38, 1.00), parent=ctrl_w, deform=False)
+        ctrl_map[bname] = _add_bone(
+            eb, f"{cs.DEFAULT_BODY_CTRL_PREFIX}{bname}", h, t, parent=par_b, deform=False, roll=0.0, z_axis=z_ax
+        )
 
     # Create parallel DEF hierarchy (only DEF-* bones deform & export to glTF; strict subset of BYORig64)
     def_map = {}
     for bname, h, t, par in core_specs:
         par_b = def_map[par] if par else None
         roll = ctrl_map[bname].roll
-        def_map[bname] = _add_bone(eb, f"DEF-{bname}", h, t, parent=par_b, deform=True, roll=roll)
-    _add_bone(eb, "DEF-weapon_root", (0.0, 0.0, 1.00), (0.0, 1.00, 1.00), parent=def_map["spine.001"], deform=True)
+        def_map[bname] = _add_bone(
+            eb, f"{cs.DEFAULT_DEF_PREFIX}{bname}", h, t, parent=par_b, deform=True, roll=roll
+        )
 
-    # Wire COPY_TRANSFORMS constraints (DEF-* -> CTRL-*) and weapon-rail LIMIT_LOCATION constraints in Pose mode
+    # Data-driven weapon rail & grip anchors under CTRL-root (and weapon_socket under parent_bone)
+    if ws.enabled:
+        assert ws.grip_l_rest_offset_y is not None
+        assert ws.length_m is not None
+        assert ws.grip_radius_m is not None
+        grip_l_off = ws.grip_l_rest_offset_y
+        ctrl_w = _add_bone(
+            eb,
+            ws.ctrl_weapon_bone,
+            (0.0, 0.0, TEST_RIG_WEAPON_REST_Z_M),
+            (0.0, 1.0, TEST_RIG_WEAPON_REST_Z_M),
+            parent=ctrl_map["root"],
+            deform=False,
+        )
+        _add_bone(
+            eb,
+            ws.mch_grip_r_bone,
+            (0.0, 0.0, TEST_RIG_WEAPON_REST_Z_M),
+            (0.0, TEST_RIG_GRIP_DISPLAY_LEN_M, TEST_RIG_WEAPON_REST_Z_M),
+            parent=ctrl_w,
+            deform=False,
+        )
+        _add_bone(
+            eb,
+            ws.mch_grip_l_bone,
+            (0.0, grip_l_off, TEST_RIG_WEAPON_REST_Z_M),
+            (0.0, grip_l_off + TEST_RIG_GRIP_DISPLAY_LEN_M, TEST_RIG_WEAPON_REST_Z_M),
+            parent=ctrl_w,
+            deform=False,
+        )
+        socket_parent_eb = eb.get(ws.parent_bone) or def_map["spine.001"]
+        _add_bone(
+            eb,
+            ws.weapon_socket,
+            (0.0, 0.0, TEST_RIG_WEAPON_REST_Z_M),
+            (0.0, 1.0, TEST_RIG_WEAPON_REST_Z_M),
+            parent=socket_parent_eb,
+            deform=True,
+        )
+
+    # Wire COPY_TRANSFORMS constraints (DEF-* -> CTRL-*) and data-driven weapon-rail LIMIT_LOCATION constraints
     bpy.ops.object.mode_set(mode="POSE")
     for pb in arm.pose.bones:
         pb.rotation_mode = "XYZ"
-        if pb.name.startswith("DEF-"):
-            ctrl_name = "CTRL-weapon" if pb.name == "DEF-weapon_root" else ("CTRL-" + pb.name[4:])
+        if pb.name.startswith(cs.DEFAULT_DEF_PREFIX):
+            if ws.enabled and pb.name == ws.weapon_socket:
+                ctrl_name = ws.ctrl_weapon_bone
+            else:
+                ctrl_name = f"{cs.DEFAULT_BODY_CTRL_PREFIX}{pb.name.removeprefix(cs.DEFAULT_DEF_PREFIX)}"
             if ctrl_name in arm.pose.bones:
                 con = pb.constraints.new("COPY_TRANSFORMS")
                 con.target = arm
                 con.subtarget = ctrl_name
-    for mch_bn in ("MCH-grip.L", "MCH-grip.R"):
-        c_lim = arm.pose.bones[mch_bn].constraints.new("LIMIT_LOCATION")
-        c_lim.use_min_x = c_lim.use_max_x = True
-        c_lim.min_x = c_lim.max_x = 0.0
-        c_lim.use_min_z = c_lim.use_max_z = True
-        c_lim.min_z = c_lim.max_z = 0.0
-        c_lim.use_min_y = c_lim.use_max_y = True
-        c_lim.min_y = -WEAPON_RAIL_SLIDE_LIMIT_M
-        c_lim.max_y = +WEAPON_RAIL_SLIDE_LIMIT_M
-        c_lim.owner_space = "LOCAL"
+
+    if ws.enabled:
+        assert ws.grip_l_rest_offset_y is not None
+        grip_r_min_y, grip_r_max_y = ws.grip_local_y_bounds(0.0)
+        grip_l_min_y, grip_l_max_y = ws.grip_local_y_bounds(ws.grip_l_rest_offset_y)
+        for mch_bn, lo_y, hi_y in (
+            (ws.mch_grip_r_bone, grip_r_min_y, grip_r_max_y),
+            (ws.mch_grip_l_bone, grip_l_min_y, grip_l_max_y),
+        ):
+            c_lim = arm.pose.bones[mch_bn].constraints.new("LIMIT_LOCATION")
+            c_lim.use_min_x = c_lim.use_max_x = True
+            c_lim.min_x = c_lim.max_x = 0.0
+            c_lim.use_min_z = c_lim.use_max_z = True
+            c_lim.min_z = c_lim.max_z = 0.0
+            c_lim.use_min_y = c_lim.use_max_y = True
+            c_lim.min_y = lo_y
+            c_lim.max_y = hi_y
+            c_lim.owner_space = "LOCAL"
 
     bpy.ops.object.mode_set(mode="OBJECT")
 
     # Build lightweight articulated proxy body mesh skinned to DEF-* bones
-    body_parts = [
-        ("DEF-hips",        0.13, 0.13),
-        ("DEF-spine.001",   0.13, 0.14),
-        ("DEF-spine.002",   0.15, 0.16),
-        ("DEF-spine.003",   0.14, 0.12),
-        ("DEF-neck",        0.055, 0.055),
-        ("DEF-head",        0.10, 0.10),
-    ]
+    body_parts: list[tuple[str, float, float]] = list(PROXY_BODY_RADII_TORSO)
     for side in ("L", "R"):
-        body_parts.extend([
-            (f"DEF-thigh.{side}",     0.075, 0.060),
-            (f"DEF-shin.{side}",      0.055, 0.042),
-            (f"DEF-foot.{side}",      0.045, 0.040),
-            (f"DEF-upper_arm.{side}", 0.050, 0.042),
-            (f"DEF-forearm.{side}",   0.040, 0.032),
-            (f"DEF-hand.{side}",      0.032, 0.026),
-        ])
+        for seg_name, r1, r2 in PROXY_BODY_RADII_LIMB:
+            body_parts.append((f"{cs.DEFAULT_DEF_PREFIX}{seg_name}.{side}", r1, r2))
 
     created_objs = []
     mat_body = bpy.data.materials.new("ProxyBodyMat")
     mat_body.use_nodes = True
     bsdf = mat_body.node_tree.nodes.get("Principled BSDF")
     if bsdf:
-        bsdf.inputs["Base Color"].default_value = (0.16, 0.20, 0.27, 1.0)
-        bsdf.inputs["Roughness"].default_value = 0.65
+        bsdf.inputs["Base Color"].default_value = PROXY_BODY_COLOR_RGBA
+        bsdf.inputs["Roughness"].default_value = PROXY_BODY_ROUGHNESS
 
     for def_name, r1, r2 in body_parts:
         b = arm.data.bones[def_name]
         h = b.head_local
         t = b.tail_local
         vec = t - h
-        length = max(vec.length, 0.03)
+        length = max(vec.length, PROXY_MIN_BONE_LEN_M)
         mid = (h + t) * 0.5
         bpy.ops.mesh.primitive_cone_add(
-            vertices=12,
+            vertices=PROXY_BODY_CONE_VERTS,
             radius1=r1,
             radius2=r2,
             depth=length,
@@ -225,7 +325,7 @@ def build_rig_and_meshes() -> bpy.types.Object:
         )
         obj = bpy.context.active_object
         obj.name = f"Character_Part_{def_name}"
-        rot_q = Vector((0, 0, 1)).rotation_difference(vec.normalized())
+        rot_q = Vector((0.0, 0.0, 1.0)).rotation_difference(vec.normalized())
         obj.rotation_mode = "QUATERNION"
         obj.rotation_quaternion = rot_q
         bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
@@ -246,30 +346,33 @@ def build_rig_and_meshes() -> bpy.types.Object:
     mod.object = arm
     mod.use_deform_preserve_volume = False
 
-    # Build 2.14m rigid bo staff mesh skinned to DEF-weapon_root (aligned along +Y from y=-1.07 to +1.07)
-    bpy.ops.mesh.primitive_cylinder_add(
-        vertices=16,
-        radius=0.019,
-        depth=DEFAULT_WEAPON_LENGTH_M,
-        location=(0.0, 0.0, 1.00),
-        rotation=(math.pi / 2.0, 0.0, 0.0),
-    )
-    staff_obj = bpy.context.active_object
-    staff_obj.name = "Weapon_Staff"
-    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-    vg_w = staff_obj.vertex_groups.new(name="DEF-weapon_root")
-    vg_w.add(list(range(len(staff_obj.data.vertices))), 1.0, "REPLACE")
-    mat_staff = bpy.data.materials.new("StaffWoodMat")
-    mat_staff.use_nodes = True
-    bsdf_s = mat_staff.node_tree.nodes.get("Principled BSDF")
-    if bsdf_s:
-        bsdf_s.inputs["Base Color"].default_value = (0.48, 0.24, 0.12, 1.0)
-        bsdf_s.inputs["Roughness"].default_value = 0.5
-    staff_obj.data.materials.append(mat_staff)
-    staff_obj.parent = arm
-    mod_w = staff_obj.modifiers.new("Armature", "ARMATURE")
-    mod_w.object = arm
-    mod_w.use_deform_preserve_volume = False
+    # Build data-driven rigid weapon cylinder mesh skinned to weapon_socket (aligned along +Y)
+    if ws.enabled:
+        assert ws.length_m is not None
+        assert ws.grip_radius_m is not None
+        bpy.ops.mesh.primitive_cylinder_add(
+            vertices=PROXY_WEAPON_CYL_VERTS,
+            radius=ws.grip_radius_m,
+            depth=ws.length_m,
+            location=(0.0, 0.0, TEST_RIG_WEAPON_REST_Z_M),
+            rotation=(math.pi * 0.5, 0.0, 0.0),
+        )
+        weapon_obj = bpy.context.active_object
+        weapon_obj.name = rig_profile.weapon_mesh_name or DEFAULT_WEAPON_MESH_NAME
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        vg_w = weapon_obj.vertex_groups.new(name=ws.weapon_socket)
+        vg_w.add(list(range(len(weapon_obj.data.vertices))), 1.0, "REPLACE")
+        mat_weapon = bpy.data.materials.new("WeaponWoodMat")
+        mat_weapon.use_nodes = True
+        bsdf_s = mat_weapon.node_tree.nodes.get("Principled BSDF")
+        if bsdf_s:
+            bsdf_s.inputs["Base Color"].default_value = PROXY_WEAPON_COLOR_RGBA
+            bsdf_s.inputs["Roughness"].default_value = PROXY_WEAPON_ROUGHNESS
+        weapon_obj.data.materials.append(mat_weapon)
+        weapon_obj.parent = arm
+        mod_w = weapon_obj.modifiers.new("Armature", "ARMATURE")
+        mod_w.object = arm
+        mod_w.use_deform_preserve_volume = False
 
     return arm
 
@@ -278,10 +381,17 @@ def main() -> None:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="Generate a minimal MIT-licensed BYOMocap test rig (.blend)")
     ap.add_argument("--out", required=True, help="Output .blend path")
+    ap.add_argument(
+        "--rig-profile",
+        default=str(DEFAULT_TEST_RIG_PROFILE),
+        help="Target RigProfile JSON supplying data-driven weapon_spec geometry & rail_bounds_y",
+    )
     args = ap.parse_args(argv)
 
+    profile_path = _resolve_profile_path(args.rig_profile)
+    rig_profile = cs.RigProfile.from_json_file(profile_path)
     _clear_scene()
-    build_rig_and_meshes()
+    build_rig_and_meshes(rig_profile)
     out_p = Path(args.out).resolve()
     out_p.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(out_p))

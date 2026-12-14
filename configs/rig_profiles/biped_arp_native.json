@@ -92,5 +92,13 @@
     "thigh.R": "thigh_stretch.r",
     "shin.R": "leg_stretch.r",
     "foot.R": "foot.r"
+  },
+  "engine_contract": {
+    "def_prefix": "",
+    "pure_lbs_preserve_volume": false,
+    "pure_lbs_max_weights": 4,
+    "weapon_socket": "",
+    "animations_importer": "animation_library",
+    "godot_humanoid_retarget": false
   }
 }

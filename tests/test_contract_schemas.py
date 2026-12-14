@@ -1,0 +1,212 @@
+"""Unit tests for pure-stdlib `scripts/local/contract_schemas.py` SSOT (BYOMocap #49 Slice 1)."""
+from __future__ import annotations
+
+import ast
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
+if str(SCRIPTS_LOCAL) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_LOCAL))
+
+import contract_schemas as cs  # noqa: E402
+
+
+def test_contract_schemas_imports_cleanly_under_stdlib_only_python() -> None:
+    """`contract_schemas.py` must import with `-S` (zero site-packages / bpy / numpy / yaml)."""
+    code = (
+        f"import sys; sys.path.insert(0, {str(SCRIPTS_LOCAL)!r}); "
+        "import contract_schemas as cs; "
+        "assert len(cs.CANONICAL_JOINT_NAMES) == 22; "
+        "print('STDLIB_ONLY_OK')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-S", "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "STDLIB_ONLY_OK" in proc.stdout
+
+
+def test_bundled_rig_profiles_load_and_roundtrip_without_drift() -> None:
+    """Every bundled `configs/rig_profiles/*.json` must parse into `RigProfile` and round-trip 1:1."""
+    profiles_dir = REPO_ROOT / "configs" / "rig_profiles"
+    profile_paths = sorted(profiles_dir.glob("*.json"))
+    assert len(profile_paths) == 4
+
+    for path in profile_paths:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        prof = cs.RigProfile.from_json_file(path)
+
+        # Round-trip wire parity directly against JSON SSOT (no duplicated asset constants in tests)
+        assert prof.to_json_dict() == raw, f"Round-trip drift in {path.name}"
+
+        # Immutability: frozen dataclass + MappingProxyType maps reject mutation
+        with pytest.raises(AttributeError):
+            prof.name = "mutated"  # type: ignore[misc]
+        assert prof.ctrl_bones is not None
+        with pytest.raises(TypeError):
+            prof.ctrl_bones["hips"] = "MUTATED"  # type: ignore[index]
+
+        # Armed profiles must resolve explicit rail_bounds_y and valid grip_local_y_bounds
+        if prof.weapon_spec.enabled:
+            assert prof.weapon_spec.rail_bounds_y is not None
+            r_lo, r_hi = prof.weapon_spec.grip_local_y_bounds(0.0)
+            l_lo, l_hi = prof.weapon_spec.grip_local_y_bounds(prof.weapon_spec.grip_l_rest_offset_y)
+            assert math.isclose(r_lo, prof.weapon_spec.rail_bounds_y[0], abs_tol=1e-6)
+            assert math.isclose(r_hi, prof.weapon_spec.rail_bounds_y[1], abs_tol=1e-6)
+            assert math.isclose(l_lo + prof.weapon_spec.grip_l_rest_offset_y, prof.weapon_spec.rail_bounds_y[0], abs_tol=1e-6)
+            assert math.isclose(l_hi + prof.weapon_spec.grip_l_rest_offset_y, prof.weapon_spec.rail_bounds_y[1], abs_tol=1e-6)
+
+
+def test_weapon_spec_rail_bounds_derivation_asymmetry_and_fail_closed_validation() -> None:
+    # 1. Explicit asymmetric rail_bounds_y (e.g., polearm / halberd)
+    polearm = cs.WeaponSpec.from_dict(
+        {
+            "enabled": True,
+            "length_m": 2.00,
+            "grip_radius_m": 0.017,
+            "grip_l_rest_offset_y": 0.45,
+            "rail_bounds_y": [-0.35, 1.55],
+        }
+    )
+    assert polearm.rail_bounds_y == (-0.35, 1.55)
+    assert polearm.grip_local_y_bounds(0.0) == (-0.35, 1.55)
+    assert polearm.grip_local_y_bounds(polearm.grip_l_rest_offset_y) == (-0.80, 1.10)
+
+    # 2. Ratio derivation uses Decimal ROUND_DOWN (0.1 mm floor) — never rounds up past length_m
+    derived_default = cs.WeaponSpec.from_dict(
+        {
+            "enabled": True,
+            "length_m": 1.111,
+            "grip_radius_m": 0.018,
+            "grip_l_rest_offset_y": 0.20,
+        }
+    )
+    # 1.111 * 0.45 = 0.49995 -> ROUND_DOWN at 0.0001 -> 0.4999
+    assert derived_default.rail_bounds_y == (-0.4999, 0.4999)
+
+    derived_custom = cs.WeaponSpec.from_dict(
+        {
+            "enabled": True,
+            "length_m": 1.50,
+            "grip_radius_m": 0.018,
+            "grip_l_rest_offset_y": 0.20,
+            "rail_slide_ratio": 0.40,
+        }
+    )
+    assert derived_custom.rail_bounds_y == (-0.6, 0.6)
+
+    # 3. Fail-closed rejections
+    base_armed = {
+        "enabled": True,
+        "length_m": 1.80,
+        "grip_radius_m": 0.018,
+        "grip_l_rest_offset_y": 0.25,
+    }
+    bad_cases = [
+        # Mutual exclusion
+        ({**base_armed, "rail_bounds_y": [-0.7, 0.7], "rail_slide_ratio": 0.45}, "both"),
+        # Span exceeds length_m
+        ({**base_armed, "rail_bounds_y": [-1.0, 1.0]}, "exceeds"),
+        # Inverted / degenerate bounds
+        ({**base_armed, "rail_bounds_y": [0.5, 0.5]}, "min_m < max_m"),
+        ({**base_armed, "rail_bounds_y": [0.5, -0.5]}, "min_m < max_m"),
+        # Origin 0.0 outside rail_bounds_y
+        ({**base_armed, "rail_bounds_y": [0.10, 0.90]}, "0.0"),
+        # grip_l_rest_offset_y outside rail_bounds_y
+        ({**base_armed, "rail_bounds_y": [-0.50, 0.20]}, "grip_l_rest_offset_y"),
+        # rail_slide_ratio out of (0, 0.5]
+        ({**base_armed, "rail_slide_ratio": 0.51}, "rail_slide_ratio"),
+        ({**base_armed, "rail_slide_ratio": 0.0}, "rail_slide_ratio"),
+        ({**base_armed, "rail_slide_ratio": True}, "rail_slide_ratio"),
+        # Unknown key
+        ({**base_armed, "typo_key": 1}, "Unknown"),
+        # Non-bool enabled
+        ({**base_armed, "enabled": 1}, "boolean"),
+    ]
+    for payload, match in bad_cases:
+        with pytest.raises(ValueError, match=match):
+            cs.WeaponSpec.from_dict(payload)
+
+    # 4. Unarmed WeaponSpec rejects half_length_m and grip_local_y_bounds access
+    unarmed = cs.WeaponSpec(enabled=False)
+    assert unarmed.to_json_dict() == {"enabled": False}
+    with pytest.raises(ValueError, match="disabled"):
+        _ = unarmed.half_length_m
+    with pytest.raises(ValueError, match="disabled"):
+        unarmed.grip_local_y_bounds(0.0)
+
+
+def test_engine_contract_and_rig_profile_fail_closed_validation() -> None:
+    ec = cs.EngineContract.from_dict(
+        {
+            "def_prefix": "DEF-",
+            "pure_lbs_preserve_volume": False,
+            "pure_lbs_max_weights": 4,
+            "weapon_socket": "DEF-weapon_root",
+            "animations_importer": "animation_library",
+            "godot_humanoid_retarget": False,
+        }
+    )
+    assert ec.to_json_dict()["godot_humanoid_retarget"] is False
+
+    for bad_ec in (
+        "not_a_dict",
+        {"pure_lbs_max_weights": True},
+        {"pure_lbs_max_weights": 0},
+        {"pure_lbs_preserve_volume": "false"},
+        {"godot_humanoid_retarget": 1},
+        {"unknown_key": 1},
+    ):
+        with pytest.raises(ValueError):
+            cs.EngineContract.from_dict(bad_ec)
+
+    # Unknown top-level RigProfile key fails closed
+    with pytest.raises(ValueError, match="Unknown"):
+        cs.RigProfile.from_dict({"name": "x", "bogus_key": 123})
+
+    # Non-mapping top-level fails closed
+    with pytest.raises(ValueError, match="JSON object"):
+        cs.RigProfile.from_dict(["not", "a", "dict"])
+
+
+def test_compute_grip_local_y_bounds_validation() -> None:
+    assert cs.compute_grip_local_y_bounds((-0.963, 0.963), 0.28) == (-1.243, 0.683)
+    assert cs.compute_grip_local_y_bounds((-0.963, 0.963), 0.0) == (-0.963, 0.963)
+    for bad_bounds, off in (
+        ((0.5, 0.5), 0.0),
+        ((0.5, -0.5), 0.0),
+        ((-0.5, float("nan")), 0.0),
+        ((-0.5, 0.5), float("inf")),
+        ((-0.5, 0.5), True),
+        ((0.0,), 0.0),
+    ):
+        with pytest.raises(ValueError):
+            cs.compute_grip_local_y_bounds(bad_bounds, off)
+
+
+def test_slice1_refactored_modules_have_zero_bare_magic_numbers() -> None:
+    """AST guard: `contract_schemas.py` and `generate_test_rig.py` must contain zero bare inline magic numbers."""
+    trivial_nums = {0, 1, 2, 3, -1, 0.0, 0.5, 1.0, -1.0}
+
+    for rel in ("scripts/local/contract_schemas.py", "scripts/local/generate_test_rig.py"):
+        src_path = REPO_ROOT / rel
+        tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+        offenders: list[tuple[int, str, float | int]] = []
+
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, (int, float)) and not isinstance(sub.value, bool):
+                    if sub.value not in trivial_nums:
+                        offenders.append((sub.lineno, node.name, sub.value))
+        assert offenders == [], f"Bare inline numeric literals found in {rel}: {offenders}"

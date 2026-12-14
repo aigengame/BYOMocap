@@ -22,6 +22,7 @@
     "length_m": 2.14,
     "grip_radius_m": 0.019,
     "grip_l_rest_offset_y": 0.28,
+    "rail_bounds_y": [-0.963, 0.963],
     "ctrl_weapon_bone": "CTRL-weapon",
     "mch_grip_r_bone": "MCH-grip.R",
     "mch_grip_l_bone": "MCH-grip.L"
