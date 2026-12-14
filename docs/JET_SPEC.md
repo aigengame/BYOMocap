@@ -1,6 +1,6 @@
 # Jet — BYOMocap Canonical Virtual Mocap Actor (`v2` Spec)
 
-**Jet** is **BYOMocap**'s canonical vision-engineered virtual mocap performer (analogous to Unreal Engine's Manny/Quinn, Mixamo's Y-Bot, or Unity's Robot Kyle)—a **software-defined mocap suit** designed specifically for slow-motion AI video generation, 1080p SPAN super-resolution, `FlowHMR` + `WiLoR-mini` 3D recovery, and Two-Pass Coupled IK (see [ARCHITECTURE.md](ARCHITECTURE.md)). Because **Jet** is decoupled from your final game character, every captured clip retargets cleanly onto any custom rig profile.
+**Jet** is **BYOMocap**'s canonical vision-engineered virtual mocap performer (analogous to Unreal Engine's Manny/Quinn, Mixamo's Y-Bot, or Unity's Robot Kyle)—a **software-defined mocap suit** designed specifically for slow-motion AI video generation, 1080p SPAN super-resolution, pluggable 22-joint 3D HMR recovery (`FlowHMR + WiLoR-mini` or `GEM-SOMA`), and Two-Pass Coupled IK (see [ARCHITECTURE.md](ARCHITECTURE.md)). Because **Jet** is decoupled from your final game character, every captured clip retargets cleanly onto any custom rig profile.
 
 | Visual Engineering Feature | Downstream CV / Retargeting Impact |
 |---|---|
@@ -27,7 +27,7 @@ Why design a dedicated proxy actor instead of generating videos of your final fa
    - Clean light-gray studio cyclorama with crisp **diagonal floor perspective grid** (locks static camera geometry and suppresses vertical floor drift).
 6. **Strict Boundaries**:
    - **Bare hands only** — no gloves, no finger tape (maximizes 1080p WiLoR-mini MANO accuracy).
-   - **No clavicle/collar bands** — clean dark charcoal crew neck avoids jaw/neck segmentation clutter.
+   - **No clavicle/collar bands (even under 22-bone `CanonicalMotion v3`)** — clean dark charcoal crew neck avoids jaw/neck segmentation clutter. Monocular 3D HMR extractors (`FlowHMR`, `GEM-X`) do not track custom optical markers and COCO/ViTPose 2D keypoints have no clavicle landmark; instead, `clavicle.L/R` 2-DOF swing is inferred from the two endpoints already anchored by Jet's **center-sternum seam** (`spine.003`) and **upper-deltoid cyan bands** (`upper_arm.L/R`). Adding high-contrast clavicle/collar bands risks color merging with shoulder/wrist bands during overhead or tight-chest poses, OOD jaw/neck confusion, and temporal flicker in AI-generated video (if a future Jet v3 ever targets bare-handed scapular close-ups, test only a low-contrast matte seam via A/B benchmark).
    - **Rigid prop with high-contrast end caps** — bright orange tape wraps at both ends make weapon-axis verification trivial.
 7. **Capture Timing**:
    - Generate at native **`24 fps` + `0.5x` slow motion** (`0.35x–0.4x` or 2-stage FLF2V for ultra-fast acrobatic moves).
