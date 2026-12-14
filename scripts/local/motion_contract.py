@@ -26,7 +26,8 @@ SCHEMA_VERSION_V3 = "3.0"
 VALID_LICENSE_TIERS = frozenset({"commercial_clean", "research_noncommercial"})
 REQUIRED_CORE_JOINTS = frozenset({"hips", "foot.L", "foot.R", "hand.L", "hand.R"})
 
-# Fixed 20-joint canonical humanoid topology consumed by Domain 3 (Blender Coupled IK).
+# Fixed 22-joint canonical humanoid topology (strict parent-before-child order,
+# matching BYORig `DEFAULT_BIPED_CTRL_BONES` and FBX `CANONICAL_BODY_KEYS`).
 CANONICAL_JOINT_NAMES: tuple[str, ...] = (
     "hips",
     "spine.001",
@@ -34,6 +35,14 @@ CANONICAL_JOINT_NAMES: tuple[str, ...] = (
     "spine.003",
     "neck",
     "head",
+    "clavicle.L",
+    "upper_arm.L",
+    "forearm.L",
+    "hand.L",
+    "clavicle.R",
+    "upper_arm.R",
+    "forearm.R",
+    "hand.R",
     "thigh.L",
     "shin.L",
     "foot.L",
@@ -42,12 +51,6 @@ CANONICAL_JOINT_NAMES: tuple[str, ...] = (
     "shin.R",
     "foot.R",
     "toe.R",
-    "upper_arm.L",
-    "forearm.L",
-    "hand.L",
-    "upper_arm.R",
-    "forearm.R",
-    "hand.R",
 )
 
 CANONICAL_JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(CANONICAL_JOINT_NAMES)}
@@ -64,6 +67,14 @@ SMPL_INDEX_TO_CANONICAL: dict[int, str] = {
     9: "spine.003",
     12: "neck",
     15: "head",
+    13: "clavicle.L",
+    16: "upper_arm.L",
+    18: "forearm.L",
+    20: "hand.L",
+    14: "clavicle.R",
+    17: "upper_arm.R",
+    19: "forearm.R",
+    21: "hand.R",
     1: "thigh.L",
     4: "shin.L",
     7: "foot.L",
@@ -72,12 +83,6 @@ SMPL_INDEX_TO_CANONICAL: dict[int, str] = {
     5: "shin.R",
     8: "foot.R",
     11: "toe.R",
-    16: "upper_arm.L",
-    18: "forearm.L",
-    20: "hand.L",
-    17: "upper_arm.R",
-    19: "forearm.R",
-    21: "hand.R",
 }
 
 CANONICAL_TO_SMPL_INDEX: dict[str, int] = {v: k for k, v in SMPL_INDEX_TO_CANONICAL.items()}
@@ -141,6 +146,14 @@ CANONICAL_TO_SOMA77_NAME: dict[str, str] = {
     "spine.003": "Chest",
     "neck": "Neck1",
     "head": "Head",
+    "clavicle.L": "LeftShoulder",
+    "upper_arm.L": "LeftArm",
+    "forearm.L": "LeftForeArm",
+    "hand.L": "LeftHand",
+    "clavicle.R": "RightShoulder",
+    "upper_arm.R": "RightArm",
+    "forearm.R": "RightForeArm",
+    "hand.R": "RightHand",
     "thigh.L": "LeftLeg",
     "shin.L": "LeftShin",
     "foot.L": "LeftFoot",
@@ -149,12 +162,6 @@ CANONICAL_TO_SOMA77_NAME: dict[str, str] = {
     "shin.R": "RightShin",
     "foot.R": "RightFoot",
     "toe.R": "RightToeBase",
-    "upper_arm.L": "LeftArm",
-    "forearm.L": "LeftForeArm",
-    "hand.L": "LeftHand",
-    "upper_arm.R": "RightArm",
-    "forearm.R": "RightForeArm",
-    "hand.R": "RightHand",
 }
 
 _SOMA_FINGER_CHAINS: tuple[tuple[str, tuple[str, str, str, str]], ...] = (
@@ -189,7 +196,7 @@ class CanonicalMotion:
     fps: float
     schema_version: str = SCHEMA_VERSION_V3
     backend: str = "unknown"
-    source_skeleton: str = "canonical20"
+    source_skeleton: str = "canonical22"
     license_tier: str = "unknown"
     # Optional hand observations in canonical Y-up world coordinates: [L, R]
     palm_normal_world: np.ndarray | None = None  # (T, 2, 3)
@@ -654,7 +661,7 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
             fps=float(np.asarray(data["fps"]).ravel()[0]),
             schema_version=_opt_str("schema_version", SCHEMA_VERSION_V3),
             backend=_opt_str("backend", "unknown"),
-            source_skeleton=_opt_str("source_skeleton", "canonical20"),
+            source_skeleton=_opt_str("source_skeleton", "canonical22"),
             license_tier=_opt_str("license_tier", "unknown"),
             palm_normal_world=_opt_arr("palm_normal_world"),
             thumb_axis_world=_opt_arr("thumb_axis_world"),
@@ -826,7 +833,7 @@ def soma77_to_canonical_v3(
             raise ValueError(
                 f"Expected soma_rest_rot_world shape {(R_in.shape[1], 3, 3)}, got {R_rest_full.shape}."
             )
-        R_rest = R_rest_full[sel_idx]  # (20, 3, 3)
+        R_rest = R_rest_full[sel_idx]  # (22, 3, 3)
         R_sel = np.matmul(R_sel, np.swapaxes(R_rest, -1, -2)[None, :, :, :])
 
     P_sel = P_in[:, sel_idx, :].copy()

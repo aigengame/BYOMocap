@@ -102,7 +102,10 @@ def test_load_legacy_v2_showcase_npz_lifts_to_canonical() -> None:
     assert motion.source_skeleton == "smplh"
     assert motion.license_tier == "research_noncommercial"
     assert motion.joint_names == mc.CANONICAL_JOINT_NAMES
-    assert motion.num_joints == 20
+    assert motion.num_joints == 22
+    assert "clavicle.L" in motion.joint_names and "clavicle.R" in motion.joint_names
+    assert motion.joint_names.index("clavicle.L") < motion.joint_names.index("upper_arm.L")
+    assert motion.joint_names.index("clavicle.R") < motion.joint_names.index("upper_arm.R")
     assert motion.num_frames > 10
     assert motion.palm_normal_world is not None and motion.palm_normal_world.shape == (motion.num_frames, 2, 3)
     assert motion.thumb_axis_world is not None and motion.thumb_axis_world.shape == (motion.num_frames, 2, 3)
@@ -121,7 +124,13 @@ def test_legacy_v2_flattened_body_pose_and_missing_transl(tmp_path: Path) -> Non
         mocap_framerate=np.array([30.0], dtype=np.float32),
     )
     m = mc.load_canonical_motion(p_flat)
-    assert m.num_frames == T and m.num_joints == 20
+    assert m.num_frames == T and m.num_joints == 22
+    # SMPL-22 neutral T-pose guarantees R_sp3.T @ R_clav == I for both clavicles
+    idx_sp3 = m.joint_index("spine.003")
+    for cj in ("clavicle.L", "clavicle.R"):
+        idx_c = m.joint_index(cj)
+        rel = np.matmul(np.swapaxes(m.joint_rot_world[:, idx_sp3], -1, -2), m.joint_rot_world[:, idx_c])
+        assert np.allclose(rel, np.eye(3)[None, :, :], atol=1e-6)
 
     p_no_tr = tmp_path / "v2_missing_tr.npz"
     np.savez(
@@ -171,9 +180,25 @@ def test_soma77_hand_contract_orthogonality_and_curl(tmp_path: Path) -> None:
     assert reloaded.source_skeleton == "somaskel77"
     assert reloaded.license_tier == "commercial_clean"
     assert reloaded.native_sidecar_path == "clip_gem_soma_raw.npz"
+    assert reloaded.num_joints == 22
+    assert reloaded.joint_names == mc.CANONICAL_JOINT_NAMES
     assert np.allclose(reloaded.joint_rot_world, m_curled.joint_rot_world, atol=1e-5)
     assert np.allclose(reloaded.joint_pos_world, m_curled.joint_pos_world, atol=1e-5)
     assert np.allclose(reloaded.root_transl, m_curled.root_transl, atol=1e-5)
+
+    # SOMA-77 with non-identity clavicle rest ribcage offset must still yield neutral T-pose R_sp3.T @ R_clav == I
+    R_rest = np.broadcast_to(np.eye(3, dtype=np.float64), (len(mc.SOMA77_JOINT_NAMES), 3, 3)).copy()
+    R_rest[mc.SOMA77_JOINT_INDEX["LeftShoulder"]] = mc.rodrigues_batch(np.array([0.2, -0.35, 0.15]))
+    R_rest[mc.SOMA77_JOINT_INDEX["RightShoulder"]] = mc.rodrigues_batch(np.array([0.2, +0.35, -0.15]))
+    R_tpose = np.broadcast_to(R_rest[None, :, :, :], (4, len(mc.SOMA77_JOINT_NAMES), 3, 3)).copy()
+    _, P_tpose = _make_synthetic_soma77_clip(4, straight_fingers=True)
+    m_tpose = mc.soma77_to_canonical_v3(R_tpose, P_tpose, fps=30.0, soma_rest_rot_world=R_rest)
+    assert m_tpose.num_joints == 22
+    idx_sp3 = m_tpose.joint_index("spine.003")
+    for cj in ("clavicle.L", "clavicle.R"):
+        idx_c = m_tpose.joint_index(cj)
+        rel = np.matmul(np.swapaxes(m_tpose.joint_rot_world[:, idx_sp3], -1, -2), m_tpose.joint_rot_world[:, idx_c])
+        assert np.allclose(rel, np.eye(3)[None, :, :], atol=1e-6)
 
 
 def test_validate_canonical_motion_strict_guards() -> None:

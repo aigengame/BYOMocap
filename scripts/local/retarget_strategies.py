@@ -416,6 +416,81 @@ def resolve_weapon_spec(rig_profile: dict | None) -> WeaponSpec:
     )
 
 
+def resolve_clavicle_auto_bones(rig_profile: dict | None, *, source: str = "") -> dict[str, str]:
+    """Validate and return optional bilateral `clavicle_auto_bones` (`{'L': ..., 'R': ...}`) or `{}`."""
+    ctx = f" in {source}" if source else ""
+    raw = (rig_profile or {}).get("clavicle_auto_bones")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"clavicle_auto_bones{ctx} must be a dict, got {type(raw).__name__}.")
+    clean: dict[str, str] = {}
+    for side_k, bone_v in raw.items():
+        if side_k not in ("L", "R"):
+            raise ValueError(f"clavicle_auto_bones{ctx} keys must be 'L' or 'R', got {side_k!r}.")
+        if not isinstance(bone_v, str) or not bone_v.strip():
+            raise ValueError(
+                f"clavicle_auto_bones[{side_k!r}]{ctx} must be a non-empty bone name, got {bone_v!r}."
+            )
+        clean[side_k] = bone_v.strip()
+    if clean and set(clean) != {"L", "R"}:
+        raise ValueError(
+            f"clavicle_auto_bones{ctx} must specify both 'L' and 'R' when non-empty, got {sorted(clean)}."
+        )
+    return clean
+
+
+def resolve_clavicle_ctrl_bones(rig_profile: dict | None) -> dict[str, str]:
+    """Resolve bilateral clavicle control bone names from `RigProfile['ctrl_bones']` or `ctrl_prefixes`."""
+    prof = rig_profile or {}
+    ctrl_bones = prof.get("ctrl_bones") if isinstance(prof.get("ctrl_bones"), dict) else {}
+    prefixes = prof.get("ctrl_prefixes") if isinstance(prof.get("ctrl_prefixes"), dict) else {}
+    body_pref = str(prefixes.get("body_ctrl") or "CTRL-")
+    out: dict[str, str] = {}
+    for side in ("L", "R"):
+        val = ctrl_bones.get(f"clavicle.{side}")
+        out[side] = str(val).strip() if isinstance(val, str) and val.strip() else f"{body_pref}clavicle.{side}"
+    return out
+
+
+def resolve_clavicle_def_bones(rig_profile: dict | None) -> dict[str, str]:
+    """Resolve bilateral clavicle deform bone names from `RigProfile['def_bones']` or `engine_contract`."""
+    prof = rig_profile or {}
+    def_bones = prof.get("def_bones") if isinstance(prof.get("def_bones"), dict) else {}
+    ec = prof.get("engine_contract") if isinstance(prof.get("engine_contract"), dict) else {}
+    def_pref = str(ec.get("def_prefix") or "DEF-")
+    out: dict[str, str] = {}
+    for side in ("L", "R"):
+        val = def_bones.get(f"clavicle.{side}")
+        out[side] = str(val).strip() if isinstance(val, str) and val.strip() else f"{def_pref}clavicle.{side}"
+    return out
+
+
+def validate_rig_profile_contract(rig_profile: dict | None, *, source: str = "") -> dict[str, Any]:
+    """Validate a `RigProfile` mapping fail-closed against the BYORig/BYOMocap 22-bone contract.
+
+    Rejects legacy `smpl_to_ctrl`, legacy `weapon_spec.weapon_bone`, malformed/partial
+    `clavicle_auto_bones`, and non-dict mapping sections (`ctrl_bones`, `def_bones`, `ctrl_prefixes`).
+    """
+    ctx = f" in {source}" if source else ""
+    if rig_profile is None:
+        return {}
+    if not isinstance(rig_profile, dict):
+        raise ValueError(f"RigProfile{ctx} must be a JSON object, got {type(rig_profile).__name__}.")
+    if "smpl_to_ctrl" in rig_profile:
+        raise ValueError(
+            f"Legacy key 'smpl_to_ctrl'{ctx} is no longer supported; use 22-key canonical 'ctrl_bones'."
+        )
+    for map_field in ("ctrl_bones", "def_bones", "ctrl_prefixes"):
+        val = rig_profile.get(map_field)
+        if val is not None and not isinstance(val, dict):
+            raise ValueError(f"{map_field}{ctx} must be a dict, got {type(val).__name__}.")
+    if "weapon_spec" in rig_profile:
+        resolve_weapon_spec(rig_profile)
+    resolve_clavicle_auto_bones(rig_profile, source=source)
+    return rig_profile
+
+
 def resolve_default_hand_presets(arm_mode: str, carry_hand: str = "R") -> tuple[str, str]:
     """Return canonical `(r_preset, l_preset)` defaults for a given `arm_mode` and `carry_hand`."""
     if arm_mode == "weapon-2hand":

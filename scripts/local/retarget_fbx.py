@@ -106,29 +106,6 @@ CANONICAL_FINGER_KEYS: tuple[str, ...] = tuple(
     for seg in (1, 2, 3)
 )
 
-SMPL_KEY_TO_INDEX: dict[str, str] = {
-    "hips": "0",
-    "spine.001": "3",
-    "spine.002": "6",
-    "spine.003": "9",
-    "neck": "12",
-    "head": "15",
-    "thigh.L": "1",
-    "shin.L": "4",
-    "foot.L": "7",
-    "toe.L": "10",
-    "thigh.R": "2",
-    "shin.R": "5",
-    "foot.R": "8",
-    "toe.R": "11",
-    "upper_arm.L": "16",
-    "forearm.L": "18",
-    "hand.L": "20",
-    "upper_arm.R": "17",
-    "forearm.R": "19",
-    "hand.R": "21",
-}
-
 REQUIRED_BODY_KEYS: tuple[str, ...] = (
     "hips",
     "spine.001",
@@ -281,6 +258,10 @@ def resolve_target_ctrl_bone(
     available_target_bones: Iterable[str],
 ) -> str | None:
     """Resolve a canonical body/finger/root key to a target rig control bone name."""
+    if "smpl_to_ctrl" in rig_profile:
+        raise ValueError(
+            "Legacy key 'smpl_to_ctrl' is no longer supported; use 22-key canonical 'ctrl_bones'."
+        )
     avail_set = set(available_target_bones)
 
     if canon_key == "root":
@@ -298,11 +279,6 @@ def resolve_target_ctrl_bone(
     finger_bones = rig_profile.get("finger_bones") or {}
     if canon_key in finger_bones and finger_bones[canon_key] in avail_set:
         return finger_bones[canon_key]
-
-    smpl_idx = SMPL_KEY_TO_INDEX.get(canon_key)
-    smpl_map = rig_profile.get("smpl_to_ctrl") or {}
-    if smpl_idx and smpl_idx in smpl_map and smpl_map[smpl_idx] in avail_set:
-        return smpl_map[smpl_idx]
 
     prefixes = rig_profile.get("ctrl_prefixes") or {}
     is_finger = canon_key in CANONICAL_FINGER_KEYS
@@ -1020,6 +996,7 @@ def retarget_fbx_action(
     bpy, Vector, Matrix, Euler, Quaternion, base = _import_blender_deps()
     reg = registry if registry is not None else strat.create_default_registry()
     cfg = validate_clip_config(cfg, registry=reg)
+    strat.validate_rig_profile_contract(rig_profile)
     weapon_spec = strat.resolve_weapon_spec(rig_profile)
     fbx_path = os.path.abspath(str(cfg["fbx"]))
     if not os.path.isfile(fbx_path):

@@ -84,6 +84,9 @@ def test_rig_profiles_resolve_byorig_and_arp_native_ctrl_bones() -> None:
     assert rfbx.resolve_target_ctrl_bone("index.01.L", arp_prof, arp_bones) == "c_index1.l"
     assert rfbx.resolve_target_ctrl_bone("thumb.03.R", arp_prof, arp_bones) == "c_thumb3.r"
 
+    with pytest.raises(ValueError, match="smpl_to_ctrl"):
+        rfbx.resolve_target_ctrl_bone("hips", {"smpl_to_ctrl": {"0": "CTRL-hips"}}, ["CTRL-hips"])
+
 
 def test_compute_facing_yaw_deg_handles_all_cardinal_directions_and_toe_out() -> None:
     # Already facing -Y (with slight 6° natural toe-out) -> 0°

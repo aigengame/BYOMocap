@@ -602,19 +602,15 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     # 1. Build a pure `ctrl_bones` RigProfile (zero `smpl_to_ctrl` key) with alphabetical key order
     #    (so "hips" is NOT at index 0, verifying REV-4 order-independence!)
     prof_data = json.loads(base_profile_path.read_text(encoding="utf-8"))
-    smpl_map = prof_data.pop("smpl_to_ctrl")
-    canonical_pairs = [
-        (mc.SMPL_INDEX_TO_CANONICAL[int(k)], v)
-        for k, v in smpl_map.items()
-        if int(k) in mc.SMPL_INDEX_TO_CANONICAL
-    ]
-    prof_data["ctrl_bones"] = dict(sorted(canonical_pairs, key=lambda kv: kv[0]))
+    assert "smpl_to_ctrl" not in prof_data
+    prof_data["ctrl_bones"] = dict(sorted(prof_data["ctrl_bones"].items(), key=lambda kv: kv[0]))
     assert next(iter(prof_data["ctrl_bones"])) != "hips"
     canonical_profile = tmp_path / "ctrl_bones_profile.json"
     canonical_profile.write_text(json.dumps(prof_data, indent=2), encoding="utf-8")
 
-    # 2. Emit a v3 CanonicalMotion NPZ (tagged as commercial_clean / gem_soma schema, zero SMPL keys on disk)
+    # 2. Emit a 22-bone v3 CanonicalMotion NPZ (tagged as commercial_clean / gem_soma schema, zero SMPL keys on disk)
     lifted = mc.load_canonical_motion(sample_v2)
+    assert lifted.num_joints == 22
     lifted.backend = "gem_soma"
     lifted.source_skeleton = "somaskel77"
     lifted.license_tier = "commercial_clean"

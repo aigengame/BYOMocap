@@ -51,14 +51,23 @@ def resample_array_at_grid(arr: np.ndarray, grid: np.ndarray) -> np.ndarray:
     return out.reshape((len(grid),) + arr.shape[1:])
 
 
-def compute_smooth_clavicle_world_rot(arm, side: str, hand_target_w: Vector) -> Matrix:
+def compute_smooth_clavicle_world_rot(
+    arm,
+    side: str,
+    hand_target_w: Vector,
+    *,
+    profile: dict | None = None,
+) -> Matrix:
     """Singularity-free anatomical clavicle elevation (0°..20° upward shrug) in world space."""
     mw = arm.matrix_world
-    pb_sp = arm.pose.bones["CTRL-spine.003"]
+    ctrl_map = dict(base.CANONICAL_BODY_MAP)
+    spine3_ctrl = ctrl_map.get("spine.003", "CTRL-spine.003")
+    clav_def = strat.resolve_clavicle_def_bones(profile)[side]
+    pb_sp = arm.pose.bones[spine3_ctrl]
     R_sp = (mw @ pb_sp.matrix).to_3x3()
     rest_rel = (
-        arm.data.bones["CTRL-spine.003"].matrix_local.inverted()
-        @ arm.data.bones[f"DEF-clavicle.{side}"].matrix_local
+        arm.data.bones[spine3_ctrl].matrix_local.inverted()
+        @ arm.data.bones[clav_def].matrix_local
     )
     R_clav_neutral = R_sp @ rest_rel.to_3x3()
 
@@ -66,7 +75,7 @@ def compute_smooth_clavicle_world_rot(arm, side: str, hand_target_w: Vector) -> 
     dz = hand_target_w.z - S_ref.z
     u = max(0.0, min(1.0, (dz + 0.04) / 0.48))
     shrug_deg = 20.0 * (u * u * (3.0 - 2.0 * u))
-    R_sp_rest = (mw @ arm.data.bones["CTRL-spine.003"].matrix_local).to_3x3()
+    R_sp_rest = (mw @ arm.data.bones[spine3_ctrl].matrix_local).to_3x3()
     ch_fwd_w = (R_sp @ (R_sp_rest.transposed() @ Vector((0.0, -1.0, 0.0)))).normalized()
     sgn = +1.0 if side == "L" else -1.0
     R_shrug = Matrix.Rotation(math.radians(shrug_deg * sgn), 3, ch_fwd_w)
@@ -415,8 +424,16 @@ def retarget_decoupled_action(
     xy_origin = Vector((root_bl[0].x, root_bl[0].y, 0.0))
     xy_scale = float(cfg.get("xy_motion_scale", 0.35))
     z_base_src = float(np.percentile([p.z for p in root_bl], 12))
-    hips_ctrl = dict(base.CANONICAL_BODY_MAP).get("hips", "CTRL-hips")
-    non_hip_body_map = [(cj, bn) for cj, bn in base.CANONICAL_BODY_MAP if cj != "hips"]
+    ctrl_map = dict(base.CANONICAL_BODY_MAP)
+    hips_ctrl = ctrl_map.get("hips", "CTRL-hips")
+    clav_ctrl = strat.resolve_clavicle_ctrl_bones(profile)
+    clav_auto = strat.resolve_clavicle_auto_bones(profile)
+    clavicle_canonical_joints = frozenset({"clavicle.L", "clavicle.R"})
+    non_hip_body_map = [
+        (cj, bn)
+        for cj, bn in base.CANONICAL_BODY_MAP
+        if cj != "hips" and cj not in clavicle_canonical_joints
+    ]
     arm_canonical_joints = frozenset(
         {"upper_arm.L", "forearm.L", "hand.L", "upper_arm.R", "forearm.R", "hand.R"}
     )
@@ -438,12 +455,16 @@ def retarget_decoupled_action(
         dp_z = (root_bl[t].z - z_base_src) * leg_ratio
         h_world = hips_rest_pos + Vector((dp_xy.x, dp_xy.y, dp_z))
         base.set_pose_bone_world_transform(arm, arm.pose.bones[hips_ctrl], h_world, R_bl["hips"] @ M_align[hips_ctrl])
+        for side in ("L", "R"):
+            if clav_ctrl[side] in arm.pose.bones:
+                arm.pose.bones[clav_ctrl[side]].rotation_euler = (0.0, 0.0, 0.0)
         for cj, bn in non_hip_body_map:
             if cj in R_bl and bn in arm.pose.bones and bn in M_align:
                 base.set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_bl[cj] @ M_align[bn])
         for side in ("L", "R"):
-            arm.pose.bones[f"CTRL-forearm.{side}"].rotation_euler.y = 0.0
-            arm.pose.bones[f"CTRL-clavicle.{side}"].rotation_euler = (0.0, 0.0, 0.0)
+            fa_bn = ctrl_map.get(f"forearm.{side}", f"CTRL-forearm.{side}")
+            if fa_bn in arm.pose.bones:
+                arm.pose.bones[fa_bn].rotation_euler.y = 0.0
         bpy.context.view_layer.update()
 
         zl = (mw @ arm.pose.bones[foot_l_def].head).z - sole_offsets["L"]
@@ -631,6 +652,9 @@ def retarget_decoupled_action(
         R_bl = mf["R_bl"]
         h_world = mf["h_world"] + Vector((0.0, 0.0, dz_gnd))
         base.set_pose_bone_world_transform(arm, arm.pose.bones[hips_ctrl], h_world, R_bl["hips"] @ M_align[hips_ctrl])
+        for side in ("L", "R"):
+            if clav_ctrl[side] in arm.pose.bones:
+                arm.pose.bones[clav_ctrl[side]].rotation_euler = (0.0, 0.0, 0.0)
         skip_arm_fk = arm_mode in ("ik-hand", "weapon-2hand")
         for cj, bn in non_hip_body_map:
             if skip_arm_fk and cj in arm_canonical_joints:
@@ -639,8 +663,9 @@ def retarget_decoupled_action(
                 base.set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_bl[cj] @ M_align[bn])
         for side in ("L", "R"):
             if not skip_arm_fk:
-                arm.pose.bones[f"CTRL-forearm.{side}"].rotation_euler.y = 0.0
-            arm.pose.bones[f"CTRL-clavicle.{side}"].rotation_euler = (0.0, 0.0, 0.0)
+                fa_bn = ctrl_map.get(f"forearm.{side}", f"CTRL-forearm.{side}")
+                if fa_bn in arm.pose.bones:
+                    arm.pose.bones[fa_bn].rotation_euler.y = 0.0
         bpy.context.view_layer.update()
 
         # Airborne jump lift + C1-blended grounded dual-foot 2-bone IK
@@ -832,13 +857,15 @@ def retarget_decoupled_action(
             if use_clav_shrug:
                 l_tgt_approx = r_tgt - sdir * sep if front_hand == "R" else r_tgt + sdir * sep
                 for side, ht in (("R", r_tgt), ("L", l_tgt_approx)):
-                    pb_auto = arm.pose.bones.get(f"MCH-clavicle_auto.{side}")
+                    auto_bn = clav_auto.get(side)
+                    pb_auto = arm.pose.bones.get(auto_bn) if auto_bn else None
                     if pb_auto:
                         for c in pb_auto.constraints:
                             auto_cons.append((c, c.mute))
                             c.mute = True
-                    clav_rots[side] = compute_smooth_clavicle_world_rot(arm, side, ht)
-                    base.set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-clavicle.{side}"], clav_rots[side])
+                    clav_rots[side] = compute_smooth_clavicle_world_rot(arm, side, ht, profile=profile)
+                    if clav_ctrl[side] in arm.pose.bones:
+                        base.set_pose_bone_world_rot(arm, arm.pose.bones[clav_ctrl[side]], clav_rots[side])
                 bpy.context.view_layer.update()
 
             if ov_w > 1e-4 and "overhead_torso_align" in posture_set:
@@ -908,7 +935,8 @@ def retarget_decoupled_action(
                     c.mute = was_muted
                 bpy.context.view_layer.update()
                 for side in ("R", "L"):
-                    base.set_pose_bone_world_rot(arm, arm.pose.bones[f"CTRL-clavicle.{side}"], clav_rots[side])
+                    if clav_ctrl[side] in arm.pose.bones:
+                        base.set_pose_bone_world_rot(arm, arm.pose.bones[clav_ctrl[side]], clav_rots[side])
                 bpy.context.view_layer.update()
 
         # Hands & optional WiLoR finger curl modulation
@@ -1024,19 +1052,27 @@ def main():
     )
     M_align = base.compute_rest_alignment(arm)
 
-    ctrl_names = [
-        "CTRL-root", "CTRL-hips", "CTRL-spine.001", "CTRL-spine.002", "CTRL-spine.003", "CTRL-neck", "CTRL-head",
-        "CTRL-clavicle.L", "CTRL-clavicle.R",
-        "CTRL-upper_arm.L", "CTRL-forearm.L", "CTRL-hand.L",
-        "CTRL-upper_arm.R", "CTRL-forearm.R", "CTRL-hand.R",
-        weapon_spec.ctrl_weapon_bone, weapon_spec.mch_grip_r_bone, weapon_spec.mch_grip_l_bone,
-        "CTRL-thigh.L", "CTRL-shin.L", "CTRL-foot.L", "CTRL-toe.L",
-        "CTRL-thigh.R", "CTRL-shin.R", "CTRL-foot.R", "CTRL-toe.R",
-    ] + [
-        b.name
-        for b in arm.pose.bones
-        if any(b.name.startswith(f"CTRL-{f}.") for f in ("thumb", "index", "middle", "ring", "pinky"))
+    root_ctrl = str(profile.get("root_ctrl") or "CTRL-root")
+    finger_pref = str((profile.get("ctrl_prefixes") or {}).get("finger_ctrl") or "CTRL-")
+    clav_ctrls = strat.resolve_clavicle_ctrl_bones(profile)
+    body_ctrl_bones = [bn for _, bn in getattr(base, "CANONICAL_BODY_MAP", ())] or list(
+        (profile.get("ctrl_bones") or {}).values()
+    )
+    ctrl_candidates = [
+        root_ctrl,
+        *body_ctrl_bones,
+        clav_ctrls["L"],
+        clav_ctrls["R"],
+        weapon_spec.ctrl_weapon_bone,
+        weapon_spec.mch_grip_r_bone,
+        weapon_spec.mch_grip_l_bone,
+        *(
+            b.name
+            for b in arm.pose.bones
+            if any(b.name.startswith(f"{finger_pref}{f}.") for f in ("thumb", "index", "middle", "ring", "pinky"))
+        ),
     ]
+    ctrl_names = list(dict.fromkeys(ctrl_candidates))
 
     cfg_dir = Path(args.config).resolve().parent
     failed_gate4: list[str] = []
