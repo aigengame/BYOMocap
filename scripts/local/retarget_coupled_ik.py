@@ -2,7 +2,7 @@
 
 Decoupled, stateless AI-video / monocular SMPL-H retargeter implementing BYOMocap's
 DDD Ubiquitous Language and 3-tier downstream extension contract:
-  - Tier 1 (Declarative Config): `ActionRecipe` JSON selects `arm_mode`, `weapon_strategy`,
+  - Tier 1 (Declarative Config): `ActionRecipe` JSON selects `arm_mode`, `clavicle_mode`, `weapon_strategy`,
     `posture_modifiers`, `timing_knots`, `r_preset`/`l_preset`, and `gate4_contract`; weapon
     geometry is sourced strictly from `RigProfile["weapon_spec"]` (zero hardcoded staff constants).
   - Tier 2 (Strategy Plugin): Pass `--plugin path/to/my_strategies.py` (`register(registry)`)
@@ -281,6 +281,9 @@ def retarget_decoupled_action(
     npz_path = _resolve_npz_path(cfg["npz"], config_dir=config_dir)
     motion = mc.load_canonical_motion(npz_path)
 
+    if clavicle_mode != "auto_rig":
+        base.validate_clavicle_target_bones(arm, profile)
+
     if clavicle_mode == "source_2dof":
         missing_clav = [j for j in ("spine.003", "clavicle.L", "clavicle.R") if j not in motion.joint_names]
         if missing_clav:
@@ -425,6 +428,10 @@ def retarget_decoupled_action(
     hips_ctrl = ctrl_map.get("hips", "CTRL-hips")
     clav_ctrl = strat.resolve_clavicle_ctrl_bones(profile)
     clav_auto = strat.resolve_clavicle_auto_bones(profile)
+    upper_arm_ctrls = {
+        side: ctrl_map.get(f"upper_arm.{side}", f"CTRL-upper_arm.{side}")
+        for side in ("L", "R")
+    }
     clavicle_canonical_joints = frozenset({"clavicle.L", "clavicle.R"})
     non_hip_body_map = [
         (cj, bn)
@@ -737,47 +744,25 @@ def retarget_decoupled_action(
         for m_name, m_fn in custom_posture_mods:
             m_fn(arm, {"frame": t, "total_frames": target_frames, "cfg": cfg, "w_air": w_air, "phase": "pre_arm"})
 
-        upper_arm_ctrls = {
-            side: ctrl_map.get(f"upper_arm.{side}", f"CTRL-upper_arm.{side}")
-            for side in ("L", "R")
-        }
-
-        def _compute_clavicle_targets(hand_targets_w: dict[str, Vector] | None = None) -> dict[str, Matrix]:
-            if clavicle_mode == "source_2dof":
-                return {
-                    side: base.compute_source_2dof_clavicle_world_rot(
-                        arm,
-                        side,
-                        R_bl["spine.003"],
-                        R_bl[f"clavicle.{side}"],
-                        profile=profile,
-                        gain=clavicle_gain,
-                        elev_limits_deg=clavicle_elev_limits,
-                        protract_limits_deg=clavicle_protract_limits,
-                    )
-                    for side in ("L", "R")
-                }
-            if clavicle_mode == "shrug":
-                ht_map = hand_targets_w
-                if ht_map is None:
-                    ht_map = {
-                        side: (mw @ arm.pose.bones[def_bones.get(f"hand.{side}", f"DEF-hand.{side}")].head).copy()
-                        for side in ("L", "R")
-                    }
-                return {
-                    side: base.compute_smooth_clavicle_world_rot(arm, side, ht_map[side], profile=profile)
-                    for side in ("L", "R")
-                }
-            return {}
-
         # Arm & Weapon Solve by arm_mode (with shared clavicle_mode + auto-clavicle protection)
         saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "auto_rig" else []
         clav_rots: dict[str, Matrix] = {}
         arm_solve_ok = False
+        r_clav_src = {"L": R_bl["clavicle.L"], "R": R_bl["clavicle.R"]} if clavicle_mode == "source_2dof" else None
+        r_sp3_src = R_bl["spine.003"] if clavicle_mode == "source_2dof" else None
         try:
             if arm_mode == "fk":
                 if clavicle_mode != "auto_rig":
-                    clav_rots = _compute_clavicle_targets(hand_targets_w=None)
+                    clav_rots = base.compute_clavicle_world_targets(
+                        arm,
+                        clavicle_mode,
+                        profile=profile,
+                        R_sp3_bl=r_sp3_src,
+                        R_clav_bl_map=r_clav_src,
+                        gain=clavicle_gain,
+                        elev_limits_deg=clavicle_elev_limits,
+                        protract_limits_deg=clavicle_protract_limits,
+                    )
                     base.apply_clavicle_world_targets(
                         arm, clav_rots, clav_ctrl, preserve_upper_arm_ctrls=upper_arm_ctrls
                     )
@@ -788,7 +773,17 @@ def retarget_decoupled_action(
                     for side in ("L", "R")
                 }
                 if clavicle_mode != "auto_rig":
-                    clav_rots = _compute_clavicle_targets(hand_targets_w=hand_tgts)
+                    clav_rots = base.compute_clavicle_world_targets(
+                        arm,
+                        clavicle_mode,
+                        profile=profile,
+                        R_sp3_bl=r_sp3_src,
+                        R_clav_bl_map=r_clav_src,
+                        hand_targets_w=hand_tgts,
+                        gain=clavicle_gain,
+                        elev_limits_deg=clavicle_elev_limits,
+                        protract_limits_deg=clavicle_protract_limits,
+                    )
                     base.apply_clavicle_world_targets(arm, clav_rots, clav_ctrl)
                 for side, gd in (("L", grip_l), ("R", grip_r)):
                     gd_eff = gd if gd is not None else _fallback_hand_to_forearm_rest(arm, side, profile)
@@ -798,7 +793,16 @@ def retarget_decoupled_action(
 
             elif arm_mode == "weapon-carry":
                 if clavicle_mode != "auto_rig":
-                    clav_rots = _compute_clavicle_targets(hand_targets_w=None)
+                    clav_rots = base.compute_clavicle_world_targets(
+                        arm,
+                        clavicle_mode,
+                        profile=profile,
+                        R_sp3_bl=r_sp3_src,
+                        R_clav_bl_map=r_clav_src,
+                        gain=clavicle_gain,
+                        elev_limits_deg=clavicle_elev_limits,
+                        protract_limits_deg=clavicle_protract_limits,
+                    )
                     base.apply_clavicle_world_targets(
                         arm, clav_rots, clav_ctrl, preserve_upper_arm_ctrls=upper_arm_ctrls
                     )
@@ -907,7 +911,17 @@ def retarget_decoupled_action(
 
                 if clavicle_mode != "auto_rig":
                     l_tgt_approx = r_tgt - sdir * sep if front_hand == "R" else r_tgt + sdir * sep
-                    clav_rots = _compute_clavicle_targets(hand_targets_w={"R": r_tgt, "L": l_tgt_approx})
+                    clav_rots = base.compute_clavicle_world_targets(
+                        arm,
+                        clavicle_mode,
+                        profile=profile,
+                        R_sp3_bl=r_sp3_src,
+                        R_clav_bl_map=r_clav_src,
+                        hand_targets_w={"R": r_tgt, "L": l_tgt_approx},
+                        gain=clavicle_gain,
+                        elev_limits_deg=clavicle_elev_limits,
+                        protract_limits_deg=clavicle_protract_limits,
+                    )
                     base.apply_clavicle_world_targets(arm, clav_rots, clav_ctrl)
 
                 if ov_w > 1e-4 and "overhead_torso_align" in posture_set:
@@ -979,7 +993,6 @@ def retarget_decoupled_action(
                 saved_auto_cons,
                 clav_rots,
                 clav_ctrl,
-                preserve_upper_arm_ctrls=upper_arm_ctrls,
                 compensate=arm_solve_ok,
             )
 

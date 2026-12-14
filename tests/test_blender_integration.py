@@ -2070,6 +2070,20 @@ print("AUTO_CLAV_RIG_READY=1")
             "clavicle_protract_limits_deg": [-15.0, 20.0],
             "gate4_contract": "linear_thrust",
         },
+        {
+            "action": "ik_2h_para_s2",
+            "npz": str(npz_22),
+            "target_frames": 10,
+            "yaw_deg": 0.0,
+            "arm_mode": "weapon-2hand",
+            "weapon_strategy": "parametric_arc",
+            "front_hand": "R",
+            "clavicle_mode": "source_2dof",
+            "clavicle_gain": 0.5,
+            "clavicle_elev_limits_deg": [-6.0, 22.0],
+            "clavicle_protract_limits_deg": [-15.0, 20.0],
+            "gate4_contract": "horizontal_sweep",
+        },
     ]
     ik_cfg = tmp_path / "clav_ik_cfg.json"
     ik_cfg.write_text(json.dumps(recipes, indent=2), encoding="utf-8")
@@ -2135,14 +2149,15 @@ r_carry_s2 = _eval_clav("ik_carry_s2")
 r_2h_auto = _eval_clav("ik_2h_auto")
 r_2h_shrug = _eval_clav("ik_2h_shrug")
 r_2h_s2 = _eval_clav("ik_2h_s2")
+r_para_s2 = _eval_clav("ik_2h_para_s2")
 
 for side in ("L", "R"):
     # auto_rig keeps CTRL-clavicle at 0 deg
     assert r_fk_auto[side]["ctrl_eul_deg"] < 0.05, (side, r_fk_auto[side])
     assert r_2h_auto[side]["ctrl_eul_deg"] < 0.05, (side, r_2h_auto[side])
 
-    # source_2dof hits clamped ~14 deg elevation, ~12 deg protraction, < 1 deg axial twist across ALL 4 arm_modes
-    for tag, res in (("fk", r_fk_s2), ("ik-hand", r_ik_s2), ("carry", r_carry_s2), ("2hand", r_2h_s2)):
+    # source_2dof hits clamped ~14 deg elevation, ~12 deg protraction, < 1 deg axial twist across ALL 4 arm_modes + parametric_arc body_yaws_rad
+    for tag, res in (("fk", r_fk_s2), ("ik-hand", r_ik_s2), ("carry", r_carry_s2), ("2hand", r_2h_s2), ("para_arc", r_para_s2)):
         m = res[side]
         assert 12.0 <= m["elev_deg"] <= 16.0, (tag, side, m)
         assert 10.0 <= m["prot_deg"] <= 14.0, (tag, side, m)
@@ -2243,11 +2258,142 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
     assert proc_fail.returncode != 0
     assert "clavicle.L" in (proc_fail.stdout + proc_fail.stderr)
 
-    # 5. FBX solver parity on auto_clav_rig (`source_2dof` + `shrug`, `fk` + `weapon-2hand`)
-    synth_fbx = tmp_path / "synth_clav.fbx"
-    fbx_gen = tmp_path / "gen_synth_fbx_clav.py"
-    fbx_gen.write_text(_SYNTH_MIXAMO_FBX_SCRIPT, encoding="utf-8")
-    _run_blender(blender_bin, ["--python", str(fbx_gen), "--", str(synth_fbx)])
+    # 5. FBX solver parity on auto_clav_rig with a REAL cm-scaled (0.01) Mixamo FBX animating shoulders
+    #    (+28° elev, +24° protract, -59.6° axial twist) + raised arms, under BOTH auto-yaw and yaw_deg=90° (REV-1/2/6).
+    synth_fbx = tmp_path / "synth_clav_cm.fbx"
+    fbx_gen = tmp_path / "gen_synth_fbx_clav_cm.py"
+    fbx_gen.write_text(
+        f"""import math, sys
+from pathlib import Path
+import bpy
+from mathutils import Matrix, Vector
+
+out_fbx = {str(synth_fbx)!r}
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+scene.render.fps = 30
+scene.frame_start = 1
+scene.frame_end = 16
+
+arm_data = bpy.data.armatures.new("MixamoCmClav")
+arm = bpy.data.objects.new("MixamoCmClav", arm_data)
+bpy.context.collection.objects.link(arm)
+bpy.context.view_layer.objects.active = arm
+# Standard Mixamo FBX cm scale (0.01): edit bones authored in centimeters!
+arm.scale = (0.01, 0.01, 0.01)
+bpy.ops.object.mode_set(mode="EDIT")
+eb = arm_data.edit_bones
+specs = [
+    ("Hips",         (0.0, 0.0, 95.0), (0.0, 0.0, 107.0), None),
+    ("Spine",        (0.0, 0.0, 107.0), (0.0, 0.0, 121.0), "Hips"),
+    ("Spine1",       (0.0, 0.0, 121.0), (0.0, 0.0, 137.0), "Spine"),
+    ("Spine2",       (0.0, 0.0, 137.0), (0.0, 0.0, 149.0), "Spine1"),
+    ("Neck",         (0.0, 0.0, 149.0), (0.0, 0.0, 158.0), "Spine2"),
+    ("Head",         (0.0, 0.0, 158.0), (0.0, 0.0, 178.0), "Neck"),
+    ("LeftUpLeg",    (-10.0, 0.0, 93.0), (-10.0, 0.0, 51.0), "Hips"),
+    ("LeftLeg",      (-10.0, 0.0, 51.0), (-10.0, -1.0, 8.0), "LeftUpLeg"),
+    ("LeftFoot",     (-10.0, -1.0, 8.0), (-10.0, 14.0, 2.0), "LeftLeg"),
+    ("LeftToeBase",  (-10.0, 14.0, 2.0), (-10.0, 22.0, 2.0), "LeftFoot"),
+    ("RightUpLeg",   (10.0, 0.0, 93.0), (10.0, 0.0, 51.0), "Hips"),
+    ("RightLeg",     (10.0, 0.0, 51.0), (10.0, -1.0, 8.0), "RightUpLeg"),
+    ("RightFoot",    (10.0, -1.0, 8.0), (10.0, 14.0, 2.0), "RightLeg"),
+    ("RightToeBase", (10.0, 14.0, 2.0), (10.0, 22.0, 2.0), "RightFoot"),
+    ("LeftShoulder", (-3.0, 0.0, 145.0), (-18.0, 0.0, 145.0), "Spine2"),
+    ("LeftArm",      (-18.0, 0.0, 145.0), (-46.0, 0.0, 145.0), "LeftShoulder"),
+    ("LeftForeArm",  (-46.0, 0.0, 145.0), (-72.0, 0.0, 145.0), "LeftArm"),
+    ("LeftHand",     (-72.0, 0.0, 145.0), (-81.0, 0.0, 145.0), "LeftForeArm"),
+    ("RightShoulder",(3.0, 0.0, 145.0), (18.0, 0.0, 145.0), "Spine2"),
+    ("RightArm",     (18.0, 0.0, 145.0), (46.0, 0.0, 145.0), "RightShoulder"),
+    ("RightForeArm", (46.0, 0.0, 145.0), (72.0, 0.0, 145.0), "RightArm"),
+    ("RightHand",    (72.0, 0.0, 145.0), (81.0, 0.0, 145.0), "RightForeArm"),
+]
+bones = {{}}
+for name, h, t, par in specs:
+    b = eb.new(f"mixamorig:{{name}}")
+    b.head = Vector(h)
+    b.tail = Vector(t)
+    b.use_connect = False
+    if par:
+        b.parent = bones[par]
+    bones[name] = b
+
+bpy.ops.object.mode_set(mode="POSE")
+for pb in arm.pose.bones:
+    pb.rotation_mode = "XYZ"
+
+# In Mixamo +Y-facing world (Left = -X, Forward = +Y, Up = +Z):
+#   elevation +28 deg lifts LeftShoulder (-X) toward +Z => rot(+28, +Y); lifts RightShoulder (+X) toward +Z => rot(-28, +Y)
+#   protraction +24 deg swings LeftShoulder (-X) toward +Y => rot(-24, +Z); swings RightShoulder (+X) toward +Y => rot(+24, +Z)
+#   spurious axial twist -59.6 deg around X
+R_src_rest = {{
+    bn: arm.data.bones[bn].matrix_local.to_3x3().normalized()
+    for bn in ("mixamorig:Spine2", "mixamorig:LeftShoulder", "mixamorig:RightShoulder", "mixamorig:LeftArm", "mixamorig:RightArm")
+}}
+for fr in range(1, 17):
+    pb_sp = arm.pose.bones["mixamorig:Spine2"]
+    if fr == 1:
+        # Keep frame 1 at neutral T-pose so Blender FBX exporter preserves exact horizontal clavicle bind pose
+        pb_sp.rotation_euler = (0.0, 0.0, 0.0)
+        pb_sp.keyframe_insert(data_path="rotation_euler", frame=fr)
+        for side in ("Left", "Right"):
+            for part in ("Shoulder", "Arm"):
+                pb_x = arm.pose.bones[f"mixamorig:{{side}}{{part}}"]
+                pb_x.rotation_euler = (0.0, 0.0, 0.0)
+                pb_x.keyframe_insert(data_path="rotation_euler", frame=fr)
+        continue
+
+    pb_sp.rotation_euler = (0.0, 0.0, math.radians(10.0 * math.sin(fr * 0.2)))
+    pb_sp.keyframe_insert(data_path="rotation_euler", frame=fr)
+    bpy.context.view_layer.update()
+    R_sp_w = pb_sp.matrix.to_3x3().normalized()
+    R_sp_delta = R_sp_w @ R_src_rest["mixamorig:Spine2"].transposed()
+
+    for side, sgn in (("Left", +1.0), ("Right", -1.0)):
+        bn_c = f"mixamorig:{{side}}Shoulder"
+        pb_c = arm.pose.bones[bn_c]
+        # Build desired world rotation in Mixamo +Y-facing coords:
+        R_rel_mix = (
+            Matrix.Rotation(math.radians(sgn * 28.0), 3, Vector((0.0, 1.0, 0.0)))
+            @ Matrix.Rotation(math.radians(-sgn * 24.0), 3, Vector((0.0, 0.0, 1.0)))
+            @ Matrix.Rotation(math.radians(-59.6), 3, Vector((1.0, 0.0, 0.0)))
+        )
+        R_des_w = R_sp_delta @ R_rel_mix @ R_src_rest[bn_c]
+        rest_rel = arm.data.bones["mixamorig:Spine2"].matrix_local.inverted() @ arm.data.bones[bn_c].matrix_local
+        basis = (pb_sp.matrix @ rest_rel).to_3x3().normalized()
+        pb_c.rotation_euler = (basis.transposed() @ R_des_w).to_euler("XYZ")
+        pb_c.keyframe_insert(data_path="rotation_euler", frame=fr)
+
+        # Raise arms overhead (+45 deg above horizontal) so fbx_fk_shrug triggers genuine upward shrug
+        bn_a = f"mixamorig:{{side}}Arm"
+        pb_a = arm.pose.bones[bn_a]
+        R_arm_w = R_sp_delta @ Matrix.Rotation(math.radians(sgn * 45.0), 3, Vector((0.0, 1.0, 0.0))) @ R_src_rest[bn_a]
+        bpy.context.view_layer.update()
+        rest_rel_a = arm.data.bones[bn_c].matrix_local.inverted() @ arm.data.bones[bn_a].matrix_local
+        basis_a = (pb_c.matrix @ rest_rel_a).to_3x3().normalized()
+        pb_a.rotation_euler = (basis_a.transposed() @ R_arm_w).to_euler("XYZ")
+        pb_a.keyframe_insert(data_path="rotation_euler", frame=fr)
+
+scene.frame_set(1)
+bpy.ops.object.mode_set(mode="OBJECT")
+bpy.ops.object.select_all(action="DESELECT")
+arm.select_set(True)
+bpy.context.view_layer.objects.active = arm
+bpy.ops.export_scene.fbx(
+    filepath=out_fbx,
+    use_selection=True,
+    object_types={{"ARMATURE"}},
+    add_leaf_bones=True,
+    bake_anim=True,
+    bake_anim_use_nla_strips=False,
+    bake_anim_use_all_actions=False,
+    bake_anim_simplify_factor=0.0,
+)
+print("CM_MIXAMO_FBX_READY=1", flush=True)
+""",
+        encoding="utf-8",
+    )
+    proc_cm = _run_blender(blender_bin, ["--python", str(fbx_gen)])
+    assert "CM_MIXAMO_FBX_READY=1" in proc_cm.stdout
 
     fbx_cfg = tmp_path / "clav_fbx_cfg.json"
     fbx_cfg.write_text(
@@ -2258,6 +2404,33 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
                     "fbx": str(synth_fbx),
                     "arm_mode": "fk",
                     "clavicle_mode": "source_2dof",
+                    "clavicle_gain": 0.5,
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "gate4_contract": "unarmed",
+                },
+                {
+                    "action": "fbx_fk_s2_yaw90",
+                    "fbx": str(synth_fbx),
+                    "yaw_deg": 90.0,
+                    "arm_mode": "fk",
+                    "clavicle_mode": "source_2dof",
+                    "clavicle_gain": 0.5,
+                    "finger_mode": "preset",
+                    "root_motion": "in-place",
+                    "foot_ik": "ground",
+                    "fps_out": 60,
+                    "target_frames": 10,
+                    "gate4_contract": "unarmed",
+                },
+                {
+                    "action": "fbx_fk_shrug",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "fk",
+                    "clavicle_mode": "shrug",
                     "finger_mode": "preset",
                     "root_motion": "in-place",
                     "foot_ik": "ground",
@@ -2291,6 +2464,7 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
                     "plane_z": 1.05,
                     "plane_z_blend": 0.65,
                     "clavicle_mode": "source_2dof",
+                    "clavicle_gain": 0.5,
                     "front_hand": "R",
                     "finger_mode": "preset",
                     "root_motion": "in-place",
@@ -2336,23 +2510,101 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
 
     fbx_check = tmp_path / "check_fbx_clav.py"
     fbx_check.write_text(
-        """import math, bpy
-from mathutils import Vector
+        f"""import math, sys, bpy
+from mathutils import Matrix, Vector
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+
 arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
 mw = arm.matrix_world
 arm.animation_data.use_nla = False
-arm.animation_data.action = bpy.data.actions["fbx_2h_shrug"]
-bpy.context.scene.frame_set(5)
+
+def _eval_fbx_clav(action_name: str, frame: int = 5):
+    arm.animation_data.action = bpy.data.actions[action_name]
+    bpy.context.scene.frame_set(frame)
+    bpy.context.view_layer.update()
+    R_sp_delta = (mw @ arm.pose.bones["CTRL-spine.003"].matrix).to_3x3() @ (mw @ arm.data.bones["CTRL-spine.003"].matrix_local).to_3x3().transposed()
+    res = {{}}
+    for side, sgn in (("L", +1.0), ("R", -1.0)):
+        pb_a = arm.pose.bones[f"MCH-clavicle_auto.{{side}}"]
+        assert not any(c.mute for c in pb_a.constraints), f"{{action_name}} MCH-clavicle_auto.{{side}} left muted!"
+        R_c_rest = (mw @ arm.data.bones[f"DEF-clavicle.{{side}}"].matrix_local).to_3x3()
+        R_sw = R_sp_delta.transposed() @ (mw @ arm.pose.bones[f"DEF-clavicle.{{side}}"].matrix).to_3x3() @ R_c_rest.transposed()
+        u0 = Vector((sgn, 0.0, 0.0))
+        u1 = (R_sw @ u0).normalized()
+        elev = math.degrees(math.atan2(u1.z, math.hypot(max(sgn * u1.x, 1e-4), -u1.y)))
+        prot = math.degrees(math.atan2(-u1.y, max(sgn * u1.x, 1e-4)))
+        R_tw = u0.rotation_difference(u1).to_matrix().transposed() @ R_sw
+        tr = max(-1.0, min(1.0, 0.5 * (R_tw[0][0] + R_tw[1][1] + R_tw[2][2] - 1.0)))
+        twist = math.degrees(math.acos(tr))
+        res[side] = {{"elev": elev, "prot": prot, "twist": twist}}
+    return res
+
+# REV-1 & REV-2 regression guards: cm-scaled Mixamo FBX under BOTH auto-yaw and yaw_deg=90°
+for an in ("fbx_fk_s2", "fbx_fk_s2_yaw90", "fbx_2h_s2"):
+    m = _eval_fbx_clav(an)
+    for side in ("L", "R"):
+        assert 12.0 <= m[side]["elev"] <= 16.0, (an, side, m[side])
+        assert 10.0 <= m[side]["prot"] <= 14.0, (an, side, m[side])
+        assert m[side]["twist"] < 1.0, (an, side, m[side])
+
+# REV-6: shrug verified under BOTH fk and weapon-2hand
+for an in ("fbx_fk_shrug", "fbx_2h_shrug"):
+    m = _eval_fbx_clav(an)
+    for side in ("L", "R"):
+        assert m[side]["elev"] > 2.0, (an, side, m[side])
+        assert m[side]["twist"] < 1.0, (an, side, m[side])
+
+# REV-5: validate_clavicle_target_bones fails closed when a required clavicle control bone is missing
+try:
+    base.validate_clavicle_target_bones(arm, {{"ctrl_bones": {{"spine.003": "CTRL-spine.003", "clavicle.L": "MISSING-clav.L", "clavicle.R": "CTRL-clavicle.R"}}}})
+    raise AssertionError("Expected ValueError for missing target clavicle control bone")
+except ValueError as exc:
+    assert "MISSING-clav.L" in str(exc)
+
+# REV-3: on a hierarchy where CTRL-upper_arm is a child of CTRL-clavicle -> MCH-clavicle_auto
+# (auto-clavicle driven by an independent helper bone), restore_and_compensate_clavicle_auto
+# must preserve BOTH DEF-clavicle and child CTRL-upper_arm world rotation without baking R_auto.
+arm.animation_data.action = None
+base.reset_all_ctrl_bones(arm)
+bpy.context.view_layer.objects.active = arm
+bpy.ops.object.mode_set(mode="EDIT")
+eb = arm.data.edit_bones
+drv = eb.new("MCH-rev3_driver")
+drv.head = Vector((0.0, 0.0, 1.5))
+drv.tail = Vector((0.0, 0.0, 1.7))
+eb["CTRL-upper_arm.L"].parent = eb["CTRL-clavicle.L"]
+bpy.ops.object.mode_set(mode="POSE")
+pb_auto_l = arm.pose.bones["MCH-clavicle_auto.L"]
+for c in list(pb_auto_l.constraints):
+    pb_auto_l.constraints.remove(c)
+c_drv = pb_auto_l.constraints.new("COPY_ROTATION")
+c_drv.target = arm
+c_drv.subtarget = "MCH-rev3_driver"
+c_drv.target_space = "WORLD"
+c_drv.owner_space = "WORLD"
+c_drv.influence = 1.0
+arm.pose.bones["MCH-rev3_driver"].rotation_mode = "XYZ"
+arm.pose.bones["MCH-rev3_driver"].rotation_euler = (math.radians(25.0), 0.0, 0.0)
 bpy.context.view_layer.update()
-R_sp_delta = (mw @ arm.pose.bones["CTRL-spine.003"].matrix).to_3x3() @ (mw @ arm.data.bones["CTRL-spine.003"].matrix_local).to_3x3().transposed()
-for side, sgn in (("L", +1.0), ("R", -1.0)):
-    pb_a = arm.pose.bones[f"MCH-clavicle_auto.{side}"]
-    assert not any(c.mute for c in pb_a.constraints), f"MCH-clavicle_auto.{side} left muted!"
-    R_c_rest = (mw @ arm.data.bones[f"DEF-clavicle.{side}"].matrix_local).to_3x3()
-    R_sw = R_sp_delta.transposed() @ (mw @ arm.pose.bones[f"DEF-clavicle.{side}"].matrix).to_3x3() @ R_c_rest.transposed()
-    u1 = (R_sw @ Vector((sgn, 0.0, 0.0))).normalized()
-    elev = math.degrees(math.atan2(u1.z, math.hypot(max(sgn * u1.x, 1e-4), -u1.y)))
-    assert elev > 2.0, (side, elev)
+
+clav_auto_l = {{"L": "MCH-clavicle_auto.L"}}
+clav_ctrl_l = {{"L": "CTRL-clavicle.L"}}
+saved = base.mute_clavicle_auto_bones(arm, clav_auto_l)
+R_clav_tgt = Matrix.Rotation(math.radians(12.0), 3, Vector((0.0, -1.0, 0.0))) @ (mw @ arm.data.bones["CTRL-clavicle.L"].matrix_local).to_3x3()
+base.apply_clavicle_world_targets(arm, {{"L": R_clav_tgt}}, clav_ctrl_l)
+# Simulate arm IK solving CTRL-upper_arm.L to a specific world rotation while auto-clavicle is muted
+R_ua_solved = Matrix.Rotation(math.radians(30.0), 3, Vector((0.0, 0.0, 1.0))) @ (mw @ arm.data.bones["CTRL-upper_arm.L"].matrix_local).to_3x3()
+base.set_pose_bone_world_rot(arm, arm.pose.bones["CTRL-upper_arm.L"], R_ua_solved)
+bpy.context.view_layer.update()
+base.restore_and_compensate_clavicle_auto(arm, saved, {{"L": R_clav_tgt}}, clav_ctrl_l)
+R_clav_after = (mw @ arm.pose.bones["DEF-clavicle.L"].matrix).to_3x3()
+R_ua_after = (mw @ arm.pose.bones["CTRL-upper_arm.L"].matrix).to_3x3()
+for label, r_exp, r_got in (("clavicle", R_clav_tgt, R_clav_after), ("upper_arm", R_ua_solved, R_ua_after)):
+    Rd = r_exp.transposed() @ r_got
+    ang = math.degrees(math.acos(max(-1.0, min(1.0, 0.5 * (Rd[0][0] + Rd[1][1] + Rd[2][2] - 1.0)))))
+    assert ang < 0.05, f"REV-3 {{label}} drifted by {{ang:.3f}} deg after restore_and_compensate_clavicle_auto"
+
 print("FBX_CLAV_CHECK_OK=1", flush=True)
 """,
         encoding="utf-8",

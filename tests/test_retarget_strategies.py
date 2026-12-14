@@ -875,8 +875,22 @@ def test_compute_clamped_clavicle_2dof_swing_np() -> None:
         assert np.allclose(R_from_world, R_from_local, atol=1e-10)
         assert _measure_axial_twist_deg_np(R_from_world, u0) < 1e-6
 
-    # Invalid inputs fail closed
+    # Scale invariance (REV-1): cm-scaled (0.01) source matrices produce identical swing to unit SO(3)
+    R_e30 = _rot_axis_angle_np((0.0, -1.0, 0.0), 30.0)
+    R_unit = strat.compute_clamped_clavicle_2dof_swing_np(I3, R_e30, "L", gain=0.5)
+    R_cm = strat.compute_clamped_clavicle_2dof_swing_np(0.01 * I3, 0.01 * R_e30, "L", gain=0.5)
+    assert np.allclose(R_cm, R_unit, atol=1e-10)
+
+    # Invalid direct-caller inputs fail closed (REV-7)
     with pytest.raises(ValueError, match="side"):
         strat.compute_clamped_clavicle_2dof_swing_np(I3, I3, "C")
     with pytest.raises(ValueError, match="finite"):
         strat.compute_clamped_clavicle_2dof_swing_np(np.full((3, 3), np.nan), I3, "L")
+    with pytest.raises(ValueError, match="Degenerate"):
+        strat.compute_clamped_clavicle_2dof_swing_np(I3, np.zeros((3, 3)), "L")
+    for bad_g in (0.0, -0.5, 2.0, True, float("nan")):
+        with pytest.raises(ValueError, match="clavicle_gain"):
+            strat.compute_clamped_clavicle_2dof_swing_np(I3, I3, "L", gain=bad_g)
+    for bad_lim in ([20.0, 10.0], [-95.0, 20.0], [float("nan"), 10.0], [True, 10.0]):
+        with pytest.raises(ValueError, match="elev_limits_deg"):
+            strat.compute_clamped_clavicle_2dof_swing_np(I3, I3, "L", elev_limits_deg=bad_lim)

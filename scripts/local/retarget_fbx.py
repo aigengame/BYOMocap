@@ -1098,6 +1098,8 @@ def retarget_fbx_action(
         clav_ctrl = strat.resolve_clavicle_ctrl_bones(rig_profile)
         clav_auto = strat.resolve_clavicle_auto_bones(rig_profile)
         clavicle_canonical_joints = frozenset({"clavicle.L", "clavicle.R"})
+        if clavicle_mode != "auto_rig":
+            base.validate_clavicle_target_bones(arm, rig_profile)
         if clavicle_mode == "source_2dof":
             missing_clav = [j for j in ("spine.003", "clavicle.L", "clavicle.R") if j not in resolved["body"]]
             if missing_clav:
@@ -1148,11 +1150,35 @@ def retarget_fbx_action(
                 yaw_deg = 0.0
         R_yaw = Matrix.Rotation(math.radians(yaw_deg), 3, "Z")
 
+        # Pure SO(3) source-rest canonicalization decoupled from output `R_yaw` and armature scale (e.g., cm 0.01 Mixamo FBX)
+        R_smw_so3 = smw.to_3x3().normalized().to_quaternion().to_matrix()
+        R_src_canon = Matrix.Identity(3)
         src_clav_rest: dict[str, object] = {}
         if clavicle_mode == "source_2dof":
+            p_sl_rest = smw @ src_arm.data.bones[resolved["body"]["upper_arm.L"]].head_local
+            p_sr_rest = smw @ src_arm.data.bones[resolved["body"]["upper_arm.R"]].head_local
+            v_lr_xy = (p_sl_rest.x - p_sr_rest.x, p_sl_rest.y - p_sr_rest.y)
+            if math.hypot(v_lr_xy[0], v_lr_xy[1]) > 1e-5:
+                src_canon_yaw_deg = compute_facing_yaw_deg(v_lr_xy, (1.0, 0.0), snap_cardinal=False)
+            else:
+                f_foot = resolved["facing"].get("foot")
+                f_toe = resolved["facing"].get("toe")
+                if f_foot and f_toe and f_foot in src_arm.data.bones and f_toe in src_arm.data.bones:
+                    p_ft = smw @ src_arm.data.bones[f_foot].head_local
+                    p_to = smw @ src_arm.data.bones[f_toe].head_local
+                    src_canon_yaw_deg = compute_facing_yaw_deg(
+                        (p_to.x - p_ft.x, p_to.y - p_ft.y), (0.0, -1.0), snap_cardinal=False
+                    )
+                else:
+                    src_canon_yaw_deg = 0.0
+            R_src_canon = Matrix.Rotation(math.radians(src_canon_yaw_deg), 3, "Z")
             for ck in ("spine.003", "clavicle.L", "clavicle.R"):
                 s_bn = resolved["body"][ck]
-                src_clav_rest[ck] = R_yaw @ (smw @ src_arm.data.bones[s_bn].matrix_local).to_3x3()
+                src_clav_rest[ck] = (
+                    R_src_canon
+                    @ R_smw_so3
+                    @ src_arm.data.bones[s_bn].matrix_local.to_3x3().normalized().to_quaternion().to_matrix()
+                )
 
         # Measure leg ratio & arm lengths for proportional scaling
         def_bones = rig_profile.get("def_bones") or {}
@@ -1234,11 +1260,15 @@ def retarget_fbx_action(
                 ckey: (R_yaw @ (smw @ src_arm.pose.bones[s_bn].matrix).to_3x3())
                 for ckey, s_bn, _ in body_pairs
             }
+            clav_src_rots: dict[str, object] = {}
             if clavicle_mode == "source_2dof":
                 for ck in ("spine.003", "clavicle.L", "clavicle.R"):
-                    if ck not in body_rots:
-                        s_bn = resolved["body"][ck]
-                        body_rots[ck] = R_yaw @ (smw @ src_arm.pose.bones[s_bn].matrix).to_3x3()
+                    s_bn = resolved["body"][ck]
+                    clav_src_rots[ck] = (
+                        R_src_canon
+                        @ R_smw_so3
+                        @ src_arm.pose.bones[s_bn].matrix.to_3x3().normalized().to_quaternion().to_matrix()
+                    )
             arm_pts = {}
             for side in ("L", "R"):
                 su = resolved["body"][f"upper_arm.{side}"]
@@ -1262,6 +1292,7 @@ def retarget_fbx_action(
                 {
                     "hips_delta_raw": (hips_p - src_hips_rest_w) * leg_ratio,
                     "body_rots": body_rots,
+                    "clav_src_rots": clav_src_rots,
                     "arm_pts": arm_pts,
                     "finger_locals": finger_locals,
                 }
@@ -1558,6 +1589,10 @@ def retarget_fbx_action(
         chest_def_bn = def_bones.get("chest", "DEF-spine.002")
         default_chest_z = (dmw @ arm.data.bones[chest_def_bn].head_local).z if chest_def_bn in arm.data.bones else hips_rest_w.z + 0.09
         w_mid_z_ref = float(np.mean([0.5 * (pa["W_r"].z + pa["W_l"].z) + dz_gnd for pa in p1_arms])) if p1_arms else default_chest_z
+        upper_arm_ctrls = {
+            side: resolve_target_ctrl_bone(f"upper_arm.{side}", rig_profile, avail_dst) or f"CTRL-upper_arm.{side}"
+            for side in ("L", "R")
+        }
 
         for t in range(T):
             sf = sampled_frames[t]
@@ -1632,48 +1667,32 @@ def retarget_fbx_action(
             for _m_name, m_fn in custom_posture_mods:
                 m_fn(arm, {"frame": t, "total_frames": T, "cfg": cfg, "w_air": 0.0, "phase": "pre_arm"})
 
-            upper_arm_ctrls = {
-                side: resolve_target_ctrl_bone(f"upper_arm.{side}", rig_profile, avail_dst) or f"CTRL-upper_arm.{side}"
-                for side in ("L", "R")
-            }
-
-            def _compute_clavicle_targets(hand_targets_w: dict[str, object] | None = None) -> dict[str, object]:
-                if clavicle_mode == "source_2dof":
-                    R_sp3_delta = sf["body_rots"]["spine.003"] @ src_clav_rest["spine.003"].transposed()
-                    return {
-                        side: base.compute_source_2dof_clavicle_world_rot(
-                            arm,
-                            side,
-                            R_sp3_delta,
-                            sf["body_rots"][f"clavicle.{side}"] @ src_clav_rest[f"clavicle.{side}"].transposed(),
-                            profile=rig_profile,
-                            gain=clavicle_gain,
-                            elev_limits_deg=clavicle_elev_limits,
-                            protract_limits_deg=clavicle_protract_limits,
-                        )
-                        for side in ("L", "R")
-                    }
-                if clavicle_mode == "shrug":
-                    ht_map = hand_targets_w
-                    if ht_map is None:
-                        ht_map = {
-                            side: (dmw @ arm.pose.bones[def_bones.get(f"hand.{side}", f"DEF-hand.{side}")].head).copy()
-                            for side in ("L", "R")
-                        }
-                    return {
-                        side: base.compute_smooth_clavicle_world_rot(arm, side, ht_map[side], profile=rig_profile)
-                        for side in ("L", "R")
-                    }
-                return {}
-
             # Arm Mode Solver (with shared clavicle_mode + auto-clavicle protection)
             saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "auto_rig" else []
             clav_rots: dict[str, object] = {}
             arm_solve_ok = False
+            if clavicle_mode == "source_2dof":
+                r_sp3_src = sf["clav_src_rots"]["spine.003"] @ src_clav_rest["spine.003"].transposed()
+                r_clav_src = {
+                    side: sf["clav_src_rots"][f"clavicle.{side}"] @ src_clav_rest[f"clavicle.{side}"].transposed()
+                    for side in ("L", "R")
+                }
+            else:
+                r_sp3_src = None
+                r_clav_src = None
             try:
                 if arm_mode == "fk":
                     if clavicle_mode != "auto_rig":
-                        clav_rots = _compute_clavicle_targets(hand_targets_w=None)
+                        clav_rots = base.compute_clavicle_world_targets(
+                            arm,
+                            clavicle_mode,
+                            profile=rig_profile,
+                            R_sp3_bl=r_sp3_src,
+                            R_clav_bl_map=r_clav_src,
+                            gain=clavicle_gain,
+                            elev_limits_deg=clavicle_elev_limits,
+                            protract_limits_deg=clavicle_protract_limits,
+                        )
                         base.apply_clavicle_world_targets(
                             arm, clav_rots, clav_ctrl, preserve_upper_arm_ctrls=upper_arm_ctrls
                         )
@@ -1687,7 +1706,17 @@ def retarget_fbx_action(
                             u_def = def_bones.get(f"upper_arm.{side}", f"DEF-upper_arm.{side}")
                             dst_sh_pre = (dmw @ arm.pose.bones[u_def].head).copy()
                             pre_hand_tgts[side] = dst_sh_pre + (s_wr - s_sh) * scale
-                        clav_rots = _compute_clavicle_targets(hand_targets_w=pre_hand_tgts)
+                        clav_rots = base.compute_clavicle_world_targets(
+                            arm,
+                            clavicle_mode,
+                            profile=rig_profile,
+                            R_sp3_bl=r_sp3_src,
+                            R_clav_bl_map=r_clav_src,
+                            hand_targets_w=pre_hand_tgts,
+                            gain=clavicle_gain,
+                            elev_limits_deg=clavicle_elev_limits,
+                            protract_limits_deg=clavicle_protract_limits,
+                        )
                         base.apply_clavicle_world_targets(arm, clav_rots, clav_ctrl)
                     for side, gd in (("L", grip_l), ("R", grip_r)):
                         r_h2f = gd["R_hand_to_forearm_rest"] if gd is not None else _compute_hand_to_forearm_rest(arm, side, rig_profile)
@@ -1720,7 +1749,16 @@ def retarget_fbx_action(
 
                 elif arm_mode == "weapon-carry":
                     if clavicle_mode != "auto_rig":
-                        clav_rots = _compute_clavicle_targets(hand_targets_w=None)
+                        clav_rots = base.compute_clavicle_world_targets(
+                            arm,
+                            clavicle_mode,
+                            profile=rig_profile,
+                            R_sp3_bl=r_sp3_src,
+                            R_clav_bl_map=r_clav_src,
+                            gain=clavicle_gain,
+                            elev_limits_deg=clavicle_elev_limits,
+                            protract_limits_deg=clavicle_protract_limits,
+                        )
                         base.apply_clavicle_world_targets(
                             arm, clav_rots, clav_ctrl, preserve_upper_arm_ctrls=upper_arm_ctrls
                         )
@@ -2048,7 +2086,17 @@ def retarget_fbx_action(
 
                     if clavicle_mode != "auto_rig":
                         l_tgt_approx = r_tgt - sdir * sep if front_hand == "R" else r_tgt + sdir * sep
-                        clav_rots = _compute_clavicle_targets(hand_targets_w={"R": r_tgt, "L": l_tgt_approx})
+                        clav_rots = base.compute_clavicle_world_targets(
+                            arm,
+                            clavicle_mode,
+                            profile=rig_profile,
+                            R_sp3_bl=r_sp3_src,
+                            R_clav_bl_map=r_clav_src,
+                            hand_targets_w={"R": r_tgt, "L": l_tgt_approx},
+                            gain=clavicle_gain,
+                            elev_limits_deg=clavicle_elev_limits,
+                            protract_limits_deg=clavicle_protract_limits,
+                        )
                         base.apply_clavicle_world_targets(arm, clav_rots, clav_ctrl)
 
                     if "weapon_floor_clamp" in posture_set:
@@ -2090,7 +2138,6 @@ def retarget_fbx_action(
                     saved_auto_cons,
                     clav_rots,
                     clav_ctrl,
-                    preserve_upper_arm_ctrls=upper_arm_ctrls,
                     compensate=arm_solve_ok,
                 )
 

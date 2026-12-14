@@ -552,10 +552,12 @@ def compute_clamped_clavicle_2dof_swing_np(
 
     Operates in `spine.003` T-pose-canonical Blender Z-up coordinates (`+X` left, `-Y` forward, `+Z` up):
       - `R_sp3_bl`, `R_clav_bl`: `(3, 3)` world delta rotation matrices (neutral T-pose == `I_3`).
-      - Extracts elevation (+Z upward) and protraction (-Y forward) purely from the rotated clavicle axis
-        `u = (R_sp3_bl.T @ R_clav_bl) @ u0`, annihilating any spurious axial collar twist by construction.
-      - Scales by `gain`, clamps to `(elev_limits_deg, protract_limits_deg)`, and reconstructs the unique
-        minimum-angle (zero-twist) SO(3) swing matrix `R_swing` mapping `u0 -> u_clamped`.
+      - Extracts elevation (+Z upward) and protraction (-Y forward) purely from the normalized rotated
+        clavicle axis `u = normalize((R_sp3_bl.T @ R_clav_bl) @ u0)`, annihilating any spurious axial
+        collar twist by construction.
+      - Scales by `gain`, clamps to `(elev_limits_deg, protract_limits_deg)` within `[-90°, +90°]`,
+        and reconstructs the unique minimum-angle (zero-twist) SO(3) swing matrix `R_swing` mapping
+        `u0 -> u_clamped`.
     """
     if side not in ("L", "R"):
         raise ValueError(f"Invalid clavicle side={side!r}; expected 'L' or 'R'.")
@@ -563,19 +565,36 @@ def compute_clamped_clavicle_2dof_swing_np(
     r_cl = np.asarray(R_clav_bl, dtype=np.float64)
     if r_sp.shape != (3, 3) or r_cl.shape != (3, 3) or not (np.all(np.isfinite(r_sp)) and np.all(np.isfinite(r_cl))):
         raise ValueError("R_sp3_bl and R_clav_bl must be finite (3, 3) matrices.")
+    if isinstance(gain, bool) or not isinstance(gain, (int, float)) or not math.isfinite(float(gain)) or not (0.0 < float(gain) <= 1.5):
+        raise ValueError(f"clavicle_gain must be a finite number in (0.0, 1.5], got {gain!r}")
+    g = float(gain)
+
+    parsed_lims: list[tuple[float, float]] = []
+    for lim_name, lim_val in (("elev_limits_deg", elev_limits_deg), ("protract_limits_deg", protract_limits_deg)):
+        if not isinstance(lim_val, (list, tuple)) or len(lim_val) != 2:
+            raise ValueError(f"{lim_name} must be a 2-element (min_deg, max_deg) pair, got {lim_val!r}")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in lim_val):
+            raise ValueError(f"{lim_name} values must be finite numbers, got {lim_val!r}")
+        lo, hi = float(lim_val[0]), float(lim_val[1])
+        if not (math.isfinite(lo) and math.isfinite(hi)) or lo < -90.0 or hi > 90.0 or lo > hi:
+            raise ValueError(f"{lim_name} must satisfy -90.0 <= min_deg <= max_deg <= 90.0, got [{lo}, {hi}]")
+        parsed_lims.append((lo, hi))
+    (e_lo, e_hi), (p_lo, p_hi) = parsed_lims
+
     sgn = +1.0 if side == "L" else -1.0
     u0 = np.array([sgn, 0.0, 0.0], dtype=np.float64)
     R_rel = r_sp.T @ r_cl
     u = R_rel @ u0
+    u_norm = float(np.linalg.norm(u))
+    if u_norm < 1e-12:
+        raise ValueError("Degenerate clavicle rotation produced zero-length direction vector.")
+    u = u / u_norm
     u_lat = max(float(sgn * u[0]), 1e-4)
     u_fwd = float(-u[1])  # -Y is character forward in Blender Z-up
     u_up = float(u[2])
     elev_deg = math.degrees(math.atan2(u_up, math.hypot(u_lat, u_fwd)))
     prot_deg = math.degrees(math.atan2(u_fwd, u_lat))
 
-    g = float(gain)
-    e_lo, e_hi = float(elev_limits_deg[0]), float(elev_limits_deg[1])
-    p_lo, p_hi = float(protract_limits_deg[0]), float(protract_limits_deg[1])
     elev_c = math.radians(max(e_lo, min(e_hi, elev_deg * g)))
     prot_c = math.radians(max(p_lo, min(p_hi, prot_deg * g)))
 
