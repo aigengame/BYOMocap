@@ -1853,7 +1853,7 @@ def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:
       - Twist-free (`< 1°` axial twist despite `-59.6°` source collar twist), clamped 2-DOF swing
       - Post-IK counter-compensation on `MCH-clavicle_auto` + unmuted constraint invariant
       - No `CTRL-upper_arm` double-rotation under `arm_mode="fk"` on `TestRig54`
-      - Fail-closed rejection when `clavicle_mode="source_2dof"` is requested on a 20-joint clip
+      - Contract-level fail-closed rejection of a legacy 20-joint clip even under default `clavicle_mode="rig_auto"`
       - Parity across both `retarget_coupled_ik.py` and `retarget_fbx.py`
     """
     if str(SCRIPTS_LOCAL) not in sys.path:
@@ -2216,7 +2216,7 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
         insp = _run_blender(blender_bin, [str(out_b), "--python", str(inspect_script), "--", has_auto_flag])
         assert "CLAVICLE_INSPECT_OK=1" in insp.stdout
 
-    # 4. Fail-closed check: source_2dof on 20-joint NPZ (missing clavicles) must exit non-zero
+    # 4. Contract-level fail-closed check: legacy 20-joint NPZ (missing clavicles) must exit non-zero even under default rig_auto
     bad_cfg = tmp_path / "clav_20_fail.json"
     bad_cfg.write_text(
         json.dumps(
@@ -2225,7 +2225,7 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
                 "npz": str(npz_20),
                 "target_frames": 8,
                 "arm_mode": "fk",
-                "clavicle_mode": "source_2dof",
+                "clavicle_mode": "rig_auto",
             }
         ),
         encoding="utf-8",

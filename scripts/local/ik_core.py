@@ -323,14 +323,14 @@ def _mat3_to_np(m) -> np.ndarray:
     )
 
 
-def compute_smooth_clavicle_world_rot(
+def compute_ik_elevate_clavicle_world_rot(
     arm,
     side: str,
     hand_target_w: Vector,
     *,
     profile: dict | None = None,
 ) -> Matrix:
-    """Singularity-free anatomical clavicle elevation (0°..20° upward shrug) in world space."""
+    """Singularity-free anatomical 1-DOF clavicle elevation (0°..20° upward) from IK hand target height."""
     mw = arm.matrix_world
     spine3_ctrl, clav_ctrl_map = validate_clavicle_target_bones(arm, profile)
     clav_ctrl = clav_ctrl_map[side]
@@ -343,11 +343,11 @@ def compute_smooth_clavicle_world_rot(
     S_ref = mw @ pb_sp.tail
     dz = hand_target_w.z - S_ref.z
     u = max(0.0, min(1.0, (dz + 0.04) / 0.48))
-    shrug_deg = 20.0 * (u * u * (3.0 - 2.0 * u))
+    elev_deg = 20.0 * (u * u * (3.0 - 2.0 * u))
     ch_fwd_w = (R_sp @ (R_sp_rest.transposed() @ Vector((0.0, -1.0, 0.0)))).normalized()
     sgn = +1.0 if side == "L" else -1.0
-    R_shrug = Matrix.Rotation(math.radians(shrug_deg * sgn), 3, ch_fwd_w)
-    return R_shrug @ R_clav_neutral
+    R_elev = Matrix.Rotation(math.radians(elev_deg * sgn), 3, ch_fwd_w)
+    return R_elev @ R_clav_neutral
 
 
 def compute_source_2dof_clavicle_world_rot(
@@ -429,7 +429,7 @@ def compute_clavicle_world_targets(
                 for side in ("L", "R")
             }
         return {
-            side: compute_smooth_clavicle_world_rot(arm, side, ht_map[side], profile=profile)
+            side: compute_ik_elevate_clavicle_world_rot(arm, side, ht_map[side], profile=profile)
             for side in ("L", "R")
         }
     raise ValueError(f"Unsupported clavicle_mode={clavicle_mode!r}; expected one of {strat.VALID_CLAVICLE_MODES}")

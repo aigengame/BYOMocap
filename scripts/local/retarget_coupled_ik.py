@@ -284,15 +284,6 @@ def retarget_decoupled_action(
     if clavicle_mode != "rig_auto":
         base.validate_clavicle_target_bones(arm, profile)
 
-    if clavicle_mode == "source_2dof":
-        missing_clav = [j for j in ("spine.003", "clavicle.L", "clavicle.R") if j not in motion.joint_names]
-        if missing_clav:
-            raise ValueError(
-                f"Action {action_name!r} requested clavicle_mode='source_2dof', "
-                f"but motion clip {npz_path!r} is missing required canonical joints {missing_clav} "
-                f"(available: {list(motion.joint_names)})."
-            )
-
     src_fps = float(motion.fps)
     rot_all = motion.joint_rot_world  # (N_all, J, 3, 3)
     tr_all = motion.root_transl  # (N_all, 3)
