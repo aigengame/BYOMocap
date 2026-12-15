@@ -108,11 +108,11 @@ uv run --no-sync python scripts/local/extract_weapon_prior.py \
 
 ## 4. Gate-4 Dual-Gate Automated Validator (`scripts/local/validate_motion.py`)
 
-Every retargeted action can be audited headlessly in Blender against a generic `Gate4Contract` preset (`horizontal_sweep`, `linear_thrust`, `vertical_cleave`, `guard_stance`, `single_hand_carry`, `unarmed`, or a custom `--plugin` contract). `validate_motion.py` fails closed with exit code `1` whenever `OVERALL_HARD_PASS` is `False` (pass `--no-strict` for exploratory debugging). In batch retargeting, pass `--strict-gate4` to either `retarget_coupled_ik.py` or `retarget_fbx.py` (implies `--run-gate4` on FBX) to abort with exit code `1` **before** writing `--anims-out` / `--export-glb-dir` / `.blend` artifacts while still preserving diagnostic scorecard/telemetry JSONs:
+Every retargeted action can be audited headlessly in Blender against either a core physical contact-topology `Gate4Contract` baseline (`unarmed`, `weapon_carry`, `weapon_2hand`), an external JSON contract/pack (`--contract-pack <pack.json>`, `--contract <contract.json>` or `<pack.json>#<name>`, such as [`configs/examples/action_presets/combat_gate4_contracts.example.json`](../configs/examples/action_presets/combat_gate4_contracts.example.json)), or a custom `--plugin` contract. `validate_motion.py` fails closed with exit code `1` whenever `OVERALL_HARD_PASS` is `False` (pass `--no-strict` for exploratory debugging). In batch retargeting, pass `--strict-gate4` to either `retarget_coupled_ik.py` or `retarget_fbx.py` (implies `--run-gate4` on FBX) to abort with exit code `1` **before** writing `--anims-out` / `--export-glb-dir` / `.blend` artifacts while still preserving diagnostic scorecard/telemetry JSONs:
 ```bash
 blender -b --factory-startup --python-exit-code 1 animated.blend --python scripts/local/validate_motion.py -- \
   --action staff_light_thrust \
-  --contract linear_thrust \
+  --contract configs/examples/action_presets/combat_gate4_contracts.example.json#linear_thrust \
   --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
   --out-dir /tmp/gate4_eval --tag thrust
 ```
@@ -176,7 +176,18 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 **BYOMocap** is a project-agnostic, stateless motion pipeline: given `(rig.blend, RigProfile, motion_source, ActionRecipe)`, every run is deterministic and idempotent, while frame-to-frame continuity (`prev_palms`, `prev_eul`) stays confined to an explicit per-action `FrameSolverState`.
 
 ### 3-Tier Downstream Reuse Model
-1. **Tier 1 — Declarative CLI & Config (recommended default)**: Downstream game repositories keep pure data (`RigProfile`, `SourceProfile`, `ActionRecipe`, `Gate4Contract`) and invoke `retarget_coupled_ik.py`, `retarget_fbx.py`, and `validate_motion.py` as stateless build steps.
+1. **Tier 1 — Declarative CLI & Config (recommended default)**: Downstream game repositories keep pure data (`RigProfile`, `SourceProfile`, project-level `HumanoidRetargetPolicy` overrides, `Gate4Contract` JSON packs, and `ActionRecipe` files) inside their own game repository—never inside BYOMocap—and invoke `retarget_coupled_ik.py`, `retarget_fbx.py`, and `validate_motion.py` as stateless build steps.
+   - **Policy & Contract Layering Precedence**:
+     `HumanoidRetargetPolicy` SSOT ([`configs/retarget_policies/humanoid_base.json`](../configs/retarget_policies/humanoid_base.json)) → `--policy <project_policy.json>` (ordered partial overrides) → `ActionRecipe (--config)` → explicit CLI flags (`--fps-out`, `--clavicle-mode`).
+   - **External Gate-4 Contract Packs**: Load game-specific Gate-4 thresholds via `--contract-pack <contracts.json>` or reference them directly via `<pack.json>#<name>` / `<single_contract.json>` (reference combat examples live in [`configs/examples/action_presets/combat_gate4_contracts.example.json`](../configs/examples/action_presets/combat_gate4_contracts.example.json)).
+   - **Blender-Free CI Config Validation (`scripts/local/validate_config.py`)**: Downstream repositories can validate all profiles, policies, contract packs, plugins, and recipes fail-closed in pure Python CI without Blender:
+     ```bash
+     uv run --no-sync python scripts/local/validate_config.py \
+       --rig-profile path/to/hero_rig.json \
+       --policy path/to/project_policy.json \
+       --contract-pack path/to/combat_contracts.json \
+       --recipe path/to/action_recipes.json --solver coupled_ik
+     ```
 2. **Tier 2 — Strategy Plugin Injection (`--plugin <module.py>`)**: When a game needs bespoke weapon kinematics, posture modifiers, or Gate-4 rules without modifying BYOMocap source, write a small Python plugin exporting `register(registry)` and pass `--plugin path/to/my_strategies.py`:
    ```python
    import motion_filters as mf
@@ -239,7 +250,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | `root_motion` | `in-place` · `root-xy` · `root-xyz` · `hips`. |
 | `foot_ik` | `none` · `ground` · `plant-lock`. |
 | `posture_modifiers` | Composable ordered list (`head_forward_gaze`, `overhead_torso_align`, `weapon_floor_clamp`, or plugin key; legacy `clavicle_shrug` fails closed in favor of `clavicle_mode: "ik_elevate"`). |
-| `Gate4Contract` | Generic validation preset (`horizontal_sweep`, `linear_thrust`, `vertical_cleave`, `guard_stance`, `single_hand_carry`, `unarmed`) + optional per-field overrides. |
+| `Gate4Contract` | Core physical contact-topology baselines (`unarmed`, `weapon_carry`, `weapon_2hand`) + external JSON contracts/packs (`--contract-pack`, `<pack.json>#<name>`) + optional per-field overrides. |
 | `StrategyPlugin` | External `.py` module exposing `register(registry)` loaded via `--plugin`. |
 | `FrameSolverState` | Explicit per-action transient continuity state (`prev_palms`, `prev_eul`). |
 
@@ -255,6 +266,6 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | `foot_ik` | Dual-foot grounding (`plant_both_feet` + airborne C1 blend) or opt-in contact-guided per-foot C1 grounding (`use_foot_contact_grounding`, default `false`; `foot_contact_low = 0.25`, `foot_contact_high = 0.65`, unilateral floor-proximity gated over `[0.05 m, 0.11 m]` with `0.015 m` anti-penetration ramp; takes precedence over `plant_both_feet` when `foot_contact_prob` is present and degrades to legacy grounding when absent) | `none`, `ground` (default, optional `plant_both_feet`), `plant-lock` (`use_foot_contact_grounding` / `foot_contact_*` fail closed with `ValueError`) |
 | `timing_knots` | Monotonic `[[u_out, u_src], ...]` piecewise-linear remap over `[f_start, f_end]` | Monotonic `[[u_out, u_src], ...]` piecewise-linear remap over `[src_f0, src_f1]` |
 | `posture_modifiers` | `weapon_floor_clamp` (default), `head_forward_gaze`, `overhead_torso_align`, + `--plugin` (`pre_arm`/`post_arm`); legacy `clavicle_shrug` fails closed | `weapon_floor_clamp` (default), `head_forward_gaze`, + `--plugin` (`pre_arm`/`post_arm`); built-in `overhead_torso_align` and legacy `clavicle_shrug` fail closed |
-| `gate4_contract` | Mode-aware default (`unarmed` / `single_hand_carry` / `linear_thrust`) or preset/dict override (`--strict-gate4` aborts pre-export on failure) | Mode-aware default (`unarmed` / `single_hand_carry` / `linear_thrust`) or preset/dict override when `--run-gate4` or `--strict-gate4` is passed |
+| `gate4_contract` | Mode-aware physical topology baseline (`unarmed` / `weapon_carry` / `weapon_2hand`), external JSON path (`<pack.json>#<name>`), or preset/dict override (`--strict-gate4` aborts pre-export on failure) | Mode-aware physical topology baseline (`unarmed` / `weapon_carry` / `weapon_2hand`), external JSON path (`<pack.json>#<name>`), or preset/dict override when `--run-gate4` or `--strict-gate4` is passed |
 
 > **Pre-Blender Strict `ActionRecipe` Validation (`retarget_strategies.validate_action_recipe`)**: Both retargeters validate every recipe before solving (and downstream `doctor` checks can import `validate_action_recipe(cfg, solver="coupled_ik"|"fbx")` directly without `bpy`). Deprecated legacy keys (`weapon_mode`, `axis_source`, `staff_chest_angle_deg`, `staff_elev_deg`, `stabilize_clavicles`, `retarget_clavicles`, `overhead_cleave_align`, `head_forward_align`), legacy `posture_modifiers: ["clavicle_shrug"]`, unknown typo keys, invalid `timing_knots`, mismatched `clavicle_*` or `denoise_*` tuning keys, and solver-unsupported built-in `posture_modifiers` fail closed with `ValueError`. Non-functional annotation fields (`tag`, `notes`, `status`, `tuning_notes`, `description`, `_meta`, `plugin_params`) are explicitly allowed.

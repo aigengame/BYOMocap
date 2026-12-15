@@ -443,7 +443,7 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
         with mock.patch.object(
             sys,
             "argv",
-            ["blender", "--", "--action", "bad_clip", "--contract", "linear_thrust", "--out-dir", str(tmp_path / "x")],
+            ["blender", "--", "--action", "bad_clip", "--contract", "weapon_2hand", "--out-dir", str(tmp_path / "x")],
         ), pytest.raises(SystemExit) as exc:
             vm_mod.main()
         assert exc.value.code == 2
@@ -452,7 +452,7 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
         argv_strict = [
             "blender", "--",
             "--action", "bad_clip",
-            "--contract", "linear_thrust",
+            "--contract", "weapon_2hand",
             "--rig-profile", str(tmp_path / "hero_prof.json"),
             "--out-dir", str(tmp_path / "vm_strict"),
             "--tag", "t1",

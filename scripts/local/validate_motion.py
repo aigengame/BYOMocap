@@ -12,7 +12,8 @@ Enforces BOTH:
 
 Usage:
   blender -b --factory-startup --python-exit-code 1 character.blend --python scripts/local/validate_motion.py -- \
-      --action staff_light_thrust --contract linear_thrust \
+      --action staff_light_thrust \
+      --contract configs/examples/action_presets/combat_gate4_contracts.example.json#linear_thrust \
       --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
       --out-dir /tmp/gate4_eval --tag thrust
 """
@@ -114,11 +115,16 @@ def evaluate_action(
     obs_palm_bl=None,
     profile=None,
     registry=None,
+    base_dir=None,
 ):
     act = bpy.data.actions.get(action_name)
     assert act is not None, f"Action '{action_name}' not found!"
     reg = registry if registry is not None else strat.create_default_registry()
-    resolved_contract: cs.Gate4Contract = reg.resolve_gate4_contract(contract, default_name="linear_thrust")
+    resolved_contract: cs.Gate4Contract = reg.resolve_gate4_contract(
+        contract,
+        default_name="weapon_2hand",
+        base_dir=base_dir,
+    )
     prof = cs.coerce_rig_profile(profile)
     weapon_spec = prof.weapon_spec
     chest_def = prof.resolve_def_bone("chest")
@@ -902,7 +908,17 @@ def main():
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="BYOMocap Gate-4 Motion Validator")
     ap.add_argument("--action", default="staff_light_thrust")
-    ap.add_argument("--contract", default="linear_thrust", help="Gate-4 contract preset name (horizontal_sweep, linear_thrust, vertical_cleave, guard_stance, single_hand_carry, unarmed, or plugin preset; inline dict overrides are supported inside ActionRecipe JSON)")
+    ap.add_argument(
+        "--contract",
+        default="weapon_2hand",
+        help="Gate-4 contract preset name (unarmed, weapon_carry, weapon_2hand, or loaded pack/plugin name) or external JSON path ('contract.json' / 'pack.json#name')",
+    )
+    ap.add_argument(
+        "--contract-pack",
+        action="append",
+        default=[],
+        help="Optional Gate-4 contract JSON file(s) (single contract or named pack) to register before resolving --contract",
+    )
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom Gate-4 contracts")
     ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
     ap.add_argument("--out-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
@@ -924,7 +940,7 @@ def main():
     )
     args = ap.parse_args(argv)
 
-    registry = strat.create_default_registry(plugins=args.plugin)
+    registry = strat.create_default_registry(plugins=args.plugin, contract_packs=args.contract_pack)
     profile = base.load_rig_profile(args.rig_profile)
     arm = base.resolve_armature(profile)
     rep = evaluate_action(arm, args.action, contract=args.contract, profile=profile, registry=registry)

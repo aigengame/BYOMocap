@@ -41,7 +41,6 @@ import validate_motion as g4
 # ---------------------------------------------------------------------------
 
 MIN_BLENDER_VERSION: tuple[int, int, int] = (5, 2, 0)
-SCENE_RENDER_FPS = int(cs.DEFAULT_FPS_OUT)
 
 EPS_NORM = 1e-4
 EPS_DIST = 1e-5
@@ -305,11 +304,19 @@ def retarget_decoupled_action(
     *,
     profile: cs.RigProfile | None = None,
     registry: strat.StrategyRegistry | None = None,
+    base_policy: cs.HumanoidRetargetPolicy | None = None,
     config_dir: Path | None = None,
 ):
     """Retarget a `CanonicalMotion v3` `.npz` clip via `StrategyRegistry`, typed `CoupledIKRecipe`, & `FrameSolverState`."""
     reg = registry if registry is not None else strat.create_default_registry()
-    recipe = strat.parse_action_recipe(cfg, solver="coupled_ik", registry=reg)
+    pol = base_policy if base_policy is not None else cs.DEFAULT_HUMANOID_POLICY
+    recipe = strat.parse_action_recipe(
+        cfg,
+        solver="coupled_ik",
+        registry=reg,
+        base_policy=pol,
+        recipe_dir=config_dir,
+    )
     assert isinstance(recipe, cs.CoupledIKRecipe)
     cfg_dict = recipe.to_dict()
     profile = cs.coerce_rig_profile(profile)
@@ -376,8 +383,11 @@ def retarget_decoupled_action(
     j3_slice = j3_all[i0 : i1 + 1]
     rot_slice = rot_all[i0 : i1 + 1]
     tr_slice = tr_all[i0 : i1 + 1]
+    denoise_cfg = dict(cfg_dict)
+    if recipe.denoise.vel_smooth_s != cs.DEFAULT_DENOISE_VEL_SMOOTH_S:
+        denoise_cfg["denoise_vel_smooth_s"] = recipe.denoise.vel_smooth_s
     denoised = mflt.validate_denoised_motion(
-        denoise_fn(j3_slice, rot_slice, tr_slice, src_fps, cfg_dict),
+        denoise_fn(j3_slice, rot_slice, tr_slice, src_fps, denoise_cfg),
         expected_pos_shape=j3_slice.shape,
         expected_rot_shape=rot_slice.shape,
         expected_transl_shape=tr_slice.shape,
@@ -386,7 +396,11 @@ def retarget_decoupled_action(
     tr_w = denoised.root_transl
     j3_w = denoised.joint_pos_world
 
-    target_frames = recipe.resolve_target_frames()
+    target_frames = recipe.resolve_target_frames(
+        source_frames=len(tr_w),
+        src_fps=src_fps,
+        fps_out=pol.solver.default_fps_out,
+    )
     if recipe.ping_pong_loop:
         u = np.linspace(0.0, 1.0, target_frames, dtype=np.float64)
         src_u = 0.5 * (1.0 - np.cos(2.0 * math.pi * u))
@@ -556,7 +570,8 @@ def retarget_decoupled_action(
             }
         )
 
-    dz_gnd = cs.DEFAULT_FLOOR_Z_M - float(np.percentile(sole_zs, SOLE_Z_GROUND_PERCENTILE))
+    floor_z = recipe.foot_contact.floor_z
+    dz_gnd = floor_z - float(np.percentile(sole_zs, SOLE_Z_GROUND_PERCENTILE))
     w_mid_z_ref = float(np.mean([0.5 * (m["W_r"].z + m["W_l"].z) + dz_gnd for m in mocap_frames]))
 
     # Dispatch WeaponTrajectoryStrategy via StrategyRegistry (zero scattered if/elif!)
@@ -701,8 +716,8 @@ def retarget_decoupled_action(
                 else:
                     l_gs = best_gs
 
-    s_r_rail = recipe.resolve_s_r_rail()
-    carry_rail_pos = recipe.carry_rail_pos
+    s_r_rail = recipe.resolve_s_r_rail(weapon_spec) if arm_mode == "weapon-2hand" else 0.0
+    carry_rail_pos = recipe.resolve_carry_rail_pos(weapon_spec) if arm_mode == "weapon-carry" else 0.0
     carry_abduction_rad = math.radians(recipe.carry_abduction_deg)
     max_wb_deg = recipe.max_wrist_bend_deg
 
@@ -767,23 +782,26 @@ def retarget_decoupled_action(
                 float(fc_weights[t, 1]) * w_gnd,
                 sole_z_l,
                 sole_z_r,
-                floor_z=cs.DEFAULT_FLOOR_Z_M,
+                height_low_m=recipe.foot_contact.height_low_m,
+                height_high_m=recipe.foot_contact.height_high_m,
+                penetration_ramp_m=recipe.foot_contact.penetration_ramp_m,
+                floor_z=floor_z,
             )
             w_air = max(w_air, 1.0 - max(w_l_fc, w_r_fc))
             # Solve contact-weighted leg grounding from unlifted hips first (matching legacy
             # plant_both_feet transition contract), then apply jump_lift so grounding never cancels lift.
-            hip_drop = base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_l_fc, w_r_fc, floor_z=cs.DEFAULT_FLOOR_Z_M)
+            hip_drop = base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_l_fc, w_r_fc, floor_z=floor_z)
             if jump_lift > EPS_NORM:
                 _offset_hips_z(jump_lift)
         elif recipe.plant_both_feet and w_gnd > EPS_NORM:
             if w_gnd >= GROUND_FULL_WEIGHT_EPS:
-                hip_drop = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=cs.DEFAULT_FLOOR_Z_M)
+                hip_drop = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=floor_z)
             else:
                 leg_bones = [f"CTRL-{p}.{s}" for s in ("L", "R") for p in ("thigh", "shin", "foot", "toe")]
                 air_quats = {bn: arm.pose.bones[bn].rotation_euler.to_quaternion() for bn in leg_bones}
                 air_hp = (mw @ arm.pose.bones["CTRL-hips"].head).copy()
                 air_hR = (mw @ arm.pose.bones["CTRL-hips"].matrix).to_3x3()
-                hd_full = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=cs.DEFAULT_FLOOR_Z_M)
+                hd_full = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=floor_z)
                 gnd_quats = {bn: arm.pose.bones[bn].rotation_euler.to_quaternion() for bn in leg_bones}
                 for bn in leg_bones:
                     q_bl = air_quats[bn].slerp(gnd_quats[bn], w_gnd)
@@ -981,14 +999,14 @@ def retarget_decoupled_action(
                     pref_r_p = pref_r_p.lerp(ov_pr, ov_w).normalized() if pref_r_p is not None else ov_pr
                     pref_l_p = pref_l_p.lerp(ov_pl, ov_w).normalized() if pref_l_p is not None else ov_pl
 
-                p_weight = recipe.resolve_palm_weight(palm_bl is not None)
+                p_weight = recipe.resolve_palm_weight(palm_bl is not None, policy=pol)
                 if recipe.conf_gate_palm and h_conf is not None:
                     c_avg = 0.5 * (float(h_conf[t, 0]) + float(h_conf[t, 1]))
                     u_c = max(0.0, min(1.0, (c_avg - CONF_GATE_PALM_MIN_CONF) / CONF_GATE_PALM_CONF_SPAN))
                     w_c = u_c * u_c * (SMOOTHSTEP_COEFF - 2.0 * u_c)
-                    base_no_obs_w = cs.DEFAULT_PALM_WEIGHT_NO_OBS
+                    base_no_obs_w = pol.solver.palm_weight_no_obs
                     p_weight = base_no_obs_w + (p_weight - base_no_obs_w) * w_c
-                tw_free = recipe.resolve_tw_free_deg(palm_bl is not None)
+                tw_free = recipe.resolve_tw_free_deg(palm_bl is not None, policy=pol)
                 l_reach = recipe.resolve_l_reach_ratio(plan.defaults)
 
                 if clavicle_mode != "rig_auto":
@@ -1141,6 +1159,8 @@ def main():
     ap.add_argument("--config", required=True, help="ActionRecipe JSON config (single dict or list of dicts)")
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
     ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
+    ap.add_argument("--policy", action="append", default=[], help="Optional HumanoidRetargetPolicy JSON override(s) layered on SSOT before ActionRecipe")
+    ap.add_argument("--contract-pack", action="append", default=[], help="Optional Gate-4 contract JSON file(s) (single contract or named pack) registered before recipe parsing")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom strategies/modifiers/contracts")
     ap.add_argument("--npz-override", default="", help="Optional fullbody .npz path overriding `npz` in every matched ActionRecipe")
     ap.add_argument("--action-filter", default="", help="Optional comma-separated action names or tags to process from --config")
@@ -1167,7 +1187,13 @@ def main():
             f"BYOMocap requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
         )
 
-    registry = strat.create_default_registry(plugins=args.plugin)
+    cfg_dir = Path(args.config).resolve().parent
+    base_policy = cs.load_humanoid_policy_json(args.policy)
+    registry = strat.create_default_registry(
+        plugins=args.plugin,
+        contract_packs=args.contract_pack,
+        base_dir=cfg_dir,
+    )
     profile = base.load_rig_profile(args.rig_profile)
     weapon_spec = profile.weapon_spec
     cfgs = json.loads(Path(args.config).read_text(encoding="utf-8"))
@@ -1183,12 +1209,19 @@ def main():
             for key in ("f_start", "f_end", "t_start", "t_end"):
                 c.pop(key, None)
     recipes: list[cs.CoupledIKRecipe] = [
-        strat.parse_action_recipe(c, solver="coupled_ik", registry=registry) for c in cfgs
+        strat.parse_action_recipe(
+            c,
+            solver="coupled_ik",
+            registry=registry,
+            base_policy=base_policy,
+            recipe_dir=cfg_dir,
+        )
+        for c in cfgs
     ]
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
-    scene.render.fps = SCENE_RENDER_FPS
+    scene.render.fps = max(1, int(round(base_policy.solver.default_fps_out)))
     scene.render.fps_base = 1.0
 
     arm = base.resolve_armature(profile)
@@ -1237,7 +1270,6 @@ def main():
     ]
     ctrl_names = list(dict.fromkeys(ctrl_candidates))
 
-    cfg_dir = Path(args.config).resolve().parent
     failed_gate4: list[str] = []
     for recipe in recipes:
         act = retarget_decoupled_action(
@@ -1250,14 +1282,10 @@ def main():
             ctrl_names,
             profile=profile,
             registry=registry,
+            base_policy=base_policy,
             config_dir=cfg_dir,
         )
-        if recipe.arm_mode in ("fk", "ik-hand"):
-            default_contract: str | dict = "unarmed"
-        elif recipe.arm_mode == "weapon-carry":
-            default_contract = {"preset": "single_hand_carry", "weapon_hands": recipe.carry_hand}
-        else:
-            default_contract = "linear_thrust"
+        default_contract = cs.default_gate4_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
         contract_spec = recipe.gate4_contract if recipe.gate4_contract else default_contract
         rep = g4.evaluate_action(
             arm,
@@ -1265,6 +1293,7 @@ def main():
             contract=contract_spec,
             profile=profile,
             registry=registry,
+            base_dir=cfg_dir,
         )
         if not rep.get("OVERALL_HARD_PASS", False):
             failed_gate4.append(recipe.action)

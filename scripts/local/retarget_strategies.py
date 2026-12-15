@@ -39,15 +39,17 @@ from contract_schemas import (
     BUILTIN_DENOISE_STRATEGIES as BUILTIN_DENOISE_STRATEGIES,
     BUILTIN_GATE4_CONTRACTS as BUILTIN_GATE4_CONTRACTS,
     BUILTIN_POSTURE_MODIFIERS as BUILTIN_POSTURE_MODIFIERS,
+    CORE_GATE4_CONTRACTS as CORE_GATE4_CONTRACTS,
     COUPLED_IK_RECIPE_KEYS as COUPLED_IK_RECIPE_KEYS,
     DEFAULT_CLAVICLE_ELEV_LIMITS_DEG as DEFAULT_CLAVICLE_ELEV_LIMITS_DEG,
     DEFAULT_CLAVICLE_GAIN as DEFAULT_CLAVICLE_GAIN,
     DEFAULT_CLAVICLE_MODE as DEFAULT_CLAVICLE_MODE,
     DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG as DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG,
-    DEFAULT_GATE4_CONTRACTS as DEFAULT_GATE4_CONTRACTS,
+    DEFAULT_HUMANOID_POLICY as DEFAULT_HUMANOID_POLICY,
     DEFAULT_PURE_LBS_MAX_WEIGHTS as DEFAULT_PURE_LBS_MAX_WEIGHTS,
-    DEFAULT_RETARGET_POLICIES as DEFAULT_RETARGET_POLICIES,
+    DEFAULT_WEAPON_COUPLING as DEFAULT_WEAPON_COUPLING,
     DEFAULT_WEAPON_RAIL_SLIDE_RATIO as DEFAULT_WEAPON_RAIL_SLIDE_RATIO,
+    DEFAULT_WEAPON_STRATEGY_POLICY as DEFAULT_WEAPON_STRATEGY_POLICY,
     FBX_RECIPE_KEYS as FBX_RECIPE_KEYS,
     LEGACY_ACTION_RECIPE_KEYS as LEGACY_ACTION_RECIPE_KEYS,
     MAX_WEAPON_RAIL_SLIDE_RATIO as MAX_WEAPON_RAIL_SLIDE_RATIO,
@@ -66,13 +68,20 @@ from contract_schemas import (
     EngineContract as EngineContract,
     FbxActionRecipe as FbxActionRecipe,
     Gate4Contract as Gate4Contract,
+    HumanoidRetargetPolicy as HumanoidRetargetPolicy,
     RigProfile as RigProfile,
     SourceProfile as SourceProfile,
     WeaponSpec as WeaponSpec,
     compute_grip_local_y_bounds as compute_grip_local_y_bounds,
+    default_gate4_contract_for_arm_mode as default_gate4_contract_for_arm_mode,
+    default_posture_modifiers_for_arm_mode as default_posture_modifiers_for_arm_mode,
+    load_gate4_contracts_json as load_gate4_contracts_json,
+    load_humanoid_policy_json as load_humanoid_policy_json,
 )
 import motion_contract as mc
 import motion_filters as mf
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = (
     "wrist_diff",
@@ -90,7 +99,7 @@ BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = (
 # Biomechanical, Geometric & Smoothing Constants (Category 3)
 # ---------------------------------------------------------------------------
 
-_WS_POL = DEFAULT_RETARGET_POLICIES.weapon_strategy
+_WS_POL = DEFAULT_WEAPON_STRATEGY_POLICY
 
 VEC_NORM_EPS = 1e-6  # General 3D unit-vector floor
 SMALL_NORM_EPS = 1e-8  # Strict vector-norm floor for orthonormal basis construction
@@ -955,10 +964,34 @@ class StrategyRegistry:
         if isinstance(contract, Gate4Contract):
             resolved = contract if contract.name == key else contract.with_overrides({}, name=key)
         elif isinstance(contract, Mapping):
-            resolved = DEFAULT_GATE4_CONTRACTS["linear_thrust"].with_overrides(contract, name=key)
+            preset_base = str(contract.get("preset") or "").strip()
+            if preset_base:
+                if preset_base not in self._gate4_contracts:
+                    avail = ", ".join(sorted(self._gate4_contracts))
+                    raise ValueError(f"Unknown base gate4_contract={preset_base!r}; available: [{avail}]")
+                base_contract = self._gate4_contracts[preset_base]
+            else:
+                base_contract = CORE_GATE4_CONTRACTS["weapon_2hand"]
+            resolved = base_contract.with_overrides(contract, name=key)
         else:
             raise ValueError(f"gate4_contract {key!r} must be a Gate4Contract or dict.")
         self._gate4_contracts[key] = resolved
+
+    def load_gate4_contracts_json(
+        self,
+        path: str | Path,
+        *,
+        overwrite: bool = False,
+        base_dir: Path | None = None,
+    ) -> list[str]:
+        """Load and register a single Gate-4 contract JSON or named contract pack."""
+        resolved_path = _resolve_external_json_path(path, base_dir=base_dir)
+        contracts = load_gate4_contracts_json(resolved_path)
+        registered: list[str] = []
+        for cname, contract in contracts.items():
+            self.register_gate4_contract(cname, contract, overwrite=overwrite)
+            registered.append(cname)
+        return registered
 
     def list_gate4_contracts(self) -> tuple[str, ...]:
         return tuple(self._gate4_contracts.keys())
@@ -967,9 +1000,10 @@ class StrategyRegistry:
         self,
         spec: str | Gate4Contract | Mapping[str, Any] | None,
         *,
-        default_name: str = "linear_thrust",
+        default_name: str = "weapon_2hand",
+        base_dir: Path | None = None,
     ) -> Gate4Contract:
-        """Resolve a typed `Gate4Contract` from a preset name, inline override dict, or default preset."""
+        """Resolve a typed `Gate4Contract` from a preset name, external JSON path (`file.json[#name]`), inline dict, or default."""
         if isinstance(spec, Gate4Contract):
             return spec
         if spec is None or (isinstance(spec, str) and not spec.strip()):
@@ -979,22 +1013,25 @@ class StrategyRegistry:
             return self._gate4_contracts[default_name]
         if isinstance(spec, str):
             key = spec.strip()
-            if key not in self._gate4_contracts:
-                avail = ", ".join(sorted(self._gate4_contracts))
-                raise ValueError(f"Unknown gate4_contract={key!r}; available: [{avail}]")
-            return self._gate4_contracts[key]
+            if key in self._gate4_contracts:
+                return self._gate4_contracts[key]
+            if _looks_like_json_contract_ref(key):
+                return _load_gate4_contract_from_ref(key, base_dir=base_dir)
+            avail = ", ".join(sorted(self._gate4_contracts))
+            raise ValueError(
+                f"Unknown gate4_contract={key!r}; available: [{avail}] "
+                "(or pass a JSON contract file path / '<pack.json>#<name>' or load via --contract-pack)."
+            )
         if isinstance(spec, Mapping):
             if spec.get("preset"):
-                base_name = str(spec["preset"]).strip()
+                preset_spec = str(spec["preset"]).strip()
+                base_contract = self.resolve_gate4_contract(preset_spec, default_name=default_name, base_dir=base_dir)
             elif spec.get("name") and str(spec["name"]).strip() in self._gate4_contracts:
-                base_name = str(spec["name"]).strip()
+                base_contract = self._gate4_contracts[str(spec["name"]).strip()]
             else:
-                base_name = default_name
-            if base_name not in self._gate4_contracts:
-                avail = ", ".join(sorted(self._gate4_contracts))
-                raise ValueError(f"Unknown base gate4_contract={base_name!r}; available: [{avail}]")
-            return self._gate4_contracts[base_name].with_overrides(spec)
-        raise ValueError(f"gate4_contract must be a preset name, Gate4Contract, or dict, got {type(spec).__name__}")
+                base_contract = self.resolve_gate4_contract(None, default_name=default_name, base_dir=base_dir)
+            return base_contract.with_overrides(spec)
+        raise ValueError(f"gate4_contract must be a preset name, JSON path, Gate4Contract, or dict, got {type(spec).__name__}")
 
     def load_plugin(self, plugin_path: str | Path) -> Path:
         """Load a downstream StrategyPlugin `.py` module and invoke its `register(registry)` entry point."""
@@ -1025,13 +1062,66 @@ class StrategyRegistry:
         return p
 
 
+def _resolve_external_json_path(raw_path: str | Path, *, base_dir: Path | None = None) -> Path:
+    p = Path(raw_path).expanduser()
+    if p.is_file():
+        return p.resolve()
+    if not p.is_absolute():
+        if base_dir is not None:
+            cand_base = (base_dir / p).resolve()
+            if cand_base.is_file():
+                return cand_base
+        cand_repo = (_REPO_ROOT / p).resolve()
+        if cand_repo.is_file():
+            return cand_repo
+    raise FileNotFoundError(f"Gate-4 contract JSON not found: {raw_path}")
+
+
+def _looks_like_json_contract_ref(spec: str) -> bool:
+    file_part = spec.split("#", 1)[0].strip()
+    return file_part.lower().endswith(".json") or os.sep in file_part or "/" in file_part
+
+
+def _load_gate4_contract_from_ref(spec: str, *, base_dir: Path | None = None) -> Gate4Contract:
+    if "#" in spec:
+        file_part, entry_name = spec.split("#", 1)
+        file_part = file_part.strip()
+        entry_name = entry_name.strip()
+        if not file_part or not entry_name:
+            raise ValueError(f"Invalid Gate-4 contract file reference {spec!r}; expected '<path.json>#<name>'.")
+    else:
+        file_part = spec.strip()
+        entry_name = ""
+    resolved = _resolve_external_json_path(file_part, base_dir=base_dir)
+    contracts = load_gate4_contracts_json(resolved)
+    if entry_name:
+        if entry_name not in contracts:
+            avail = ", ".join(sorted(contracts))
+            raise ValueError(
+                f"Gate-4 contract {entry_name!r} not found in {resolved}; available: [{avail}]"
+            )
+        return contracts[entry_name]
+    if len(contracts) == 1:
+        return next(iter(contracts.values()))
+    avail = ", ".join(sorted(contracts))
+    raise ValueError(
+        f"Gate-4 contract pack {resolved} contains multiple contracts [{avail}]; "
+        "select one via '<path.json>#<name>' or load the pack via --contract-pack."
+    )
+
+
 def _noop_posture_modifier(*args, **kwargs):
     """Sentinel registration for built-in Blender posture modifiers dispatched by name."""
     return None
 
 
-def create_default_registry(plugins: Sequence[str | Path] = ()) -> StrategyRegistry:
-    """Create a fresh `StrategyRegistry` populated with all built-ins and optional `--plugin` modules."""
+def create_default_registry(
+    plugins: Sequence[str | Path] = (),
+    contract_packs: Sequence[str | Path] = (),
+    *,
+    base_dir: Path | None = None,
+) -> StrategyRegistry:
+    """Create a fresh `StrategyRegistry` populated with core built-ins, `--contract-pack` JSONs, and `--plugin` modules."""
     reg = StrategyRegistry()
     builtin_strategies: dict[str, WeaponStrategyFn] = {
         "wrist_diff": _strategy_wrist_diff,
@@ -1050,8 +1140,11 @@ def create_default_registry(plugins: Sequence[str | Path] = ()) -> StrategyRegis
     reg.register_denoise_strategy("adaptive", mf.denoise_motion_adaptive)
     for mod_name in BUILTIN_POSTURE_MODIFIERS:
         reg.register_posture_modifier(mod_name, _noop_posture_modifier)
-    for cname, contract in DEFAULT_GATE4_CONTRACTS.items():
+    for cname, contract in CORE_GATE4_CONTRACTS.items():
         reg.register_gate4_contract(cname, contract)
+    for pack_path in contract_packs:
+        if str(pack_path).strip():
+            reg.load_gate4_contracts_json(pack_path, base_dir=base_dir)
     for plugin_path in plugins:
         if str(plugin_path).strip():
             reg.load_plugin(plugin_path)
@@ -1062,12 +1155,17 @@ def resolve_posture_modifiers(
     cfg: Mapping[str, Any],
     registry: StrategyRegistry | None = None,
     *,
-    default_modifiers: Sequence[str] = DEFAULT_RETARGET_POLICIES.posture_modifier.default_modifiers,
+    default_modifiers: Sequence[str] | None = None,
     solver: str | None = None,
 ) -> list[str]:
     """Validate and return the ordered list of `posture_modifiers` for an `ActionRecipe`."""
     if "posture_modifiers" not in cfg:
-        mods = list(default_modifiers)
+        if default_modifiers is not None:
+            mods = list(default_modifiers)
+        else:
+            default_arm_mode = "fk" if solver == "fbx" else "weapon-2hand"
+            arm_mode = str(cfg.get("arm_mode") or default_arm_mode).strip()
+            mods = list(default_posture_modifiers_for_arm_mode(arm_mode))
     else:
         raw = cfg["posture_modifiers"]
         if isinstance(raw, (list, tuple)) and all(isinstance(m, str) and m.strip() for m in raw):
@@ -1156,7 +1254,9 @@ def parse_action_recipe(
     *,
     solver: str = "coupled_ik",
     registry: StrategyRegistry | None = None,
+    base_policy: HumanoidRetargetPolicy | None = None,
     allow_unknown_keys: bool = False,
+    recipe_dir: Path | None = None,
 ) -> CoupledIKRecipe | FbxActionRecipe:
     """Validate and return a typed frozen `CoupledIKRecipe` or `FbxActionRecipe`."""
     if solver not in VALID_SOLVERS:
@@ -1175,16 +1275,16 @@ def parse_action_recipe(
         if not isinstance(cfg, Mapping):
             raise ValueError(f"ActionRecipe must be a mapping, got {type(cfg).__name__}")
         if solver == "fbx":
-            recipe = FbxActionRecipe.from_dict(cfg, allow_unknown_keys=allow_unknown_keys)
+            recipe = FbxActionRecipe.from_dict(cfg, base_policy=base_policy, allow_unknown_keys=allow_unknown_keys)
         else:
-            recipe = CoupledIKRecipe.from_dict(cfg, allow_unknown_keys=allow_unknown_keys)
+            recipe = CoupledIKRecipe.from_dict(cfg, base_policy=base_policy, allow_unknown_keys=allow_unknown_keys)
 
     reg.get_weapon_strategy(recipe.weapon_strategy)
     resolve_posture_modifiers({"posture_modifiers": list(recipe.posture_modifiers)}, reg, solver=solver)
     if recipe.timing_knots is not None:
         validate_timing_knots(recipe.timing_knots)
     if recipe.gate4_contract is not None:
-        reg.resolve_gate4_contract(recipe.gate4_contract)
+        reg.resolve_gate4_contract(recipe.gate4_contract, base_dir=recipe_dir)
     if isinstance(recipe, CoupledIKRecipe):
         reg.get_denoise_strategy(recipe.denoise.mode)
     return recipe
@@ -1195,10 +1295,19 @@ def validate_action_recipe(
     *,
     solver: str = "coupled_ik",
     registry: StrategyRegistry | None = None,
+    base_policy: HumanoidRetargetPolicy | None = None,
     allow_unknown_keys: bool = False,
+    recipe_dir: Path | None = None,
 ) -> dict:
     """Pure-Python fail-closed validator returning a normalized dict view (preserving Tier-2 `--plugin` ABI)."""
-    recipe = parse_action_recipe(cfg, solver=solver, registry=registry, allow_unknown_keys=allow_unknown_keys)
+    recipe = parse_action_recipe(
+        cfg,
+        solver=solver,
+        registry=registry,
+        base_policy=base_policy,
+        allow_unknown_keys=allow_unknown_keys,
+        recipe_dir=recipe_dir,
+    )
     return recipe.to_dict()
 
 

@@ -73,7 +73,7 @@ class DenoiseConfig:
             tau_still_s=raw["denoise_tau_still_s"] if "denoise_tau_still_s" in raw else DEFAULT_TAU_STILL_S,
             tau_fast_s=raw["denoise_tau_fast_s"] if "denoise_tau_fast_s" in raw else DEFAULT_TAU_FAST_S,
             v_ref_mps=raw["denoise_v_ref_mps"] if "denoise_v_ref_mps" in raw else DEFAULT_V_REF_MPS,
-            vel_smooth_s=DEFAULT_VEL_SMOOTH_S,
+            vel_smooth_s=raw["denoise_vel_smooth_s"] if "denoise_vel_smooth_s" in raw else DEFAULT_VEL_SMOOTH_S,
         )
         return cls(
             mode=policy.mode,

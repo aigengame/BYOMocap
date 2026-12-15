@@ -506,26 +506,75 @@ def test_domain2_configs_fail_closed_validation() -> None:
             cs.WeaponPriorConfig.from_dict(bad_wp)
 
 
-def test_default_gate4_contracts_and_retarget_policies_json_templates_match_ssot() -> None:
-    """Transparent default reference JSON templates must stay locked 1:1 to `contract_schemas.py` SSOT."""
-    gate4_path = REPO_ROOT / "configs" / "defaults" / "gate4_contracts.default.json"
-    policies_path = REPO_ROOT / "configs" / "defaults" / "retarget_policies.default.json"
-    assert gate4_path.is_file(), f"Missing default reference template: {gate4_path}"
-    assert policies_path.is_file(), f"Missing default reference template: {policies_path}"
+def test_humanoid_policy_and_combat_gate4_json_taxonomy_and_boundaries() -> None:
+    """Issue #55: `configs/defaults/` is retired; generic `humanoid_base.json` stays 1:1 with SSOT and zero weapon/combat keys."""
+    assert not (REPO_ROOT / "configs" / "defaults").exists(), "Retired configs/defaults/ directory must not exist."
 
-    gate4_json = json.loads(gate4_path.read_text(encoding="utf-8"))
-    assert gate4_json == cs.default_gate4_contracts_json_dict()
-    for name, raw_entry in gate4_json.items():
-        parsed = cs.Gate4Contract.from_dict(raw_entry, source=str(gate4_path))
-        assert parsed == cs.DEFAULT_GATE4_CONTRACTS[name]
+    policy_path = REPO_ROOT / "configs" / "retarget_policies" / "humanoid_base.json"
+    combat_pack_path = REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_gate4_contracts.example.json"
+    assert policy_path.is_file(), f"Missing generic humanoid policy: {policy_path}"
+    assert combat_pack_path.is_file(), f"Missing combat Gate-4 example pack: {combat_pack_path}"
 
-    policies_json = json.loads(policies_path.read_text(encoding="utf-8"))
-    assert policies_json == cs.DEFAULT_RETARGET_POLICIES.to_json_dict()
-    assert cs.RetargetPolicies.from_dict(policies_json, source=str(policies_path)) == cs.DEFAULT_RETARGET_POLICIES
+    policy_json = json.loads(policy_path.read_text(encoding="utf-8"))
+    assert policy_json == cs.DEFAULT_HUMANOID_POLICY.to_json_dict()
+    assert cs.HumanoidRetargetPolicy.from_json_file(policy_path) == cs.DEFAULT_HUMANOID_POLICY
+    assert cs.DEFAULT_HUMANOID_POLICY.solver.jump_scale == 1.0
+
+    # Strict boundary guard: generic humanoid_base.json contains ZERO weapon/combat/showcase-clip keys
+    forbidden_substrings = (
+        "weapon",
+        "staff",
+        "polearm",
+        "rail",
+        "carry",
+        "grip",
+        "thrust",
+        "whip",
+        "cleave",
+        "sweep",
+        "guard",
+        "arc",
+        "target_frames",
+    )
+
+    def _collect_keys(obj: object) -> list[str]:
+        keys: list[str] = []
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                keys.append(str(k))
+                keys.extend(_collect_keys(v))
+        elif isinstance(obj, list):
+            for item in obj:
+                keys.extend(_collect_keys(item))
+        return keys
+
+    all_policy_keys = _collect_keys(policy_json)
+    leaked = [k for k in all_policy_keys if any(tok in k.lower() for tok in forbidden_substrings)]
+    assert leaked == [], f"Generic humanoid_base.json leaked weapon/combat/clip keys: {leaked}"
+
+    # Core built-in Gate-4 contracts are strictly the 3 physical contact topologies
+    assert cs.BUILTIN_GATE4_CONTRACTS == ("unarmed", "weapon_carry", "weapon_2hand")
+    assert set(cs.CORE_GATE4_CONTRACTS.keys()) == {"unarmed", "weapon_carry", "weapon_2hand"}
+    assert cs.default_gate4_contract_for_arm_mode("fk") == "unarmed"
+    assert cs.default_gate4_contract_for_arm_mode("ik-hand") == "unarmed"
+    assert cs.default_gate4_contract_for_arm_mode("weapon-carry", carry_hand="L") == {
+        "preset": "weapon_carry",
+        "weapon_hands": "L",
+    }
+    assert cs.default_gate4_contract_for_arm_mode("weapon-2hand") == "weapon_2hand"
+
+    # Concrete combat Gate-4 contracts live in configs/examples/action_presets/ and load cleanly at runtime
+    combat_contracts = cs.load_gate4_contracts_json(combat_pack_path)
+    assert set(combat_contracts.keys()) == {"horizontal_sweep", "linear_thrust", "vertical_cleave", "guard_stance"}
+    assert combat_contracts["horizontal_sweep"].min_sweep_az_deg == 140.0
+    assert combat_contracts["horizontal_sweep"].min_peak_angvel_dps == 220.0
+    assert combat_contracts["linear_thrust"].max_active_elev_deg == 25.0
+    assert combat_contracts["vertical_cleave"].max_ge_cm == 1.5
+    assert combat_contracts["guard_stance"].max_active_elev_deg == 60.0
 
 
-def test_domain3_source_profile_gate4_and_policy_contracts() -> None:
-    """Validate frozen Domain 3 `SourceProfile`, `Gate4Contract`, and policy value objects."""
+def test_domain3_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> None:
+    """Validate frozen Domain 3 `SourceProfile`, `Gate4Contract`, rail ratios, and policy layering."""
     # SourceProfile round-trip against mixamo_humanoid.json + fail-closed checks
     sp_path = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
     sp = cs.SourceProfile.from_json_file(sp_path)
@@ -546,12 +595,12 @@ def test_domain3_source_profile_gate4_and_policy_contracts() -> None:
         with pytest.raises(ValueError):
             cs.SourceProfile.from_dict(bad_sp)
 
-    # Gate4Contract presets, overrides, effective_weapon_hands, and fail-closed validation
-    sweep = cs.DEFAULT_GATE4_CONTRACTS["horizontal_sweep"]
-    assert sweep.min_sweep_az_deg == 140.0
-    assert sweep.effective_weapon_hands(True) == "both"
-    assert sweep.effective_weapon_hands(False) == "none"
-    overridden = sweep.with_overrides({"min_sweep_az_deg": 110.0, "max_wb_deg": 35.0})
+    # Core Gate4Contract topology baselines, overrides, effective_weapon_hands, and fail-closed validation
+    w2h = cs.CORE_GATE4_CONTRACTS["weapon_2hand"]
+    assert w2h.require_weapon is True
+    assert w2h.effective_weapon_hands(True) == "both"
+    assert cs.Gate4Contract(name="auto_hands").effective_weapon_hands(False) == "none"
+    overridden = w2h.with_overrides({"min_sweep_az_deg": 110.0, "max_wb_deg": 35.0, "min_peak_angvel_dps": 220.0})
     assert overridden.min_sweep_az_deg == 110.0
     assert overridden.max_wb_deg == 35.0
     assert overridden.min_peak_angvel_dps == 220.0
@@ -573,8 +622,47 @@ def test_domain3_source_profile_gate4_and_policy_contracts() -> None:
     with pytest.raises(ValueError, match="max_active_elev_deg"):
         cs.Gate4Contract(name="x", max_active_elev_deg=90.1)
 
-    # Reconciled Domain 3 policy defaults (arc_radius=0.41, min_sep=0.28) + aligned strategy defaults
-    ws_pol = cs.DEFAULT_RETARGET_POLICIES.weapon_strategy
+    # Dimensionless rail ratio resolution on WeaponSpec scales across weapon lengths
+    staff_spec = cs.RigProfile.from_json_file(
+        REPO_ROOT / "configs" / "examples" / "rig_profiles" / "biped_byorig_staff.example.json"
+    ).weapon_spec
+    sword_spec = cs.WeaponSpec(
+        enabled=True,
+        weapon_socket="DEF-weapon_root",
+        length_m=1.0,
+        grip_radius_m=0.018,
+        grip_l_rest_offset_y=0.12,
+        rail_bounds_y=(-0.4, 0.4),
+    )
+    assert abs(staff_spec.resolve_rail_pos(cs.DEFAULT_S_R_RAIL_RATIO_LEFT_FRONT) - (-0.52002)) < 1e-6
+    assert abs(staff_spec.resolve_rail_pos(cs.DEFAULT_CARRY_RAIL_RATIO) - (-0.34668)) < 1e-6
+    assert abs(sword_spec.resolve_rail_pos(cs.DEFAULT_CARRY_RAIL_RATIO) - (-0.144)) < 1e-6
+    with pytest.raises(ValueError, match="rail_ratio"):
+        sword_spec.resolve_rail_pos(1.5)
+    with pytest.raises(ValueError, match="disabled"):
+        cs.WeaponSpec(enabled=False).resolve_rail_pos(0.0)
+
+    # Policy layering precedence (SSOT -> policy_0 -> policy_1) + fail-closed unknown key check
+    p1 = tmp_path / "p1.json"
+    p2 = tmp_path / "p2.json"
+    p1.write_text(
+        json.dumps({"clavicle": {"mode": "source_2dof", "gain": 0.65}, "solver": {"jump_scale": 1.4, "default_fps_out": 30.0}}),
+        encoding="utf-8",
+    )
+    p2.write_text(json.dumps({"solver": {"jump_scale": 1.8}}), encoding="utf-8")
+    layered = cs.load_humanoid_policy_json([p1, p2])
+    assert layered.clavicle.mode == "source_2dof"
+    assert layered.clavicle.gain == 0.65
+    assert layered.solver.default_fps_out == 30.0
+    assert layered.solver.jump_scale == 1.8
+    assert layered.denoise == cs.DEFAULT_HUMANOID_POLICY.denoise
+    with pytest.raises(ValueError, match="unknown_section"):
+        cs.DEFAULT_HUMANOID_POLICY.with_overrides({"unknown_section": {}})
+    with pytest.raises(ValueError, match="unknown_solver_key"):
+        cs.DEFAULT_HUMANOID_POLICY.with_overrides({"solver": {"unknown_solver_key": 1}})
+
+    # Reconciled Domain 3 weapon strategy defaults (queued for #57 extraction)
+    ws_pol = cs.DEFAULT_WEAPON_STRATEGY_POLICY
     assert ws_pol.arc_radius == 0.41
     assert ws_pol.min_sep == 0.28
     assert ws_pol.dir_smooth_torso_whip == 2.0
@@ -584,12 +672,12 @@ def test_domain3_source_profile_gate4_and_policy_contracts() -> None:
     assert ws_pol.l_reach_ratio_hand_faithful == 0.96
     assert ws_pol.l_reach_ratio_sagittal_cleave == 0.95
     assert ws_pol.plane_z_blend_parametric_arc == 1.0
-    assert ws_pol.default_s_r_rail("L") == -0.52
-    assert ws_pol.default_s_r_rail("R") == 0.14
-    assert cs.DEFAULT_RETARGET_POLICIES.carry_pose.default_palm_weight(True) == 180.0
-    assert cs.DEFAULT_RETARGET_POLICIES.carry_pose.default_palm_weight(False) == 4.0
-    assert cs.DEFAULT_RETARGET_POLICIES.carry_pose.default_tw_free_deg(True) == 148.0
-    assert cs.DEFAULT_RETARGET_POLICIES.carry_pose.default_tw_free_deg(False) == 95.0
+    assert ws_pol.default_s_r_rail_ratio("L") == -0.54
+    assert ws_pol.default_s_r_rail_ratio("R") == 0.15
+    assert cs.DEFAULT_HUMANOID_POLICY.solver.default_palm_weight(True) == 180.0
+    assert cs.DEFAULT_HUMANOID_POLICY.solver.default_palm_weight(False) == 4.0
+    assert cs.DEFAULT_HUMANOID_POLICY.solver.default_tw_free_deg(True) == 148.0
+    assert cs.DEFAULT_HUMANOID_POLICY.solver.default_tw_free_deg(False) == 95.0
 
     # Policy fail-closed checks
     with pytest.raises(ValueError, match="clavicle"):
@@ -603,7 +691,10 @@ def test_domain3_source_profile_gate4_and_policy_contracts() -> None:
 
 
 def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin_abi() -> None:
-    """CoupledIKRecipe & FbxActionRecipe preserve context-dependent `None`, fail closed, and preserve plugin ABI."""
+    """CoupledIKRecipe & FbxActionRecipe preserve context-dependent `None`, inherit policy layers, and preserve plugin ABI."""
+    staff_spec = cs.RigProfile.from_json_file(
+        REPO_ROOT / "configs" / "examples" / "rig_profiles" / "biped_byorig_staff.example.json"
+    ).weapon_spec
     cik = cs.CoupledIKRecipe.from_dict(
         {
             "action": "staff_thrust",
@@ -614,9 +705,12 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
     )
     # Context-dependent fields stay None rather than fabricating hidden values
     assert cik.target_frames is None
-    assert cik.resolve_target_frames() == 47
+    assert cik.resolve_target_frames(source_frames=31, src_fps=30.0, fps_out=60.0) == 61
+    assert cik.jump_scale == 1.0
     assert cik.s_r_rail is None
-    assert cik.resolve_s_r_rail() == -0.52
+    assert abs(cik.resolve_s_r_rail(staff_spec) - (-0.52002)) < 1e-6
+    assert cik.carry_rail_pos is None
+    assert abs(cik.resolve_carry_rail_pos(staff_spec) - (-0.34668)) < 1e-6
     assert cik.r_grip_sign is None
     assert cik.l_grip_sign is None
     assert cik.palm_weight is None
@@ -633,6 +727,27 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
     assert cik.s_l_rail_fixed is None
     assert cik.smooth_sigma_explicit is None
 
+    # Policy inheritance (SSOT -> base_policy -> ActionRecipe)
+    custom_pol = cs.DEFAULT_HUMANOID_POLICY.with_overrides(
+        {
+            "clavicle": {"mode": "source_2dof", "gain": 0.7},
+            "denoise": {"tau_still_s": 0.12},
+            "solver": {"jump_scale": 1.5, "default_fps_out": 30.0, "palm_weight_with_obs": 120.0},
+        }
+    )
+    cik_pol = cs.CoupledIKRecipe.from_dict({"action": "a", "npz": "c.npz"}, base_policy=custom_pol)
+    assert cik_pol.clavicle.mode == "source_2dof" and cik_pol.clavicle.gain == 0.7
+    assert cik_pol.denoise.tau_still_s == 0.12
+    assert cik_pol.jump_scale == 1.5
+    assert cik_pol.resolve_palm_weight(True, policy=custom_pol) == 120.0
+    assert cik_pol.to_dict()["denoise_tau_still_s"] == 0.12
+    cik_override = cs.CoupledIKRecipe.from_dict(
+        {"action": "a", "npz": "c.npz", "jump_scale": 2.1, "clavicle_mode": "ik_elevate"},
+        base_policy=custom_pol,
+    )
+    assert cik_override.jump_scale == 2.1
+    assert cik_override.clavicle.mode == "ik_elevate"
+
     # Tier-2 --plugin dict ABI preserves metadata, plugin_params, and omits presence-gated keys
     cik_dict = cik.to_dict()
     assert cik_dict["tag"] == "combat"
@@ -641,15 +756,22 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
     assert "clavicle_gain" not in cik_dict
     assert "s_l_rail_fixed" not in cik_dict
     assert "r_grip_sign" not in cik_dict
+    assert "s_r_rail" not in cik_dict
+    assert "carry_rail_pos" not in cik_dict
 
-    # FBX recipe reconciled min_sep=0.28 + context-dependent None preservation
+    # FBX recipe reconciled min_sep=0.28 + mode-aware posture_modifiers + context-dependent None preservation
+    fbx_unarmed = cs.FbxActionRecipe.from_dict({"fbx": "idle.fbx"}, base_policy=custom_pol)
+    assert fbx_unarmed.posture_modifiers == ()
+    assert fbx_unarmed.fps_out == 30.0
+    assert fbx_unarmed.clavicle.mode == "source_2dof"
     fbx = cs.FbxActionRecipe.from_dict({"fbx": "walk.fbx", "arm_mode": "weapon-2hand"})
     assert fbx.action == "walk"
+    assert fbx.posture_modifiers == ("weapon_floor_clamp",)
     assert fbx.min_sep == 0.28
     assert fbx.r_preset == "Grip_Tight"
     assert fbx.l_preset == "Grip_ThumbSupport"
     assert fbx.s_r_rail is None
-    assert fbx.resolve_s_r_rail() == -0.52
+    assert abs(fbx.resolve_s_r_rail(staff_spec) - (-0.52002)) < 1e-6
     assert fbx.to_dict()["min_sep"] == 0.28
 
     # Deep immutability of nested dicts on frozen recipes + plain JSON-serializable to_dict() copies
@@ -658,7 +780,7 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
             "action": "staff_arc",
             "npz": "clip.npz",
             "weapon_arc": {"arc_radius": 0.42, "pelvis_share": 0.5},
-            "gate4_contract": {"preset": "horizontal_sweep", "max_wb_deg": 35.0},
+            "gate4_contract": {"preset": "weapon_2hand", "max_wb_deg": 35.0},
             "plugin_params": {"nested": {"k": 1}},
         }
     )
@@ -721,8 +843,75 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
             cs.FbxActionRecipe.from_dict(bad_fbx)
 
 
+def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_path: Path) -> None:
+    """Blender-free `scripts/local/validate_config.py` validates bundled configs and downstream policy/contract packs."""
+    cli = REPO_ROOT / "scripts" / "local" / "validate_config.py"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(cli),
+            "--rig-profile",
+            str(REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig.json"),
+            "--rig-profile",
+            str(REPO_ROOT / "configs" / "examples" / "rig_profiles" / "biped_byorig_staff.example.json"),
+            "--source-profile",
+            str(REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"),
+            "--policy",
+            str(REPO_ROOT / "configs" / "retarget_policies" / "humanoid_base.json"),
+            "--contract-pack",
+            str(REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_gate4_contracts.example.json"),
+            "--recipe",
+            str(REPO_ROOT / "configs" / "examples" / "thrust_leap_slam.json"),
+            "--recipe",
+            str(REPO_ROOT / "configs" / "examples" / "thrust_leap_slam_gem_soma.json"),
+            "--solver",
+            "coupled_ik",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    summary = json.loads(proc.stdout)
+    assert summary["ok"] is True
+    assert len(summary["rig_profiles"]) == 2
+    assert len(summary["recipes"]) == 2
+    assert "linear_thrust" in summary["registered_gate4_contracts"]
+
+    # Validate bundled FBX example recipes via CLI
+    proc_fbx = subprocess.run(
+        [
+            sys.executable,
+            str(cli),
+            "--policy",
+            str(REPO_ROOT / "configs" / "retarget_policies" / "humanoid_base.json"),
+            "--recipe",
+            str(REPO_ROOT / "configs" / "examples" / "fbx_locomotion_combat.example.json"),
+            "--recipe",
+            str(REPO_ROOT / "configs" / "examples" / "fbx_locomotion_showcase.json"),
+            "--solver",
+            "fbx",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "CONFIG_VALIDATION_OK" in proc_fbx.stdout
+
+    # Fail-closed on invalid policy override
+    bad_pol = tmp_path / "bad_policy.json"
+    bad_pol.write_text(json.dumps({"solver": {"bogus_key": 1}}), encoding="utf-8")
+    proc_bad = subprocess.run(
+        [sys.executable, str(cli), "--policy", str(bad_pol)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc_bad.returncode == 1
+    assert "CONFIG_VALIDATION_FAILED" in proc_bad.stderr
+
+
 def test_refactored_slice1_to_slice3_modules_have_zero_bare_magic_numbers() -> None:
-    """AST guard: all 15 Slice 1 + Slice 2 + Slice 3 production modules must contain zero bare inline magic numbers."""
+    """AST guard: all 16 refactored production modules must contain zero bare inline magic numbers."""
     # Explicit signed trivial set: {0,1,2,3,4,-1,0.0,0.5,1.0,2.0,-1.0} plus tensor-axis `-2` and Gaussian `-0.5`.
     trivial_signed = {0, 1, 2, 3, 4, -1, -2, 0.0, 0.5, -0.5, 1.0, -1.0, 2.0}
     checked_modules = (
@@ -741,6 +930,7 @@ def test_refactored_slice1_to_slice3_modules_have_zero_bare_magic_numbers() -> N
         "scripts/local/retarget_coupled_ik.py",
         "scripts/local/retarget_fbx.py",
         "scripts/local/validate_motion.py",
+        "scripts/local/validate_config.py",
     )
 
     def _scan_expr(

@@ -98,11 +98,11 @@ See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for canonical prompt cont
 
 | Clip (Mixamo In-Place FBX → 60fps Retarget) | Frames / Loop Seam | Mode | Min Sole Z | Weapon Lock (R) | Max Wrist Bend (R / L) | Min Chest Clearance | Gate-4 QA |
 |---|---:|---|---:|---:|---:|---:|---|
-| **`walking`** | `75f` · `0.00 cm` seam | `weapon-carry` (`0°` yaw / `+16°` pitch IK) + `ground` | `0.2 cm` | **`0.09 cm`** | `30.2° / 25.9°` | `25.0 cm` | **PASS** (`single_hand_carry`) |
-| **`running`** | `43f` · `0.00 cm` seam | `weapon-carry` (`0°` yaw / `+22°` pitch IK) + `ground` | `0.2 cm` | **`0.47 cm`** | `32.3° / 20.1°` | `24.6 cm` | **PASS** (`single_hand_carry`) |
+| **`walking`** | `75f` · `0.00 cm` seam | `weapon-carry` (`0°` yaw / `+16°` pitch IK) + `ground` | `0.2 cm` | **`0.09 cm`** | `30.2° / 25.9°` | `25.0 cm` | **PASS** (`weapon_carry`) |
+| **`running`** | `43f` · `0.00 cm` seam | `weapon-carry` (`0°` yaw / `+22°` pitch IK) + `ground` | `0.2 cm` | **`0.47 cm`** | `32.3° / 20.1°` | `24.6 cm` | **PASS** (`weapon_carry`) |
 | **`dodging`** (stand-to-roll) | `143f` · one-shot | `weapon-carry` (`hand-follow`) + `ground` | `0.2 cm` | **`0.00 cm`** | `30.0° / 55.3°`* | `32.0 cm` | **PASS** (`max_wb_deg: 60.0`*) |
 
-> \* `walking` and `running` use `retarget_fbx.py`'s universal 3-DOF IK-guided weapon carry (`carry_yaw_deg`, `carry_pitch_deg`, optional `carry_roll_deg` for oriented blades/axes, and `carry_min_lateral_m`) relative to smoothed pelvis heading to keep long weapons steady (`0.0°` horizontal yaw span) without forearm-across-chest crossing; `dodging` keeps default `hand-follow` so the staff tracks the acrobatic roll while its inline `gate4_contract` override (`{"preset": "single_hand_carry", "max_wb_deg": 60.0}`) accommodates unarmed left-hand floor-planting dorsiflexion (`55.3°`, armed right wrist `30.0° ≤ 35.0°` default `single_hand_carry` bound).
+> \* `walking` and `running` use `retarget_fbx.py`'s universal 3-DOF IK-guided weapon carry (`carry_yaw_deg`, `carry_pitch_deg`, optional `carry_roll_deg` for oriented blades/axes, and `carry_min_lateral_m`) relative to smoothed pelvis heading to keep long weapons steady (`0.0°` horizontal yaw span) without forearm-across-chest crossing; `dodging` keeps default `hand-follow` so the staff tracks the acrobatic roll while its inline `gate4_contract` override (`{"preset": "weapon_carry", "max_wb_deg": 60.0}`) accommodates unarmed left-hand floor-planting dorsiflexion (`55.3°`, armed right wrist `30.0° ≤ 35.0°` default `weapon_carry` bound).
 >
 > **License Note**: Zero raw Mixamo `.fbx` files are distributed in this repository. Download your own clips from [Mixamo](https://www.mixamo.com/) and point `configs/examples/fbx_locomotion_showcase.json` to your local `.fbx` paths.
 
