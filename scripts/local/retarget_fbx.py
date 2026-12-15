@@ -579,9 +579,21 @@ def resolve_config_relative_path(raw_path: str, config_dir: Path | None = None) 
     return str((config_dir / p).resolve()) if config_dir is not None else str(p.resolve())
 
 
-def validate_clip_config(cfg: dict, registry: strat.StrategyRegistry | None = None) -> dict:
+def validate_clip_config(
+    cfg: dict,
+    registry: strat.StrategyRegistry | None = None,
+    *,
+    base_policy: cs.HumanoidRetargetPolicy | None = None,
+    recipe_dir: Path | None = None,
+) -> dict:
     """Validate and normalize a single FBX clip ActionRecipe dictionary via shared `validate_action_recipe`."""
-    return strat.validate_action_recipe(cfg, solver="fbx", registry=registry)
+    return strat.validate_action_recipe(
+        cfg,
+        solver="fbx",
+        registry=registry,
+        base_policy=base_policy,
+        recipe_dir=recipe_dir,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1064,11 +1076,20 @@ def retarget_fbx_action(
     grip_l: dict | None,
     *,
     registry: strat.StrategyRegistry | None = None,
+    base_policy: cs.HumanoidRetargetPolicy | None = None,
+    config_dir: Path | None = None,
 ) -> tuple[object, dict]:
     """Import an FBX clip and retarget it onto `arm` according to typed `FbxActionRecipe`, profiles, and `StrategyRegistry`."""
     bpy, Vector, Matrix, Euler, Quaternion, base = _import_blender_deps()
     reg = registry if registry is not None else strat.create_default_registry()
-    recipe = strat.parse_action_recipe(cfg, solver="fbx", registry=reg)
+    pol = base_policy if base_policy is not None else cs.DEFAULT_HUMANOID_POLICY
+    recipe = strat.parse_action_recipe(
+        cfg,
+        solver="fbx",
+        registry=reg,
+        base_policy=pol,
+        recipe_dir=config_dir,
+    )
     assert isinstance(recipe, cs.FbxActionRecipe)
     cfg_dict = recipe.to_dict()
     rig_profile = strat.validate_rig_profile_contract(rig_profile)
@@ -1593,7 +1614,7 @@ def retarget_fbx_action(
                                 c = (
                                     wb * GRIP_VOTE_WRIST_BEND_WEIGHT
                                     + tw * GRIP_VOTE_TWIST_LINEAR_WEIGHT
-                                    + max(0.0, tw - cs.DEFAULT_TW_FREE_DEG_NO_OBS) * GRIP_VOTE_TWIST_EXCESS_WEIGHT
+                                    + max(0.0, tw - pol.solver.tw_free_deg_no_obs) * GRIP_VOTE_TWIST_EXCESS_WEIGHT
                                 )
                                 if c < best_c:
                                     best_c = c
@@ -1642,7 +1663,7 @@ def retarget_fbx_action(
             if m_name not in strat.BUILTIN_POSTURE_MODIFIERS
         ]
         carry_hand = recipe.carry_hand
-        carry_rail_pos = recipe.carry_rail_pos
+        carry_rail_pos = recipe.resolve_carry_rail_pos(weapon_spec) if arm_mode == "weapon-carry" else 0.0
         carry_abduction_rad = math.radians(recipe.carry_abduction_deg)
         carry_yaw_deg = recipe.carry_yaw_deg
         carry_pitch_deg = recipe.carry_pitch_deg
@@ -1685,7 +1706,7 @@ def retarget_fbx_action(
         else:
             pelvis_headings = raw_hdg
         max_wb_deg = recipe.max_wrist_bend_deg
-        s_r_rail = recipe.resolve_s_r_rail()
+        s_r_rail = recipe.resolve_s_r_rail(weapon_spec) if arm_mode == "weapon-2hand" else 0.0
         half_w_len = weapon_spec.half_length_m if weapon_spec.enabled else 0.0
         chest_def_bn = rig_profile.resolve_def_bone("chest")
         default_chest_z = (
@@ -2255,6 +2276,8 @@ def retarget_fbx_action(
                         r_grip_sign=r_gs,
                         l_grip_sign=l_gs,
                         prev_palms=solver_state.prev_palms,
+                        palm_weight=pol.solver.palm_weight_no_obs,
+                        tw_free_deg=pol.solver.tw_free_deg_no_obs,
                         max_swivel_deg=TWO_HAND_MAX_SWIVEL_DEG,
                         l_reach_ratio=l_reach,
                         ctrl_weapon_bone=ctrl_weapon_bn,
@@ -2339,6 +2362,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
     ap.add_argument("--rig-profile", required=True, help="Required target RigProfile JSON (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
     ap.add_argument("--source-profile", default="", help="Optional SourceProfile JSON (default: mixamo_humanoid.json)")
+    ap.add_argument("--policy", action="append", default=[], help="Optional HumanoidRetargetPolicy JSON override(s) layered on SSOT before ActionRecipe/CLI flags")
+    ap.add_argument("--contract-pack", action="append", default=[], help="Optional Gate-4 contract JSON file(s) (single contract or named pack) registered before recipe parsing")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom strategies/contracts")
     ap.add_argument("--config", default="", help="Batch ActionRecipe JSON (single dict or list of dicts); mutually exclusive with --fbx")
     ap.add_argument("--action-filter", default="", help="Optional comma-separated action names or tags to process from --config")
@@ -2350,7 +2375,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--finger-mode", default="retarget", choices=VALID_FINGER_MODES, help="Finger retargeting mode (30-bone retarget or preset)")
     ap.add_argument("--root-motion", default="in-place", choices=VALID_ROOT_MOTION_MODES, help="Root motion projection mode")
     ap.add_argument("--foot-ik", default="ground", choices=VALID_FOOT_IK_MODES, help="Foot IK grounding / stance plant lock mode")
-    ap.add_argument("--fps-out", type=float, default=cs.DEFAULT_FPS_OUT, help="Target output frame rate (default: 60)")
+    ap.add_argument("--fps-out", type=float, default=None, help="Target output frame rate (defaults to policy solver.default_fps_out, 60)")
     ap.add_argument("--yaw-deg", type=float, default=None, help="Optional manual Z-yaw override (degrees); auto-detected if omitted")
     ap.add_argument("--carry-hand", default=cs.DEFAULT_CARRY_HAND, choices=("L", "R"), help="Hand carrying weapon in --arm-mode weapon-carry")
     ap.add_argument(
@@ -2396,9 +2421,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--loop-seamless", action="store_true", help="Blend tail frames to match frame 0 for seamless looping")
     ap.add_argument(
         "--clavicle-mode",
-        default=strat.DEFAULT_CLAVICLE_MODE,
+        default=None,
         choices=VALID_CLAVICLE_MODES,
-        help="Declarative clavicle control strategy (rig_auto | ik_elevate | source_2dof)",
+        help="Declarative clavicle control strategy (rig_auto | ik_elevate | source_2dof; defaults to policy clavicle.mode)",
     )
     ap.add_argument("--plant-both-feet", action="store_true", help="Pin both feet to floor on every frame when --foot-ik ground")
 
@@ -2422,6 +2447,7 @@ def _load_clip_configs_from_args(
     args: argparse.Namespace,
     ap: argparse.ArgumentParser,
     registry: strat.StrategyRegistry | None = None,
+    base_policy: cs.HumanoidRetargetPolicy | None = None,
 ) -> list[cs.FbxActionRecipe]:
     has_cfg = bool(args.config.strip())
     has_fbx = bool(args.fbx.strip())
@@ -2447,28 +2473,43 @@ def _load_clip_configs_from_args(
                 item_raw["fbx"] = resolve_config_relative_path(item_raw["fbx"], cfg_dir)
             if isinstance(item_raw.get("source_profile"), str) and item_raw["source_profile"].strip():
                 item_raw["source_profile"] = resolve_config_relative_path(item_raw["source_profile"], cfg_dir)
-            recipe = strat.parse_action_recipe(item_raw, solver="fbx", registry=registry)
+            if args.fps_out is not None:
+                item_raw["fps_out"] = args.fps_out
+            if args.clavicle_mode is not None:
+                item_raw["clavicle_mode"] = args.clavicle_mode
+                if args.clavicle_mode != "source_2dof":
+                    for k_clav in cs.CLAVICLE_SOURCE_2DOF_PARAM_KEYS:
+                        item_raw.pop(k_clav, None)
+            recipe = strat.parse_action_recipe(
+                item_raw,
+                solver="fbx",
+                registry=registry,
+                base_policy=base_policy,
+                recipe_dir=cfg_dir,
+            )
             assert isinstance(recipe, cs.FbxActionRecipe)
             normalized.append(recipe)
         if (args.anims_out.strip() or args.export_glb_dir.strip()) and len({int(round(r.fps_out)) for r in normalized}) > 1:
             ap.error("All clips in a single batch GLB export must share the same fps_out.")
         return normalized
 
-    single = {
+    single: dict[str, Any] = {
         "fbx": args.fbx.strip(),
         "action": args.action_name.strip() or Path(args.fbx.strip()).stem,
         "arm_mode": args.arm_mode,
         "finger_mode": args.finger_mode,
         "root_motion": args.root_motion,
         "foot_ik": args.foot_ik,
-        "fps_out": args.fps_out,
         "carry_hand": args.carry_hand,
         "front_hand": args.front_hand,
         "weapon_strategy": args.weapon_strategy,
         "loop_seamless": bool(args.loop_seamless),
-        "clavicle_mode": args.clavicle_mode,
         "plant_both_feet": bool(args.plant_both_feet),
     }
+    if args.fps_out is not None:
+        single["fps_out"] = args.fps_out
+    if args.clavicle_mode is not None:
+        single["clavicle_mode"] = args.clavicle_mode
     if args.r_preset.strip():
         single["r_preset"] = args.r_preset.strip()
     if args.l_preset.strip():
@@ -2485,7 +2526,7 @@ def _load_clip_configs_from_args(
         single["carry_min_lateral_m"] = args.carry_min_lateral_m
     if args.source_profile.strip():
         single["source_profile"] = args.source_profile.strip()
-    recipe = strat.parse_action_recipe(single, solver="fbx", registry=registry)
+    recipe = strat.parse_action_recipe(single, solver="fbx", registry=registry, base_policy=base_policy)
     assert isinstance(recipe, cs.FbxActionRecipe)
     return [recipe]
 
@@ -2494,8 +2535,13 @@ def main() -> None:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
     ap = build_arg_parser()
     args = ap.parse_args(argv)
-    registry = strat.create_default_registry(plugins=args.plugin)
-    recipes = _load_clip_configs_from_args(args, ap, registry=registry)
+    cfg_dir = Path(args.config).resolve().parent if args.config.strip() else None
+    base_policy = cs.load_humanoid_policy_json(args.policy)
+    registry = strat.create_default_registry(
+        plugins=args.plugin,
+        contract_packs=args.contract_pack,
+    )
+    recipes = _load_clip_configs_from_args(args, ap, registry=registry, base_policy=base_policy)
 
     bpy, _, _, _, _, base = _import_blender_deps()
     if bpy.app.version < MIN_BLENDER_VERSION:
@@ -2509,7 +2555,7 @@ def main() -> None:
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
-    scene.render.fps = int(round(recipes[0].fps_out))
+    scene.render.fps = max(1, int(round(recipes[0].fps_out)))
     scene.render.fps_base = 1.0
 
     arm = base.resolve_armature(rig_profile)
@@ -2533,25 +2579,33 @@ def main() -> None:
     run_gate4 = bool(args.run_gate4 or args.strict_gate4)
     for recipe in recipes:
         sp = load_source_profile(recipe.source_profile) if recipe.source_profile else default_src_profile
-        _, rep = retarget_fbx_action(arm, recipe, rig_profile, sp, sole_offsets, grip_r, grip_l, registry=registry)
+        _, rep = retarget_fbx_action(
+            arm,
+            recipe,
+            rig_profile,
+            sp,
+            sole_offsets,
+            grip_r,
+            grip_l,
+            registry=registry,
+            base_policy=base_policy,
+            config_dir=cfg_dir,
+        )
         built_actions.append(recipe.action)
 
         if run_gate4:
             import validate_motion as g4
 
-            if recipe.arm_mode in ("fk", "ik-hand"):
-                default_contract: str | dict = "unarmed"
-            elif recipe.arm_mode == "weapon-carry":
-                default_contract = {"preset": "single_hand_carry", "weapon_hands": recipe.carry_hand}
-            else:
-                default_contract = "linear_thrust"
-            contract_spec = recipe.gate4_contract if recipe.gate4_contract else default_contract
+            default_contract = cs.default_gate4_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
+            contract_spec = recipe.gate4_contract if recipe.gate4_contract is not None else default_contract
             rep["gate4"] = g4.evaluate_action(
                 arm,
                 recipe.action,
                 contract=contract_spec,
+                default_contract=default_contract,
                 profile=rig_profile,
                 registry=registry,
+                base_dir=cfg_dir,
             )
             if not rep["gate4"].get("OVERALL_HARD_PASS", False):
                 failed_gate4.append(recipe.action)

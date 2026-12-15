@@ -98,11 +98,11 @@
 
 | 动作（Mixamo 原地 FBX → 60fps 重定向） | 帧数 / 循环接缝误差 | 求解模式 | 最低脚底高度 | 武器锁定误差 (R) | 最大腕折角 (R / L) | 最小胸距 | Gate-4 门禁结果 |
 |---|---:|---|---:|---:|---:|---:|---|
-| **`walking`（行走）** | `75f` · `0.00 cm` 接缝 | `weapon-carry`（`0°` yaw / `+16°` pitch IK）+ `ground` | `0.2 cm` | **`0.09 cm`** | `30.2° / 25.9°` | `25.0 cm` | **PASS**（`single_hand_carry`） |
-| **`running`（奔跑）** | `43f` · `0.00 cm` 接缝 | `weapon-carry`（`0°` yaw / `+22°` pitch IK）+ `ground` | `0.2 cm` | **`0.47 cm`** | `32.3° / 20.1°` | `24.6 cm` | **PASS**（`single_hand_carry`） |
+| **`walking`（行走）** | `75f` · `0.00 cm` 接缝 | `weapon-carry`（`0°` yaw / `+16°` pitch IK）+ `ground` | `0.2 cm` | **`0.09 cm`** | `30.2° / 25.9°` | `25.0 cm` | **PASS**（`weapon_carry`） |
+| **`running`（奔跑）** | `43f` · `0.00 cm` 接缝 | `weapon-carry`（`0°` yaw / `+22°` pitch IK）+ `ground` | `0.2 cm` | **`0.47 cm`** | `32.3° / 20.1°` | `24.6 cm` | **PASS**（`weapon_carry`） |
 | **`dodging`（站立前滚翻）** | `143f` · 单次动作 | `weapon-carry`（`hand-follow`）+ `ground` | `0.2 cm` | **`0.00 cm`** | `30.0° / 55.3°`* | `32.0 cm` | **PASS**（内联 `max_wb_deg: 60.0`*） |
 
-> \* `walking` 与 `running` 使用 `retarget_fbx.py` 原生通用的三轴（`carry_yaw_deg` / `carry_pitch_deg` / 刀斧等定向武器可选 `carry_roll_deg`）+ 侧向净空（`carry_min_lateral_m`）单手 IK 持械（相对平滑骨盆朝向），消除徒手摆臂内收导致的长柄武器斜穿胸前问题（水平 `yaw` 极差 `0.0°`）；`dodging` 保持默认 `hand-follow` 随翻滚贴手，并通过单条声明式 `gate4_contract` 覆写（`{"preset": "single_hand_carry", "max_wb_deg": 60.0}`）放行徒手左手撑地时的 `55.3°` 背伸（持械右腕保持 `30.0° ≤ 35.0°` 默认 `single_hand_carry` 阈值）。
+> \* `walking` 与 `running` 使用 `retarget_fbx.py` 原生通用的三轴（`carry_yaw_deg` / `carry_pitch_deg` / 刀斧等定向武器可选 `carry_roll_deg`）+ 侧向净空（`carry_min_lateral_m`）单手 IK 持械（相对平滑骨盆朝向），消除徒手摆臂内收导致的长柄武器斜穿胸前问题（水平 `yaw` 极差 `0.0°`）；`dodging` 保持默认 `hand-follow` 随翻滚贴手，并通过单条声明式 `gate4_contract` 覆写（`{"preset": "weapon_carry", "max_wb_deg": 60.0}`）放行徒手左手撑地时的 `55.3°` 背伸（持械右腕保持 `30.0° ≤ 35.0°` 默认 `weapon_carry` 阈值）。
 >
 > **合规说明**：本仓库**不分发任何原始 Mixamo `.fbx` 文件**。用户请自行从 [Mixamo](https://www.mixamo.com/) 下载对应动作，并在 `configs/examples/fbx_locomotion_showcase.json` 中填入本地 `.fbx` 路径。
 

@@ -448,3 +448,151 @@ def test_cli_clavicle_mode_replaces_legacy_retarget_clavicles() -> None:
         rfbx.validate_clip_config({"fbx": "clip.fbx", "retarget_clavicles": True})
     with pytest.raises(ValueError, match="clavicle_mode"):
         rfbx.validate_clip_config({"fbx": "clip.fbx", "posture_modifiers": ["clavicle_shrug"]})
+
+
+def test_fbx_cli_policy_and_contract_pack_precedence(tmp_path: Path) -> None:
+    """Issue #55 precedence: SSOT -> --policy -> ActionRecipe -> explicit CLI flags + --contract-pack."""
+    import contract_schemas as cs
+    import retarget_strategies as strat
+
+    pol_path = tmp_path / "project_policy.json"
+    pol_path.write_text(
+        json.dumps(
+            {
+                "clavicle": {"mode": "source_2dof", "gain": 0.65},
+                "foot_contact": {"floor_z": 0.005},
+                "solver": {"default_fps_out": 30.0, "max_wrist_bend_deg": 34.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    ap = rfbx.build_arg_parser()
+
+    # 1. Single-FBX CLI mode: omitted --fps-out / --clavicle-mode inherit from --policy
+    args_inherit = ap.parse_args(
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "rig.json",
+            "--policy", str(pol_path),
+            "--fbx", "walk.fbx",
+        ]
+    )
+    pol = cs.load_humanoid_policy_json(args_inherit.policy)
+    reg = strat.create_default_registry(plugins=args_inherit.plugin, contract_packs=args_inherit.contract_pack)
+    recs_inherit = rfbx._load_clip_configs_from_args(args_inherit, ap, registry=reg, base_policy=pol)
+    assert recs_inherit[0].fps_out == 30.0
+    assert recs_inherit[0].clavicle.mode == "source_2dof"
+    assert recs_inherit[0].clavicle.gain == 0.65
+    assert recs_inherit[0].floor_z == 0.005
+    assert recs_inherit[0].max_wrist_bend_deg == 34.0
+
+    # 2. Explicit CLI flags override --policy
+    args_cli = ap.parse_args(
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "rig.json",
+            "--policy", str(pol_path),
+            "--fbx", "walk.fbx",
+            "--fps-out", "48",
+            "--clavicle-mode", "ik_elevate",
+        ]
+    )
+    recs_cli = rfbx._load_clip_configs_from_args(args_cli, ap, registry=reg, base_policy=pol)
+    assert recs_cli[0].fps_out == 48.0
+    assert recs_cli[0].clavicle.mode == "ik_elevate"
+
+    # 3. Batch --config with --policy and --contract-pack: ActionRecipe overrides --policy
+    cfg_path = tmp_path / "batch.json"
+    cfg_path.write_text(
+        json.dumps(
+            [
+                {
+                    "action": "slash_a",
+                    "fbx": "slash.fbx",
+                    "arm_mode": "weapon-2hand",
+                    "gate4_contract": "horizontal_sweep",
+                    "max_wrist_bend_deg": 31.0,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    pack_path = REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_gate4_contracts.example.json"
+    args_batch = ap.parse_args(
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "rig.json",
+            "--policy", str(pol_path),
+            "--contract-pack", str(pack_path),
+            "--config", str(cfg_path),
+        ]
+    )
+    reg_pack = strat.create_default_registry(plugins=args_batch.plugin, contract_packs=args_batch.contract_pack)
+    recs_batch = rfbx._load_clip_configs_from_args(args_batch, ap, registry=reg_pack, base_policy=pol)
+    assert recs_batch[0].fps_out == 30.0  # inherited from --policy
+    assert recs_batch[0].max_wrist_bend_deg == 31.0  # overridden by ActionRecipe
+    assert recs_batch[0].gate4_contract == "horizontal_sweep"
+    assert reg_pack.resolve_gate4_contract(recs_batch[0].gate4_contract).min_sweep_az_deg == 140.0
+
+    # 4. P1-1: explicit CLI --fps-out / --clavicle-mode override BOTH --policy AND batch --config ActionRecipe
+    cfg_override = tmp_path / "batch_override.json"
+    cfg_override.write_text(
+        json.dumps(
+            [
+                {
+                    "action": "walk_a",
+                    "fbx": "walk.fbx",
+                    "fps_out": 60.0,
+                    "clavicle_mode": "source_2dof",
+                    "clavicle_gain": 0.7,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    args_batch_cli = ap.parse_args(
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "rig.json",
+            "--policy", str(pol_path),
+            "--config", str(cfg_override),
+            "--fps-out", "24",
+            "--clavicle-mode", "ik_elevate",
+        ]
+    )
+    recs_batch_cli = rfbx._load_clip_configs_from_args(args_batch_cli, ap, registry=reg, base_policy=pol)
+    assert recs_batch_cli[0].fps_out == 24.0
+    assert recs_batch_cli[0].clavicle.mode == "ik_elevate"
+
+    # 5. P0-1: config-relative gate4_contract survives both _load_clip_configs_from_args and retarget_fbx_action config_dir
+    import inspect
+
+    assert "config_dir" in inspect.signature(rfbx.retarget_fbx_action).parameters
+    game_dir = tmp_path / "downstream_game"
+    (game_dir / "contracts").mkdir(parents=True)
+    (game_dir / "recipes").mkdir(parents=True)
+    (game_dir / "contracts" / "boss.json").write_text(
+        json.dumps({"boss_slash": {"require_weapon": True, "weapon_hands": "both", "max_wb_deg": 38.0}}),
+        encoding="utf-8",
+    )
+    rel_cfg = game_dir / "recipes" / "combat.json"
+    rel_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "action": "boss_a",
+                    "fbx": "boss.fbx",
+                    "arm_mode": "weapon-2hand",
+                    "gate4_contract": "../contracts/boss.json#boss_slash",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    args_rel = ap.parse_args(["--blend-in", "rig.blend", "--rig-profile", "rig.json", "--config", str(rel_cfg)])
+    recs_rel = rfbx._load_clip_configs_from_args(args_rel, ap, registry=reg, base_policy=pol)
+    # Re-parsing with recipe_dir=rel_cfg.parent (exactly what retarget_fbx_action does) must resolve cleanly
+    reparsed = strat.parse_action_recipe(recs_rel[0], solver="fbx", registry=reg, base_policy=pol, recipe_dir=rel_cfg.parent)
+    assert reparsed.action == "boss_a"
+
+

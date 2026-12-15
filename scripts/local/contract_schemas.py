@@ -20,13 +20,18 @@ Slice 2 contracts (Domain 2 extraction, WiLoR hands & weapon-prior policy SSOT):
   - `WiLoRHandsConfig` (locked 1:1 to `pipeline.example.yaml` `wilor_hands:`)
   - `WeaponPriorConfig` (centralizes `extract_weapon_prior.py` CLI/function policy defaults)
 
-Slice 3 contracts (Domain 3 retargeting solvers, SourceProfile & Gate-4 policy SSOT):
+Slice 3 & Issue #55 contracts (Domain 3 retargeting solvers, SourceProfile, Gate-4 & Policy Layering SSOT):
   - `SourceProfile` (backed by `configs/source_profiles/*.json`)
-  - `Gate4Contract` & `DEFAULT_GATE4_CONTRACTS` (locked 1:1 to `configs/defaults/gate4_contracts.default.json`)
-  - `ClaviclePolicy`, `DenoisePolicy`, `FootContactPolicy`, `WeaponStrategyPolicyDefaults`,
-    `CarryPoseDefaults`, `PostureModifierDefaults`, `RetargetPolicies`
-    (locked 1:1 to `configs/defaults/retarget_policies.default.json`)
-  - `CoupledIKRecipe` & `FbxActionRecipe` (preserving context-dependent `None` semantics & Tier-2 `--plugin` dict ABI)
+  - `Gate4Contract`, `CORE_GATE4_CONTRACTS` (`unarmed`, `weapon_carry`, `weapon_2hand`), and
+    `load_gate4_contracts_json()` (for external/example combat contract packs such as
+    `configs/examples/action_presets/combat_gate4_contracts.example.json`)
+  - `ClaviclePolicy`, `DenoisePolicy`, `FootContactPolicy`, `HumanoidSolverPolicy`,
+    `HumanoidRetargetPolicy` (locked 1:1 to `configs/retarget_policies/humanoid_base.json`;
+    zero weapon/combat-move keys; supports runtime `--policy` partial overrides)
+  - `WeaponCouplingDefaults` & `WeaponStrategyPolicyDefaults` (dimensionless rail ratios on
+    `WeaponSpec.rail_bounds_y`; strategy defaults queued for Slice 3 extraction in #57)
+  - `CoupledIKRecipe` & `FbxActionRecipe` (inheriting `HumanoidRetargetPolicy` overrides,
+    preserving context-dependent `None` semantics & Tier-2 `--plugin` dict ABI)
 """
 from __future__ import annotations
 
@@ -379,6 +384,16 @@ class WeaponSpec:
         if not self.enabled or self.rail_bounds_y is None:
             raise ValueError("WeaponSpec is disabled or missing rail_bounds_y.")
         return compute_grip_local_y_bounds(self.rail_bounds_y, rest_offset_y)
+
+    def resolve_rail_pos(self, ratio: float) -> float:
+        """Resolve a dimensionless rail fraction in `[-1.0, 1.0]` into meters along `rail_bounds_y`."""
+        if not self.enabled or self.rail_bounds_y is None:
+            raise ValueError("WeaponSpec is disabled or missing rail_bounds_y.")
+        r = validate_finite_float(ratio, "rail_ratio")
+        if r < -1.0 or r > 1.0:
+            raise ValueError(f"rail_ratio must lie within [-1.0, 1.0], got {r}")
+        lo, hi = self.rail_bounds_y
+        return abs(r) * lo if r < 0.0 else r * hi
 
     @classmethod
     def validate_raw_dict(cls, raw: Any, *, source: str = "") -> dict[str, Any]:
@@ -751,7 +766,7 @@ class RigProfile:
 
     @classmethod
     def from_json_file(cls, path: str | Path) -> RigProfile:
-        p = Path(path)
+        p = Path(path).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"RigProfile JSON not found: {p}")
         return cls.from_dict(json.loads(p.read_text(encoding="utf-8")), source=str(p))
@@ -1435,7 +1450,7 @@ DEFAULT_SOURCE_AXIAL_ALIGN_KEYS: tuple[str, ...] = (
     "hand.R",
 )
 
-# Reconciled Domain 3 Weapon-Strategy, Carry & Posture Policy Defaults (SSOT)
+# Reconciled Domain 3 Weapon-Strategy & Coupling Policy Defaults (Slice 3 extraction target in #57)
 DEFAULT_ARC_RADIUS_M = 0.41  # Reconciled SSOT (was 0.41 in coupled_ik/fbx vs 0.42 in parametric_arc)
 DEFAULT_MIN_HAND_SEP_M = 0.28  # Reconciled SSOT (was 0.28 in strategies vs 0.26 in fbx validate)
 DEFAULT_MAX_HAND_SEP_M = 0.56
@@ -1449,8 +1464,10 @@ DEFAULT_PLANE_Z_BLEND_PARAMETRIC_ARC = 1.0
 DEFAULT_L_REACH_RATIO = 0.89
 DEFAULT_L_REACH_RATIO_HAND_FAITHFUL = 0.96
 DEFAULT_L_REACH_RATIO_SAGITTAL_CLEAVE = 0.95
-DEFAULT_S_R_RAIL_LEFT_FRONT = -0.52
-DEFAULT_S_R_RAIL_RIGHT_FRONT = 0.14
+# Dimensionless rail fractions along `WeaponSpec.rail_bounds_y` (scale across any weapon length)
+DEFAULT_S_R_RAIL_RATIO_LEFT_FRONT = -0.54
+DEFAULT_S_R_RAIL_RATIO_RIGHT_FRONT = 0.15
+DEFAULT_CARRY_RAIL_RATIO = -0.36
 DEFAULT_MAX_PITCH_DEG = 14.0
 DEFAULT_THRUST_PITCH_DEG = -1.5
 DEFAULT_WHIP_GAIN = 0.5
@@ -1475,7 +1492,6 @@ DEFAULT_DIR_SMOOTH_SAGITTAL_CLEAVE = 1.8
 
 DEFAULT_CARRY_HAND = "R"
 DEFAULT_FRONT_HAND = "L"
-DEFAULT_CARRY_RAIL_POS = -0.35
 DEFAULT_CARRY_ABDUCTION_DEG = 14.0
 DEFAULT_MAX_WRIST_BEND_DEG = 30.0
 DEFAULT_R_GRIP_SIGN = 1.0
@@ -1487,38 +1503,20 @@ DEFAULT_TW_FREE_DEG_NO_OBS = 95.0
 
 DEFAULT_HEAD_FORWARD_WEIGHT = 0.85
 DEFAULT_WEAPON_FLOOR_Z_M = 0.028
-DEFAULT_JUMP_SCALE = 2.1
+DEFAULT_JUMP_SCALE = 1.0
 DEFAULT_AIRBORNE_THRESH_M = 0.015
 DEFAULT_XY_MOTION_SCALE = 0.35
-DEFAULT_TARGET_FRAMES = 47
 DEFAULT_FPS_OUT = 60.0
 DEFAULT_ROOT_XY_SCALE = 1.0
 DEFAULT_LOOP_BLEND_FRAMES = 4
 
-# Gate-4 preset constants (used to build `DEFAULT_GATE4_CONTRACTS`)
+# Core physical contact-topology Gate-4 baseline constants (`unarmed`, `weapon_carry`, `weapon_2hand`)
 DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG = 90.0
 DEFAULT_GATE4_MAX_WB_DEG = 35.0
 DEFAULT_GATE4_MAX_GE_CM = 1.2
 DEFAULT_GATE4_MIN_CHEST_CM = 18.0
 DEFAULT_GATE4_MIN_SOLE_CM = -2.0
 GATE4_UNARMED_MAX_GE_CM = 999.0
-
-GATE4_SWEEP_MIN_AZ_DEG = 140.0
-GATE4_SWEEP_MAX_ELEV_DEG = 20.0
-GATE4_SWEEP_MIN_ANGVEL_DPS = 220.0
-GATE4_SWEEP_MAX_WB_DEG = 32.0
-GATE4_SWEEP_MIN_CHEST_CM = 22.0
-
-GATE4_THRUST_MAX_ELEV_DEG = 25.0
-GATE4_THRUST_MAX_WB_DEG = 32.0
-GATE4_THRUST_MIN_CHEST_CM = 22.0
-
-GATE4_CLEAVE_MAX_WB_DEG = 36.0
-GATE4_CLEAVE_MAX_GE_CM = 1.5
-
-GATE4_GUARD_MAX_ELEV_DEG = 60.0
-GATE4_GUARD_MAX_WB_DEG = 32.0
-GATE4_GUARD_MIN_CHEST_CM = 20.0
 
 LEGACY_ACTION_RECIPE_KEYS: Mapping[str, str] = MappingProxyType(
     {
@@ -1796,7 +1794,7 @@ class SourceProfile:
 
     @classmethod
     def from_json_file(cls, path: str | Path) -> SourceProfile:
-        p = Path(path)
+        p = Path(path).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"Source profile not found: {p}")
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -1912,65 +1910,8 @@ class Gate4Contract:
         return out
 
 
-DEFAULT_GATE4_CONTRACTS: Mapping[str, Gate4Contract] = MappingProxyType(
+CORE_GATE4_CONTRACTS: Mapping[str, Gate4Contract] = MappingProxyType(
     {
-        "horizontal_sweep": Gate4Contract(
-            name="horizontal_sweep",
-            require_weapon=True,
-            min_sweep_az_deg=GATE4_SWEEP_MIN_AZ_DEG,
-            max_active_elev_deg=GATE4_SWEEP_MAX_ELEV_DEG,
-            min_peak_angvel_dps=GATE4_SWEEP_MIN_ANGVEL_DPS,
-            max_wb_deg=GATE4_SWEEP_MAX_WB_DEG,
-            max_ge_cm=DEFAULT_GATE4_MAX_GE_CM,
-            min_chest_cm=GATE4_SWEEP_MIN_CHEST_CM,
-            min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
-        ),
-        "linear_thrust": Gate4Contract(
-            name="linear_thrust",
-            require_weapon=True,
-            min_sweep_az_deg=0.0,
-            max_active_elev_deg=GATE4_THRUST_MAX_ELEV_DEG,
-            min_peak_angvel_dps=0.0,
-            max_wb_deg=GATE4_THRUST_MAX_WB_DEG,
-            max_ge_cm=DEFAULT_GATE4_MAX_GE_CM,
-            min_chest_cm=GATE4_THRUST_MIN_CHEST_CM,
-            min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
-        ),
-        "vertical_cleave": Gate4Contract(
-            name="vertical_cleave",
-            require_weapon=True,
-            min_sweep_az_deg=0.0,
-            max_active_elev_deg=DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG,
-            min_peak_angvel_dps=0.0,
-            max_wb_deg=GATE4_CLEAVE_MAX_WB_DEG,
-            max_ge_cm=GATE4_CLEAVE_MAX_GE_CM,
-            min_chest_cm=DEFAULT_GATE4_MIN_CHEST_CM,
-            min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
-        ),
-        "guard_stance": Gate4Contract(
-            name="guard_stance",
-            require_weapon=True,
-            weapon_hands="both",
-            min_sweep_az_deg=0.0,
-            max_active_elev_deg=GATE4_GUARD_MAX_ELEV_DEG,
-            min_peak_angvel_dps=0.0,
-            max_wb_deg=GATE4_GUARD_MAX_WB_DEG,
-            max_ge_cm=DEFAULT_GATE4_MAX_GE_CM,
-            min_chest_cm=GATE4_GUARD_MIN_CHEST_CM,
-            min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
-        ),
-        "single_hand_carry": Gate4Contract(
-            name="single_hand_carry",
-            require_weapon=True,
-            weapon_hands="R",
-            min_sweep_az_deg=0.0,
-            max_active_elev_deg=DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG,
-            min_peak_angvel_dps=0.0,
-            max_wb_deg=DEFAULT_GATE4_MAX_WB_DEG,
-            max_ge_cm=DEFAULT_GATE4_MAX_GE_CM,
-            min_chest_cm=DEFAULT_GATE4_MIN_CHEST_CM,
-            min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
-        ),
         "unarmed": Gate4Contract(
             name="unarmed",
             require_weapon=False,
@@ -1983,15 +1924,107 @@ DEFAULT_GATE4_CONTRACTS: Mapping[str, Gate4Contract] = MappingProxyType(
             min_chest_cm=DEFAULT_GATE4_MIN_CHEST_CM,
             min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
         ),
+        "weapon_carry": Gate4Contract(
+            name="weapon_carry",
+            require_weapon=True,
+            weapon_hands=DEFAULT_CARRY_HAND,
+            min_sweep_az_deg=0.0,
+            max_active_elev_deg=DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG,
+            min_peak_angvel_dps=0.0,
+            max_wb_deg=DEFAULT_GATE4_MAX_WB_DEG,
+            max_ge_cm=DEFAULT_GATE4_MAX_GE_CM,
+            min_chest_cm=DEFAULT_GATE4_MIN_CHEST_CM,
+            min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
+        ),
+        "weapon_2hand": Gate4Contract(
+            name="weapon_2hand",
+            require_weapon=True,
+            weapon_hands="both",
+            min_sweep_az_deg=0.0,
+            max_active_elev_deg=DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG,
+            min_peak_angvel_dps=0.0,
+            max_wb_deg=DEFAULT_GATE4_MAX_WB_DEG,
+            max_ge_cm=DEFAULT_GATE4_MAX_GE_CM,
+            min_chest_cm=DEFAULT_GATE4_MIN_CHEST_CM,
+            min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
+        ),
     }
 )
 
-BUILTIN_GATE4_CONTRACTS: tuple[str, ...] = tuple(DEFAULT_GATE4_CONTRACTS.keys())
+BUILTIN_GATE4_CONTRACTS: tuple[str, ...] = tuple(CORE_GATE4_CONTRACTS.keys())
+_SINGLE_GATE4_CONTRACT_INDICATOR_KEYS: frozenset[str] = frozenset(
+    {
+        "require_weapon",
+        "weapon_hands",
+        "min_sweep_az_deg",
+        "max_active_elev_deg",
+        "min_peak_angvel_dps",
+        "max_wb_deg",
+        "max_ge_cm",
+        "min_chest_cm",
+        "min_sole_cm",
+    }
+)
 
 
-def default_gate4_contracts_json_dict() -> dict[str, dict[str, Any]]:
-    """Serialize all built-in Gate-4 contract presets (locked 1:1 to `configs/defaults/gate4_contracts.default.json`)."""
-    return {k: v.to_json_dict() for k, v in DEFAULT_GATE4_CONTRACTS.items()}
+def default_gate4_contract_for_arm_mode(arm_mode: str, *, carry_hand: str = DEFAULT_CARRY_HAND) -> str | dict[str, Any]:
+    """Return the physical contact-topology Gate-4 baseline contract for an `arm_mode`."""
+    mode = str(arm_mode).strip()
+    if mode in ("fk", "ik-hand"):
+        return "unarmed"
+    if mode == "weapon-carry":
+        hand = str(carry_hand).strip().upper()
+        if hand not in VALID_HAND_SIDES:
+            raise ValueError(f"Invalid carry_hand={carry_hand!r}; expected one of {VALID_HAND_SIDES}")
+        return {"preset": "weapon_carry", "weapon_hands": hand}
+    if mode == "weapon-2hand":
+        return "weapon_2hand"
+    raise ValueError(f"Invalid arm_mode={arm_mode!r}; expected one of {VALID_ARM_MODES}")
+
+
+def parse_gate4_contracts_mapping(raw: Any, *, source: str = "", default_single_name: str = "custom") -> dict[str, Gate4Contract]:
+    """Parse either a single `Gate4Contract` JSON object or a named `{name: contract}` pack fail-closed."""
+    ctx = f" in {source}" if source else ""
+    if not isinstance(raw, Mapping) or not raw:
+        raise ValueError(f"Gate-4 contract JSON{ctx} must be a non-empty JSON object.")
+    raw_keys = set(raw.keys())
+    if (raw_keys & _SINGLE_GATE4_CONTRACT_INDICATOR_KEYS) or (
+        raw_keys == {"name"} and isinstance(raw.get("name"), str)
+    ):
+        single_payload = dict(raw)
+        if "name" not in single_payload:
+            single_payload["name"] = default_single_name
+        contract = Gate4Contract.from_dict(single_payload, source=source)
+        return {contract.name: contract}
+    out: dict[str, Gate4Contract] = {}
+    for key, val in raw.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError(f"Gate-4 contract pack key{ctx} must be a non-empty string, got {key!r}")
+        cname = key.strip()
+        if not isinstance(val, Mapping):
+            raise ValueError(
+                f"Gate-4 contract entry {cname!r}{ctx} must be a JSON object, got {type(val).__name__}"
+            )
+        entry = dict(val)
+        if "name" in entry:
+            entry_name = _require_nonempty_str(entry["name"], f"gate4_contract[{cname}].name")
+            if entry_name != cname:
+                raise ValueError(
+                    f"Gate-4 contract pack key {cname!r} disagrees with entry name {entry_name!r}{ctx}."
+                )
+        else:
+            entry["name"] = cname
+        out[cname] = Gate4Contract.from_dict(entry, source=f"{source}#{cname}" if source else cname)
+    return out
+
+
+def load_gate4_contracts_json(path: str | Path) -> dict[str, Gate4Contract]:
+    """Load and validate a single `Gate4Contract` or named contract pack from a UTF-8 JSON file."""
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise FileNotFoundError(f"Gate-4 contract JSON not found: {p}")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    return parse_gate4_contracts_mapping(raw, source=str(p), default_single_name=p.stem)
 
 
 def _validate_clavicle_limit_pair(val: Any, field_name: str) -> tuple[float, float]:
@@ -2161,7 +2194,7 @@ class FootContactPolicy:
 
 @dataclass(frozen=True, slots=True)
 class WeaponStrategyPolicyDefaults:
-    """Category-2 weapon trajectory strategy & anchor policy defaults (reconciled SSOT)."""
+    """Category-2 weapon trajectory strategy defaults (queued for Slice 3 plugin extraction in #57)."""
 
     arc_radius: float = DEFAULT_ARC_RADIUS_M
     min_sep: float = DEFAULT_MIN_HAND_SEP_M
@@ -2176,8 +2209,8 @@ class WeaponStrategyPolicyDefaults:
     l_reach_ratio: float = DEFAULT_L_REACH_RATIO
     l_reach_ratio_hand_faithful: float = DEFAULT_L_REACH_RATIO_HAND_FAITHFUL
     l_reach_ratio_sagittal_cleave: float = DEFAULT_L_REACH_RATIO_SAGITTAL_CLEAVE
-    s_r_rail_left_front: float = DEFAULT_S_R_RAIL_LEFT_FRONT
-    s_r_rail_right_front: float = DEFAULT_S_R_RAIL_RIGHT_FRONT
+    s_r_rail_ratio_left_front: float = DEFAULT_S_R_RAIL_RATIO_LEFT_FRONT
+    s_r_rail_ratio_right_front: float = DEFAULT_S_R_RAIL_RATIO_RIGHT_FRONT
     max_pitch_deg: float = DEFAULT_MAX_PITCH_DEG
     thrust_pitch_deg: float = DEFAULT_THRUST_PITCH_DEG
     whip_gain: float = DEFAULT_WHIP_GAIN
@@ -2224,6 +2257,11 @@ class WeaponStrategyPolicyDefaults:
             object.__setattr__(self, pos_key, validate_finite_float(getattr(self, pos_key), f"weapon_strategy.{pos_key}", positive=True))
         for unit_key in ("pelvis_share", "plane_z_blend_arc", "plane_z_blend_guard", "plane_z_blend_parametric_arc"):
             object.__setattr__(self, unit_key, validate_unit_interval(getattr(self, unit_key), f"weapon_strategy.{unit_key}"))
+        for ratio_key in ("s_r_rail_ratio_left_front", "s_r_rail_ratio_right_front"):
+            rval = validate_finite_float(getattr(self, ratio_key), f"weapon_strategy.{ratio_key}")
+            if rval < -1.0 or rval > 1.0:
+                raise ValueError(f"weapon_strategy.{ratio_key} must lie within [-1.0, 1.0], got {rval}")
+            object.__setattr__(self, ratio_key, rval)
         for nonneg_key in (
             "whip_gain",
             "dir_smooth_planar_fit",
@@ -2237,8 +2275,6 @@ class WeaponStrategyPolicyDefaults:
             object.__setattr__(self, nonneg_key, validate_non_negative_float(getattr(self, nonneg_key), f"weapon_strategy.{nonneg_key}"))
         for fin_key in (
             "guard_x_offset_m",
-            "s_r_rail_left_front",
-            "s_r_rail_right_front",
             "thrust_pitch_deg",
             "weapon_elev_deg",
             "az_start_deg",
@@ -2249,54 +2285,82 @@ class WeaponStrategyPolicyDefaults:
         ):
             object.__setattr__(self, fin_key, validate_finite_float(getattr(self, fin_key), f"weapon_strategy.{fin_key}"))
 
-    def default_s_r_rail(self, front_hand: str) -> float:
-        return self.s_r_rail_left_front if front_hand == "L" else self.s_r_rail_right_front
+    def default_s_r_rail_ratio(self, front_hand: str) -> float:
+        return self.s_r_rail_ratio_left_front if front_hand == "L" else self.s_r_rail_ratio_right_front
 
     def default_weapon_chest_angle_deg(self, front_hand: str) -> float:
         return self.weapon_chest_angle_abs_deg if front_hand == "L" else -self.weapon_chest_angle_abs_deg
 
-    @classmethod
-    def from_dict(cls, raw: Any, *, source: str = "") -> WeaponStrategyPolicyDefaults:
-        ctx = f" in {source}" if source else ""
-        if not isinstance(raw, Mapping):
-            raise ValueError(f"Expected mapping for WeaponStrategyPolicyDefaults{ctx}, got {type(raw).__name__}")
-        _check_unknown_keys(raw, _field_names(cls), "weapon_strategy", source)
-        return cls(**dict(raw))
 
-    def to_json_dict(self) -> dict[str, Any]:
-        return {f.name: getattr(self, f.name) for f in fields(self)}
+@dataclass(frozen=True, slots=True)
+class WeaponCouplingDefaults:
+    """Category-2 rigid-prop coupling defaults (dimensionless rail ratios, separate from `HumanoidRetargetPolicy`)."""
+
+    carry_hand: str = DEFAULT_CARRY_HAND
+    front_hand: str = DEFAULT_FRONT_HAND
+    carry_rail_ratio: float = DEFAULT_CARRY_RAIL_RATIO
+    carry_abduction_deg: float = DEFAULT_CARRY_ABDUCTION_DEG
+    carry_flip_axis: bool = False
+    r_grip_sign_default: float = DEFAULT_R_GRIP_SIGN
+    l_grip_sign_default: float = DEFAULT_L_GRIP_SIGN
+    weapon_floor_z: float = DEFAULT_WEAPON_FLOOR_Z_M
+    default_weapon_modifiers: tuple[str, ...] = ("weapon_floor_clamp",)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.carry_hand, str) or self.carry_hand.strip().upper() not in VALID_HAND_SIDES:
+            raise ValueError(f"weapon_coupling.carry_hand must be 'L' or 'R', got {self.carry_hand!r}")
+        object.__setattr__(self, "carry_hand", self.carry_hand.strip().upper())
+        if not isinstance(self.front_hand, str) or self.front_hand.strip().upper() not in VALID_HAND_SIDES:
+            raise ValueError(f"weapon_coupling.front_hand must be 'L' or 'R', got {self.front_hand!r}")
+        object.__setattr__(self, "front_hand", self.front_hand.strip().upper())
+        _validate_strict_bool(self.carry_flip_axis, "weapon_coupling.carry_flip_axis")
+        rval = validate_finite_float(self.carry_rail_ratio, "weapon_coupling.carry_rail_ratio")
+        if rval < -1.0 or rval > 1.0:
+            raise ValueError(f"weapon_coupling.carry_rail_ratio must lie within [-1.0, 1.0], got {rval}")
+        object.__setattr__(self, "carry_rail_ratio", rval)
+        object.__setattr__(self, "carry_abduction_deg", validate_finite_float(self.carry_abduction_deg, "weapon_coupling.carry_abduction_deg"))
+        object.__setattr__(self, "r_grip_sign_default", validate_finite_float(self.r_grip_sign_default, "weapon_coupling.r_grip_sign_default"))
+        object.__setattr__(self, "l_grip_sign_default", validate_finite_float(self.l_grip_sign_default, "weapon_coupling.l_grip_sign_default"))
+        object.__setattr__(self, "weapon_floor_z", validate_finite_float(self.weapon_floor_z, "weapon_coupling.weapon_floor_z"))
+        if not isinstance(self.default_weapon_modifiers, (list, tuple)) or any(
+            not isinstance(m, str) or not m.strip() for m in self.default_weapon_modifiers
+        ):
+            raise ValueError(
+                f"weapon_coupling.default_weapon_modifiers must be a sequence of non-empty strings, got {self.default_weapon_modifiers!r}"
+            )
+        object.__setattr__(self, "default_weapon_modifiers", tuple(m.strip() for m in self.default_weapon_modifiers))
 
 
 @dataclass(frozen=True, slots=True)
-class CarryPoseDefaults:
-    """Category-2 single-hand weapon carry & coupled-grip solver defaults."""
+class HumanoidSolverPolicy:
+    """Category-2 generic humanoid solver & biomechanics defaults (zero weapon or combat-move keys)."""
 
-    carry_hand: str = DEFAULT_CARRY_HAND
-    carry_rail_pos: float = DEFAULT_CARRY_RAIL_POS
-    carry_abduction_deg: float = DEFAULT_CARRY_ABDUCTION_DEG
-    carry_flip_axis: bool = False
+    default_fps_out: float = DEFAULT_FPS_OUT
+    default_root_xy_scale: float = DEFAULT_ROOT_XY_SCALE
+    default_loop_blend_frames: int = DEFAULT_LOOP_BLEND_FRAMES
+    xy_motion_scale: float = DEFAULT_XY_MOTION_SCALE
+    jump_scale: float = DEFAULT_JUMP_SCALE
+    airborne_thresh_m: float = DEFAULT_AIRBORNE_THRESH_M
+    head_forward_weight: float = DEFAULT_HEAD_FORWARD_WEIGHT
     max_wrist_bend_deg: float = DEFAULT_MAX_WRIST_BEND_DEG
-    r_grip_sign_default: float = DEFAULT_R_GRIP_SIGN
-    l_grip_sign_default: float = DEFAULT_L_GRIP_SIGN
     palm_weight_with_obs: float = DEFAULT_PALM_WEIGHT_WITH_OBS
     palm_weight_no_obs: float = DEFAULT_PALM_WEIGHT_NO_OBS
     tw_free_deg_with_obs: float = DEFAULT_TW_FREE_DEG_WITH_OBS
     tw_free_deg_no_obs: float = DEFAULT_TW_FREE_DEG_NO_OBS
 
     def __post_init__(self) -> None:
-        if not isinstance(self.carry_hand, str) or self.carry_hand.strip().upper() not in VALID_HAND_SIDES:
-            raise ValueError(f"carry_pose.carry_hand must be 'L' or 'R', got {self.carry_hand!r}")
-        object.__setattr__(self, "carry_hand", self.carry_hand.strip().upper())
-        _validate_strict_bool(self.carry_flip_axis, "carry_pose.carry_flip_axis")
-        object.__setattr__(self, "carry_rail_pos", validate_finite_float(self.carry_rail_pos, "carry_pose.carry_rail_pos"))
-        object.__setattr__(self, "carry_abduction_deg", validate_finite_float(self.carry_abduction_deg, "carry_pose.carry_abduction_deg"))
-        object.__setattr__(self, "max_wrist_bend_deg", validate_finite_float(self.max_wrist_bend_deg, "carry_pose.max_wrist_bend_deg", positive=True))
-        object.__setattr__(self, "r_grip_sign_default", validate_finite_float(self.r_grip_sign_default, "carry_pose.r_grip_sign_default"))
-        object.__setattr__(self, "l_grip_sign_default", validate_finite_float(self.l_grip_sign_default, "carry_pose.l_grip_sign_default"))
-        object.__setattr__(self, "palm_weight_with_obs", validate_non_negative_float(self.palm_weight_with_obs, "carry_pose.palm_weight_with_obs"))
-        object.__setattr__(self, "palm_weight_no_obs", validate_non_negative_float(self.palm_weight_no_obs, "carry_pose.palm_weight_no_obs"))
-        object.__setattr__(self, "tw_free_deg_with_obs", validate_non_negative_float(self.tw_free_deg_with_obs, "carry_pose.tw_free_deg_with_obs"))
-        object.__setattr__(self, "tw_free_deg_no_obs", validate_non_negative_float(self.tw_free_deg_no_obs, "carry_pose.tw_free_deg_no_obs"))
+        object.__setattr__(self, "default_fps_out", validate_finite_float(self.default_fps_out, "solver.default_fps_out", positive=True))
+        object.__setattr__(self, "default_root_xy_scale", validate_non_negative_float(self.default_root_xy_scale, "solver.default_root_xy_scale"))
+        object.__setattr__(self, "default_loop_blend_frames", validate_int(self.default_loop_blend_frames, "solver.default_loop_blend_frames", min_value=0))
+        object.__setattr__(self, "xy_motion_scale", validate_non_negative_float(self.xy_motion_scale, "solver.xy_motion_scale"))
+        object.__setattr__(self, "jump_scale", validate_non_negative_float(self.jump_scale, "solver.jump_scale"))
+        object.__setattr__(self, "airborne_thresh_m", validate_non_negative_float(self.airborne_thresh_m, "solver.airborne_thresh_m"))
+        object.__setattr__(self, "head_forward_weight", validate_unit_interval(self.head_forward_weight, "solver.head_forward_weight"))
+        object.__setattr__(self, "max_wrist_bend_deg", validate_finite_float(self.max_wrist_bend_deg, "solver.max_wrist_bend_deg", positive=True))
+        object.__setattr__(self, "palm_weight_with_obs", validate_non_negative_float(self.palm_weight_with_obs, "solver.palm_weight_with_obs"))
+        object.__setattr__(self, "palm_weight_no_obs", validate_non_negative_float(self.palm_weight_no_obs, "solver.palm_weight_no_obs"))
+        object.__setattr__(self, "tw_free_deg_with_obs", validate_non_negative_float(self.tw_free_deg_with_obs, "solver.tw_free_deg_with_obs"))
+        object.__setattr__(self, "tw_free_deg_no_obs", validate_non_negative_float(self.tw_free_deg_no_obs, "solver.tw_free_deg_no_obs"))
 
     def default_palm_weight(self, has_palm_obs: bool) -> float:
         return self.palm_weight_with_obs if has_palm_obs else self.palm_weight_no_obs
@@ -2305,11 +2369,11 @@ class CarryPoseDefaults:
         return self.tw_free_deg_with_obs if has_palm_obs else self.tw_free_deg_no_obs
 
     @classmethod
-    def from_dict(cls, raw: Any, *, source: str = "") -> CarryPoseDefaults:
+    def from_dict(cls, raw: Any, *, source: str = "") -> HumanoidSolverPolicy:
         ctx = f" in {source}" if source else ""
         if not isinstance(raw, Mapping):
-            raise ValueError(f"Expected mapping for CarryPoseDefaults{ctx}, got {type(raw).__name__}")
-        _check_unknown_keys(raw, _field_names(cls), "carry_pose", source)
+            raise ValueError(f"Expected mapping for HumanoidSolverPolicy{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "solver", source)
         return cls(**dict(raw))
 
     def to_json_dict(self) -> dict[str, Any]:
@@ -2317,95 +2381,91 @@ class CarryPoseDefaults:
 
 
 @dataclass(frozen=True, slots=True)
-class PostureModifierDefaults:
-    """Category-2 posture modifier & clip-level retargeting defaults."""
-
-    default_modifiers: tuple[str, ...] = ("weapon_floor_clamp",)
-    head_forward_weight: float = DEFAULT_HEAD_FORWARD_WEIGHT
-    weapon_floor_z: float = DEFAULT_WEAPON_FLOOR_Z_M
-    jump_scale: float = DEFAULT_JUMP_SCALE
-    airborne_thresh_m: float = DEFAULT_AIRBORNE_THRESH_M
-    xy_motion_scale: float = DEFAULT_XY_MOTION_SCALE
-    default_target_frames: int = DEFAULT_TARGET_FRAMES
-    default_fps_out: float = DEFAULT_FPS_OUT
-    default_root_xy_scale: float = DEFAULT_ROOT_XY_SCALE
-    default_loop_blend_frames: int = DEFAULT_LOOP_BLEND_FRAMES
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.default_modifiers, (list, tuple)) or any(
-            not isinstance(m, str) or not m.strip() for m in self.default_modifiers
-        ):
-            raise ValueError(
-                f"posture_modifier.default_modifiers must be a sequence of non-empty strings, got {self.default_modifiers!r}"
-            )
-        object.__setattr__(self, "default_modifiers", tuple(m.strip() for m in self.default_modifiers))
-        object.__setattr__(self, "head_forward_weight", validate_unit_interval(self.head_forward_weight, "posture_modifier.head_forward_weight"))
-        object.__setattr__(self, "weapon_floor_z", validate_finite_float(self.weapon_floor_z, "posture_modifier.weapon_floor_z"))
-        object.__setattr__(self, "jump_scale", validate_non_negative_float(self.jump_scale, "posture_modifier.jump_scale"))
-        object.__setattr__(self, "airborne_thresh_m", validate_non_negative_float(self.airborne_thresh_m, "posture_modifier.airborne_thresh_m"))
-        object.__setattr__(self, "xy_motion_scale", validate_non_negative_float(self.xy_motion_scale, "posture_modifier.xy_motion_scale"))
-        object.__setattr__(self, "default_target_frames", validate_int(self.default_target_frames, "posture_modifier.default_target_frames", min_value=2))
-        object.__setattr__(self, "default_fps_out", validate_finite_float(self.default_fps_out, "posture_modifier.default_fps_out", positive=True))
-        object.__setattr__(self, "default_root_xy_scale", validate_non_negative_float(self.default_root_xy_scale, "posture_modifier.default_root_xy_scale"))
-        object.__setattr__(self, "default_loop_blend_frames", validate_int(self.default_loop_blend_frames, "posture_modifier.default_loop_blend_frames", min_value=0))
-
-    @classmethod
-    def from_dict(cls, raw: Any, *, source: str = "") -> PostureModifierDefaults:
-        ctx = f" in {source}" if source else ""
-        if not isinstance(raw, Mapping):
-            raise ValueError(f"Expected mapping for PostureModifierDefaults{ctx}, got {type(raw).__name__}")
-        _check_unknown_keys(raw, _field_names(cls), "posture_modifier", source)
-        return cls(**dict(raw))
-
-    def to_json_dict(self) -> dict[str, Any]:
-        out = {f.name: getattr(self, f.name) for f in fields(self)}
-        out["default_modifiers"] = list(self.default_modifiers)
-        return out
-
-
-@dataclass(frozen=True, slots=True)
-class RetargetPolicies:
-    """Composite Category-2 retargeting policy SSOT (locked 1:1 to `configs/defaults/retarget_policies.default.json`)."""
+class HumanoidRetargetPolicy:
+    """Generic humanoid retargeting policy SSOT (locked 1:1 to `configs/retarget_policies/humanoid_base.json`)."""
 
     clavicle: ClaviclePolicy = field(default_factory=ClaviclePolicy)
     denoise: DenoisePolicy = field(default_factory=DenoisePolicy)
     foot_contact: FootContactPolicy = field(default_factory=FootContactPolicy)
-    weapon_strategy: WeaponStrategyPolicyDefaults = field(default_factory=WeaponStrategyPolicyDefaults)
-    carry_pose: CarryPoseDefaults = field(default_factory=CarryPoseDefaults)
-    posture_modifier: PostureModifierDefaults = field(default_factory=PostureModifierDefaults)
+    solver: HumanoidSolverPolicy = field(default_factory=HumanoidSolverPolicy)
 
-    @classmethod
-    def from_dict(cls, raw: Any, *, source: str = "") -> RetargetPolicies:
+    def with_overrides(self, raw: Any, *, source: str = "") -> HumanoidRetargetPolicy:
+        """Merge a partial policy override mapping fail-closed onto this policy."""
         ctx = f" in {source}" if source else ""
         if not isinstance(raw, Mapping):
-            raise ValueError(f"Expected mapping for RetargetPolicies{ctx}, got {type(raw).__name__}")
-        _check_unknown_keys(raw, _field_names(cls), "retarget_policies", source)
-        kwargs: dict[str, Any] = {}
-        parsers: tuple[tuple[str, Any], ...] = (
-            ("clavicle", ClaviclePolicy.from_dict),
-            ("denoise", DenoisePolicy.from_dict),
-            ("foot_contact", FootContactPolicy.from_dict),
-            ("weapon_strategy", WeaponStrategyPolicyDefaults.from_dict),
-            ("carry_pose", CarryPoseDefaults.from_dict),
-            ("posture_modifier", PostureModifierDefaults.from_dict),
+            raise ValueError(f"Expected mapping for HumanoidRetargetPolicy{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(type(self)), "humanoid_retarget_policy", source)
+        sections: tuple[tuple[str, Any], ...] = (
+            ("clavicle", ClaviclePolicy),
+            ("denoise", DenoisePolicy),
+            ("foot_contact", FootContactPolicy),
+            ("solver", HumanoidSolverPolicy),
         )
-        for key, parser in parsers:
-            if key in raw:
-                kwargs[key] = parser(raw[key], source=source)
-        return cls(**kwargs)
+        merged: dict[str, Any] = {}
+        for sec_name, sec_cls in sections:
+            base_sec = getattr(self, sec_name)
+            if sec_name not in raw:
+                merged[sec_name] = base_sec
+                continue
+            override_sec = raw[sec_name]
+            if not isinstance(override_sec, Mapping):
+                raise ValueError(
+                    f"Expected mapping for {sec_name}{ctx}, got {type(override_sec).__name__}"
+                )
+            _check_unknown_keys(override_sec, _field_names(sec_cls), sec_name, source)
+            combined = base_sec.to_json_dict()
+            combined.update(override_sec)
+            merged[sec_name] = sec_cls.from_dict(combined, source=source)
+        return HumanoidRetargetPolicy(**merged)
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> HumanoidRetargetPolicy:
+        return cls().with_overrides(raw, source=source)
+
+    @classmethod
+    def from_json_file(cls, path: str | Path) -> HumanoidRetargetPolicy:
+        p = Path(path).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"HumanoidRetargetPolicy JSON not found: {p}")
+        return cls.from_dict(json.loads(p.read_text(encoding="utf-8")), source=str(p))
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
             "clavicle": self.clavicle.to_json_dict(),
             "denoise": self.denoise.to_json_dict(),
             "foot_contact": self.foot_contact.to_json_dict(),
-            "weapon_strategy": self.weapon_strategy.to_json_dict(),
-            "carry_pose": self.carry_pose.to_json_dict(),
-            "posture_modifier": self.posture_modifier.to_json_dict(),
+            "solver": self.solver.to_json_dict(),
         }
 
 
-DEFAULT_RETARGET_POLICIES = RetargetPolicies()
+DEFAULT_HUMANOID_POLICY = HumanoidRetargetPolicy()
+DEFAULT_WEAPON_STRATEGY_POLICY = WeaponStrategyPolicyDefaults()
+DEFAULT_WEAPON_COUPLING = WeaponCouplingDefaults()
+
+
+def load_humanoid_policy_json(
+    paths: Sequence[str | Path] = (),
+    *,
+    base: HumanoidRetargetPolicy = DEFAULT_HUMANOID_POLICY,
+) -> HumanoidRetargetPolicy:
+    """Layer zero or more partial `--policy <file.json>` overrides onto `base` in order."""
+    policy = base
+    for raw_path in paths:
+        s = str(raw_path).strip()
+        if not s:
+            raise ValueError("Policy override path must be a non-empty file path.")
+        p = Path(s).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"Policy override JSON not found: {p}")
+        policy = policy.with_overrides(json.loads(p.read_text(encoding="utf-8")), source=str(p))
+    return policy
+
+
+def default_posture_modifiers_for_arm_mode(arm_mode: str) -> tuple[str, ...]:
+    """Return mode-aware default `posture_modifiers` (weapon modes enable `weapon_floor_clamp`; unarmed defaults empty)."""
+    if str(arm_mode).strip() in ("weapon-carry", "weapon-2hand"):
+        return DEFAULT_WEAPON_COUPLING.default_weapon_modifiers
+    return ()
 
 
 def _resolve_default_hand_presets_schema(arm_mode: str, carry_hand: str) -> tuple[str, str]:
@@ -2571,7 +2631,7 @@ def _validate_recipe_common_invariants(recipe: Any, *, solver: str) -> None:
     _validate_strict_bool(recipe.plant_both_feet, "plant_both_feet")
     object.__setattr__(recipe, "head_forward_weight", validate_unit_interval(recipe.head_forward_weight, "head_forward_weight"))
     object.__setattr__(recipe, "weapon_floor_z", validate_finite_float(recipe.weapon_floor_z, "weapon_floor_z"))
-    object.__setattr__(recipe, "carry_rail_pos", validate_finite_float(recipe.carry_rail_pos, "carry_rail_pos"))
+    object.__setattr__(recipe, "carry_rail_pos", _validate_opt_finite_float(recipe.carry_rail_pos, "carry_rail_pos"))
     object.__setattr__(recipe, "carry_abduction_deg", validate_finite_float(recipe.carry_abduction_deg, "carry_abduction_deg"))
     object.__setattr__(recipe, "max_wrist_bend_deg", validate_finite_float(recipe.max_wrist_bend_deg, "max_wrist_bend_deg", positive=True))
     object.__setattr__(recipe, "r_grip_sign", _validate_opt_finite_float(recipe.r_grip_sign, "r_grip_sign"))
@@ -2635,15 +2695,19 @@ def _check_recipe_common_keys(raw: Any, solver: str, allow_unknown_keys: bool) -
             raise ValueError(f"Unknown or unsupported ActionRecipe key(s) for solver={solver!r}: {unknown}")
 
 
-def _parse_clavicle_fields_from_recipe(raw: Mapping[str, Any]) -> tuple[ClaviclePolicy, bool]:
-    """Parse clavicle policy enforcing presence-gating of `source_2dof` tuning keys."""
+def _parse_clavicle_fields_from_recipe(
+    raw: Mapping[str, Any],
+    *,
+    base_clavicle: ClaviclePolicy = DEFAULT_HUMANOID_POLICY.clavicle,
+) -> tuple[ClaviclePolicy, bool]:
+    """Parse clavicle policy enforcing presence-gating of `source_2dof` tuning keys with `base_clavicle` inheritance."""
     if "clavicle_mode" in raw:
         raw_cm = raw["clavicle_mode"]
         if not isinstance(raw_cm, str) or raw_cm.strip() not in VALID_CLAVICLE_MODES:
             raise ValueError(f"Invalid clavicle_mode={raw_cm!r}; expected one of {VALID_CLAVICLE_MODES}")
         mode = raw_cm.strip()
     else:
-        mode = DEFAULT_CLAVICLE_MODE
+        mode = base_clavicle.mode
     if mode != "source_2dof":
         bad_params = [k for k in CLAVICLE_SOURCE_2DOF_PARAM_KEYS if k in raw]
         if bad_params:
@@ -2651,12 +2715,17 @@ def _parse_clavicle_fields_from_recipe(raw: Mapping[str, Any]) -> tuple[Clavicle
                 f"Clavicle tuning parameter(s) {bad_params} are only valid under "
                 f'clavicle_mode="source_2dof", got clavicle_mode={mode!r}.'
             )
-        return ClaviclePolicy(mode=mode), False
+        return ClaviclePolicy(
+            mode=mode,
+            gain=base_clavicle.gain,
+            elev_limits_deg=base_clavicle.elev_limits_deg,
+            protract_limits_deg=base_clavicle.protract_limits_deg,
+        ), False
     policy = ClaviclePolicy(
         mode=mode,
-        gain=raw["clavicle_gain"] if "clavicle_gain" in raw else DEFAULT_CLAVICLE_GAIN,
-        elev_limits_deg=raw["clavicle_elev_limits_deg"] if "clavicle_elev_limits_deg" in raw else DEFAULT_CLAVICLE_ELEV_LIMITS_DEG,
-        protract_limits_deg=raw["clavicle_protract_limits_deg"] if "clavicle_protract_limits_deg" in raw else DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG,
+        gain=raw["clavicle_gain"] if "clavicle_gain" in raw else base_clavicle.gain,
+        elev_limits_deg=raw["clavicle_elev_limits_deg"] if "clavicle_elev_limits_deg" in raw else base_clavicle.elev_limits_deg,
+        protract_limits_deg=raw["clavicle_protract_limits_deg"] if "clavicle_protract_limits_deg" in raw else base_clavicle.protract_limits_deg,
     )
     return policy, True
 
@@ -2673,6 +2742,7 @@ class _WeaponAnchorRecipeMixin:
     __slots__ = ()
 
     front_hand: str
+    carry_rail_pos: float | None
     s_r_rail: float | None
     r_grip_sign: float | None
     l_grip_sign: float | None
@@ -2685,26 +2755,32 @@ class _WeaponAnchorRecipeMixin:
     l_reach_ratio: float | None
     weapon_arc: Mapping[str, Any] | None
 
-    def resolve_s_r_rail(self) -> float:
+    def resolve_s_r_rail(self, weapon_spec: WeaponSpec) -> float:
         if self.s_r_rail is not None:
             return self.s_r_rail
-        return DEFAULT_RETARGET_POLICIES.weapon_strategy.default_s_r_rail(self.front_hand)
+        ratio = DEFAULT_WEAPON_STRATEGY_POLICY.default_s_r_rail_ratio(self.front_hand)
+        return weapon_spec.resolve_rail_pos(ratio)
+
+    def resolve_carry_rail_pos(self, weapon_spec: WeaponSpec) -> float:
+        if self.carry_rail_pos is not None:
+            return self.carry_rail_pos
+        return weapon_spec.resolve_rail_pos(DEFAULT_WEAPON_COUPLING.carry_rail_ratio)
 
     def resolve_r_grip_sign(self) -> float:
-        return self.r_grip_sign if self.r_grip_sign is not None else DEFAULT_RETARGET_POLICIES.carry_pose.r_grip_sign_default
+        return self.r_grip_sign if self.r_grip_sign is not None else DEFAULT_WEAPON_COUPLING.r_grip_sign_default
 
     def resolve_l_grip_sign(self) -> float:
-        return self.l_grip_sign if self.l_grip_sign is not None else DEFAULT_RETARGET_POLICIES.carry_pose.l_grip_sign_default
+        return self.l_grip_sign if self.l_grip_sign is not None else DEFAULT_WEAPON_COUPLING.l_grip_sign_default
 
     def resolve_guard_dist_m(self, plan_defaults: Mapping[str, Any]) -> float:
         if self.guard_dist_m is not None:
             return self.guard_dist_m
         if "guard_dist_m" in plan_defaults:
             return float(plan_defaults["guard_dist_m"])
-        return DEFAULT_RETARGET_POLICIES.weapon_strategy.guard_dist_m
+        return DEFAULT_WEAPON_STRATEGY_POLICY.guard_dist_m
 
     def resolve_guard_x_offset_m(self) -> float:
-        return self.guard_x_offset_m if self.guard_x_offset_m is not None else DEFAULT_RETARGET_POLICIES.weapon_strategy.guard_x_offset_m
+        return self.guard_x_offset_m if self.guard_x_offset_m is not None else DEFAULT_WEAPON_STRATEGY_POLICY.guard_x_offset_m
 
     def resolve_arc_radius(self, plan_defaults: Mapping[str, Any]) -> float:
         if self.arc_radius is not None:
@@ -2713,7 +2789,7 @@ class _WeaponAnchorRecipeMixin:
             return float(self.weapon_arc["arc_radius"])
         if "arc_radius" in plan_defaults:
             return float(plan_defaults["arc_radius"])
-        return DEFAULT_RETARGET_POLICIES.weapon_strategy.arc_radius
+        return DEFAULT_WEAPON_STRATEGY_POLICY.arc_radius
 
     def resolve_arc_z(self, default_chest_z: float) -> float:
         if self.arc_z is not None:
@@ -2730,7 +2806,7 @@ class _WeaponAnchorRecipeMixin:
             return self.plane_z_blend
         if "plane_z_blend" in plan_defaults:
             return float(plan_defaults["plane_z_blend"])
-        ws = DEFAULT_RETARGET_POLICIES.weapon_strategy
+        ws = DEFAULT_WEAPON_STRATEGY_POLICY
         return ws.plane_z_blend_arc if anchor_mode == "chest_arc" else ws.plane_z_blend_guard
 
     def resolve_l_reach_ratio(self, plan_defaults: Mapping[str, Any]) -> float:
@@ -2738,12 +2814,12 @@ class _WeaponAnchorRecipeMixin:
             return self.l_reach_ratio
         if "l_reach_ratio" in plan_defaults:
             return float(plan_defaults["l_reach_ratio"])
-        return DEFAULT_RETARGET_POLICIES.weapon_strategy.l_reach_ratio
+        return DEFAULT_WEAPON_STRATEGY_POLICY.l_reach_ratio
 
     def resolve_pelvis_share(self) -> float:
         if self.weapon_arc is not None and "pelvis_share" in self.weapon_arc:
             return float(self.weapon_arc["pelvis_share"])
-        return DEFAULT_RETARGET_POLICIES.weapon_strategy.pelvis_share
+        return DEFAULT_WEAPON_STRATEGY_POLICY.pelvis_share
 
 
 def _require_nonempty_str(val: Any, key: str, *, msg: str = "") -> str:
@@ -2762,9 +2838,9 @@ def _parse_enum_str(raw: Mapping[str, Any], key: str, default: str, valid: tuple
     return norm
 
 
-def _parse_posture_modifiers(raw: Mapping[str, Any]) -> tuple[str, ...]:
+def _parse_posture_modifiers(raw: Mapping[str, Any], *, arm_mode: str) -> tuple[str, ...]:
     if "posture_modifiers" not in raw:
-        return DEFAULT_RETARGET_POLICIES.posture_modifier.default_modifiers
+        return default_posture_modifiers_for_arm_mode(arm_mode)
     raw_mods = raw["posture_modifiers"]
     if isinstance(raw_mods, (list, tuple)) and all(isinstance(m, str) and m.strip() for m in raw_mods):
         return tuple(m.strip() for m in raw_mods)
@@ -2793,7 +2869,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
     front_hand: str = DEFAULT_FRONT_HAND
     r_preset: str = "Grip_Tight"
     l_preset: str = "Grip_ThumbSupport"
-    posture_modifiers: tuple[str, ...] = DEFAULT_RETARGET_POLICIES.posture_modifier.default_modifiers
+    posture_modifiers: tuple[str, ...] = DEFAULT_WEAPON_COUPLING.default_weapon_modifiers
     clavicle: ClaviclePolicy = field(default_factory=ClaviclePolicy)
     denoise: DenoisePolicy = field(default_factory=DenoisePolicy)
     foot_contact: FootContactPolicy = field(default_factory=FootContactPolicy)
@@ -2817,7 +2893,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
     airborne_thresh_m: float = DEFAULT_AIRBORNE_THRESH_M
     head_forward_weight: float = DEFAULT_HEAD_FORWARD_WEIGHT
     weapon_floor_z: float = DEFAULT_WEAPON_FLOOR_Z_M
-    carry_rail_pos: float = DEFAULT_CARRY_RAIL_POS
+    carry_rail_pos: float | None = None
     carry_abduction_deg: float = DEFAULT_CARRY_ABDUCTION_DEG
     max_wrist_bend_deg: float = DEFAULT_MAX_WRIST_BEND_DEG
     # Context-dependent / runtime / strategy / presence-gated optional overrides
@@ -2882,22 +2958,52 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
         object.__setattr__(self, "tw_free_deg", _validate_opt_nonneg_float(self.tw_free_deg, "tw_free_deg"))
         _validate_recipe_common_invariants(self, solver="coupled_ik")
 
-    def resolve_target_frames(self) -> int:
-        return self.target_frames if self.target_frames is not None else DEFAULT_RETARGET_POLICIES.posture_modifier.default_target_frames
+    def resolve_target_frames(
+        self,
+        *,
+        source_frames: int,
+        src_fps: float,
+        fps_out: float = DEFAULT_FPS_OUT,
+    ) -> int:
+        """Return explicit `target_frames` or derive from source clip duration × `fps_out`."""
+        if self.target_frames is not None:
+            return self.target_frames
+        n_src = validate_int(source_frames, "source_frames", min_value=2)
+        fps_in = validate_finite_float(src_fps, "src_fps", positive=True)
+        fps_dst = validate_finite_float(fps_out, "fps_out", positive=True)
+        duration_s = float(n_src - 1) / fps_in
+        return max(2, int(round(duration_s * fps_dst)) + 1)
 
-    def resolve_palm_weight(self, has_palm_obs: bool) -> float:
+    def resolve_palm_weight(
+        self,
+        has_palm_obs: bool,
+        *,
+        policy: HumanoidRetargetPolicy = DEFAULT_HUMANOID_POLICY,
+    ) -> float:
         if self.palm_weight is not None:
             return self.palm_weight
-        return DEFAULT_RETARGET_POLICIES.carry_pose.default_palm_weight(has_palm_obs)
+        return policy.solver.default_palm_weight(has_palm_obs)
 
-    def resolve_tw_free_deg(self, has_palm_obs: bool) -> float:
+    def resolve_tw_free_deg(
+        self,
+        has_palm_obs: bool,
+        *,
+        policy: HumanoidRetargetPolicy = DEFAULT_HUMANOID_POLICY,
+    ) -> float:
         if self.tw_free_deg is not None:
             return self.tw_free_deg
-        return DEFAULT_RETARGET_POLICIES.carry_pose.default_tw_free_deg(has_palm_obs)
+        return policy.solver.default_tw_free_deg(has_palm_obs)
 
     @classmethod
-    def from_dict(cls, raw: Any, *, allow_unknown_keys: bool = False) -> CoupledIKRecipe:
+    def from_dict(
+        cls,
+        raw: Any,
+        *,
+        base_policy: HumanoidRetargetPolicy | None = None,
+        allow_unknown_keys: bool = False,
+    ) -> CoupledIKRecipe:
         _check_recipe_common_keys(raw, "coupled_ik", allow_unknown_keys)
+        pol = base_policy if base_policy is not None else DEFAULT_HUMANOID_POLICY
         npz = _require_nonempty_str(
             raw.get("npz"),
             "npz",
@@ -2935,9 +3041,9 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
         r_preset = _validate_hand_preset_name(raw["r_preset"] if "r_preset" in raw else def_r, "r_preset")
         l_preset = _validate_hand_preset_name(raw["l_preset"] if "l_preset" in raw else def_l, "l_preset")
 
-        clav_policy, _ = _parse_clavicle_fields_from_recipe(raw)
+        clav_policy, _ = _parse_clavicle_fields_from_recipe(raw, base_clavicle=pol.clavicle)
 
-        raw_denoise = raw["denoise_mode"] if "denoise_mode" in raw else DEFAULT_DENOISE_MODE
+        raw_denoise = raw["denoise_mode"] if "denoise_mode" in raw else pol.denoise.mode
         if not isinstance(raw_denoise, str) or not raw_denoise.strip():
             raise ValueError(f"denoise_mode must be a non-empty string, got {raw_denoise!r}")
         denoise_mode = raw_denoise.strip()
@@ -2948,7 +3054,11 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
                 "and tune denoise_tau_still_s / denoise_tau_fast_s / denoise_v_ref_mps."
             )
         if denoise_mode == "fixed":
-            bad_adp = [k for k in ("denoise_tau_still_s", "denoise_tau_fast_s", "denoise_v_ref_mps") if k in raw]
+            bad_adp = [
+                k
+                for k in ("denoise_tau_still_s", "denoise_tau_fast_s", "denoise_v_ref_mps")
+                if k in raw
+            ]
             if bad_adp:
                 raise ValueError(
                     f"Adaptive denoise keys {bad_adp} are ignored under denoise_mode='fixed'. "
@@ -2956,22 +3066,35 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
                 )
         denoise_policy = DenoisePolicy(
             mode=denoise_mode,
-            smooth_sigma=raw["smooth_sigma"] if "smooth_sigma" in raw else DEFAULT_SMOOTH_SIGMA,
-            tau_still_s=raw["denoise_tau_still_s"] if "denoise_tau_still_s" in raw else DEFAULT_DENOISE_TAU_STILL_S,
-            tau_fast_s=raw["denoise_tau_fast_s"] if "denoise_tau_fast_s" in raw else DEFAULT_DENOISE_TAU_FAST_S,
-            v_ref_mps=raw["denoise_v_ref_mps"] if "denoise_v_ref_mps" in raw else DEFAULT_DENOISE_V_REF_MPS,
+            smooth_sigma=raw["smooth_sigma"] if "smooth_sigma" in raw else pol.denoise.smooth_sigma,
+            tau_still_s=raw["denoise_tau_still_s"] if "denoise_tau_still_s" in raw else pol.denoise.tau_still_s,
+            tau_fast_s=raw["denoise_tau_fast_s"] if "denoise_tau_fast_s" in raw else pol.denoise.tau_fast_s,
+            v_ref_mps=raw["denoise_v_ref_mps"] if "denoise_v_ref_mps" in raw else pol.denoise.v_ref_mps,
+            vel_smooth_s=pol.denoise.vel_smooth_s,
         )
 
-        raw_fc_use = raw["use_foot_contact_grounding"] if "use_foot_contact_grounding" in raw else False
+        raw_fc_use = (
+            raw["use_foot_contact_grounding"]
+            if "use_foot_contact_grounding" in raw
+            else pol.foot_contact.use_foot_contact_grounding
+        )
         if not isinstance(raw_fc_use, bool):
             raise ValueError(f"use_foot_contact_grounding must be a bool, got {raw_fc_use!r}")
         fc_policy = FootContactPolicy(
             use_foot_contact_grounding=raw_fc_use,
-            foot_contact_low=raw["foot_contact_low"] if "foot_contact_low" in raw else DEFAULT_FOOT_CONTACT_LOW,
-            foot_contact_high=raw["foot_contact_high"] if "foot_contact_high" in raw else DEFAULT_FOOT_CONTACT_HIGH,
+            foot_contact_low=raw["foot_contact_low"] if "foot_contact_low" in raw else pol.foot_contact.foot_contact_low,
+            foot_contact_high=raw["foot_contact_high"] if "foot_contact_high" in raw else pol.foot_contact.foot_contact_high,
+            height_low_m=pol.foot_contact.height_low_m,
+            height_high_m=pol.foot_contact.height_high_m,
+            penetration_ramp_m=pol.foot_contact.penetration_ramp_m,
+            floor_z=pol.foot_contact.floor_z,
+            plant_height_thresh_m=pol.foot_contact.plant_height_thresh_m,
+            plant_speed_thresh_mps=pol.foot_contact.plant_speed_thresh_mps,
+            plant_min_frames=pol.foot_contact.plant_min_frames,
+            plant_blend_frames=pol.foot_contact.plant_blend_frames,
         )
 
-        posture_modifiers = _parse_posture_modifiers(raw)
+        posture_modifiers = _parse_posture_modifiers(raw, arm_mode=arm_mode)
         weapon_arc = _validate_weapon_arc(raw.get("weapon_arc"))
 
         min_sep = _validate_opt_pos_float(raw.get("min_sep"), "min_sep")
@@ -3000,24 +3123,40 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             timing_knots=_parse_timing_knots(raw),
             ping_pong_loop=_validate_strict_bool(raw.get("ping_pong_loop", False), "ping_pong_loop"),
             yaw_deg=_validate_opt_finite_float(raw.get("yaw_deg"), "yaw_deg"),
-            xy_motion_scale=validate_non_negative_float(raw.get("xy_motion_scale", DEFAULT_XY_MOTION_SCALE), "xy_motion_scale"),
+            xy_motion_scale=validate_non_negative_float(raw.get("xy_motion_scale", pol.solver.xy_motion_scale), "xy_motion_scale"),
             use_hand_obs=_validate_strict_bool(raw.get("use_hand_obs", True), "use_hand_obs"),
             use_finger_curl=_validate_strict_bool(raw.get("use_finger_curl", True), "use_finger_curl"),
             use_video_jump=_validate_strict_bool(raw.get("use_video_jump", False), "use_video_jump"),
             use_video_pitch=_validate_strict_bool(raw.get("use_video_pitch", False), "use_video_pitch"),
             plant_both_feet=_validate_strict_bool(raw.get("plant_both_feet", False), "plant_both_feet"),
             conf_gate_palm=_validate_strict_bool(raw.get("conf_gate_palm", False), "conf_gate_palm"),
-            jump_scale=validate_non_negative_float(raw.get("jump_scale", DEFAULT_JUMP_SCALE), "jump_scale"),
-            airborne_thresh_m=validate_non_negative_float(raw.get("airborne_thresh_m", DEFAULT_AIRBORNE_THRESH_M), "airborne_thresh_m"),
-            head_forward_weight=validate_unit_interval(raw.get("head_forward_weight", DEFAULT_HEAD_FORWARD_WEIGHT), "head_forward_weight"),
+            jump_scale=validate_non_negative_float(raw.get("jump_scale", pol.solver.jump_scale), "jump_scale"),
+            airborne_thresh_m=validate_non_negative_float(raw.get("airborne_thresh_m", pol.solver.airborne_thresh_m), "airborne_thresh_m"),
+            head_forward_weight=validate_unit_interval(raw.get("head_forward_weight", pol.solver.head_forward_weight), "head_forward_weight"),
             weapon_floor_z=validate_finite_float(raw.get("weapon_floor_z", DEFAULT_WEAPON_FLOOR_Z_M), "weapon_floor_z"),
-            carry_rail_pos=validate_finite_float(raw.get("carry_rail_pos", DEFAULT_CARRY_RAIL_POS), "carry_rail_pos"),
+            carry_rail_pos=_validate_opt_finite_float(raw.get("carry_rail_pos"), "carry_rail_pos"),
             carry_abduction_deg=validate_finite_float(raw.get("carry_abduction_deg", DEFAULT_CARRY_ABDUCTION_DEG), "carry_abduction_deg"),
-            max_wrist_bend_deg=validate_finite_float(raw.get("max_wrist_bend_deg", DEFAULT_MAX_WRIST_BEND_DEG), "max_wrist_bend_deg", positive=True),
-            smooth_sigma_explicit=denoise_policy.smooth_sigma if "smooth_sigma" in raw else None,
-            denoise_tau_still_explicit=denoise_policy.tau_still_s if "denoise_tau_still_s" in raw else None,
-            denoise_tau_fast_explicit=denoise_policy.tau_fast_s if "denoise_tau_fast_s" in raw else None,
-            denoise_v_ref_explicit=denoise_policy.v_ref_mps if "denoise_v_ref_mps" in raw else None,
+            max_wrist_bend_deg=validate_finite_float(raw.get("max_wrist_bend_deg", pol.solver.max_wrist_bend_deg), "max_wrist_bend_deg", positive=True),
+            smooth_sigma_explicit=(
+                denoise_policy.smooth_sigma
+                if ("smooth_sigma" in raw or (denoise_mode != "adaptive" and denoise_policy.smooth_sigma != DEFAULT_SMOOTH_SIGMA))
+                else None
+            ),
+            denoise_tau_still_explicit=(
+                denoise_policy.tau_still_s
+                if ("denoise_tau_still_s" in raw or (denoise_mode != "fixed" and denoise_policy.tau_still_s != DEFAULT_DENOISE_TAU_STILL_S))
+                else None
+            ),
+            denoise_tau_fast_explicit=(
+                denoise_policy.tau_fast_s
+                if ("denoise_tau_fast_s" in raw or (denoise_mode != "fixed" and denoise_policy.tau_fast_s != DEFAULT_DENOISE_TAU_FAST_S))
+                else None
+            ),
+            denoise_v_ref_explicit=(
+                denoise_policy.v_ref_mps
+                if ("denoise_v_ref_mps" in raw or (denoise_mode != "fixed" and denoise_policy.v_ref_mps != DEFAULT_DENOISE_V_REF_MPS))
+                else None
+            ),
             r_grip_sign=_validate_opt_finite_float(raw.get("r_grip_sign"), "r_grip_sign"),
             l_grip_sign=_validate_opt_finite_float(raw.get("l_grip_sign"), "l_grip_sign"),
             s_r_rail=_validate_opt_finite_float(raw.get("s_r_rail"), "s_r_rail"),
@@ -3078,7 +3217,6 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             "airborne_thresh_m": self.airborne_thresh_m,
             "head_forward_weight": self.head_forward_weight,
             "weapon_floor_z": self.weapon_floor_z,
-            "carry_rail_pos": self.carry_rail_pos,
             "carry_abduction_deg": self.carry_abduction_deg,
             "max_wrist_bend_deg": self.max_wrist_bend_deg,
         }
@@ -3096,6 +3234,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             out["denoise_v_ref_mps"] = self.denoise_v_ref_explicit
         for key in (
             "anchor_mode",
+            "carry_rail_pos",
             "f_start",
             "f_end",
             "t_start",
@@ -3154,7 +3293,7 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
     front_hand: str = DEFAULT_FRONT_HAND
     r_preset: str = "Grip_Open"
     l_preset: str = "Grip_Open"
-    posture_modifiers: tuple[str, ...] = DEFAULT_RETARGET_POLICIES.posture_modifier.default_modifiers
+    posture_modifiers: tuple[str, ...] = ()
     clavicle: ClaviclePolicy = field(default_factory=ClaviclePolicy)
     finger_mode: str = "retarget"
     root_motion: str = "in-place"
@@ -3166,7 +3305,7 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
     loop_blend_frames: int = DEFAULT_LOOP_BLEND_FRAMES
     plant_both_feet: bool = False
     max_wrist_bend_deg: float = DEFAULT_MAX_WRIST_BEND_DEG
-    carry_rail_pos: float = DEFAULT_CARRY_RAIL_POS
+    carry_rail_pos: float | None = None
     carry_abduction_deg: float = DEFAULT_CARRY_ABDUCTION_DEG
     carry_flip_axis: bool = False
     carry_yaw_deg: float | None = None
@@ -3249,8 +3388,15 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
         _validate_recipe_common_invariants(self, solver="fbx")
 
     @classmethod
-    def from_dict(cls, raw: Any, *, allow_unknown_keys: bool = False) -> FbxActionRecipe:
+    def from_dict(
+        cls,
+        raw: Any,
+        *,
+        base_policy: HumanoidRetargetPolicy | None = None,
+        allow_unknown_keys: bool = False,
+    ) -> FbxActionRecipe:
         _check_recipe_common_keys(raw, "fbx", allow_unknown_keys)
+        pol = base_policy if base_policy is not None else DEFAULT_HUMANOID_POLICY
         fbx = _require_nonempty_str(raw.get("fbx"), "fbx", msg="Clip config requires a non-empty 'fbx' path.")
         if "action" in raw:
             action = _require_nonempty_str(raw["action"], "action")
@@ -3283,14 +3429,14 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
         r_preset = _validate_hand_preset_name(raw["r_preset"] if "r_preset" in raw else def_r, "r_preset")
         l_preset = _validate_hand_preset_name(raw["l_preset"] if "l_preset" in raw else def_l, "l_preset")
 
-        clav_policy, _ = _parse_clavicle_fields_from_recipe(raw)
+        clav_policy, _ = _parse_clavicle_fields_from_recipe(raw, base_clavicle=pol.clavicle)
 
         finger_mode = _parse_enum_str(raw, "finger_mode", "retarget", VALID_FINGER_MODES)
         root_motion = _parse_enum_str(raw, "root_motion", "in-place", VALID_ROOT_MOTION_MODES)
         foot_ik = _parse_enum_str(raw, "foot_ik", "ground", VALID_FOOT_IK_MODES)
-        fps_out = validate_finite_float(raw["fps_out"] if "fps_out" in raw else DEFAULT_FPS_OUT, "fps_out", positive=True)
+        fps_out = validate_finite_float(raw["fps_out"] if "fps_out" in raw else pol.solver.default_fps_out, "fps_out", positive=True)
 
-        posture_modifiers = _parse_posture_modifiers(raw)
+        posture_modifiers = _parse_posture_modifiers(raw, arm_mode=arm_mode)
         weapon_arc = _validate_weapon_arc(raw.get("weapon_arc"))
 
         min_sep = validate_finite_float(raw["min_sep"] if "min_sep" in raw else DEFAULT_MIN_HAND_SEP_M, "min_sep", positive=True)
@@ -3313,13 +3459,13 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
             root_motion=root_motion,
             foot_ik=foot_ik,
             fps_out=fps_out,
-            root_xy_scale=validate_non_negative_float(raw.get("root_xy_scale", DEFAULT_ROOT_XY_SCALE), "root_xy_scale"),
-            floor_z=validate_finite_float(raw.get("floor_z", DEFAULT_FLOOR_Z_M), "floor_z"),
+            root_xy_scale=validate_non_negative_float(raw.get("root_xy_scale", pol.solver.default_root_xy_scale), "root_xy_scale"),
+            floor_z=validate_finite_float(raw.get("floor_z", pol.foot_contact.floor_z), "floor_z"),
             loop_seamless=_validate_strict_bool(raw.get("loop_seamless", False), "loop_seamless"),
-            loop_blend_frames=validate_int(raw.get("loop_blend_frames", DEFAULT_LOOP_BLEND_FRAMES), "loop_blend_frames", min_value=0),
+            loop_blend_frames=validate_int(raw.get("loop_blend_frames", pol.solver.default_loop_blend_frames), "loop_blend_frames", min_value=0),
             plant_both_feet=_validate_strict_bool(raw.get("plant_both_feet", False), "plant_both_feet"),
-            max_wrist_bend_deg=validate_finite_float(raw.get("max_wrist_bend_deg", DEFAULT_MAX_WRIST_BEND_DEG), "max_wrist_bend_deg", positive=True),
-            carry_rail_pos=validate_finite_float(raw.get("carry_rail_pos", DEFAULT_CARRY_RAIL_POS), "carry_rail_pos"),
+            max_wrist_bend_deg=validate_finite_float(raw.get("max_wrist_bend_deg", pol.solver.max_wrist_bend_deg), "max_wrist_bend_deg", positive=True),
+            carry_rail_pos=_validate_opt_finite_float(raw.get("carry_rail_pos"), "carry_rail_pos"),
             carry_abduction_deg=validate_finite_float(raw.get("carry_abduction_deg", DEFAULT_CARRY_ABDUCTION_DEG), "carry_abduction_deg"),
             carry_flip_axis=_validate_strict_bool(raw.get("carry_flip_axis", False), "carry_flip_axis"),
             carry_yaw_deg=_validate_opt_finite_float(raw.get("carry_yaw_deg"), "carry_yaw_deg"),
@@ -3328,11 +3474,11 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
             carry_min_lateral_m=_validate_opt_nonneg_float(raw.get("carry_min_lateral_m"), "carry_min_lateral_m"),
             min_sep=min_sep,
             max_sep=max_sep,
-            plant_height_thresh_m=validate_non_negative_float(raw.get("plant_height_thresh_m", DEFAULT_PLANT_HEIGHT_THRESH_M), "plant_height_thresh_m"),
-            plant_speed_thresh_mps=validate_non_negative_float(raw.get("plant_speed_thresh_mps", DEFAULT_PLANT_SPEED_THRESH_MPS), "plant_speed_thresh_mps"),
-            plant_min_frames=validate_int(raw.get("plant_min_frames", DEFAULT_PLANT_MIN_FRAMES), "plant_min_frames", min_value=1),
-            plant_blend_frames=validate_int(raw.get("plant_blend_frames", DEFAULT_PLANT_BLEND_FRAMES), "plant_blend_frames", min_value=0),
-            head_forward_weight=validate_unit_interval(raw.get("head_forward_weight", DEFAULT_HEAD_FORWARD_WEIGHT), "head_forward_weight"),
+            plant_height_thresh_m=validate_non_negative_float(raw.get("plant_height_thresh_m", pol.foot_contact.plant_height_thresh_m), "plant_height_thresh_m"),
+            plant_speed_thresh_mps=validate_non_negative_float(raw.get("plant_speed_thresh_mps", pol.foot_contact.plant_speed_thresh_mps), "plant_speed_thresh_mps"),
+            plant_min_frames=validate_int(raw.get("plant_min_frames", pol.foot_contact.plant_min_frames), "plant_min_frames", min_value=1),
+            plant_blend_frames=validate_int(raw.get("plant_blend_frames", pol.foot_contact.plant_blend_frames), "plant_blend_frames", min_value=0),
+            head_forward_weight=validate_unit_interval(raw.get("head_forward_weight", pol.solver.head_forward_weight), "head_forward_weight"),
             weapon_floor_z=validate_finite_float(raw.get("weapon_floor_z", DEFAULT_WEAPON_FLOOR_Z_M), "weapon_floor_z"),
             source_profile=_validate_opt_nonempty_str(raw.get("source_profile"), "source_profile"),
             f_start=_validate_opt_int(raw.get("f_start"), "f_start", min_value=0),
@@ -3392,10 +3538,8 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
             "loop_blend_frames": self.loop_blend_frames,
             "plant_both_feet": self.plant_both_feet,
             "max_wrist_bend_deg": self.max_wrist_bend_deg,
-            "carry_rail_pos": self.carry_rail_pos,
             "carry_abduction_deg": self.carry_abduction_deg,
             "carry_flip_axis": self.carry_flip_axis,
-            "s_r_rail": self.resolve_s_r_rail(),
             "min_sep": self.min_sep,
             "max_sep": self.max_sep,
             "plant_height_thresh_m": self.plant_height_thresh_m,
@@ -3412,6 +3556,7 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
         for key in (
             "anchor_mode",
             "source_profile",
+            "carry_rail_pos",
             "carry_yaw_deg",
             "carry_pitch_deg",
             "carry_roll_deg",
@@ -3424,6 +3569,7 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
             "yaw_deg",
             "r_grip_sign",
             "l_grip_sign",
+            "s_r_rail",
             "s_l_rail_fixed",
             "l_reach_ratio",
             "plane_z",
