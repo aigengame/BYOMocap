@@ -99,7 +99,7 @@ def test_load_bundled_showcase_v3_npz() -> None:
         assert sample.is_file(), f"Missing bundled showcase sample: {sample}"
 
         motion = mc.load_canonical_motion(sample)
-        assert motion.schema_version == mc.SCHEMA_VERSION_V3
+        assert motion.schema_version == mc.SCHEMA_VERSION
         assert motion.source_skeleton == "smplh"
         assert motion.license_tier == "research_noncommercial"
         assert motion.joint_names == mc.CANONICAL_JOINT_NAMES
@@ -127,7 +127,7 @@ def test_fuse_body_hands_smpl22_fk_to_v3_and_v2_loader_fail_closed(tmp_path: Pat
     }
     m, yaw_diag = fbh.fuse_smpl_body_and_hands_to_v3(body_flat)
     assert yaw_diag is None
-    assert m.schema_version == mc.SCHEMA_VERSION_V3
+    assert m.schema_version == mc.SCHEMA_VERSION
     assert m.backend == "flowhmr"
     assert m.num_frames == T and m.num_joints == 22
     idx_sp3 = m.joint_index("spine.003")
@@ -179,7 +179,7 @@ def test_fuse_body_hands_smpl22_fk_to_v3_and_v2_loader_fail_closed(tmp_path: Pat
         text=True,
     )
     m_asym = mc.load_canonical_motion(p_out)
-    assert m_asym.schema_version == mc.SCHEMA_VERSION_V3
+    assert m_asym.schema_version == mc.SCHEMA_VERSION
     assert m_asym.backend == "flowhmr_wilor"
     assert m_asym.fps == pytest.approx(24.0)
     assert m_asym.jump_z_m is not None and m_asym.weapon_pitch_deg is not None
@@ -202,7 +202,25 @@ def test_fuse_body_hands_smpl22_fk_to_v3_and_v2_loader_fail_closed(tmp_path: Pat
             }
         )
 
-    # 4. motion_contract.load_canonical_motion() strictly rejects legacy v2 SMPL-H NPZ & pickled object arrays
+    # 4. REV-5: fuse_body_hands fails closed on legacy prior keys, partial cam_* metadata, and bool foot_contact_prob
+    with pytest.raises(ValueError, match="legacy prior key"):
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            body_flat,
+            {"global_orient": np.zeros((T, 3), dtype=np.float32), "video_staff_pitch_deg": np.zeros(T)},
+        )
+    with pytest.raises(ValueError, match="Incomplete virtual camera metadata"):
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            body_flat,
+            {"global_orient": np.zeros((T, 3), dtype=np.float32), "cam_K": np.eye(3, dtype=np.float32)},
+        )
+    with pytest.raises(ValueError, match="non-boolean"):
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            body_flat,
+            {"global_orient": np.zeros((T, 3), dtype=np.float32), "foot_contact_prob": np.ones((T, 2), dtype=np.bool_)},
+        )
+
+    # 5. REV-2: motion_contract.load_canonical_motion() strictly rejects legacy v2, pickled arrays,
+    #    missing/float schema_version, and bool foot_contact_prob in .npz
     with pytest.raises(ValueError, match="Only native CanonicalMotion v3 is supported"):
         mc.load_canonical_motion(p_body)
 
@@ -211,13 +229,29 @@ def test_fuse_body_hands_smpl22_fk_to_v3_and_v2_loader_fail_closed(tmp_path: Pat
     with pytest.raises(ValueError, match="Object arrays cannot be loaded"):
         mc.load_canonical_motion(p_pickle)
 
-    p_bad_ver = tmp_path / "bad_schema_version.npz"
     with np.load(p_out, allow_pickle=False) as z_ok:
-        bad_payload = {k: z_ok[k] for k in z_ok.files}
-    bad_payload["schema_version"] = np.asarray("2.0-lifted")
-    np.savez_compressed(p_bad_ver, **bad_payload)
+        ok_payload = {k: z_ok[k] for k in z_ok.files}
+
+    p_bad_ver = tmp_path / "bad_schema_version.npz"
+    np.savez_compressed(p_bad_ver, **{**ok_payload, "schema_version": np.asarray("2.0-lifted")})
     with pytest.raises(ValueError, match="schema_version"):
         mc.load_canonical_motion(p_bad_ver)
+
+    p_missing_ver = tmp_path / "missing_schema_version.npz"
+    no_sv_payload = {k: v for k, v in ok_payload.items() if k != "schema_version"}
+    np.savez_compressed(p_missing_ver, **no_sv_payload)
+    with pytest.raises(ValueError, match="schema_version"):
+        mc.load_canonical_motion(p_missing_ver)
+
+    p_float_ver = tmp_path / "float_schema_version.npz"
+    np.savez_compressed(p_float_ver, **{**ok_payload, "schema_version": np.asarray(3.0, dtype=np.float32)})
+    with pytest.raises(ValueError, match="scalar string"):
+        mc.load_canonical_motion(p_float_ver)
+
+    p_bool_fc = tmp_path / "bool_foot_contact.npz"
+    np.savez_compressed(p_bool_fc, **{**ok_payload, "foot_contact_prob": np.ones((T, 2), dtype=np.bool_)})
+    with pytest.raises(ValueError, match="non-boolean"):
+        mc.load_canonical_motion(p_bool_fc)
 
 
 def test_soma77_hand_contract_orthogonality_and_curl(tmp_path: Path) -> None:
@@ -252,7 +286,7 @@ def test_soma77_hand_contract_orthogonality_and_curl(tmp_path: Path) -> None:
     out_npz = tmp_path / "gem_soma_v3.npz"
     mc.save_canonical_motion_v3(m_curled, out_npz)
     reloaded = mc.load_canonical_motion(out_npz)
-    assert reloaded.schema_version == mc.SCHEMA_VERSION_V3
+    assert reloaded.schema_version == mc.SCHEMA_VERSION
     assert reloaded.backend == "gem_soma"
     assert reloaded.source_skeleton == "somaskel77"
     assert reloaded.license_tier == "commercial_clean"
@@ -414,14 +448,39 @@ def test_extraction_backend_registry_and_flowhmr_config_preservation(tmp_path: P
     assert "--wrist-roi" not in cmds_cfg[1]
     assert cmds_cfg[1][cmds_cfg[1].index("--gvhmr-npz") + 1].endswith("thrust_flowhmr_latest_static_fk.npz")
 
-    # GemSomaBackend must reject non-bool string "false" for postprocess
+    # REV-4: FlowHMRWiLoRBackend validates extra_options through FlowHMRWiLoROptions
+    for bad_fh_opts in (
+        {"det_imgsz_max": True},
+        {"wrist_roi": "INVALID"},
+        {"bogus_opt": 123},
+    ):
+        with pytest.raises(ValueError):
+            fh.build_commands(
+                eb.ExtractionRequest(
+                    video_path=tmp_path / "v.mp4",
+                    out_dir=tmp_path / "out",
+                    extra_options=bad_fh_opts,
+                )
+            )
+
+    # GemSomaBackend validates extra_options through GemSomaOptions & emits --device consistently
     gem = reg.get("gem_soma", commercial_only=True)
+    cmds_gem = gem.build_commands(eb.ExtractionRequest(video_path=tmp_path / "v.mp4", out_dir=tmp_path / "out"))
+    assert "--device" in cmds_gem[0] and cmds_gem[0][cmds_gem[0].index("--device") + 1] == "cuda"
     with pytest.raises(ValueError, match="Expected boolean"):
         gem.build_commands(
             eb.ExtractionRequest(
                 video_path=tmp_path / "v.mp4",
                 out_dir=tmp_path / "out",
                 extra_options={"postprocess": "false"},
+            )
+        )
+    with pytest.raises(ValueError, match="Unknown"):
+        gem.build_commands(
+            eb.ExtractionRequest(
+                video_path=tmp_path / "v.mp4",
+                out_dir=tmp_path / "out",
+                extra_options={"bogus_gem": 1},
             )
         )
 
@@ -521,6 +580,15 @@ def register(registry):
     )
     assert p_bad.returncode != 0
     assert "Expected YAML mapping under `extraction.backends:`" in (p_bad.stderr + p_bad.stdout)
+
+    # REV-3: Falsy non-mapping YAML roots (`[]`, `false`, `0`) fail closed in load_extraction_config()
+    import run_extract as re_cli
+
+    for bad_root in ("[]\n", "false\n", "0\n"):
+        falsy_yaml = tmp_path / "falsy.yaml"
+        falsy_yaml.write_text(bad_root, encoding="utf-8")
+        with pytest.raises(ValueError, match="Expected YAML mapping"):
+            re_cli.load_extraction_config(str(falsy_yaml))
 
     # CLI --commercial-only blocks default flowhmr_wilor
     p_blocked = subprocess.run(
@@ -680,7 +748,7 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
 
     for p, expected_t in ((thrust_gem, 91), (leap_gem, 116)):
         m = mc.load_canonical_motion(p)
-        assert m.schema_version == mc.SCHEMA_VERSION_V3
+        assert m.schema_version == mc.SCHEMA_VERSION
         assert m.backend == "gem_soma"
         assert m.source_skeleton == "somaskel77"
         assert m.license_tier == "commercial_clean"

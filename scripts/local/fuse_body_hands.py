@@ -36,7 +36,9 @@ SMPL_WRIST_ANCHOR_IDS: tuple[int, int, int] = (0, 20, 21)  # Pelvis + L/R wrists
 SMPL_MIN_JOINTS_FOR_WRISTS = 21  # Minimum joint index needed to include L/R wrists (0..21)
 
 UNWRAP_NORM_EPS = 1e-6  # Minimum axis-angle norm before checking 2*pi sign flip
-VEC_NORM_EPS = 1e-6  # Unit-vector normalization floor for rotated hand axes
+VEC_NORM_EPS = mc.VEC_NORM_EPS  # Unit-vector normalization floor for rotated hand axes
+LEGACY_PRIOR_KEYS: tuple[str, ...] = ("video_jump_z_m", "video_staff_pitch_deg")
+CAMERA_METADATA_KEYS: tuple[str, ...] = ("cam_K", "cam_R_w2c", "cam_t_w2c", "cam_wh")
 
 # SMPL-22 parent indices: 0=Pelvis, 1..21=body_pose[0..20]
 SMPL22_PARENTS: tuple[int, ...] = (
@@ -151,6 +153,20 @@ def fuse_smpl_body_and_hands_to_v3(
     Returns `(motion, yaw_diag)` where `yaw_diag = (dyaw_deg, circ_std_deg)` when `hands_data`
     is provided, or `None` for body-only adaptation.
     """
+    legacy_body = [k for k in LEGACY_PRIOR_KEYS if k in body_data]
+    if legacy_body:
+        raise ValueError(
+            f"Unsupported legacy prior key(s) {legacy_body} in body NPZ; "
+            "use canonical `jump_z_m` / `weapon_pitch_deg` keys."
+        )
+    if hands_data is not None:
+        legacy_hands = [k for k in LEGACY_PRIOR_KEYS if k in hands_data]
+        if legacy_hands:
+            raise ValueError(
+                f"Unsupported legacy prior key(s) {legacy_hands} in hands NPZ; "
+                "use canonical `jump_z_m` / `weapon_pitch_deg` keys."
+            )
+
     fps_key_fh = "fps" if "fps" in body_data else ("mocap_framerate" if "mocap_framerate" in body_data else None)
     if fps_key_fh is None:
         raise ValueError("Body SMPL-H NPZ is missing both `fps` and `mocap_framerate`.")
@@ -239,9 +255,17 @@ def fuse_smpl_body_and_hands_to_v3(
         if "weapon_pitch_deg" in hands_data:
             weapon_pitch_deg = np.asarray(hands_data["weapon_pitch_deg"], dtype=np.float64)
         if "foot_contact_prob" in hands_data:
-            foot_contact_prob = np.asarray(hands_data["foot_contact_prob"], dtype=np.float64)
+            # Keep raw dtype so `mc.validate_canonical_motion()` rejects boolean arrays fail-closed.
+            foot_contact_prob = np.asarray(hands_data["foot_contact_prob"])
 
-        if all(k in hands_data for k in ("cam_K", "cam_R_w2c", "cam_t_w2c", "cam_wh")):
+        present_cam = [k for k in CAMERA_METADATA_KEYS if k in hands_data]
+        if present_cam and len(present_cam) != len(CAMERA_METADATA_KEYS):
+            missing_cam = [k for k in CAMERA_METADATA_KEYS if k not in hands_data]
+            raise ValueError(
+                f"Incomplete virtual camera metadata in hands NPZ: missing {missing_cam} "
+                f"(must specify all four of {list(CAMERA_METADATA_KEYS)} or none)."
+            )
+        if len(present_cam) == len(CAMERA_METADATA_KEYS):
             R_w2c_gv = np.asarray(hands_data["cam_R_w2c"], dtype=np.float64)
             t_w2c_gv = np.asarray(hands_data["cam_t_w2c"], dtype=np.float64).reshape(3)
             # Align camera from GVHMR/hands world -> FlowHMR body world: p_fh = R_align @ p_gv + d_t
@@ -274,7 +298,7 @@ def fuse_smpl_body_and_hands_to_v3(
             cam_K = np.asarray(hands_data["cam_K"], dtype=np.float64)
             cam_R_w2c = R_w2c_fh
             cam_t_w2c = t_w2c_fh
-            cam_wh = mc._parse_cam_wh(hands_data["cam_wh"], context="hands_npz")
+            cam_wh = mc.parse_cam_wh(hands_data["cam_wh"], context="hands_npz")
 
     has_hands = hands_data is not None and (palm_normal_world is not None or hand_conf is not None)
     motion = mc.CanonicalMotion(
@@ -283,7 +307,7 @@ def fuse_smpl_body_and_hands_to_v3(
         joint_pos_world=joint_pos_world,
         root_transl=tr,
         fps=fps_out,
-        schema_version=mc.SCHEMA_VERSION_V3,
+        schema_version=mc.SCHEMA_VERSION,
         backend="flowhmr_wilor" if has_hands else "flowhmr",
         source_skeleton="smplh",
         license_tier="research_noncommercial",
@@ -301,6 +325,8 @@ def fuse_smpl_body_and_hands_to_v3(
         cam_wh=cam_wh,
     )
     mc.validate_canonical_motion(motion)
+    if motion.foot_contact_prob is not None:
+        motion.foot_contact_prob = np.asarray(motion.foot_contact_prob, dtype=np.float64)
     return motion, yaw_diag
 
 

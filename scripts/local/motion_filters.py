@@ -29,25 +29,26 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+import contract_schemas as cs
 import motion_contract as mc
 
 DEFAULT_DENOISE_MODE = "adaptive"
-DEFAULT_SMOOTH_SIGMA = 1.2  # Default fixed-sigma Gaussian width (frames)
+DEFAULT_SMOOTH_SIGMA = mc.DEFAULT_SMOOTH_SIGMA  # Default fixed-sigma Gaussian width (frames)
 DEFAULT_TAU_STILL_S = 0.08
 DEFAULT_TAU_FAST_S = 0.015
 DEFAULT_V_REF_MPS = 0.5
 DEFAULT_VEL_SMOOTH_S = 0.03
-MAX_TAU_S = 2.0
+MAX_TAU_S = cs.MAX_SMOOTH_TAU_S
 _ROT_LEVER_ARM_M = 0.4
 
-MIN_SMOOTH_SIGMA = 0.05  # Below this sigma, fixed Gaussian smoothing is a no-op
-MIN_SMOOTH_FRAMES = 5  # Minimum clip length required for fixed Gaussian smoothing
-GAUSSIAN_RADIUS_SIGMAS = 3.0  # Gaussian kernel truncation radius in sigma units
+MIN_SMOOTH_SIGMA = mc.MIN_SMOOTH_SIGMA  # Below this sigma, fixed Gaussian smoothing is a no-op
+MIN_SMOOTH_FRAMES = mc.MIN_SMOOTH_FRAMES  # Minimum clip length required for fixed Gaussian smoothing
+GAUSSIAN_RADIUS_SIGMAS = mc.GAUSSIAN_RADIUS_SIGMAS  # Gaussian kernel truncation radius in sigma units
 TAU_ORDER_TOL = 1e-12  # Floating-point tolerance when comparing tau_fast_s <= tau_still_s
 QUAT_NORM_EPS = 1e-8  # Antipodal cancellation fallback threshold for smoothed quaternions
 DENOM_EPS = 1e-12  # Numerical floor for division denominators
 ACTIVE_SIGMA_EPS = 1e-4  # Minimum per-frame adaptive sigma considered active
-SO3_VALIDATION_TOL = 1e-2  # Maximum allowed SO(3) / unit-quaternion consistency error
+SO3_VALIDATION_TOL = mc.SO3_ORTH_TOL  # Maximum allowed SO(3) / unit-quaternion consistency error
 
 
 @dataclass(frozen=True)

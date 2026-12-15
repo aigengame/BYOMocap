@@ -27,19 +27,9 @@ from motion_contract import VALID_LICENSE_TIERS, load_canonical_motion  # noqa: 
 
 VALID_CAMERA_MODES = cs.VALID_CAMERA_MODES
 GEM_SOMA_NATIVE_FPS = 30.0  # Native operating frame rate of NVIDIA GEM-X (GEM-SOMA)
-PLUGIN_HASH_HEX_LEN = 12  # Short SHA-256 hex digest length for unique dynamic plugin module names
+PLUGIN_HASH_HEX_LEN = cs.PLUGIN_HASH_HEX_LEN
 
-_DEFAULT_FLOWHMR_OPTS = cs.FlowHMRWiLoROptions()
-_DEFAULT_GEM_SOMA_OPTS = cs.GemSomaOptions()
 _DEFAULT_WILOR_CFG = cs.WiLoRHandsConfig()
-
-
-def _parse_strict_bool(value: Any, *, key: str, default: bool) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    raise ValueError(f"Expected boolean for extraction option `{key}`, got {type(value).__name__}: {value!r}")
 
 
 @dataclass(frozen=True)
@@ -135,12 +125,8 @@ class FlowHMRWiLoRBackend:
 
     def _artifact_paths(self, req: ExtractionRequest) -> dict[str, Path]:
         od = req.out_dir.resolve()
-        use_latest = _parse_strict_bool(
-            req.extra_options.get("use_latest"),
-            key="use_latest",
-            default=_DEFAULT_FLOWHMR_OPTS.use_latest,
-        )
-        body_variant = "latest" if use_latest else "base"
+        opts = cs.FlowHMRWiLoROptions.from_dict(req.extra_options)
+        body_variant = "latest" if opts.use_latest else "base"
         return {
             "flowhmr_dir": od / "flowhmr",
             "body_fk_npz": od / "flowhmr" / f"{req.tag}_flowhmr_{body_variant}_static_fk.npz",
@@ -157,18 +143,8 @@ class FlowHMRWiLoRBackend:
                 "`run_flowhmr_extract.py` executes FlowHMR in static-camera mode."
             )
         py = _resolve_python(request.python_exe)
+        opts = cs.FlowHMRWiLoROptions.from_dict(request.extra_options)
         paths = self._artifact_paths(request)
-        opts = request.extra_options
-        also_latest = _parse_strict_bool(
-            opts.get("also_latest"),
-            key="also_latest",
-            default=_DEFAULT_FLOWHMR_OPTS.also_latest,
-        )
-        use_latest = _parse_strict_bool(
-            opts.get("use_latest"),
-            key="use_latest",
-            default=_DEFAULT_FLOWHMR_OPTS.use_latest,
-        )
 
         cmd_body = [
             py,
@@ -179,12 +155,12 @@ class FlowHMRWiLoRBackend:
         ]
         if request.work_dir:
             cmd_body.extend(["--work-dir", request.work_dir])
-        if also_latest or use_latest:
+        if opts.also_latest or opts.use_latest:
             cmd_body.append("--also-latest")
-        if opts.get("smplh_npz"):
-            cmd_body.extend(["--smplh-npz", str(opts["smplh_npz"])])
-        if opts.get("drive_root"):
-            cmd_body.extend(["--drive-root", str(opts["drive_root"])])
+        if opts.smplh_npz is not None:
+            cmd_body.extend(["--smplh-npz", opts.smplh_npz])
+        if opts.drive_root is not None:
+            cmd_body.extend(["--drive-root", opts.drive_root])
 
         cmd_hands = [
             py,
@@ -198,16 +174,16 @@ class FlowHMRWiLoRBackend:
             cmd_hands.extend(["--config", request.config_path])
         # Only forward CLI overrides when explicitly specified in extra_options (or when no --config is given)
         # so `--config`'s `wilor_hands:` section is never silently clobbered.
-        if "det_imgsz" in opts:
-            cmd_hands.extend(["--det-imgsz", str(opts["det_imgsz"])])
+        if opts.det_imgsz is not None:
+            cmd_hands.extend(["--det-imgsz", str(opts.det_imgsz)])
         elif not request.config_path:
             cmd_hands.extend(["--det-imgsz", str(_DEFAULT_WILOR_CFG.det_imgsz)])
-        if "det_imgsz_max" in opts:
-            cmd_hands.extend(["--det-imgsz-max", str(int(opts["det_imgsz_max"]))])
+        if opts.det_imgsz_max is not None:
+            cmd_hands.extend(["--det-imgsz-max", str(opts.det_imgsz_max)])
         elif not request.config_path:
             cmd_hands.extend(["--det-imgsz-max", str(_DEFAULT_WILOR_CFG.det_imgsz_max)])
-        if "wrist_roi" in opts:
-            cmd_hands.extend(["--wrist-roi", str(opts["wrist_roi"])])
+        if opts.wrist_roi is not None:
+            cmd_hands.extend(["--wrist-roi", opts.wrist_roi])
         elif not request.config_path:
             cmd_hands.extend(["--wrist-roi", _DEFAULT_WILOR_CFG.wrist_roi])
 
@@ -284,12 +260,7 @@ class GemSomaBackend:
             )
         py = _resolve_python(request.python_exe)
         paths = self._artifact_paths(request)
-        opts = request.extra_options
-        postprocess = _parse_strict_bool(
-            opts.get("postprocess"),
-            key="postprocess",
-            default=_DEFAULT_GEM_SOMA_OPTS.postprocess,
-        )
+        opts = cs.GemSomaOptions.from_dict(request.extra_options)
 
         runner = REPO_ROOT / "scripts/colab/run_gem_soma_extract.py"
         cmd = [
@@ -302,19 +273,18 @@ class GemSomaBackend:
         ]
         if request.work_dir:
             cmd.extend(["--work-dir", request.work_dir])
-        if opts.get("drive_root"):
-            cmd.extend(["--drive-root", str(opts["drive_root"])])
-        if opts.get("remote"):
-            cmd.extend(["--remote", str(opts["remote"])])
-        if opts.get("rclone_conf"):
-            cmd.extend(["--rclone-conf", str(opts["rclone_conf"])])
-        if opts.get("soma_assets"):
-            cmd.extend(["--soma-assets", str(opts["soma_assets"])])
-        if opts.get("gem_config"):
-            cmd.extend(["--gem-config", str(opts["gem_config"])])
-        cmd.append("--postprocess" if postprocess else "--no-postprocess")
-        if opts.get("device"):
-            cmd.extend(["--device", str(opts["device"])])
+        if opts.drive_root is not None:
+            cmd.extend(["--drive-root", opts.drive_root])
+        if opts.remote is not None:
+            cmd.extend(["--remote", opts.remote])
+        if opts.rclone_conf is not None:
+            cmd.extend(["--rclone-conf", opts.rclone_conf])
+        if opts.soma_assets is not None:
+            cmd.extend(["--soma-assets", opts.soma_assets])
+        if opts.gem_config is not None:
+            cmd.extend(["--gem-config", opts.gem_config])
+        cmd.append("--postprocess" if opts.postprocess else "--no-postprocess")
+        cmd.extend(["--device", opts.device])
         return [cmd]
 
     def extract(self, request: ExtractionRequest, *, dry_run: bool = False) -> ExtractionResult:

@@ -29,12 +29,15 @@ if _MOTION_CONTRACT_DIR not in sys.path:
 
 from contract_schemas import (
     CANONICAL_JOINT_NAMES as CANONICAL_JOINT_NAMES,
-    SCHEMA_VERSION_V3 as SCHEMA_VERSION_V3,
+    CANONICAL_MOTION_SCHEMA_VERSION as SCHEMA_VERSION,
+    FINGER_CURL_OFFSET_DEG as FINGER_CURL_OFFSET_DEG,
+    FINGER_CURL_SPAN_DEG as FINGER_CURL_SPAN_DEG,
+    NUM_FINGERS as NUM_FINGERS,
     VALID_LICENSE_TIERS as VALID_LICENSE_TIERS,
 )
 
 # ---------------------------------------------------------------------------
-# Numeric Constants & Policy Defaults (Tier 1 / Tier 2)
+# Numeric Constants & Policy Defaults (Category 3)
 # ---------------------------------------------------------------------------
 
 RODRIGUES_NORM_EPS = 1e-8  # Axis-angle norm floor to avoid 0/0 near identity
@@ -48,14 +51,11 @@ MIN_SMOOTH_FRAMES = 5  # Minimum sequence length required to apply Gaussian smoo
 GAUSSIAN_RADIUS_SIGMAS = 3.0  # Gaussian kernel truncation half-width in sigma units
 SMOOTHSTEP_CUBIC_COEFF = 3.0  # C1 Hermite smoothstep coefficient in u^2 * (3 - 2u)
 
-NUM_FINGERS = 5  # Per-hand finger curl channel count: [thumb, index, middle, ring, pinky]
 SO3_ORTH_TOL = 1e-2  # Maximum allowed |R^T R - I| error for stored float32 SO(3) matrices
 CAM_INTRINSICS_TOL = 1e-3  # Tolerance for zero-skew & homogeneous bottom row of pinhole cam_K
 
 MAX_MISSING_JOINTS_PREVIEW = 8  # Maximum missing SOMA hand joint names shown in error message
 HAND_SEGMENT_MIN_M = 1e-3  # Minimum 3D palm/metacarpal segment length (m) for valid hand frame
-FINGER_CURL_OFFSET_DEG = 15.0  # Resting two-joint bend offset (deg) mapped to curl = 0.0
-FINGER_CURL_SPAN_DEG = 145.0  # Full-flexion two-joint bend span (deg) mapped to curl = 1.0
 DEFAULT_SOMA_FPS = 30.0  # Default frame rate for SOMA-77 sequences
 
 DEFAULT_FOOT_CONTACT_LOW = 0.25  # Foot-contact probability lower smoothstep ramp threshold
@@ -175,7 +175,7 @@ class CanonicalMotion:
     joint_pos_world: np.ndarray  # (T, J, 3) world positions in meters
     root_transl: np.ndarray  # (T, 3) root translation in meters
     fps: float
-    schema_version: str = SCHEMA_VERSION_V3
+    schema_version: str = SCHEMA_VERSION
     backend: str = "unknown"
     source_skeleton: str = "canonical22"
     license_tier: str = "unknown"
@@ -368,9 +368,9 @@ def _normalize_vec(v: np.ndarray, fallback: tuple[float, float, float]) -> np.nd
 
 def validate_canonical_motion(motion: CanonicalMotion) -> None:
     """Validate shapes, required joints, schema version, finiteness, and full-sequence SO(3) orthonormality."""
-    if motion.schema_version != SCHEMA_VERSION_V3:
+    if not isinstance(motion.schema_version, str) or motion.schema_version != SCHEMA_VERSION:
         raise ValueError(
-            f"CanonicalMotion requires schema_version={SCHEMA_VERSION_V3!r}, got {motion.schema_version!r}."
+            f"CanonicalMotion requires schema_version={SCHEMA_VERSION!r}, got {motion.schema_version!r}."
         )
     T = motion.num_frames
     J = motion.num_joints
@@ -490,7 +490,7 @@ def save_canonical_motion_v3(motion: CanonicalMotion, out_npz: str | Path) -> Pa
     out_p = Path(out_npz)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
-        "schema_version": np.asarray(SCHEMA_VERSION_V3),
+        "schema_version": np.asarray(SCHEMA_VERSION),
         "backend": np.asarray(motion.backend),
         "source_skeleton": np.asarray(motion.source_skeleton),
         "license_tier": np.asarray(motion.license_tier),
@@ -533,13 +533,22 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
     with np.load(p, allow_pickle=False) as raw_npz:
         data = {k: raw_npz[k] for k in raw_npz.files}
 
-    required_keys = ("joint_rot_world", "joint_pos_world", "joint_names", "root_transl", "fps")
+    required_keys = ("schema_version", "joint_rot_world", "joint_pos_world", "joint_names", "root_transl", "fps")
     missing_keys = [k for k in required_keys if k not in data]
     if missing_keys:
         raise ValueError(
             f"Unsupported or incomplete motion NPZ in {p}: missing required CanonicalMotion v3 key(s) "
             f"{missing_keys} (got keys={sorted(data.keys())}). Only native CanonicalMotion v3 is supported."
         )
+
+    raw_sv = np.asarray(data["schema_version"])
+    if raw_sv.dtype.kind not in ("U", "S") or raw_sv.size != 1:
+        raise ValueError(
+            f"CanonicalMotion `schema_version` in {p} must be a scalar string equal to {SCHEMA_VERSION!r}, "
+            f"got dtype={raw_sv.dtype}, shape={raw_sv.shape}."
+        )
+    sv_item = raw_sv.item()
+    schema_version = sv_item.decode("utf-8") if isinstance(sv_item, bytes) else str(sv_item)
 
     joint_names = tuple(str(x) for x in np.asarray(data["joint_names"]).tolist())
 
@@ -549,7 +558,8 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
     def _opt_arr(key: str) -> np.ndarray | None:
         return np.asarray(data[key], dtype=np.float64) if key in data else None
 
-    cam_wh_val = _parse_cam_wh(data["cam_wh"], context=str(p)) if "cam_wh" in data else None
+    cam_wh_val = parse_cam_wh(data["cam_wh"], context=str(p)) if "cam_wh" in data else None
+    raw_fc = np.asarray(data["foot_contact_prob"]) if "foot_contact_prob" in data else None
 
     motion = CanonicalMotion(
         joint_names=joint_names,
@@ -557,7 +567,7 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
         joint_pos_world=np.asarray(data["joint_pos_world"], dtype=np.float64),
         root_transl=np.asarray(data["root_transl"], dtype=np.float64),
         fps=float(np.asarray(data["fps"]).ravel()[0]),
-        schema_version=_opt_str("schema_version", SCHEMA_VERSION_V3),
+        schema_version=schema_version,
         backend=_opt_str("backend", "unknown"),
         source_skeleton=_opt_str("source_skeleton", "canonical22"),
         license_tier=_opt_str("license_tier", "unknown"),
@@ -568,7 +578,7 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
         finger_curl=_opt_arr("finger_curl"),
         jump_z_m=_opt_arr("jump_z_m"),
         weapon_pitch_deg=_opt_arr("weapon_pitch_deg"),
-        foot_contact_prob=_opt_arr("foot_contact_prob"),
+        foot_contact_prob=raw_fc,
         cam_K=_opt_arr("cam_K"),
         cam_R_w2c=_opt_arr("cam_R_w2c"),
         cam_t_w2c=_opt_arr("cam_t_w2c"),
@@ -576,6 +586,8 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
         native_sidecar_path=_opt_str("native_sidecar_path", ""),
     )
     validate_canonical_motion(motion)
+    if motion.foot_contact_prob is not None:
+        motion.foot_contact_prob = np.asarray(motion.foot_contact_prob, dtype=np.float64)
     return motion
 
 
@@ -739,7 +751,7 @@ def soma77_to_canonical_v3(
         joint_pos_world=P_sel,
         root_transl=root_transl,
         fps=float(fps),
-        schema_version=SCHEMA_VERSION_V3,
+        schema_version=SCHEMA_VERSION,
         backend=backend,
         source_skeleton="somaskel77",
         license_tier=license_tier,
@@ -789,7 +801,7 @@ class BlenderCameraPose:
     height: int
 
 
-def _parse_cam_wh(raw: Any, *, context: str = "") -> tuple[int, int]:
+def parse_cam_wh(raw: Any, *, context: str = "") -> tuple[int, int]:
     """Validate and parse `cam_wh` as a `(width, height)` pair of positive integers (rejecting bools/floats)."""
     arr = np.asarray(raw)
     if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):

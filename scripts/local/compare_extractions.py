@@ -25,7 +25,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import motion_contract as mc  # noqa: E402
 
 # ---------------------------------------------------------------------------
-# Telemetry Unit & Percentile Constants (Tier 1 / Tier 2)
+# Telemetry Unit & Percentile Constants (Category 3)
 # ---------------------------------------------------------------------------
 
 EDGE_WINDOW_MAX_FRAMES = 8  # Max start/end frame window used for median floor-drift comparison

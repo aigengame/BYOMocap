@@ -54,14 +54,37 @@ DEFAULT_BODY_CTRL_PREFIX = "CTRL-"
 DEFAULT_FINGER_CTRL_PREFIX = "CTRL-"
 DEFAULT_DEF_PREFIX = "DEF-"
 
-# Domain 2 CanonicalMotion v3, Extraction & Prior Policy Constants (SSOT)
-SCHEMA_VERSION_V3 = "3.0"
+# Domain 2 CanonicalMotion, Extraction & Prior Policy Constants (SSOT)
+CANONICAL_MOTION_SCHEMA_VERSION = "3.0"
 VALID_LICENSE_TIERS: frozenset[str] = frozenset({"commercial_clean", "research_noncommercial"})
 VALID_CAMERA_MODES: frozenset[str] = frozenset({"static", "dynamic"})
 VALID_WRIST_ROI_MODES: frozenset[str] = frozenset({"off", "fallback", "always"})
 VALID_DET_IMGSZ_AUTO_SPECS: frozenset[str] = frozenset({"auto", "adaptive", "native"})
 VALID_WEAPON_PRIOR_FACING_MODES: tuple[str, ...] = ("left", "right")
 VALID_WEAPON_PRIOR_INIT_SIGNS: tuple[str, ...] = ("forward", "backward")
+
+# Recognized top-level YAML sections in `configs/pipeline.example.yaml`
+PIPELINE_CONFIG_SECTIONS: frozenset[str] = frozenset(
+    {
+        "drive_cache",
+        "orchestrator",
+        "video_generation",
+        "super_resolution",
+        "extraction",
+        "body_mocap",
+        "wilor_hands",
+        "retarget",
+    }
+)
+
+# Shared Domain 2 numerical / plumbing constants (single SSOT across Domain 2 modules)
+NUM_FINGERS = 5  # Per-hand finger curl channel count: [thumb, index, middle, ring, pinky]
+FINGER_CURL_OFFSET_DEG = 15.0  # Resting two-joint bend offset (deg) mapped to curl = 0.0
+FINGER_CURL_SPAN_DEG = 145.0  # Full-flexion two-joint bend span (deg) mapped to curl = 1.0
+MAX_SMOOTH_TAU_S = 2.0  # Upper safety cap (seconds) on physical temporal smoothing time constants
+FPS_PROBE_MIN = 1.0  # Minimum plausible container FPS accepted by video header probes
+FPS_PROBE_MAX = 240.0  # Maximum plausible container FPS accepted by video header probes
+PLUGIN_HASH_HEX_LEN = 12  # Short SHA-256 hex digest length for unique dynamic plugin module names
 
 DEFAULT_EXTRACTION_BACKEND = "flowhmr_wilor"
 DEFAULT_CAMERA_MODE = "static"
@@ -89,7 +112,7 @@ DEFAULT_WEAPON_PRIOR_FACING = "left"
 DEFAULT_WEAPON_PRIOR_INIT_SIGN = "forward"
 DEFAULT_WEAPON_PRIOR_FPS = 24.0
 DEFAULT_WEAPON_PRIOR_SMOOTH_TAU_S = 0.04
-DEFAULT_WEAPON_PRIOR_MAX_TAU_S = 2.0
+DEFAULT_WEAPON_PRIOR_MAX_TAU_S = MAX_SMOOTH_TAU_S
 DEFAULT_WEAPON_PRIOR_PITCH_OFFSET_DEG = 0.0
 DEFAULT_WEAPON_PRIOR_DOWNSAMPLE = 2
 DEFAULT_WEAPON_PRIOR_MIN_CONF = 0.15
@@ -827,7 +850,7 @@ def coerce_rig_profile(
 
 def _validate_strict_bool(val: Any, field_name: str) -> bool:
     if not isinstance(val, bool):
-        raise ValueError(f"{field_name} must be a boolean, got {type(val).__name__}: {val!r}")
+        raise ValueError(f"Expected boolean for `{field_name}`, got {type(val).__name__}: {val!r}")
     return val
 
 
@@ -921,29 +944,15 @@ class FlowHMRWiLoROptions:
             raise ValueError(
                 f"Expected mapping under `extraction.backends.flowhmr_wilor:`{ctx}, got {type(raw).__name__}"
             )
-        allowed = {f.name for f in fields(cls)}
-        unknown = sorted(set(raw.keys()) - allowed)
-        if unknown:
-            raise ValueError(f"Unknown `extraction.backends.flowhmr_wilor` key(s){ctx}: {unknown}")
-        also_latest = (
-            _validate_strict_bool(raw["also_latest"], f"extraction.backends.flowhmr_wilor.also_latest{ctx}")
-            if "also_latest" in raw and raw["also_latest"] is not None
-            else False
-        )
-        use_latest = (
-            _validate_strict_bool(raw["use_latest"], f"extraction.backends.flowhmr_wilor.use_latest{ctx}")
-            if "use_latest" in raw and raw["use_latest"] is not None
-            else False
-        )
-        return cls(
-            also_latest=also_latest,
-            use_latest=use_latest,
-            smplh_npz=raw.get("smplh_npz"),
-            drive_root=raw.get("drive_root"),
-            det_imgsz=raw.get("det_imgsz"),
-            det_imgsz_max=raw.get("det_imgsz_max"),
-            wrist_roi=raw.get("wrist_roi"),
-        )
+        _check_unknown_keys(raw, _field_names(cls), "extraction.backends.flowhmr_wilor", source)
+        kwargs: dict[str, Any] = {}
+        for key in ("also_latest", "use_latest"):
+            if key in raw:
+                kwargs[key] = _validate_strict_bool(raw[key], f"extraction.backends.flowhmr_wilor.{key}{ctx}")
+        for key in ("smplh_npz", "drive_root", "det_imgsz", "det_imgsz_max", "wrist_roi"):
+            if key in raw:
+                kwargs[key] = raw[key]
+        return cls(**kwargs)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -988,32 +997,22 @@ class GemSomaOptions:
             return cls()
         if not isinstance(raw, Mapping):
             raise ValueError(f"Expected mapping under `extraction.backends.gem_soma:`{ctx}, got {type(raw).__name__}")
-        allowed = {f.name for f in fields(cls)}
-        unknown = sorted(set(raw.keys()) - allowed)
-        if unknown:
-            raise ValueError(f"Unknown `extraction.backends.gem_soma` key(s){ctx}: {unknown}")
-        postprocess = (
-            _validate_strict_bool(raw["postprocess"], f"extraction.backends.gem_soma.postprocess{ctx}")
-            if "postprocess" in raw and raw["postprocess"] is not None
-            else True
-        )
-        if "device" in raw and raw["device"] is not None:
+        _check_unknown_keys(raw, _field_names(cls), "extraction.backends.gem_soma", source)
+        kwargs: dict[str, Any] = {}
+        if "postprocess" in raw:
+            kwargs["postprocess"] = _validate_strict_bool(
+                raw["postprocess"], f"extraction.backends.gem_soma.postprocess{ctx}"
+            )
+        if "device" in raw:
             if not isinstance(raw["device"], str) or not raw["device"].strip():
                 raise ValueError(
                     f"extraction.backends.gem_soma.device{ctx} must be a non-empty string, got {raw['device']!r}"
                 )
-            device = raw["device"].strip()
-        else:
-            device = DEFAULT_GEM_SOMA_DEVICE
-        return cls(
-            postprocess=postprocess,
-            device=device,
-            drive_root=raw.get("drive_root"),
-            remote=raw.get("remote"),
-            rclone_conf=raw.get("rclone_conf"),
-            soma_assets=raw.get("soma_assets"),
-            gem_config=raw.get("gem_config"),
-        )
+            kwargs["device"] = raw["device"].strip()
+        for key in ("drive_root", "remote", "rclone_conf", "soma_assets", "gem_config"):
+            if key in raw:
+                kwargs[key] = raw[key]
+        return cls(**kwargs)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -1072,46 +1071,61 @@ class ExtractionConfig:
             raise ValueError(f"Expected YAML mapping under `extraction:`{ctx}, got {type(raw).__name__}")
         _check_unknown_keys(raw, frozenset({"backend", "camera_mode", "backends"}), "extraction", source)
 
-        raw_backend = raw.get("backend")
-        if raw_backend is None or (isinstance(raw_backend, str) and not raw_backend.strip()):
-            backend = DEFAULT_EXTRACTION_BACKEND
-        elif isinstance(raw_backend, str):
+        if "backend" in raw:
+            raw_backend = raw["backend"]
+            if not isinstance(raw_backend, str) or not raw_backend.strip():
+                raise ValueError(f"`extraction.backend`{ctx} must be a non-empty string, got {raw_backend!r}")
             backend = raw_backend.strip()
         else:
-            raise ValueError(f"`extraction.backend`{ctx} must be a string, got {type(raw_backend).__name__}")
+            backend = DEFAULT_EXTRACTION_BACKEND
 
-        raw_cam = raw.get("camera_mode")
-        if raw_cam is None or (isinstance(raw_cam, str) and not raw_cam.strip()):
-            camera_mode = DEFAULT_CAMERA_MODE
-        elif isinstance(raw_cam, str):
+        if "camera_mode" in raw:
+            raw_cam = raw["camera_mode"]
+            if not isinstance(raw_cam, str) or not raw_cam.strip():
+                raise ValueError(f"`extraction.camera_mode`{ctx} must be a non-empty string, got {raw_cam!r}")
             camera_mode = raw_cam.strip()
         else:
-            raise ValueError(f"`extraction.camera_mode`{ctx} must be a string, got {type(raw_cam).__name__}")
+            camera_mode = DEFAULT_CAMERA_MODE
 
-        raw_backends = raw.get("backends")
-        if raw_backends is None:
-            backends_map: Mapping[str, Any] = {}
-        elif isinstance(raw_backends, Mapping):
-            backends_map = raw_backends
+        if "backends" in raw:
+            raw_backends = raw["backends"]
+            if not isinstance(raw_backends, Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `extraction.backends:`{ctx}, got {type(raw_backends).__name__}"
+                )
+            backends_map: Mapping[str, Any] = raw_backends
         else:
-            raise ValueError(
-                f"Expected YAML mapping under `extraction.backends:`{ctx}, got {type(raw_backends).__name__}"
-            )
+            backends_map = {}
 
-        fh_opts = FlowHMRWiLoROptions.from_dict(backends_map.get("flowhmr_wilor"), source=source)
-        gs_opts = GemSomaOptions.from_dict(backends_map.get("gem_soma"), source=source)
+        if "flowhmr_wilor" in backends_map:
+            if not isinstance(backends_map["flowhmr_wilor"], Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `extraction.backends.flowhmr_wilor:`{ctx}, "
+                    f"got {type(backends_map['flowhmr_wilor']).__name__}"
+                )
+            fh_opts = FlowHMRWiLoROptions.from_dict(backends_map["flowhmr_wilor"], source=source)
+        else:
+            fh_opts = FlowHMRWiLoROptions()
+
+        if "gem_soma" in backends_map:
+            if not isinstance(backends_map["gem_soma"], Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `extraction.backends.gem_soma:`{ctx}, "
+                    f"got {type(backends_map['gem_soma']).__name__}"
+                )
+            gs_opts = GemSomaOptions.from_dict(backends_map["gem_soma"], source=source)
+        else:
+            gs_opts = GemSomaOptions()
+
         plugin_backends: dict[str, Mapping[str, Any]] = {}
         for bk, bv in backends_map.items():
             if bk in ("flowhmr_wilor", "gem_soma"):
                 continue
-            if bv is None:
-                plugin_backends[bk] = {}
-            elif isinstance(bv, Mapping):
-                plugin_backends[bk] = dict(bv)
-            else:
+            if not isinstance(bv, Mapping):
                 raise ValueError(
                     f"Expected YAML mapping under `extraction.backends.{bk}:`{ctx}, got {type(bv).__name__}"
                 )
+            plugin_backends[bk] = dict(bv)
 
         return cls(
             backend=backend,
@@ -1213,8 +1227,29 @@ class WiLoRHandsConfig:
             raise ValueError(f"Expected mapping under `wilor_hands:`{ctx}, got {type(raw).__name__}")
         valid_keys = _field_names(cls)
         _check_unknown_keys(raw, valid_keys, "wilor_hands", source)
-        kwargs = {k: v for k, v in raw.items() if v is not None}
-        return cls(**kwargs)
+        return cls(**dict(raw))
+
+    @classmethod
+    def from_pipeline_dict(cls, raw: Any, *, source: str = "") -> WiLoRHandsConfig:
+        """Load `WiLoRHandsConfig` from either a full pipeline config or a flat WiLoR config mapping.
+
+        - Fails closed on non-mapping root payloads (lists, scalars, booleans).
+        - When `wilor_hands` is present, validates that exact section (failing closed on `null`/non-dict).
+        - When `wilor_hands` is absent, returns defaults if `raw` is empty or contains only recognized
+          top-level pipeline sections (e.g. an extraction-only YAML forwarded by `run_extract.py`);
+          otherwise validates `raw` as a flat `WiLoRHandsConfig` dict (failing closed on typos).
+        """
+        ctx = f" in {source}" if source else ""
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected YAML/JSON mapping{ctx}, got {type(raw).__name__}")
+        if "wilor_hands" in raw:
+            sec = raw["wilor_hands"]
+            if not isinstance(sec, Mapping):
+                raise ValueError(f"Expected mapping under `wilor_hands:`{ctx}, got {type(sec).__name__}")
+            return cls.from_dict(sec, source=source)
+        if not raw or set(raw.keys()).issubset(PIPELINE_CONFIG_SECTIONS):
+            return cls()
+        return cls.from_dict(raw, source=source)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1294,8 +1329,7 @@ class WeaponPriorConfig:
         if not isinstance(raw, Mapping):
             raise ValueError(f"Expected mapping for WeaponPriorConfig{ctx}, got {type(raw).__name__}")
         _check_unknown_keys(raw, _field_names(cls), "weapon_prior", source)
-        kwargs = {k: v for k, v in raw.items() if v is not None}
-        return cls(**kwargs)
+        return cls(**dict(raw))
 
     def to_dict(self) -> dict[str, Any]:
         return {

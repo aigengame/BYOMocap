@@ -45,27 +45,32 @@ To avoid coupling pipeline responsibilities to specific hardware or cloud hosts,
    - FlowHMR's native SMPL-H hands fail on heavily occluded hands (palm-Y correlation `-0.30..+0.04`).
    - **Sequential Dependency**: `extract_wilor_hands.py` requires Step 4's body `.npz` (`--gvhmr-npz`) for 3D wrist positions (`joints_3d[t, 20/21]`) used in camera PnP and Pass-2 native-resolution wrist ROI cropping.
    - **Detector sweet spot**: Default YOLO `imgsz=640` downscales 1080p back to 360p; `imgsz=1920` triggers shoe/foot false positives. Capping adaptive `det_imgsz <= 1280` + two-pass **3D wrist-projected native-resolution ROI** raises hard-frame hand detection from `52.1% -> 100%` (thrust R) and `11.8% -> 78.5%` (leap slam).
-   - **Coordinate Alignment**: `fuse_body_hands.py` (pure NumPy, zero Blender dependency) unwraps axis-angles, resamples FlowHMR frames to match the WiLoR clip length `T`, and solves the exact world Y-yaw offset via circular mean `atan2(mean(sin), mean(cos))` (immune to `±180°` wrap flips) to rotate WiLoR palm/thumb/hand vectors into FlowHMR world coordinates, producing the standardized `motion_fullbody_v2.npz` contract.
+   - **Coordinate Alignment**: `fuse_body_hands.py` (pure NumPy, zero Blender dependency) unwraps axis-angles, resamples FlowHMR frames to match the WiLoR clip length `T`, runs exact SMPL-22 FK at the FlowHMR raw input boundary, and solves the exact world Y-yaw offset via circular mean `atan2(mean(sin), mean(cos))` (immune to `±180°` wrap flips) to rotate WiLoR palm/thumb/hand vectors and virtual camera metadata into FlowHMR world coordinates, emitting a native 22-joint `CanonicalMotion v3` `.npz` via `motion_contract.save_canonical_motion_v3()`.
 6. **Two-Pass Coupled Weapon-Hand IK + Automated Biomechanical QA (Gate-4) (`docs/RETARGET_AND_IK.md`, Domain 3 / Step 7)**
    - Breaks monocular weapon lever-arm amplification (`~2.1m weapon / 0.3m hand spacing`) by stabilizing the weapon rail on the action's gameplay plane while solving closed-loop 2-bone arm IK + 2-bone leg grounding IK + automated `G1/G2/G3` validation and animation-only (`--anims-out`) or decoupled (`--export-glb-dir`) `glTF 2.0` export in headless Blender.
 
-## 3. Unified Motion Contracts (`CanonicalMotion v3` & Legacy `motion_fullbody_v2.npz`)
+## 3. Unified Motion Contract (`CanonicalMotion v3`)
 
-Domain 3 (`scripts/local/retarget_coupled_ik.py`) consumes motions strictly through `scripts/local/motion_contract.py` (`load_canonical_motion()`), which supports:
+Domain 3 (`scripts/local/retarget_coupled_ik.py`) consumes motions strictly through `scripts/local/motion_contract.py` (`load_canonical_motion()`), which loads native 22-joint `CanonicalMotion v3` (`schema_version = "3.0"`, `allow_pickle=False`) and fails closed on legacy `v2` or non-`v3` schemas.
 
-1. **`CanonicalMotion v3` (`schema_version = "3.0"`, Recommended — Skeleton-Agnostic)**: Emitted by commercial-clean `gem_soma` (`run_gem_soma_extract.py`) and custom `--plugin` extractors. Stores 22 canonical Y-up world joint rotations `joint_rot_world (T, 22, 3, 3)` and positions `joint_pos_world (T, 22, 3)`, `root_transl (T, 3)`, provenance metadata (`backend`, `source_skeleton`, `license_tier`, `native_sidecar_path`), and optional world-space hand vectors (`palm_normal_world`, `thumb_axis_world`, `hand_fwd_world`, `hand_conf`, `finger_curl`). See [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) §2 for full schema and §4–§6 for the live Colab L4 `flowhmr_wilor` vs. `gem_soma` benchmarks.
-2. **Legacy `motion_fullbody_v2.npz` (Backward-Compatible)**: Emitted by `scripts/local/fuse_body_hands.py` and lifted transparently to `CanonicalMotion` in-memory via exact SMPL-22 FK:
+Both commercial-clean `gem_soma` (`run_gem_soma_extract.py`), research-default `flowhmr_wilor` (`fuse_body_hands.py`), and custom `--plugin` extractors emit the exact same skeleton-agnostic `CanonicalMotion v3` `.npz` schema:
 
 | Key | Shape | Coordinate System & Meaning |
 |---|---|---|
-| `global_orient` | `(T, 3)` | SMPL root axis-angle (Y-up, `+Y` up, `+Z` forward, `+X` left) |
-| `body_pose` | `(T, 21, 3)` | SMPL 21 body joint local axis-angles |
-| `transl` | `(T, 3)` | Root translation in meters (Y-up) |
-| `betas` | `(T, 10)` | SMPL shape parameters |
-| `joints_3d` | `(T, 24, 3)` | World 3D joint positions via exact SMPL-H FK |
-| `fps` | `(1,)` | Clip framerate propagated from the fused inputs |
-| `palm_normal_world` | `(T, 2, 3)` | WiLoR `[L, R]` unit palm normals rotated into FlowHMR world |
-| `thumb_axis_world` | `(T, 2, 3)` | WiLoR `[L, R]` unit thumb axes rotated into FlowHMR world |
-| `hand_fwd_world` | `(T, 2, 3)` | WiLoR `[L, R]` unit wrist-to-MCP vectors rotated into FlowHMR world |
-| `hand_conf` | `(T, 2)` | Per-frame `[L, R]` detection confidence `[0..1]` |
+| `schema_version` | scalar `str` | Fixed `"3.0"` (`contract_schemas.CANONICAL_MOTION_SCHEMA_VERSION`) |
+| `joint_names` | `(22,)` | Canonical 22-joint names (`CANONICAL_JOINT_NAMES`, strict parent-before-child) |
+| `joint_rot_world` | `(T, 22, 3, 3)` | Proper `SO(3)` world rotation matrices (`det = +1`) relative to neutral T-pose |
+| `joint_pos_world` | `(T, 22, 3)` | World 3D joint positions in meters (canonical Y-up: `+Y` up, `+Z` forward, `+X` left) |
+| `root_transl` | `(T, 3)` | Root translation in meters (Y-up) |
+| `fps` | `(1,)` | Clip framerate |
+| `backend` / `source_skeleton` / `license_tier` | scalar `str` | Extraction provenance & compliance tier metadata |
+| `palm_normal_world` | `(T, 2, 3)` | Optional `[L, R]` outward unit palm normals in canonical world space |
+| `thumb_axis_world` | `(T, 2, 3)` | Optional `[L, R]` transverse metacarpal unit axes (`pinky_MCP -> index_MCP`) |
+| `hand_fwd_world` | `(T, 2, 3)` | Optional `[L, R]` unit wrist-to-middle-MCP vectors |
+| `hand_conf` | `(T, 2)` | Optional per-frame `[L, R]` hand detection confidence `[0..1]` |
 | `finger_curl` | `(T, 2, 5)` | Optional per-finger curl observations `[0..1]` |
+| `jump_z_m` / `weapon_pitch_deg` | `(T,)` | Optional external video height / 2D weapon-axis priors |
+| `foot_contact_prob` | `(T, 2)` | Optional `[L, R]` foot-ground contact probability `[0.0, 1.0]` |
+| `cam_K` / `cam_R_w2c` / `cam_t_w2c` / `cam_wh` | all-or-none | Optional static OpenCV pinhole virtual camera metadata |
+
+See [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) §2 for full contract invariants and §4–§6 for live Colab L4 `flowhmr_wilor` vs. `gem_soma` benchmarks.

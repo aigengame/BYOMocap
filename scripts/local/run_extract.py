@@ -31,11 +31,11 @@ from extraction_backends import (  # noqa: E402
 )
 
 # ---------------------------------------------------------------------------
-# Video FPS Probe & Advisory Constants (Tier 1 / Tier 2)
+# Video FPS Probe & Advisory Constants (Category 3)
 # ---------------------------------------------------------------------------
 
-FPS_PROBE_MIN = 1.0  # Minimum plausible container FPS returned by ffmpeg header probe
-FPS_PROBE_MAX = 240.0  # Maximum plausible container FPS returned by ffmpeg header probe
+FPS_PROBE_MIN = cs.FPS_PROBE_MIN
+FPS_PROBE_MAX = cs.FPS_PROBE_MAX
 FPS_PROBE_ROUND_DECIMALS = 3  # Decimal places retained when rounding probed video FPS
 FPS_ADVISORY_DIFF_THRESH = 0.5  # Min |input_fps - native_fps| gap triggering FPS advisory
 
@@ -46,20 +46,16 @@ def load_extraction_config(config_path: str | None) -> cs.ExtractionConfig:
     p = Path(config_path)
     if not p.is_file():
         raise FileNotFoundError(f"Pipeline config not found: {p}")
-    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    parsed = yaml.safe_load(p.read_text(encoding="utf-8"))
+    raw = {} if parsed is None else parsed
     if not isinstance(raw, dict):
         raise ValueError(f"Expected YAML mapping in {p}, got {type(raw).__name__}")
-    section = raw.get("extraction")
-    if section is None:
+    if "extraction" not in raw:
         return cs.ExtractionConfig()
+    section = raw["extraction"]
     if not isinstance(section, dict):
         raise ValueError(f"Expected YAML mapping under `extraction:` in {p}, got {type(section).__name__}")
-    backends = section.get("backends")
-    if backends is not None and not isinstance(backends, dict):
-        raise ValueError(
-            f"Expected YAML mapping under `extraction.backends:` in {p}, got {type(backends).__name__}"
-        )
-    return cs.ExtractionConfig.from_dict(section)
+    return cs.ExtractionConfig.from_dict(section, source=str(p))
 
 
 def _probe_video_fps(video_path: Path) -> float | None:
@@ -169,10 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--video is required unless --list-backends is specified.")
 
     cfg_ext = load_extraction_config(args.config)
-    if args.backend is not None:
-        backend_name = args.backend.strip() or cfg_ext.backend
-    else:
-        backend_name = cfg_ext.backend
+    backend_name = args.backend.strip() if args.backend is not None else cfg_ext.backend
 
     camera_mode = args.camera_mode.strip() if args.camera_mode is not None else cfg_ext.camera_mode
     if camera_mode not in VALID_CAMERA_MODES:

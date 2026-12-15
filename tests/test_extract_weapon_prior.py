@@ -96,13 +96,13 @@ def test_color_line_tracks_unwrapped_overhead_arc_on_synthetic_frames(facing: st
 def test_color_line_matches_bundled_showcase_videos_and_injects_cross_fps(tmp_path: Path) -> None:
     leap_video = REPO_ROOT / "showcase" / "videos" / "input_leap_slam_1080p.mp4"
     thrust_video = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
-    leap_v2 = REPO_ROOT / "showcase" / "data" / "leap_slam_flowhmr_wilor_fullbody.npz"
+    leap_flow_v3 = REPO_ROOT / "showcase" / "data" / "leap_slam_flowhmr_wilor_fullbody.npz"
     leap_gem_v3 = REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz"
 
     res_leap = ewp.extract_weapon_prior_from_video(leap_video, facing="left")
     assert res_leap.total_frames == 93
     assert res_leap.detected_frames == 93
-    gt_pitch = mc.load_canonical_motion(leap_v2).weapon_pitch_deg
+    gt_pitch = mc.load_canonical_motion(leap_flow_v3).weapon_pitch_deg
     assert gt_pitch is not None
     corr = float(np.corrcoef(res_leap.weapon_pitch_deg, gt_pitch)[0, 1])
     assert corr > 0.995, f"Expected >0.995 correlation with showcase GT pitch, got {corr:.4f}"
@@ -119,7 +119,7 @@ def test_color_line_matches_bundled_showcase_videos_and_injects_cross_fps(tmp_pa
     assert out_p == out_gem and n_gem == 116
     orig_gem = mc.load_canonical_motion(leap_gem_v3)
     m_gem = mc.load_canonical_motion(out_gem)
-    assert m_gem.schema_version == mc.SCHEMA_VERSION_V3
+    assert m_gem.schema_version == mc.SCHEMA_VERSION
     assert m_gem.num_frames == 116 and m_gem.fps == pytest.approx(30.0)
     assert m_gem.license_tier == "commercial_clean"
     assert m_gem.weapon_pitch_deg is not None and m_gem.weapon_pitch_deg.shape == (116,)
@@ -127,12 +127,12 @@ def test_color_line_matches_bundled_showcase_videos_and_injects_cross_fps(tmp_pa
     assert m_gem.weapon_pitch_deg[0] == pytest.approx(res_leap.weapon_pitch_deg[0], abs=1e-3)
     assert m_gem.weapon_pitch_deg[-1] == pytest.approx(res_leap.weapon_pitch_deg[-1], abs=1e-3)
 
-    # Inject 24 fps (93f) prior into 24 fps legacy v2 FlowHMR clip -> valid v3 output
+    # Inject 24 fps (93f) prior into 24 fps native v3 FlowHMR clip
     out_flow = tmp_path / "leap_flow_with_prior.npz"
-    _, n_flow = ewp.inject_weapon_pitch_into_motion(leap_v2, res_leap.weapon_pitch_deg, out_flow)
+    _, n_flow = ewp.inject_weapon_pitch_into_motion(leap_flow_v3, res_leap.weapon_pitch_deg, out_flow)
     assert n_flow == 93
     m_flow = mc.load_canonical_motion(out_flow)
-    assert m_flow.schema_version == mc.SCHEMA_VERSION_V3
+    assert m_flow.schema_version == mc.SCHEMA_VERSION
     assert m_flow.weapon_pitch_deg is not None and m_flow.weapon_pitch_deg.shape == (93,)
 
     # Atomic in-place overwrite on v3 succeeds without corruption
@@ -141,13 +141,24 @@ def test_color_line_matches_bundled_showcase_videos_and_injects_cross_fps(tmp_pa
     assert m_inplace.weapon_pitch_deg is not None
     assert m_inplace.weapon_pitch_deg[0] == pytest.approx(res_leap.weapon_pitch_deg[0] - 12.0, abs=1e-3)
 
-    # REV-7: In-place overwrite of a legacy v2 NPZ clears self-referential native_sidecar_path
-    v2_copy = tmp_path / "legacy_v2_inplace.npz"
-    v2_copy.write_bytes(leap_v2.read_bytes())
-    ewp.inject_weapon_pitch_into_motion(v2_copy, res_leap.weapon_pitch_deg, v2_copy)
-    m_v2_inplace = mc.load_canonical_motion(v2_copy)
-    assert m_v2_inplace.schema_version == mc.SCHEMA_VERSION_V3
-    assert m_v2_inplace.native_sidecar_path == ""
+    # Clean-cut v3: inject_weapon_pitch_into_motion fails closed on legacy v2 SMPL-H NPZ input
+    legacy_v2 = tmp_path / "legacy_v2_smpl.npz"
+    np.savez(
+        legacy_v2,
+        global_orient=np.zeros((5, 3), dtype=np.float32),
+        body_pose=np.zeros((5, 21, 3), dtype=np.float32),
+        transl=np.zeros((5, 3), dtype=np.float32),
+        joints_3d=np.zeros((5, 24, 3), dtype=np.float32),
+        fps=np.array([24.0], dtype=np.float32),
+    )
+    with pytest.raises(ValueError, match="Only native CanonicalMotion v3 is supported"):
+        ewp.inject_weapon_pitch_into_motion(legacy_v2, res_leap.weapon_pitch_deg, tmp_path / "should_not_exist.npz")
+
+    # REV-4: WeaponPriorConfig SSOT rejects bool/float-seed violations at runtime
+    with pytest.raises(ValueError, match="fps"):
+        ewp.unwrap_and_smooth_weapon_pitch(np.zeros(4), np.ones(4), fps=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="seed"):
+        ewp.extract_weapon_prior_from_frames([_render_synthetic_staff_frame(10.0)], seed=1.5)  # type: ignore[arg-type]
 
     # REV-1: Explicit caller fps override takes precedence over container metadata
     res_fps_override = ewp.extract_weapon_prior_from_video(thrust_video, fps=30.0)

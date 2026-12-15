@@ -49,7 +49,7 @@ DEFAULT_MIN_CONF = cs.DEFAULT_WEAPON_PRIOR_MIN_CONF
 VALID_FACING_MODES: tuple[str, ...] = cs.VALID_WEAPON_PRIOR_FACING_MODES
 VALID_INIT_SIGNS: tuple[str, ...] = cs.VALID_WEAPON_PRIOR_INIT_SIGNS
 
-# Deterministic color_line RANSAC + PCA prop tracker parameters (Tier 2)
+# Deterministic color_line RANSAC + PCA prop tracker parameters (Category 3)
 DEFAULT_RANSAC_SAMPLE_PTS = 1500  # Max warm-prop pixels sampled per frame for RANSAC
 DEFAULT_RANSAC_ITERS = 120  # Number of random 2-point line hypotheses per frame
 COLOR_MASK_MIN_RED = 90.0  # Minimum R channel (0..255) for warm orange/wood shaft mask
@@ -76,9 +76,9 @@ CONF_ELONG_NORM = 15.0  # Elongation ratio mapped to unit elongation confidence
 CONF_MIN_INLIER_NORM = 30.0  # Floor on reference inlier count for confidence scaling
 CONF_BASE_INLIER_NORM = 300.0  # Reference inlier count at ds=2 for unit density confidence
 
-PLUGIN_HASH_HEX_LEN = 12  # Short SHA-256 hex digest length for unique plugin module names
-FPS_PROBE_MIN = 1.0  # Minimum plausible video container FPS
-FPS_PROBE_MAX = 240.0  # Maximum plausible video container FPS
+PLUGIN_HASH_HEX_LEN = cs.PLUGIN_HASH_HEX_LEN
+FPS_PROBE_MIN = cs.FPS_PROBE_MIN
+FPS_PROBE_MAX = cs.FPS_PROBE_MAX
 
 
 @dataclass(frozen=True)
@@ -327,18 +327,14 @@ def unwrap_and_smooth_weapon_pitch(
     min_detect_ratio: float = _DEFAULT_PRIOR_CFG.min_detect_ratio,
 ) -> np.ndarray:
     """Unwrap modulo-180 angles continuously, interpolate gaps, and zero-phase smooth."""
-    if not math.isfinite(fps) or fps <= 0.0:
-        raise ValueError(f"fps must be finite and positive, got {fps!r}")
-    if init_sign not in VALID_INIT_SIGNS:
-        raise ValueError(f"init_sign must be one of {VALID_INIT_SIGNS}, got {init_sign!r}")
-    if not math.isfinite(smooth_tau_s) or smooth_tau_s < 0.0 or smooth_tau_s > mf.MAX_TAU_S:
-        raise ValueError(f"smooth_tau_s must be finite in [0, {mf.MAX_TAU_S}], got {smooth_tau_s!r}")
-    if not math.isfinite(pitch_offset_deg):
-        raise ValueError(f"pitch_offset_deg must be finite, got {pitch_offset_deg!r}")
-    if not math.isfinite(min_conf) or not (0.0 <= min_conf <= 1.0):
-        raise ValueError(f"min_conf must be finite in [0, 1], got {min_conf!r}")
-    if not math.isfinite(min_detect_ratio) or not (0.0 < min_detect_ratio <= 1.0):
-        raise ValueError(f"min_detect_ratio must be in (0, 1], got {min_detect_ratio!r}")
+    wcfg = cs.WeaponPriorConfig(
+        fps=fps,
+        init_sign=init_sign,
+        smooth_tau_s=smooth_tau_s,
+        pitch_offset_deg=pitch_offset_deg,
+        min_conf=min_conf,
+        min_detect_ratio=min_detect_ratio,
+    )
 
     ang = np.asarray(angles_mod180_deg, dtype=np.float64)
     conf = np.asarray(confidences, dtype=np.float64)
@@ -346,15 +342,15 @@ def unwrap_and_smooth_weapon_pitch(
         raise ValueError(f"Expected matching non-empty 1D arrays, got angles={ang.shape}, confidences={conf.shape}.")
 
     T = len(ang)
-    valid = np.isfinite(ang) & np.isfinite(conf) & (conf >= float(min_conf))
+    valid = np.isfinite(ang) & np.isfinite(conf) & (conf >= wcfg.min_conf)
     n_valid = int(np.sum(valid))
     if n_valid == 0:
         raise RuntimeError("Weapon tracker detected 0 valid frames; cannot construct weapon_pitch_deg prior.")
     ratio = n_valid / float(T)
-    if ratio < float(min_detect_ratio):
+    if ratio < wcfg.min_detect_ratio:
         raise RuntimeError(
             f"Weapon tracker detected only {n_valid}/{T} frames ({ratio:.1%}), "
-            f"below min_detect_ratio={min_detect_ratio:.1%}."
+            f"below min_detect_ratio={wcfg.min_detect_ratio:.1%}."
         )
 
     idx_v = np.where(valid)[0]
@@ -362,13 +358,13 @@ def unwrap_and_smooth_weapon_pitch(
     norm_deg = RIGHT_ANGLE_DEG - ((RIGHT_ANGLE_DEG - ang[idx_v]) % HALF_TURN_DEG)
     rad2 = np.unwrap(2.0 * np.radians(norm_deg)) / 2.0
     unwrapped_valid = np.degrees(rad2)
-    if init_sign == "backward":
+    if wcfg.init_sign == "backward":
         unwrapped_valid = unwrapped_valid + HALF_TURN_DEG
 
     dense = np.interp(np.arange(T, dtype=np.float64), idx_v.astype(np.float64), unwrapped_valid)
-    dense = dense + float(pitch_offset_deg)
+    dense = dense + wcfg.pitch_offset_deg
 
-    sigma_frames = float(smooth_tau_s) * float(fps)
+    sigma_frames = wcfg.smooth_tau_s * wcfg.fps
     if sigma_frames > mf.MIN_SMOOTH_SIGMA and T >= mf.MIN_SMOOTH_FRAMES:
         dense = mf.fixed_gaussian_smooth_1d(dense, sigma=sigma_frames)
     return dense.astype(np.float64)
@@ -415,28 +411,34 @@ def extract_weapon_prior_from_frames(
     base_opts: dict[str, Any] = {
         "facing": facing,
         "downsample": downsample,
-        "seed": int(seed),
+        "seed": seed,
     }
     if extra_opts:
         base_opts.update(extra_opts)
 
-    # Validate merged options fail-closed before streaming frames
-    merged_facing = str(base_opts.get("facing", "")).strip().lower()
-    if merged_facing not in VALID_FACING_MODES:
-        raise ValueError(f"facing must be one of {VALID_FACING_MODES}, got {base_opts.get('facing')!r}")
-    base_opts["facing"] = merged_facing
-    base_opts["downsample"] = _validate_positive_int(
-        base_opts.get("downsample", _DEFAULT_PRIOR_CFG.downsample), "downsample", minimum=1
+    # Validate merged options fail-closed through `WeaponPriorConfig` SSOT before streaming frames
+    wcfg = cs.WeaponPriorConfig(
+        tracker=tracker_name,
+        facing=base_opts.get("facing", facing),
+        init_sign=init_sign,
+        fps=fps,
+        smooth_tau_s=smooth_tau_s,
+        pitch_offset_deg=pitch_offset_deg,
+        downsample=base_opts.get("downsample", downsample),
+        min_conf=min_conf,
+        min_detect_ratio=min_detect_ratio,
+        seed=base_opts.get("seed", seed),
     )
-    if not math.isfinite(min_conf) or not (0.0 <= min_conf <= 1.0):
-        raise ValueError(f"min_conf must be finite in [0, 1], got {min_conf!r}")
+    base_opts["facing"] = wcfg.facing
+    base_opts["downsample"] = wcfg.downsample
+    base_opts["seed"] = wcfg.seed
 
     raw_angles: list[float] = []
     confs: list[float] = []
     for frame_idx, frame in enumerate(frames):
         frame_opts = dict(base_opts)
         frame_opts["frame_index"] = frame_idx
-        obs = _validate_tracker_frame(tracker_fn(frame, frame_opts), tracker_name)
+        obs = _validate_tracker_frame(tracker_fn(frame, frame_opts), wcfg.tracker)
         raw_angles.append(obs.angle_mod180_deg)
         confs.append(obs.confidence)
 
@@ -448,22 +450,22 @@ def extract_weapon_prior_from_frames(
     pitch_deg = unwrap_and_smooth_weapon_pitch(
         raw_arr,
         conf_arr,
-        fps=fps,
-        init_sign=init_sign,
-        smooth_tau_s=smooth_tau_s,
-        pitch_offset_deg=pitch_offset_deg,
-        min_conf=min_conf,
-        min_detect_ratio=min_detect_ratio,
+        fps=wcfg.fps,
+        init_sign=wcfg.init_sign,
+        smooth_tau_s=wcfg.smooth_tau_s,
+        pitch_offset_deg=wcfg.pitch_offset_deg,
+        min_conf=wcfg.min_conf,
+        min_detect_ratio=wcfg.min_detect_ratio,
     )
-    detected = int(np.sum(np.isfinite(raw_arr) & np.isfinite(conf_arr) & (conf_arr >= float(min_conf))))
+    detected = int(np.sum(np.isfinite(raw_arr) & np.isfinite(conf_arr) & (conf_arr >= wcfg.min_conf)))
     return WeaponPriorResult(
         weapon_pitch_deg=pitch_deg,
         confidence=conf_arr,
         raw_angle_mod180_deg=raw_arr,
         detected_frames=detected,
         total_frames=len(raw_arr),
-        video_fps=float(fps),
-        tracker_name=tracker_name,
+        video_fps=wcfg.fps,
+        tracker_name=wcfg.tracker,
     )
 
 

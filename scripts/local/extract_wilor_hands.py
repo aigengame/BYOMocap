@@ -17,7 +17,7 @@ Upgrades (Adaptive High-Res & Wrist-ROI):
 Inputs:
   - `--video`: Studio video (e.g., `minimax_h3_leap_slam_35deg_1080p.mp4`)
   - `--gvhmr-npz`: GVHMR world-grounded 3D body NPZ (`*_gvhmr.npz`)
-  - `--out-npz`: Unified full-body + hand NPZ (`*_fullbody.npz`)
+  - `--out-npz`: Hands & camera observation NPZ (`*_wilor.npz`, fused into `CanonicalMotion v3` by `fuse_body_hands.py`)
   - `--out-qc`: 12-frame visual verification overlay strip PNG
 
 Outputs added to `--out-npz` (in GVHMR gravity-aligned Y-up world coordinates):
@@ -121,7 +121,7 @@ if _WILOR_SCRIPT_DIR not in sys.path:
 import contract_schemas as cs
 
 # ---------------------------------------------------------------------------
-# MANO / SMPL-H Topology & WiLoR Extraction Constants (Tier 1 / Tier 2)
+# MANO / SMPL-H Topology & WiLoR Extraction Constants (Category 3)
 # ---------------------------------------------------------------------------
 
 HAND_EDGES = [
@@ -145,7 +145,7 @@ MANO_KP_MIDDLE_MCP = 9
 MANO_KP_PINKY_MCP = 17
 MANO_NUM_KEYPOINTS = 21
 MANO_NUM_HAND_POSE_JOINTS = 15
-NUM_FINGERS = 5
+NUM_FINGERS = cs.NUM_FINGERS
 
 SMPL_LEFT_ELBOW_IDX = 18
 SMPL_RIGHT_ELBOW_IDX = 19
@@ -156,8 +156,8 @@ VEC_NORM_EPS = 1e-6  # Unit-vector normalization floor
 AA_NORM_EPS = 1e-8  # Axis-angle norm floor during temporal unwrapping
 AA_JUMP_THRESH_RAD = 2.5  # Discontinuity threshold (rad) triggering 2*pi unwrap candidates
 YOLO_DET_STRIDE = 32  # YOLO network input stride multiple
-FINGER_CURL_OFFSET_DEG = 15.0  # Resting two-joint bend offset (deg) mapped to curl = 0.0
-FINGER_CURL_SPAN_DEG = 145.0  # Full-flexion two-joint bend span (deg) mapped to curl = 1.0
+FINGER_CURL_OFFSET_DEG = cs.FINGER_CURL_OFFSET_DEG
+FINGER_CURL_SPAN_DEG = cs.FINGER_CURL_SPAN_DEG
 
 PNP_MIN_REPROJ_THRESH_PX = 12.0  # Lower floor (px) on resolution-normalized PnP reprojection gate
 PNP_FOCAL_MULT_CANDIDATES: tuple[float, ...] = (0.75, 0.90, 1.05, 1.20, 1.40, 1.70, 2.10)
@@ -258,18 +258,22 @@ def load_wilor_config(config_path: str | None) -> dict:
     else:
         try:
             import yaml
-            raw = yaml.safe_load(text) or {}
+
+            parsed = yaml.safe_load(text)
+            raw = {} if parsed is None else parsed
         except ImportError:
             # Minimal fallback parser for simple key: value YAML under `wilor_hands:`
-            raw = {}
             in_sec = False
-            sec = {}
+            found_wilor = False
+            sec: dict[str, object] = {}
             for line in text.splitlines():
                 stripped = line.split("#", 1)[0].rstrip()
                 if not stripped:
                     continue
                 if not line.startswith(" ") and stripped.endswith(":"):
                     in_sec = (stripped[:-1].strip() == "wilor_hands")
+                    if in_sec:
+                        found_wilor = True
                     continue
                 if in_sec and ":" in stripped:
                     k, v = [x.strip() for x in stripped.split(":", 1)]
@@ -281,13 +285,8 @@ def load_wilor_config(config_path: str | None) -> dict:
                             sec[k] = int(v_unq) if v_unq.isdigit() else float(v_unq)
                         except ValueError:
                             sec[k] = v_unq
-            raw = {"wilor_hands": sec}
-    section = raw.get("wilor_hands", raw) if isinstance(raw, dict) else None
-    if section is None:
-        return cs.WiLoRHandsConfig().to_dict()
-    if not isinstance(section, dict):
-        raise ValueError(f"Expected mapping under `wilor_hands` in {p}, got {type(section).__name__}")
-    return cs.WiLoRHandsConfig.from_dict(section).to_dict()
+            raw = {"wilor_hands": sec} if found_wilor else {}
+    return cs.WiLoRHandsConfig.from_pipeline_dict(raw, source=str(p)).to_dict()
 
 
 def compute_hand_frame_cam(kp3d: np.ndarray, is_right: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -437,9 +436,9 @@ def main() -> None:
         if v is not None:
             cfg[k] = v
     wilor_cfg = cs.WiLoRHandsConfig.from_dict(cfg)
-    cfg = wilor_cfg.to_dict()
 
-    gv = dict(np.load(args.gvhmr_npz))
+    with np.load(args.gvhmr_npz, allow_pickle=False) as gv_npz:
+        gv = {k: gv_npz[k] for k in gv_npz.files}
     joints_3d = np.asarray(gv["joints_3d"], dtype=np.float32)  # (T_gv, 24+, 3)
 
     cap = cv2.VideoCapture(args.video)

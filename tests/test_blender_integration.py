@@ -597,8 +597,8 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
 
     blender_bin = _resolve_blender()
     base_profile_path = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
-    sample_v2 = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
-    assert sample_v2.is_file(), f"Missing bundled showcase sample: {sample_v2}"
+    sample_v3 = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    assert sample_v3.is_file(), f"Missing bundled showcase sample: {sample_v3}"
 
     # 1. Build a pure `ctrl_bones` RigProfile (zero `smpl_to_ctrl` key) with alphabetical key order
     #    (so "hips" is NOT at index 0, verifying REV-4 order-independence!)
@@ -609,14 +609,14 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     canonical_profile = tmp_path / "ctrl_bones_profile.json"
     canonical_profile.write_text(json.dumps(prof_data, indent=2), encoding="utf-8")
 
-    # 2. Emit a 22-bone v3 CanonicalMotion NPZ (tagged as commercial_clean / gem_soma schema, zero SMPL keys on disk)
-    lifted = mc.load_canonical_motion(sample_v2)
-    assert lifted.num_joints == 22
-    lifted.backend = "gem_soma"
-    lifted.source_skeleton = "somaskel77"
-    lifted.license_tier = "commercial_clean"
+    # 2. Re-tag the bundled 22-bone CanonicalMotion v3 NPZ as commercial_clean / gem_soma to verify backend-agnostic parity
+    loaded_v3 = mc.load_canonical_motion(sample_v3)
+    assert loaded_v3.num_joints == 22
+    loaded_v3.backend = "gem_soma"
+    loaded_v3.source_skeleton = "somaskel77"
+    loaded_v3.license_tier = "commercial_clean"
     v3_npz = tmp_path / "thrust_canonical_v3.npz"
-    mc.save_canonical_motion_v3(lifted, v3_npz)
+    mc.save_canonical_motion_v3(loaded_v3, v3_npz)
 
     # 3. Generate MIT procedural rig and run retarget_coupled_ik.py strictly on v3 NPZ + canonical_to_ctrl
     test_rig = tmp_path / "test_rig_v3.blend"
@@ -679,15 +679,15 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     sc_v3 = json.loads(sc_path.read_text(encoding="utf-8"))
     _assert_scorecard_valid(sc_v3, expected_action="ci_v3_thrust", expected_frames=12)
 
-    # 4. Run legacy v2 on the exact same rig and verify v2 vs v3 numerical parity
-    ik_v2_cfg = tmp_path / "v2_parity.json"
-    ik_v2_cfg.write_text(
+    # 4. Run bundled flowhmr_wilor v3 on the exact same rig and verify backend-tag & ctrl_bones order numerical parity
+    ik_ref_cfg = tmp_path / "v3_parity.json"
+    ik_ref_cfg.write_text(
         json.dumps(
             [
                 {
-                    "tag": "ci_v2_thrust",
-                    "action": "ci_v2_thrust",
-                    "npz": str(sample_v2),
+                    "tag": "ci_ref_thrust",
+                    "action": "ci_ref_thrust",
+                    "npz": str(sample_v3),
                     "f_start": 0,
                     "f_end": 20,
                     "target_frames": 12,
@@ -701,7 +701,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         ),
         encoding="utf-8",
     )
-    eval_v2 = tmp_path / "eval_v2"
+    eval_ref = tmp_path / "eval_ref"
     _run_blender(
         blender_bin,
         [
@@ -709,23 +709,23 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
             "--",
             "--config",
-            str(ik_v2_cfg),
+            str(ik_ref_cfg),
             "--blend-in",
             str(test_rig),
             "--rig-profile",
             str(base_profile_path),
             "--eval-dir",
-            str(eval_v2),
+            str(eval_ref),
             "--tag",
-            "ci_v2",
+            "ci_ref",
         ],
     )
-    sc_v2 = json.loads((eval_v2 / "ci_v2_ci_v2_thrust_scorecard.json").read_text(encoding="utf-8"))
-    assert abs(sc_v3["G3_weapon_lock"]["max_ge_R_cm"] - sc_v2["G3_weapon_lock"]["max_ge_R_cm"]) < 0.05
-    assert abs(sc_v3["G3_weapon_lock"]["max_ge_L_cm"] - sc_v2["G3_weapon_lock"]["max_ge_L_cm"]) < 0.05
-    assert abs(sc_v3["G2_biomechanics"]["min_sole_cm"] - sc_v2["G2_biomechanics"]["min_sole_cm"]) < 0.05
-    assert abs(sc_v3["G2_biomechanics"]["max_wb_R_deg"] - sc_v2["G2_biomechanics"]["max_wb_R_deg"]) < 0.5
-    assert abs(sc_v3["G1_gameplay_contract"]["max_tip_forward_m"] - sc_v2["G1_gameplay_contract"]["max_tip_forward_m"]) < 0.02
+    sc_ref = json.loads((eval_ref / "ci_ref_ci_ref_thrust_scorecard.json").read_text(encoding="utf-8"))
+    assert abs(sc_v3["G3_weapon_lock"]["max_ge_R_cm"] - sc_ref["G3_weapon_lock"]["max_ge_R_cm"]) < 0.05
+    assert abs(sc_v3["G3_weapon_lock"]["max_ge_L_cm"] - sc_ref["G3_weapon_lock"]["max_ge_L_cm"]) < 0.05
+    assert abs(sc_v3["G2_biomechanics"]["min_sole_cm"] - sc_ref["G2_biomechanics"]["min_sole_cm"]) < 0.05
+    assert abs(sc_v3["G2_biomechanics"]["max_wb_R_deg"] - sc_ref["G2_biomechanics"]["max_wb_R_deg"]) < 0.5
+    assert abs(sc_v3["G1_gameplay_contract"]["max_tip_forward_m"] - sc_ref["G1_gameplay_contract"]["max_tip_forward_m"]) < 0.02
 
     # 5. Pure SOMA-77 synthetic clip (zero SMPL origin) through soma77_to_canonical_v3 -> Blender Coupled IK
     import numpy as np
@@ -2118,8 +2118,8 @@ def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:
     blender_bin = _resolve_blender()
     base_profile_path = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
     source_profile = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
-    sample_v2 = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
-    assert sample_v2.is_file(), f"Missing bundled showcase sample: {sample_v2}"
+    sample_v3 = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    assert sample_v3.is_file(), f"Missing bundled showcase sample: {sample_v3}"
 
     # 1. Generate TestRig54 and a procedural BYORig64-topology auto-clavicle rig
     rig54_blend = tmp_path / "rig54.blend"
@@ -2176,7 +2176,7 @@ print("AUTO_CLAV_RIG_READY=1")
 
     # 2. Build 22-joint CanonicalMotion v3 NPZ with known clavicle elevation (+28°), protraction (+24°),
     #    and severe spurious axial collar twist (-59.6°) + elevated hands for ik_elevate testing.
-    lifted = mc.load_canonical_motion(sample_v2)
+    lifted = mc.load_canonical_motion(sample_v3)
     T = 16
     rot_sub = lifted.joint_rot_world[:T].copy()
     pos_sub = lifted.joint_pos_world[:T].copy()
@@ -2211,7 +2211,7 @@ print("AUTO_CLAV_RIG_READY=1")
     pos_sub[:, lifted.joint_index("hand.R"), 1] += 0.55
 
     motion_22 = mc.CanonicalMotion(
-        schema_version=mc.SCHEMA_VERSION_V3,
+        schema_version=mc.SCHEMA_VERSION,
         backend="gem_soma",
         source_skeleton="somaskel77",
         license_tier="commercial_clean",
@@ -2233,7 +2233,7 @@ print("AUTO_CLAV_RIG_READY=1")
     npz_20 = tmp_path / "clav_20_v3.npz"
     np.savez_compressed(
         npz_20,
-        schema_version=np.asarray(mc.SCHEMA_VERSION_V3),
+        schema_version=np.asarray(mc.SCHEMA_VERSION),
         backend=np.asarray("gem_soma"),
         source_skeleton=np.asarray("somaskel77"),
         license_tier=np.asarray("commercial_clean"),
