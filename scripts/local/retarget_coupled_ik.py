@@ -56,9 +56,9 @@ YAW_AUTO_WINDOW_DIV = 5
 ROOT_Z_BASE_PERCENTILE = 12
 SOLE_Z_GROUND_PERCENTILE = 10
 
-PARAM_ARC_SPINE1_SHARE = 0.30
-PARAM_ARC_SPINE2_SHARE = 0.35
-PARAM_ARC_SPINE3_SHARE = 0.35
+BODY_YAW_SPINE1_SHARE = 0.30
+BODY_YAW_SPINE2_SHARE = 0.35
+BODY_YAW_SPINE3_SHARE = 0.35
 
 HAND_OBS_MIN_CONF_WEIGHT = 0.05
 GRIP_VOTE_SAMPLE_COUNT = 7
@@ -175,10 +175,10 @@ def _compute_anchor_from_plan(
         C_ch = mw @ arm.pose.bones["DEF-spine.002"].head
         cf = Vector(plan.chest_fwds[t]).normalized()
         guard_dist = recipe.resolve_guard_dist_m(plan.defaults)
-        guard_z = recipe.resolve_guard_z_m(default_chest_z)
+        guard_z = recipe.resolve_guard_z_m(default_chest_z, plan.defaults)
         w_mid_z = 0.5 * (mf["W_r"].z + mf["W_l"].z) + dz_gnd
         breath_dz = w_mid_z - w_mid_z_ref
-        guard_x_off = recipe.resolve_guard_x_offset_m()
+        guard_x_off = recipe.resolve_guard_x_offset_m(plan.defaults)
         grip_mid = Vector((C_ch.x + cf.x * guard_dist + guard_x_off, C_ch.y + cf.y * guard_dist, guard_z + breath_dz))
         return (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
 
@@ -186,7 +186,7 @@ def _compute_anchor_from_plan(
         C_ch = mw @ arm.pose.bones["DEF-spine.002"].head
         cf = Vector(plan.chest_fwds[t]).normalized()
         arc_r = recipe.resolve_arc_radius(plan.defaults)
-        arc_z = recipe.resolve_arc_z(default_chest_z)
+        arc_z = recipe.resolve_arc_z(default_chest_z, plan.defaults)
         w_opt_z = 0.5 * (mf["W_r"].z + mf["W_l"].z) + z_shift
         z_blend = recipe.resolve_plane_z_blend(plan.defaults, anchor_mode="chest_arc")
         grip_mid = Vector((C_ch.x + cf.x * arc_r, C_ch.y + cf.y * arc_r, w_opt_z * (1.0 - z_blend) + arc_z * z_blend))
@@ -533,16 +533,16 @@ def retarget_decoupled_action(
         strat.validate_weapon_trajectory_plan(plan, target_frames, strategy_name=weapon_strategy_name)
         strat.apply_recipe_plan_overrides(plan, cfg_dict)
 
-        # Optional parametric body-yaw override (e.g. parametric_arc strategy)
+        # Optional strategy-supplied body-yaw override
         if plan.body_yaws_rad is not None:
-            pelvis_share = float(plan.defaults.get("pelvis_share", recipe.resolve_pelvis_share()))
+            pelvis_share = recipe.resolve_pelvis_share(plan.defaults)
             for t in range(target_frames):
                 by = float(plan.body_yaws_rad[t])
                 Rp = Matrix.Rotation(by * pelvis_share, 3, "Z")
                 sp = by * (1.0 - pelvis_share)
-                Rs1 = Matrix.Rotation(sp * PARAM_ARC_SPINE1_SHARE, 3, "Z")
-                Rs2 = Matrix.Rotation(sp * PARAM_ARC_SPINE2_SHARE, 3, "Z")
-                Rs3 = Matrix.Rotation(sp * PARAM_ARC_SPINE3_SHARE, 3, "Z")
+                Rs1 = Matrix.Rotation(sp * BODY_YAW_SPINE1_SHARE, 3, "Z")
+                Rs2 = Matrix.Rotation(sp * BODY_YAW_SPINE2_SHARE, 3, "Z")
+                Rs3 = Matrix.Rotation(sp * BODY_YAW_SPINE3_SHARE, 3, "Z")
                 mf = mocap_frames[t]
                 R_bl = dict(mf["R_bl"])
                 for cj_k, R_delta in (

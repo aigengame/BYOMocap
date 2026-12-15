@@ -267,12 +267,17 @@ def test_parent_relative_finger_retarget_is_apose_and_roll_invariant() -> None:
 
 
 def test_validate_clip_config_and_example_recipe_schema() -> None:
+    import retarget_strategies as strat
+
+    reg_with_plugin = strat.create_default_registry(
+        plugins=[REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"]
+    )
     recipe_path = REPO_ROOT / "configs" / "examples" / "fbx_locomotion_combat.example.json"
     items = json.loads(recipe_path.read_text(encoding="utf-8"))
     assert len(items) == 4
     modes_seen = set()
     for item in items:
-        norm = rfbx.validate_clip_config(item)
+        norm = rfbx.validate_clip_config(item, registry=reg_with_plugin, recipe_dir=recipe_path.parent)
         modes_seen.add(norm["arm_mode"])
     assert modes_seen == set(rfbx.VALID_ARM_MODES)
 

@@ -91,7 +91,8 @@
       "out_dir": "outputs/byomocap_comfy/export",
       "blend_in": "AUTO_TEST_RIG",
       "blender_exe": "",
-      "render_qc": false
+      "render_qc": false,
+      "plugin_path": "scripts/examples/polearm_combat_plugin.py"
     }
   }
 }

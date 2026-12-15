@@ -343,10 +343,11 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # 不重复导出由 BYORig 维护的角色网格；如需同时导出模型与动画，改用 --export-glb-dir。
 # 传入 --strict-gate4 可在任意动作未过 Gate-4 时于写出 .glb/.blend 之前失败中止。
 # （生产级 64 骨 BYORig 骨架请改用 BYORig 自动产出的 rig_profile.json 或 biped_byorig_staff.example.json。）
-# （运行 staff_skill_leap_slam 或省略 --action-filter 时，需额外传入 --plugin scripts/examples/polearm_combat_plugin.py。）
+# （仓库内置长兵示例配方依赖 --plugin scripts/examples/polearm_combat_plugin.py 提供的 polearm:* 策略与姿态修饰器。）
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
+  --plugin scripts/examples/polearm_combat_plugin.py \
   --config configs/examples/thrust_leap_slam.json \
   --action-filter staff_light_thrust \
   --npz-override my_thrust_fullbody.npz \
@@ -372,6 +373,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
+  --plugin scripts/examples/polearm_combat_plugin.py \
   --config path/to/your_fbx_recipe.json \
   --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_pack.glb

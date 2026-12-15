@@ -45,6 +45,7 @@ def _make_sample_kinematics(T: int = 24) -> strat.BodyKinematicsInput:
 
 def test_all_builtin_weapon_strategies_produce_normalized_plans() -> None:
     reg = strat.create_default_registry()
+    assert strat.BUILTIN_WEAPON_STRATEGIES == ("wrist_diff", "planar_fit")
     assert set(reg.list_weapon_strategies()) == set(strat.BUILTIN_WEAPON_STRATEGIES)
     kin = _make_sample_kinematics(24)
     wspec = strat.WeaponSpec()
@@ -60,8 +61,19 @@ def test_all_builtin_weapon_strategies_produce_normalized_plans() -> None:
         assert plan.chest_fwds.shape == (24, 3)
         norms = np.linalg.norm(plan.dirs, axis=1)
         assert np.allclose(norms, 1.0, atol=1e-5), f"{name} produced non-unit dirs: {norms}"
-        if name == "parametric_arc":
-            assert plan.body_yaws_rad is not None and plan.body_yaws_rad.shape == (24,)
+
+    # All 7 extracted combat strategies must be absent from bare core registry (zero legacy aliases)
+    for retired_bare in (
+        "hand_faithful",
+        "linear_thrust",
+        "torso_whip",
+        "body_radial_sweep",
+        "diagonal_guard",
+        "sagittal_cleave",
+        "parametric_arc",
+    ):
+        with pytest.raises(ValueError, match="Unknown weapon_strategy"):
+            reg.get_weapon_strategy(retired_bare)
 
 
 def test_weapon_spec_resolution_and_validation() -> None:
@@ -634,7 +646,7 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
         {
             "action": "staff_thrust",
             "npz": "clip.npz",
-            "weapon_strategy": "linear_thrust",
+            "weapon_strategy": "planar_fit",
             "clavicle_mode": "ik_elevate",
             "posture_modifiers": ["head_forward_gaze", "weapon_floor_clamp"],
             "timing_knots": [[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]],
@@ -694,7 +706,7 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
         {
             "fbx": "sweep.fbx",
             "arm_mode": "weapon-2hand",
-            "weapon_strategy": "torso_whip",
+            "weapon_strategy": "wrist_diff",
             "timing_knots": [[0.0, 0.0], [0.55, 0.92], [1.0, 1.0]],
             "posture_modifiers": ["head_forward_gaze", "weapon_floor_clamp"],
             "notes": "heavy sweep charge curve",
@@ -732,13 +744,13 @@ def test_declarative_anchor_mode_validation_and_plan_override() -> None:
     # Both coupled_ik and fbx accept all declarative anchor_modes (and strip whitespace)
     for am in strat.VALID_RECIPE_ANCHOR_MODES:
         ok_ik = strat.validate_action_recipe(
-            {"action": "thrust", "npz": "clip.npz", "weapon_strategy": "linear_thrust", "anchor_mode": f" {am} "},
+            {"action": "thrust", "npz": "clip.npz", "weapon_strategy": "planar_fit", "anchor_mode": f" {am} "},
             solver="coupled_ik",
             registry=reg,
         )
         assert ok_ik["anchor_mode"] == am
         ok_fbx = strat.validate_action_recipe(
-            {"fbx": "thrust.fbx", "arm_mode": "weapon-2hand", "weapon_strategy": "linear_thrust", "anchor_mode": am},
+            {"fbx": "thrust.fbx", "arm_mode": "weapon-2hand", "weapon_strategy": "planar_fit", "anchor_mode": am},
             solver="fbx",
             registry=reg,
         )
@@ -777,9 +789,9 @@ def test_declarative_anchor_mode_validation_and_plan_override() -> None:
     # Plan validation rejects unknown anchor_mode; apply_recipe_plan_overrides updates plan declaratively
     kin = _make_sample_kinematics(12)
     spec = strat.WeaponSpec()
-    plan = reg.get_weapon_strategy("linear_thrust")(kin, {"front_hand": "R"}, spec)
+    plan = reg.get_weapon_strategy("planar_fit")(kin, {"front_hand": "R"}, spec)
     assert plan.anchor_mode == "wrist_r"
-    strat.validate_weapon_trajectory_plan(plan, 12, strategy_name="linear_thrust")
+    strat.validate_weapon_trajectory_plan(plan, 12, strategy_name="planar_fit")
 
     # Omitted anchor_mode keeps strategy default untouched
     strat.apply_recipe_plan_overrides(plan, {"action": "a", "npz": "x.npz"})
@@ -795,7 +807,7 @@ def test_declarative_anchor_mode_validation_and_plan_override() -> None:
     # Unknown anchor_mode on WeaponTrajectoryPlan and None/custom in apply_recipe_plan_overrides fail closed
     plan.anchor_mode = "bogus_mode"
     with pytest.raises(ValueError, match="anchor_mode"):
-        strat.validate_weapon_trajectory_plan(plan, 12, strategy_name="linear_thrust")
+        strat.validate_weapon_trajectory_plan(plan, 12, strategy_name="planar_fit")
     with pytest.raises(ValueError, match="anchor_mode"):
         strat.apply_recipe_plan_overrides(plan, {"anchor_mode": "custom"})
     with pytest.raises(ValueError, match="anchor_mode"):
@@ -1015,25 +1027,90 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
     )
     wspec = strat.WeaponSpec()
 
-    # REV-1: each strategy's default dir_smooth_sigma matches its namesake WeaponStrategyPolicyDefaults field
-    for s_name, pol_attr, kin_in in (
-        ("planar_fit", "dir_smooth_planar_fit", kin),
-        ("hand_faithful", "dir_smooth_hand_faithful", kin),
-        ("wrist_diff", "dir_smooth_wrist_diff", kin),
-        ("torso_whip", "dir_smooth_torso_whip", kin),
-        ("body_radial_sweep", "dir_smooth_body_radial_sweep", kin),
-        ("diagonal_guard", "dir_smooth_diagonal_guard", kin),
-        ("sagittal_cleave", "dir_smooth_sagittal_cleave", kin_no_pitch),
-    ):
+    # REV-1: core strategies match WeaponStrategyPolicyDefaults; polearm:* strategies match JSON presets
+    plugin_path = REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"
+    reg_polearm = strat.create_default_registry(plugins=[plugin_path])
+    presets_json = json.loads(
+        (REPO_ROOT / "configs" / "examples" / "action_presets" / "polearm_weapon_strategies.example.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    for s_name, pol_attr in (("planar_fit", "dir_smooth_planar_fit"), ("wrist_diff", "dir_smooth_wrist_diff")):
         fn = reg.get_weapon_strategy(s_name)
-        plan_default = fn(kin_in, {}, wspec)
-        plan_explicit = fn(kin_in, {"dir_smooth_sigma": getattr(ws_pol, pol_attr)}, wspec)
+        plan_default = fn(kin, {}, wspec)
+        plan_explicit = fn(kin, {"dir_smooth_sigma": getattr(ws_pol, pol_attr)}, wspec)
         assert np.allclose(plan_default.dirs, plan_explicit.dirs, atol=1e-12), f"{s_name} drifted from {pol_attr}"
 
-    # REV-7: per-strategy l_reach_ratio and parametric_arc plane_z_blend match policy SSOT
-    assert reg.get_weapon_strategy("hand_faithful")(kin, {}, wspec).defaults["l_reach_ratio"] == ws_pol.l_reach_ratio_hand_faithful
-    assert reg.get_weapon_strategy("sagittal_cleave")(kin, {}, wspec).defaults["l_reach_ratio"] == ws_pol.l_reach_ratio_sagittal_cleave
-    assert reg.get_weapon_strategy("parametric_arc")(kin, {}, wspec).defaults["plane_z_blend"] == ws_pol.plane_z_blend_parametric_arc
+    for s_name, kin_in in (
+        ("polearm:hand_faithful", kin),
+        ("polearm:torso_whip", kin),
+        ("polearm:body_radial_sweep", kin),
+        ("polearm:diagonal_guard", kin),
+        ("polearm:sagittal_cleave", kin_no_pitch),
+    ):
+        fn = reg_polearm.get_weapon_strategy(s_name)
+        plan_default = fn(kin_in, {}, wspec)
+        plan_explicit = fn(kin_in, {"strategy_params": {"dir_smooth_sigma": presets_json[s_name]["dir_smooth_sigma"]}}, wspec)
+        assert np.allclose(plan_default.dirs, plan_explicit.dirs, atol=1e-12), f"{s_name} drifted from JSON preset"
+
+    # REV-7 / Issue #57: all 7 polearm:* strategies produce normalized plans and honor JSON defaults + strategy_params
+    for s_name in (
+        "polearm:hand_faithful",
+        "polearm:linear_thrust",
+        "polearm:torso_whip",
+        "polearm:body_radial_sweep",
+        "polearm:diagonal_guard",
+        "polearm:sagittal_cleave",
+        "polearm:parametric_arc",
+    ):
+        plan = reg_polearm.get_weapon_strategy(s_name)(kin, {"front_hand": "L", "min_sep": 0.26, "max_sep": 0.56}, wspec)
+        assert isinstance(plan, strat.WeaponTrajectoryPlan)
+        assert plan.dirs.shape == (24, 3)
+        assert np.allclose(np.linalg.norm(plan.dirs, axis=1), 1.0, atol=1e-5)
+        if s_name == "polearm:parametric_arc":
+            assert plan.body_yaws_rad is not None and plan.body_yaws_rad.shape == (24,)
+    assert reg_polearm.get_weapon_strategy("polearm:hand_faithful")(kin, {}, wspec).defaults["l_reach_ratio"] == presets_json["polearm:hand_faithful"]["l_reach_ratio"]
+    assert reg_polearm.get_weapon_strategy("polearm:sagittal_cleave")(kin, {}, wspec).defaults["l_reach_ratio"] == presets_json["polearm:sagittal_cleave"]["l_reach_ratio"]
+    assert reg_polearm.get_weapon_strategy("polearm:parametric_arc")(kin, {}, wspec).defaults["plane_z_blend"] == presets_json["polearm:parametric_arc"]["plane_z_blend"]
+
+    # strategy_params validation fails closed on unknown keys and bad ranges for both core & polearm:* strategies
+    with pytest.raises(ValueError, match="Unknown strategy_params"):
+        strat.parse_action_recipe(
+            {"action": "a", "npz": "c.npz", "weapon_strategy": "planar_fit", "strategy_params": {"bogus": 1}},
+            solver="coupled_ik",
+            registry=reg,
+        )
+    with pytest.raises(ValueError, match="Unknown strategy_params"):
+        strat.parse_action_recipe(
+            {
+                "action": "a",
+                "npz": "c.npz",
+                "weapon_strategy": "polearm:linear_thrust",
+                "strategy_params": {"whip_gain": 0.5},
+            },
+            solver="coupled_ik",
+            registry=reg_polearm,
+        )
+    with pytest.raises(ValueError, match="pelvis_share"):
+        strat.parse_action_recipe(
+            {
+                "action": "a",
+                "npz": "c.npz",
+                "weapon_strategy": "polearm:parametric_arc",
+                "strategy_params": {"pelvis_share": 1.5},
+            },
+            solver="coupled_ik",
+            registry=reg_polearm,
+        )
+    # Valid polearm:diagonal_guard strategy_params propagate cleanly to plan.defaults
+    dg_plan = reg_polearm.get_weapon_strategy("polearm:diagonal_guard")(
+        kin,
+        {"strategy_params": {"guard_dist_m": 0.42, "guard_x_offset_m": -0.05, "guard_z_m": 1.25}},
+        wspec,
+    )
+    assert dg_plan.defaults["guard_dist_m"] == pytest.approx(0.42)
+    assert dg_plan.defaults["guard_x_offset_m"] == pytest.approx(-0.05)
+    assert dg_plan.defaults["guard_z_m"] == pytest.approx(1.25)
 
     # REV-5: parse_action_recipe accepts non-dict Mapping (MappingProxyType) & resolve_posture_modifiers rejects explicit None
     mp_recipe = strat.parse_action_recipe(
