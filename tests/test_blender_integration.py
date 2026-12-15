@@ -1933,8 +1933,10 @@ print("SUPERSET_CONTRACT_OK=1")
 
     unarmed_prof_data = json.loads(json.dumps(base_prof_raw))
     unarmed_prof_data["name"] = "ci_unarmed"
+    unarmed_prof_data["archetype"] = "biped_unarmed"
     unarmed_prof_data["weapon_mesh_name"] = ""
     unarmed_prof_data["weapon_spec"] = {"enabled": False}
+    unarmed_prof_data["engine_contract"]["weapon_socket"] = ""
     unarmed_prof_path = tmp_path / "unarmed_profile.json"
     unarmed_prof_path.write_text(json.dumps(unarmed_prof_data, indent=2), encoding="utf-8")
     unarmed_rig = tmp_path / "unarmed_rig.blend"

@@ -343,8 +343,9 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # Recommended SSOT export: animation-only .glb (0 meshes, pure DEF-* 60fps NLA clips).
 # Character geometry/materials stay owned by BYORig; pass --export-glb-dir instead if you need both files.
 # Add --strict-gate4 in CI to abort before overwriting .glb/.blend if any clip fails Gate-4.
+# (For a production 64-bone BYORig rig, pass its BYORig-emitted rig_profile.json or biped_byorig_staff.example.json.)
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
-  --blend-in path/to/your_rigged_character.blend \
+  --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
   --config configs/examples/thrust_leap_slam.json \
   --action-filter staff_light_thrust \
@@ -362,7 +363,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 # and --foot-ik none|ground|plant-lock directly via CLI flags:
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
-  --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
+  --rig-profile configs/rig_profiles/biped_byorig.json \
   --fbx path/to/walking_forward.fbx \
   --action-name walk_fwd \
   --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \

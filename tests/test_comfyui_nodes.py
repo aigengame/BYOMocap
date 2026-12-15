@@ -245,6 +245,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
         for name in (
             "byomocap_full_e2e_minimax_h3_api.json",
             "byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json",
+            "byomocap_gem_soma_extract.json",
             "byomocap_steps3_to_7_api.json",
         ):
             wf = json.loads((wf_dir / name).read_text(encoding="utf-8"))

@@ -405,13 +405,10 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
         "thigh.L", "shin.L", "foot.L",
         "thigh.R", "shin.R", "foot.R",
     ]
-    bundled_profiles = (
-        REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig.json",
-        REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_native.json",
-        REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo.json",
-        REPO_ROOT / "configs" / "examples" / "rig_profiles" / "biped_byorig_staff.example.json",
-        REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json",
-    )
+    templates_dir = REPO_ROOT / "configs" / "rig_profiles"
+    examples_dir = REPO_ROOT / "configs" / "examples" / "rig_profiles"
+    bundled_profiles = sorted(templates_dir.glob("*.json")) + sorted(examples_dir.glob("*.json"))
+    assert len(bundled_profiles) == 5
     for prof_path in bundled_profiles:
         prof_name = prof_path.name
         p_data = json.loads(prof_path.read_text(encoding="utf-8"))
@@ -427,7 +424,7 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
         else:
             assert p_data.get("root_ctrl")
             assert p_data["root_ctrl"] != p_data["ctrl_bones"]["hips"]
-        if prof_path.parent.name == "rig_profiles" and prof_path.parent.parent.name == "configs":
+        if prof_path.parent == templates_dir:
             # Generic templates under configs/rig_profiles/ are strictly unarmed
             assert strat.resolve_weapon_spec(p_data).enabled is False
         else:

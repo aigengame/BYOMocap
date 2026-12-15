@@ -343,8 +343,9 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # 推荐 SSOT 导出模式：仅导出纯骨骼动画库 .glb（0 网格、纯 DEF-* 60fps NLA 轨道），
 # 不重复导出由 BYORig 维护的角色网格；如需同时导出模型与动画，改用 --export-glb-dir。
 # 传入 --strict-gate4 可在任意动作未过 Gate-4 时于写出 .glb/.blend 之前失败中止。
+# （生产级 64 骨 BYORig 骨架请改用 BYORig 自动产出的 rig_profile.json 或 biped_byorig_staff.example.json。）
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
-  --blend-in path/to/your_rigged_character.blend \
+  --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
   --config configs/examples/thrust_leap_slam.json \
   --action-filter staff_light_thrust \
@@ -361,7 +362,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 # --finger-mode retarget|preset、--root-motion in-place|root-xy|root-xyz|hips 与 --foot-ik none|ground|plant-lock：
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
-  --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
+  --rig-profile configs/rig_profiles/biped_byorig.json \
   --fbx path/to/walking_forward.fbx \
   --action-name walk_fwd \
   --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \

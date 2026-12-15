@@ -32,7 +32,7 @@ without `bpy` for headless CI unit tests.
 Usage (single FBX):
     blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
         --blend-in hero_rigged.blend \\
-        --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \\
+        --rig-profile configs/rig_profiles/biped_byorig.json \\
         --fbx walk.fbx --action-name walk_fwd \\
         --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \\
         --anims-out outputs/anim_locomotion.glb
