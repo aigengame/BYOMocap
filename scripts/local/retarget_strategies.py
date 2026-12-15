@@ -866,6 +866,9 @@ def validate_pre_weapon_solve_inputs(
     missing = [k for k in PRE_WEAPON_SOLVE_REQUIRED_KEYS if k not in solve]
     if missing:
         raise ValueError(f"pre_weapon_solve{ctx} missing required solve key(s): {missing}")
+    extra = sorted(set(solve.keys()) - set(PRE_WEAPON_SOLVE_REQUIRED_KEYS))
+    if extra:
+        raise ValueError(f"pre_weapon_solve{ctx} contains unexpected solve key(s): {extra}")
     front_hand = solve["front_hand"]
     if not isinstance(front_hand, str) or front_hand not in cs.VALID_HAND_SIDES:
         raise ValueError(f"pre_weapon_solve{ctx} invalid front_hand={front_hand!r}; expected 'L' or 'R'")
@@ -890,6 +893,67 @@ def validate_pre_weapon_solve_inputs(
         "s_r_rail": s_r_rail,
         "s_l_rail": s_l_rail,
     }
+
+
+def run_pre_weapon_solve_modifiers(
+    arm: Any,
+    modifiers: Sequence[tuple[str, PostureModifierFn]],
+    *,
+    frame: int,
+    total_frames: int,
+    cfg: dict[str, Any],
+    w_air: float,
+    video_weapon_pitch_deg: float | None,
+    profile: RigProfile,
+    solve_inputs: dict[str, Any],
+    s_l_rail_fixed: float | None = None,
+    vec_ctor: Callable[[Sequence[float]], Any] = tuple,
+) -> dict[str, Any]:
+    """Run ordered `pre_weapon_solve` modifiers with per-step fail-closed validation and rail recomputation."""
+    for m_name, m_fn in modifiers:
+        step_sep = float(solve_inputs["sep"])
+        step_front = str(solve_inputs["front_hand"])
+        step_sr = float(solve_inputs["s_r_rail"])
+        step_sl = float(solve_inputs["s_l_rail"])
+        m_fn(
+            arm,
+            {
+                "frame": frame,
+                "total_frames": total_frames,
+                "cfg": cfg,
+                "w_air": w_air,
+                "phase": "pre_weapon_solve",
+                "video_weapon_pitch_deg": video_weapon_pitch_deg,
+                "profile": profile,
+                "solve": solve_inputs,
+            },
+        )
+        validated = validate_pre_weapon_solve_inputs(solve_inputs, modifier_name=m_name)
+        solve_inputs["r_tgt"] = vec_ctor(validated["r_tgt"])
+        solve_inputs["sep"] = validated["sep"]
+        solve_inputs["sdir"] = vec_ctor(validated["sdir"])
+        solve_inputs["front_hand"] = validated["front_hand"]
+        solve_inputs["pole_r"] = vec_ctor(validated["pole_r"])
+        solve_inputs["pole_l"] = vec_ctor(validated["pole_l"])
+        solve_inputs["pref_r_p"] = vec_ctor(validated["pref_r_p"]) if validated["pref_r_p"] is not None else None
+        solve_inputs["pref_l_p"] = vec_ctor(validated["pref_l_p"]) if validated["pref_l_p"] is not None else None
+        if (
+            (validated["sep"] != step_sep or validated["front_hand"] != step_front)
+            and validated["s_r_rail"] == step_sr
+            and validated["s_l_rail"] == step_sl
+        ):
+            fh = validated["front_hand"]
+            sep_now = validated["sep"]
+            if s_l_rail_fixed is not None:
+                solve_inputs["s_l_rail"] = step_sl
+                solve_inputs["s_r_rail"] = (step_sl - sep_now) if fh == "L" else (step_sl + sep_now)
+            else:
+                solve_inputs["s_r_rail"] = step_sr
+                solve_inputs["s_l_rail"] = (step_sr + sep_now) if fh == "L" else (step_sr - sep_now)
+        else:
+            solve_inputs["s_r_rail"] = validated["s_r_rail"]
+            solve_inputs["s_l_rail"] = validated["s_l_rail"]
+    return solve_inputs
 
 
 def validate_weapon_trajectory_plan(

@@ -1087,6 +1087,8 @@ def test_pre_weapon_solve_validator_and_polearm_combat_plugin_registration() -> 
         {"pole_l": (0.0, 0.0, 0.0)},
         {"pref_r_p": (0.0, 0.0, 0.0)},
         {"s_r_rail": True},
+        {"pref_r_palm": (0.0, 1.0, 0.0)},
+        {"r_target": (0.0, 0.0, 1.0)},
     ):
         bad = {**valid_solve, **bad_override}
         with pytest.raises(ValueError, match="test:mod"):
@@ -1094,12 +1096,102 @@ def test_pre_weapon_solve_validator_and_polearm_combat_plugin_registration() -> 
     with pytest.raises(ValueError, match="missing required solve key"):
         strat.validate_pre_weapon_solve_inputs({"sep": 0.3}, modifier_name="test:mod")
 
+    # P0-2 / P1-1 / P2-3: shared run_pre_weapon_solve_modifiers handles front_hand flip,
+    # per-modifier rail recomputation, and chained rail/sep composition cleanly.
+    reg_chain = strat.create_default_registry()
+    seen_by_second: dict[str, object] = {}
+
+    def _flip_front_and_widen(_arm, ctx):
+        ctx["solve"]["front_hand"] = "L"
+        ctx["solve"]["sep"] = 0.40
+
+    def _shift_rails(_arm, ctx):
+        ctx["solve"]["s_r_rail"] = -0.30
+        ctx["solve"]["s_l_rail"] = -0.60
+
+    def _widen_only(_arm, ctx):
+        seen_by_second.update(ctx["solve"])
+        ctx["solve"]["sep"] = 0.50
+
+    reg_chain.register_posture_modifier("test:flip_widen", _flip_front_and_widen)
+    reg_chain.register_posture_modifier("test:shift_rails", _shift_rails)
+    reg_chain.register_posture_modifier("test:widen_only", _widen_only)
+
+    # (a) front_hand flipped R -> L recomputes opposite rail with -sep sign (s_l_rail=-0.82 => s_r_rail=-0.82 - 0.40)
+    res_flip = strat.run_pre_weapon_solve_modifiers(
+        None,
+        [("test:flip_widen", reg_chain.get_posture_modifier("test:flip_widen"))],
+        frame=0,
+        total_frames=10,
+        cfg={},
+        w_air=0.0,
+        video_weapon_pitch_deg=None,
+        profile=strat.RigProfile(),
+        solve_inputs=dict(valid_solve),
+        s_l_rail_fixed=-0.82,
+    )
+    assert res_flip["front_hand"] == "L"
+    assert res_flip["sep"] == pytest.approx(0.40)
+    assert res_flip["s_l_rail"] == pytest.approx(-0.82)
+    assert res_flip["s_r_rail"] == pytest.approx(-0.82 - 0.40)
+
+    # (b) Modifier A shifts rails explicitly -> Modifier B widens sep without touching rails:
+    #     Modifier A's shifted rail anchor (-0.60) is preserved while Modifier B updates s_r_rail to -0.60 + 0.50 = -0.10.
+    seen_by_second.clear()
+    res_chain = strat.run_pre_weapon_solve_modifiers(
+        None,
+        [
+            ("test:shift_rails", reg_chain.get_posture_modifier("test:shift_rails")),
+            ("test:widen_only", reg_chain.get_posture_modifier("test:widen_only")),
+        ],
+        frame=0,
+        total_frames=10,
+        cfg={},
+        w_air=0.0,
+        video_weapon_pitch_deg=None,
+        profile=strat.RigProfile(),
+        solve_inputs=dict(valid_solve),
+        s_l_rail_fixed=-0.82,
+    )
+    assert seen_by_second["s_r_rail"] == pytest.approx(-0.30)
+    assert seen_by_second["s_l_rail"] == pytest.approx(-0.60)
+    assert res_chain["s_l_rail"] == pytest.approx(-0.60)
+    assert res_chain["s_r_rail"] == pytest.approx(-0.10)
+
+    # (c) Modifier A flips front_hand + widens sep -> Modifier B immediately sees updated rails before running
+    seen_by_second.clear()
+    res_flip_chain = strat.run_pre_weapon_solve_modifiers(
+        None,
+        [
+            ("test:flip_widen", reg_chain.get_posture_modifier("test:flip_widen")),
+            ("test:widen_only", reg_chain.get_posture_modifier("test:widen_only")),
+        ],
+        frame=0,
+        total_frames=10,
+        cfg={},
+        w_air=0.0,
+        video_weapon_pitch_deg=None,
+        profile=strat.RigProfile(),
+        solve_inputs=dict(valid_solve),
+        s_l_rail_fixed=-0.82,
+    )
+    assert seen_by_second["front_hand"] == "L"
+    assert seen_by_second["s_r_rail"] == pytest.approx(-1.22)
+    assert res_flip_chain["s_r_rail"] == pytest.approx(-0.82 - 0.50)
+
     # Standalone reference plugin loads cleanly in pure Python (zero bpy) and registers modifier + combat Gate-4 pack
     plugin_path = REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"
     reg = strat.create_default_registry(plugins=[plugin_path])
     assert "polearm:overhead_torso_align" in reg.list_posture_modifiers()
     for cname in ("horizontal_sweep", "linear_thrust", "vertical_cleave", "guard_stance"):
         assert cname in reg.list_gate4_contracts()
+
+    # P1-3: user --contract-pack override registered before --plugin must NOT be clobbered by polearm_combat_plugin
+    reg_override = strat.create_default_registry()
+    reg_override.register_gate4_contract("vertical_cleave", {"max_ge_cm": 0.77})
+    reg_override.load_plugin(plugin_path)
+    assert reg_override.resolve_gate4_contract("vertical_cleave").max_ge_cm == pytest.approx(0.77)
+    assert "linear_thrust" in reg_override.list_gate4_contracts()
 
     # Bundled Leap Slam recipes validate cleanly against the standalone plugin (zero core privilege)
     for rec_file in ("thrust_leap_slam.json", "thrust_leap_slam_gem_soma.json"):
@@ -1112,11 +1204,11 @@ def test_pre_weapon_solve_validator_and_polearm_combat_plugin_registration() -> 
                 recipe_dir=REPO_ROOT / "configs" / "examples",
             )
             assert parsed.action
-    # Plugin modifier is a clean no-op when video_weapon_pitch_deg is None or below threshold
+    # Plugin modifier is a clean no-op when video_weapon_pitch_deg is None/below threshold or w_air is None (P2-2)
     mod_fn = reg.get_posture_modifier("polearm:overhead_torso_align")
-    mod_fn(None, {"phase": "pre_arm", "video_weapon_pitch_deg": None, "w_air": 0.0})
-    mod_fn(None, {"phase": "pre_weapon_solve", "video_weapon_pitch_deg": 10.0, "solve": dict(valid_solve)})
-    mod_fn(None, {"phase": "post_arm", "video_weapon_pitch_deg": 90.0})
+    mod_fn(None, {"phase": "pre_arm", "video_weapon_pitch_deg": None, "w_air": None})
+    mod_fn(None, {"phase": "pre_weapon_solve", "video_weapon_pitch_deg": 10.0, "w_air": None, "solve": dict(valid_solve)})
+    mod_fn(None, {"phase": "post_arm", "video_weapon_pitch_deg": 90.0, "w_air": None})
 
     # Core retarget_coupled_ik.py must contain zero hardcoded overhead_torso_align branches or OVERHEAD_ constants
     cik_src = (REPO_ROOT / "scripts" / "local" / "retarget_coupled_ik.py").read_text(encoding="utf-8")

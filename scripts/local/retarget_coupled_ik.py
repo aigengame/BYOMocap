@@ -757,24 +757,24 @@ def retarget_decoupled_action(
             _offset_hips_z(jump_lift)
 
         vid_pitch_t = float(vid_pitch_deg[t]) if vid_pitch_deg is not None else None
-        # Built-in generic posture modifier: head_forward_gaze
-        if "head_forward_gaze" in posture_set:
-            _apply_head_forward_gaze(arm, recipe.head_forward_weight)
-
-        # Custom downstream / reference --plugin posture modifiers (pre-arm)
-        for _m_name, m_fn in custom_posture_mods:
-            m_fn(
-                arm,
-                {
-                    "frame": t,
-                    "total_frames": target_frames,
-                    "cfg": cfg_dict,
-                    "w_air": w_air,
-                    "phase": "pre_arm",
-                    "video_weapon_pitch_deg": vid_pitch_t,
-                    "profile": profile,
-                },
-            )
+        # Ordered pre-arm posture modifiers (honoring exact recipe `posture_modifiers` sequence)
+        custom_mod_map = dict(custom_posture_mods)
+        for m_name in posture_mods:
+            if m_name == "head_forward_gaze":
+                _apply_head_forward_gaze(arm, recipe.head_forward_weight)
+            elif m_name in custom_mod_map:
+                custom_mod_map[m_name](
+                    arm,
+                    {
+                        "frame": t,
+                        "total_frames": target_frames,
+                        "cfg": cfg_dict,
+                        "w_air": w_air,
+                        "phase": "pre_arm",
+                        "video_weapon_pitch_deg": vid_pitch_t,
+                        "profile": profile,
+                    },
+                )
 
         # Arm & Weapon Solve by arm_mode (with shared clavicle_mode + auto-clavicle protection)
         saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "rig_auto" else []
@@ -962,47 +962,30 @@ def retarget_decoupled_action(
                     base.apply_clavicle_world_targets(arm, clav_rots, clav_ctrl)
 
                 if custom_posture_mods:
-                    solve_inputs = {
-                        "r_tgt": r_tgt.copy(),
-                        "sep": sep,
-                        "sdir": sdir.copy(),
-                        "front_hand": front_hand,
-                        "pole_r": pole_r.copy(),
-                        "pole_l": pole_l.copy(),
-                        "pref_r_p": pref_r_p.copy() if pref_r_p is not None else None,
-                        "pref_l_p": pref_l_p.copy() if pref_l_p is not None else None,
-                        "s_r_rail": s_r_rail_t,
-                        "s_l_rail": s_l_rail_t,
-                    }
-                    prev_sep, prev_sr, prev_sl = sep, s_r_rail_t, s_l_rail_t
-                    for m_name, m_fn in custom_posture_mods:
-                        m_fn(
-                            arm,
-                            {
-                                "frame": t,
-                                "total_frames": target_frames,
-                                "cfg": cfg_dict,
-                                "w_air": w_air,
-                                "phase": "pre_weapon_solve",
-                                "video_weapon_pitch_deg": vid_pitch_t,
-                                "profile": profile,
-                                "solve": solve_inputs,
-                            },
-                        )
-                        validated = strat.validate_pre_weapon_solve_inputs(solve_inputs, modifier_name=m_name)
-                        solve_inputs["r_tgt"] = Vector(validated["r_tgt"])
-                        solve_inputs["sep"] = validated["sep"]
-                        solve_inputs["sdir"] = Vector(validated["sdir"])
-                        solve_inputs["pole_r"] = Vector(validated["pole_r"])
-                        solve_inputs["pole_l"] = Vector(validated["pole_l"])
-                        solve_inputs["pref_r_p"] = (
-                            Vector(validated["pref_r_p"]) if validated["pref_r_p"] is not None else None
-                        )
-                        solve_inputs["pref_l_p"] = (
-                            Vector(validated["pref_l_p"]) if validated["pref_l_p"] is not None else None
-                        )
-                        solve_inputs["s_r_rail"] = validated["s_r_rail"]
-                        solve_inputs["s_l_rail"] = validated["s_l_rail"]
+                    solve_inputs = strat.run_pre_weapon_solve_modifiers(
+                        arm,
+                        custom_posture_mods,
+                        frame=t,
+                        total_frames=target_frames,
+                        cfg=cfg_dict,
+                        w_air=w_air,
+                        video_weapon_pitch_deg=vid_pitch_t,
+                        profile=profile,
+                        solve_inputs={
+                            "r_tgt": r_tgt.copy(),
+                            "sep": sep,
+                            "sdir": sdir.copy(),
+                            "front_hand": front_hand,
+                            "pole_r": pole_r.copy(),
+                            "pole_l": pole_l.copy(),
+                            "pref_r_p": pref_r_p.copy() if pref_r_p is not None else None,
+                            "pref_l_p": pref_l_p.copy() if pref_l_p is not None else None,
+                            "s_r_rail": s_r_rail_t,
+                            "s_l_rail": s_l_rail_t,
+                        },
+                        s_l_rail_fixed=recipe.s_l_rail_fixed,
+                        vec_ctor=Vector,
+                    )
                     r_tgt = solve_inputs["r_tgt"]
                     sep = solve_inputs["sep"]
                     sdir = solve_inputs["sdir"]
@@ -1010,20 +993,11 @@ def retarget_decoupled_action(
                     pole_l = solve_inputs["pole_l"]
                     pref_r_p = solve_inputs["pref_r_p"]
                     pref_l_p = solve_inputs["pref_l_p"]
-                    if (
-                        sep != prev_sep
-                        and solve_inputs["s_r_rail"] == prev_sr
-                        and solve_inputs["s_l_rail"] == prev_sl
-                    ):
-                        if recipe.s_l_rail_fixed is not None:
-                            s_l_rail_t = recipe.s_l_rail_fixed
-                            s_r_rail_t = (s_l_rail_t - sep) if front_hand == "L" else (s_l_rail_t + sep)
-                        else:
-                            s_r_rail_t = s_r_rail
-                            s_l_rail_t = (s_r_rail + sep) if front_hand == "L" else (s_r_rail - sep)
-                    else:
-                        s_r_rail_t = solve_inputs["s_r_rail"]
-                        s_l_rail_t = solve_inputs["s_l_rail"]
+                    s_r_rail_t = solve_inputs["s_r_rail"]
+                    s_l_rail_t = solve_inputs["s_l_rail"]
+                    if palm_bl is None and (pref_r_p is not None or pref_l_p is not None):
+                        p_weight = recipe.resolve_palm_weight(True, policy=pol)
+                        tw_free = recipe.resolve_tw_free_deg(True, policy=pol)
 
                 if "weapon_floor_clamp" in posture_set:
                     sdir_np = strat.clamp_weapon_axis_floor_np(

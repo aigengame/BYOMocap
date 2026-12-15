@@ -1793,24 +1793,26 @@ def retarget_fbx_action(
                             base,
                         )
 
-            # Posture modifiers (pre-arm)
-            if "head_forward_gaze" in posture_set:
-                _apply_head_forward_gaze_fbx(
-                    arm, rig_profile, avail_dst, recipe.head_forward_weight, bpy, Vector, Matrix, base
-                )
-            for _m_name, m_fn in custom_posture_mods:
-                m_fn(
-                    arm,
-                    {
-                        "frame": t,
-                        "total_frames": T,
-                        "cfg": cfg_dict,
-                        "w_air": 0.0,
-                        "phase": "pre_arm",
-                        "video_weapon_pitch_deg": None,
-                        "profile": rig_profile,
-                    },
-                )
+            # Ordered pre-arm posture modifiers (honoring exact recipe `posture_modifiers` sequence)
+            custom_mod_map = dict(custom_posture_mods)
+            for m_name in posture_mods:
+                if m_name == "head_forward_gaze":
+                    _apply_head_forward_gaze_fbx(
+                        arm, rig_profile, avail_dst, recipe.head_forward_weight, bpy, Vector, Matrix, base
+                    )
+                elif m_name in custom_mod_map:
+                    custom_mod_map[m_name](
+                        arm,
+                        {
+                            "frame": t,
+                            "total_frames": T,
+                            "cfg": cfg_dict,
+                            "w_air": 0.0,
+                            "phase": "pre_arm",
+                            "video_weapon_pitch_deg": None,
+                            "profile": rig_profile,
+                        },
+                    )
 
             # Arm Mode Solver (with shared clavicle_mode + auto-clavicle protection)
             saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "rig_auto" else []
@@ -2266,47 +2268,30 @@ def retarget_fbx_action(
                     pref_r_p = None
                     pref_l_p = None
                     if custom_posture_mods:
-                        solve_inputs = {
-                            "r_tgt": r_tgt.copy(),
-                            "sep": sep,
-                            "sdir": sdir.copy(),
-                            "front_hand": front_hand,
-                            "pole_r": pole_r.copy(),
-                            "pole_l": pole_l.copy(),
-                            "pref_r_p": None,
-                            "pref_l_p": None,
-                            "s_r_rail": s_r_t,
-                            "s_l_rail": s_l_t,
-                        }
-                        prev_sep, prev_sr, prev_sl = sep, s_r_t, s_l_t
-                        for m_name, m_fn in custom_posture_mods:
-                            m_fn(
-                                arm,
-                                {
-                                    "frame": t,
-                                    "total_frames": T,
-                                    "cfg": cfg_dict,
-                                    "w_air": 0.0,
-                                    "phase": "pre_weapon_solve",
-                                    "video_weapon_pitch_deg": None,
-                                    "profile": rig_profile,
-                                    "solve": solve_inputs,
-                                },
-                            )
-                            validated = strat.validate_pre_weapon_solve_inputs(solve_inputs, modifier_name=m_name)
-                            solve_inputs["r_tgt"] = Vector(validated["r_tgt"])
-                            solve_inputs["sep"] = validated["sep"]
-                            solve_inputs["sdir"] = Vector(validated["sdir"])
-                            solve_inputs["pole_r"] = Vector(validated["pole_r"])
-                            solve_inputs["pole_l"] = Vector(validated["pole_l"])
-                            solve_inputs["pref_r_p"] = (
-                                Vector(validated["pref_r_p"]) if validated["pref_r_p"] is not None else None
-                            )
-                            solve_inputs["pref_l_p"] = (
-                                Vector(validated["pref_l_p"]) if validated["pref_l_p"] is not None else None
-                            )
-                            solve_inputs["s_r_rail"] = validated["s_r_rail"]
-                            solve_inputs["s_l_rail"] = validated["s_l_rail"]
+                        solve_inputs = strat.run_pre_weapon_solve_modifiers(
+                            arm,
+                            custom_posture_mods,
+                            frame=t,
+                            total_frames=T,
+                            cfg=cfg_dict,
+                            w_air=0.0,
+                            video_weapon_pitch_deg=None,
+                            profile=rig_profile,
+                            solve_inputs={
+                                "r_tgt": r_tgt.copy(),
+                                "sep": sep,
+                                "sdir": sdir.copy(),
+                                "front_hand": front_hand,
+                                "pole_r": pole_r.copy(),
+                                "pole_l": pole_l.copy(),
+                                "pref_r_p": None,
+                                "pref_l_p": None,
+                                "s_r_rail": s_r_t,
+                                "s_l_rail": s_l_t,
+                            },
+                            s_l_rail_fixed=recipe.s_l_rail_fixed,
+                            vec_ctor=Vector,
+                        )
                         r_tgt = solve_inputs["r_tgt"]
                         sep = solve_inputs["sep"]
                         sdir = solve_inputs["sdir"]
@@ -2314,20 +2299,8 @@ def retarget_fbx_action(
                         pole_l = solve_inputs["pole_l"]
                         pref_r_p = solve_inputs["pref_r_p"]
                         pref_l_p = solve_inputs["pref_l_p"]
-                        if (
-                            sep != prev_sep
-                            and solve_inputs["s_r_rail"] == prev_sr
-                            and solve_inputs["s_l_rail"] == prev_sl
-                        ):
-                            if recipe.s_l_rail_fixed is not None:
-                                s_l_t = recipe.s_l_rail_fixed
-                                s_r_t = (s_l_t - sep) if front_hand == "L" else (s_l_t + sep)
-                            else:
-                                s_r_t = s_r_rail
-                                s_l_t = (s_r_rail + sep) if front_hand == "L" else (s_r_rail - sep)
-                        else:
-                            s_r_t = solve_inputs["s_r_rail"]
-                            s_l_t = solve_inputs["s_l_rail"]
+                        s_r_t = solve_inputs["s_r_rail"]
+                        s_l_t = solve_inputs["s_l_rail"]
 
                     if "weapon_floor_clamp" in posture_set:
                         sdir_np = strat.clamp_weapon_axis_floor_np(
@@ -2339,6 +2312,7 @@ def retarget_fbx_action(
                         )
                         sdir = Vector((float(sdir_np[0]), float(sdir_np[1]), float(sdir_np[2]))).normalized()
 
+                    has_palm_pref = pref_r_p is not None or pref_l_p is not None
                     base.place_weapon_and_solve_hands(
                         arm,
                         r_tgt,
@@ -2355,8 +2329,8 @@ def retarget_fbx_action(
                         prev_palms=solver_state.prev_palms,
                         pref_r_palm=pref_r_p,
                         pref_l_palm=pref_l_p,
-                        palm_weight=pol.solver.palm_weight_no_obs,
-                        tw_free_deg=pol.solver.tw_free_deg_no_obs,
+                        palm_weight=pol.solver.default_palm_weight(has_palm_pref),
+                        tw_free_deg=pol.solver.default_tw_free_deg(has_palm_pref),
                         max_swivel_deg=TWO_HAND_MAX_SWIVEL_DEG,
                         l_reach_ratio=l_reach,
                         ctrl_weapon_bone=ctrl_weapon_bn,

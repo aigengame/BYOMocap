@@ -536,6 +536,7 @@ def build_full_e2e_graph(
                 "blend_in": blend_in,
                 "blender_exe": str(blender_exe),
                 "render_qc": False,
+                "plugin_path": "scripts/examples/polearm_combat_plugin.py",
             },
         },
     })

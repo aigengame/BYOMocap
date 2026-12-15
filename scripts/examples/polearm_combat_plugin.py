@@ -79,17 +79,23 @@ def compute_overhead_blend_weight(video_weapon_pitch_deg: float | None) -> float
 
 
 def _resolve_ctrl_bone(profile: Any, canonical_key: str, fallback: str) -> str:
-    if profile is not None and getattr(profile, "ctrl_bones", None):
-        mapped = profile.ctrl_bones.get(canonical_key)
+    if profile is not None and hasattr(profile, "resolve_body_map"):
+        body_map = dict(profile.resolve_body_map())
+        mapped = body_map.get(canonical_key)
         if mapped:
             return str(mapped)
     return fallback
 
 
-def _resolve_def_bone(profile: Any, canonical_key: str, fallback: str) -> str:
+def _resolve_def_bone_safe(arm: Any, profile: Any, canonical_key: str, *fallbacks: str) -> str:
+    candidates: list[str] = []
     if profile is not None and hasattr(profile, "resolve_def_bone"):
-        return str(profile.resolve_def_bone(canonical_key))
-    return fallback
+        candidates.append(str(profile.resolve_def_bone(canonical_key)))
+    candidates.extend(fallbacks)
+    for bn in candidates:
+        if bn and bn in arm.pose.bones and bn in arm.data.bones:
+            return bn
+    return candidates[0]
 
 
 def _bone_fwd_xy(arm: Any, bone_name: str) -> float:
@@ -111,16 +117,16 @@ def _apply_overhead_torso_align_pre_arm(arm: Any, ov_w: float, w_air: float, pro
     import ik_core as base
 
     mw = arm.matrix_world
-    chest_def = _resolve_def_bone(profile, "chest", "DEF-spine.003")
-    head_def = _resolve_def_bone(profile, "head", "DEF-head")
     hips_ctrl = _resolve_ctrl_bone(profile, "hips", "CTRL-hips")
     sp1_ctrl = _resolve_ctrl_bone(profile, "spine.001", "CTRL-spine.001")
     sp2_ctrl = _resolve_ctrl_bone(profile, "spine.002", "CTRL-spine.002")
     sp3_ctrl = _resolve_ctrl_bone(profile, "spine.003", "CTRL-spine.003")
     neck_ctrl = _resolve_ctrl_bone(profile, "neck", "CTRL-neck")
     head_ctrl = _resolve_ctrl_bone(profile, "head", "CTRL-head")
+    upper_chest_ref = _resolve_def_bone_safe(arm, profile, "spine.003", "DEF-spine.003", sp3_ctrl)
+    head_ref = _resolve_def_bone_safe(arm, profile, "head", "DEF-head", head_ctrl)
 
-    az_ch = _bone_fwd_xy(arm, chest_def)
+    az_ch = _bone_fwd_xy(arm, upper_chest_ref)
     dyaw_total = -az_ch * OVERHEAD_TORSO_YAW_GAIN * ov_w
     h_share = OVERHEAD_HIP_YAW_SHARE * w_air
     r_hy = Matrix.Rotation(dyaw_total * h_share, 3, "Z")
@@ -143,7 +149,7 @@ def _apply_overhead_torso_align_pre_arm(arm: Any, ov_w: float, w_air: float, pro
         base.set_pose_bone_world_rot(arm, pb_s, r_delta @ r_cur)
         bpy.context.view_layer.update()
 
-    az_hd = _bone_fwd_xy(arm, head_def)
+    az_hd = _bone_fwd_xy(arm, head_ref)
     dyaw_hd = -az_hd * OVERHEAD_HEAD_YAW_GAIN * ov_w
     pitch_hd = math.radians(OVERHEAD_HEAD_PITCH_DEG * ov_w)
     for bn_n, frac in ((neck_ctrl, HEAD_NECK_YAW_SHARE), (head_ctrl, HEAD_SKULL_YAW_SHARE)):
@@ -159,10 +165,14 @@ def _apply_overhead_pre_weapon_solve(arm: Any, ov_w: float, solve: dict[str, Any
     from mathutils import Vector
 
     mw = arm.matrix_world
-    ua_l_def = _resolve_def_bone(profile, "upper_arm.L", "DEF-upper_arm.L")
-    ua_r_def = _resolve_def_bone(profile, "upper_arm.R", "DEF-upper_arm.R")
-    fa_l_def = _resolve_def_bone(profile, "forearm.L", "DEF-forearm.L")
-    head_def = _resolve_def_bone(profile, "head", "DEF-head")
+    ua_l_ctrl = _resolve_ctrl_bone(profile, "upper_arm.L", "CTRL-upper_arm.L")
+    ua_r_ctrl = _resolve_ctrl_bone(profile, "upper_arm.R", "CTRL-upper_arm.R")
+    fa_l_ctrl = _resolve_ctrl_bone(profile, "forearm.L", "CTRL-forearm.L")
+    head_ctrl = _resolve_ctrl_bone(profile, "head", "CTRL-head")
+    ua_l_ref = _resolve_def_bone_safe(arm, profile, "upper_arm.L", "DEF-upper_arm.L", ua_l_ctrl)
+    ua_r_ref = _resolve_def_bone_safe(arm, profile, "upper_arm.R", "DEF-upper_arm.R", ua_r_ctrl)
+    fa_l_ref = _resolve_def_bone_safe(arm, profile, "forearm.L", "DEF-forearm.L", fa_l_ctrl)
+    head_ref = _resolve_def_bone_safe(arm, profile, "head", "DEF-head", head_ctrl)
 
     front_hand = str(solve["front_hand"])
     sdir = Vector(solve["sdir"]).normalized()
@@ -179,11 +189,15 @@ def _apply_overhead_pre_weapon_solve(arm: Any, ov_w: float, solve: dict[str, Any
     solve["pref_r_p"] = Vector(pref_r_p).lerp(ov_pr, ov_w).normalized() if pref_r_p is not None else ov_pr
     solve["pref_l_p"] = Vector(pref_l_p).lerp(ov_pl, ov_w).normalized() if pref_l_p is not None else ov_pl
 
-    s_l_live = mw @ arm.pose.bones[ua_l_def].head
-    s_r_live = mw @ arm.pose.bones[ua_r_def].head
+    s_l_live = mw @ arm.pose.bones[ua_l_ref].head
+    s_r_live = mw @ arm.pose.bones[ua_r_ref].head
     s_mid_live = 0.5 * (s_l_live + s_r_live)
-    h_top_live = mw @ arm.pose.bones[head_def].tail
-    arm_len = arm.data.bones[ua_l_def].length + arm.data.bones[fa_l_def].length
+    h_top_live = mw @ arm.pose.bones[head_ref].tail
+    db_ua = arm.data.bones[ua_l_ref]
+    db_fa = arm.data.bones[fa_l_ref]
+    arm_len = (mw @ db_ua.tail_local - mw @ db_ua.head_local).length + (
+        mw @ db_fa.tail_local - mw @ db_fa.head_local
+    ).length
     ideal_z = min(
         s_mid_live.z + OVERHEAD_MID_MAX_ABOVE_SHOULDER_M,
         max(
@@ -235,7 +249,7 @@ def overhead_torso_align_modifier(arm: Any, ctx: dict[str, Any]) -> None:
     phase = ctx.get("phase")
     profile = ctx.get("profile")
     if phase == "pre_arm":
-        _apply_overhead_torso_align_pre_arm(arm, ov_w, float(ctx.get("w_air", 0.0)), profile)
+        _apply_overhead_torso_align_pre_arm(arm, ov_w, float(ctx.get("w_air") or 0.0), profile)
     elif phase == "pre_weapon_solve":
         solve = ctx.get("solve")
         if isinstance(solve, dict):
@@ -243,6 +257,9 @@ def overhead_torso_align_modifier(arm: Any, ctx: dict[str, Any]) -> None:
 
 
 def register(registry: strat.StrategyRegistry) -> None:
-    """Register polearm combat reference modifiers and Gate-4 contracts into `StrategyRegistry`."""
+    """Register polearm combat reference modifiers and non-clobbering Gate-4 contracts into `StrategyRegistry`."""
     registry.register_posture_modifier("polearm:overhead_torso_align", overhead_torso_align_modifier)
-    registry.load_gate4_contracts_json(COMBAT_GATE4_PACK_PATH, overwrite=True)
+    existing = set(registry.list_gate4_contracts())
+    for cname, contract in strat.load_gate4_contracts_json(COMBAT_GATE4_PACK_PATH).items():
+        if cname not in existing:
+            registry.register_gate4_contract(cname, contract)

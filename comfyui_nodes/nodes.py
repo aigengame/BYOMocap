@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import ntpath
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -514,6 +515,7 @@ class BYOMocapBlenderCoupledIK:
                 "blend_in": ("STRING", {"default": "AUTO_TEST_RIG"}),
                 "blender_exe": ("STRING", {"default": ""}),
                 "render_qc": ("BOOLEAN", {"default": False}),
+                "plugin_path": ("STRING", {"default": ""}),
             },
         }
 
@@ -534,6 +536,7 @@ class BYOMocapBlenderCoupledIK:
         blend_in: str = "AUTO_TEST_RIG",
         blender_exe: str = "",
         render_qc: bool = False,
+        plugin_path: str = "",
     ):
         blender = resolve_blender_exe(blender_exe)
         od = Path(out_dir).expanduser()
@@ -594,6 +597,10 @@ class BYOMocapBlenderCoupledIK:
                 old_sc.unlink(missing_ok=True)
         if render_qc:
             cmd.append("--render")
+        for raw_plugin in re.split(r"[\n,]+", plugin_path or ""):
+            p_clean = raw_plugin.strip()
+            if p_clean:
+                cmd.extend(["--plugin", resolve_repo_path(p_clean)])
 
         run_cli(cmd, label="BYOMocapBlenderCoupledIK")
 

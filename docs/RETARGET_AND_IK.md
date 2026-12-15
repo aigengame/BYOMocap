@@ -212,7 +212,13 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
        #     "frame": int, "total_frames": int, "cfg": dict, "w_air": float,
        #     "phase": "pre_arm" | "pre_weapon_solve" | "post_arm",
        #     "video_weapon_pitch_deg": float | None, "profile": RigProfile,
-       #     # On phase == "pre_weapon_solve" (weapon-2hand only, validated fail-closed):
+       #     # On phase == "pre_weapon_solve" (weapon-2hand only, validated fail-closed per modifier):
+       #     #   r_tgt: Vector (3D world pos), sep: float (> 0), sdir: unit Vector,
+       #     #   front_hand: "R" | "L", pole_r / pole_l: unit Vector,
+       #     #   pref_r_p / pref_l_p: unit Vector | None, s_r_rail / s_l_rail: float.
+       #     # Unknown/extra keys, non-finite values, zero-length vectors, sep <= 0, or invalid
+       #     # front_hand raise ValueError immediately. Updating sep or front_hand while leaving
+       #     # both rail coordinates untouched auto-recomputes the opposite rail for downstream modifiers.
        #     "solve": {"r_tgt", "sep", "sdir", "front_hand", "pole_r", "pole_l", "pref_r_p", "pref_l_p", "s_r_rail", "s_l_rail"},
        #   }
        if ctx["phase"] != "pre_arm":
@@ -256,7 +262,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | `finger_mode` | `retarget` (30-bone source retarget) · `preset` (`Grip_Tight`, `Grip_Slide`, `Grip_ThumbSupport`, `Grip_Open`). |
 | `root_motion` | `in-place` · `root-xy` · `root-xyz` · `hips`. |
 | `foot_ik` | `none` · `ground` · `plant-lock`. |
-| `posture_modifiers` | Composable ordered list of generic core modifiers (`head_forward_gaze`, `weapon_floor_clamp`) or `--plugin` keys (`pre_arm` / `pre_weapon_solve` / `post_arm`, e.g., `polearm:overhead_torso_align` from [`scripts/examples/polearm_combat_plugin.py`](../scripts/examples/polearm_combat_plugin.py); legacy `clavicle_shrug` fails closed in favor of `clavicle_mode: "ik_elevate"`). |
+| `posture_modifiers` | Composable ordered list of generic core modifiers (`head_forward_gaze`, `weapon_floor_clamp`) or `--plugin` keys (`pre_arm` / `pre_weapon_solve` / `post_arm`, e.g., `polearm:overhead_torso_align` from [`scripts/examples/polearm_combat_plugin.py`](../scripts/examples/polearm_combat_plugin.py); legacy `clavicle_shrug` fails closed in favor of `clavicle_mode: "ik_elevate"`). `pre_arm` runs `head_forward_gaze` and plugin hooks in exact recipe order; `weapon_floor_clamp` runs as a fixed post-`pre_weapon_solve` floor-safety clamp inside weapon placement. |
 | `Gate4Contract` | Core physical contact-topology baselines (`unarmed`, `weapon_carry`, `weapon_2hand`) + external JSON contracts/packs (`--contract-pack`, `<pack.json>#<name>`) + optional per-field overrides. |
 | `StrategyPlugin` | External `.py` module exposing `register(registry)` loaded via `--plugin`. |
 | `FrameSolverState` | Explicit per-action transient continuity state (`prev_palms`, `prev_eul`). |
@@ -275,4 +281,4 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | `posture_modifiers` | Mode-aware default (`["weapon_floor_clamp"]` on weapon modes, `[]` on unarmed `fk`/`ik-hand`), `head_forward_gaze`, + `--plugin` (`pre_arm` / `pre_weapon_solve` / `post_arm`, e.g. `polearm:overhead_torso_align` via `--plugin scripts/examples/polearm_combat_plugin.py`); legacy `clavicle_shrug` fails closed | Mode-aware default (`["weapon_floor_clamp"]` on weapon modes, `[]` on unarmed `fk`/`ik-hand`), `head_forward_gaze`, + `--plugin` (`pre_arm` / `pre_weapon_solve` / `post_arm`); legacy `clavicle_shrug` fails closed |
 | `gate4_contract` | Mode-aware physical topology baseline (`unarmed` / `weapon_carry` / `weapon_2hand`), external JSON path (`<pack.json>#<name>`), or preset/dict override (`--strict-gate4` aborts pre-export on failure) | Mode-aware physical topology baseline (`unarmed` / `weapon_carry` / `weapon_2hand`), external JSON path (`<pack.json>#<name>`), or preset/dict override when `--run-gate4` or `--strict-gate4` is passed |
 
-> **Pre-Blender Strict `ActionRecipe` Validation (`retarget_strategies.validate_action_recipe`)**: Both retargeters validate every recipe before solving (and downstream `doctor` checks can import `validate_action_recipe(cfg, solver="coupled_ik"|"fbx")` directly without `bpy`). Deprecated legacy keys (`weapon_mode`, `axis_source`, `staff_chest_angle_deg`, `staff_elev_deg`, `stabilize_clavicles`, `retarget_clavicles`, `overhead_cleave_align`, `head_forward_align`), legacy `posture_modifiers: ["clavicle_shrug"]`, unknown typo keys, invalid `timing_knots`, mismatched `clavicle_*` or `denoise_*` tuning keys, and solver-unsupported built-in `posture_modifiers` fail closed with `ValueError`. Non-functional annotation fields (`tag`, `notes`, `status`, `tuning_notes`, `description`, `_meta`, `plugin_params`) are explicitly allowed.
+> **Pre-Blender Strict `ActionRecipe` Validation (`retarget_strategies.validate_action_recipe`)**: Both retargeters validate every recipe before solving (and downstream `doctor` checks can import `validate_action_recipe(cfg, solver="coupled_ik"|"fbx")` directly without `bpy`). Deprecated legacy keys (`weapon_mode`, `axis_source`, `staff_chest_angle_deg`, `staff_elev_deg`, `stabilize_clavicles`, `retarget_clavicles`, `overhead_cleave_align`, `head_forward_align`), legacy `posture_modifiers: ["clavicle_shrug"]`, unknown typo keys, invalid `timing_knots`, and mismatched `clavicle_*` or `denoise_*` tuning keys fail closed with `ValueError`. Non-functional annotation fields (`tag`, `notes`, `status`, `tuning_notes`, `description`, `_meta`, `plugin_params`) are explicitly allowed.

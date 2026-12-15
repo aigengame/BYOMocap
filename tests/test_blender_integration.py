@@ -2973,6 +2973,10 @@ def test_headless_blender_pre_weapon_solve_and_polearm_combat_plugin(tmp_path: P
     assert sc_leap["G3_weapon_lock"]["max_ge_R_cm"] <= 0.1
     assert sc_leap["G3_weapon_lock"]["max_ge_L_cm"] <= 1.0
     assert sc_leap["G2_biomechanics"]["min_sole_cm"] >= 0.0
+    # P1-2 parity lock: DEF-spine.003 upper-chest yaw lookup matches pre-extraction G2 baseline (69.3 / 102.0 deg, 15.4 cm)
+    assert sc_leap["G2_biomechanics"]["max_wb_R_deg"] == pytest.approx(69.3, abs=0.5)
+    assert sc_leap["G2_biomechanics"]["max_wb_L_deg"] == pytest.approx(102.0, abs=0.5)
+    assert sc_leap["G2_biomechanics"]["min_chest_cm"] == pytest.approx(15.4, abs=0.5)
 
     # 3. Verify generic `pre_weapon_solve` hook on retarget_fbx.py (both valid mutation & fail-closed rejection)
     synth_script = tmp_path / "make_synth_hook_fbx.py"
@@ -2996,6 +3000,8 @@ def _nudge_modifier(arm, ctx):
     if phase == "pre_weapon_solve":
         solve = ctx["solve"]
         solve["sep"] = float(solve["sep"]) + 0.02
+        # P1-4: plugin-supplied palm preference on FBX (where palm_bl is None) must engage non-zero palm weight
+        solve["pref_r_p"] = (0.0, 0.0, 1.0)
         _LOG.write_text(json.dumps(_PHASES), encoding="utf-8")
 
 def _bad_modifier(arm, ctx):

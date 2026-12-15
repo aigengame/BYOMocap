@@ -187,10 +187,34 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 self.assertTrue(any(x.endswith("retarget_coupled_ik.py") for x in cmd_ret))
                 self.assertIn("--npz-override", cmd_ret)
                 self.assertIn("--action-filter", cmd_ret)
+                self.assertNotIn("--plugin", cmd_ret)
                 self.assertTrue(m_glb.endswith("character_model.glb"))
                 self.assertTrue(a_glb.endswith("character_anims.glb"))
                 self.assertTrue(b_out.endswith("demo_animated.blend"))
                 self.assertEqual(json.loads(qa), {"OVERALL_HARD_PASS": True})
+
+                # P0-1: plugin_path forwards one or multiple --plugin flags resolved against REPO_ROOT
+                m_cli.reset_mock()
+                node.run_retarget(
+                    fullbody_npz="/tmp/demo_fullbody.npz",
+                    rig_profile="configs/examples/rig_profiles/testrig54_staff.example.json",
+                    action_config="configs/examples/thrust_leap_slam.json",
+                    action_filter="staff_skill_leap_slam",
+                    tag="demo",
+                    out_dir=str(od),
+                    blend_in="AUTO_TEST_RIG",
+                    blender_exe="/usr/bin/blender",
+                    plugin_path="scripts/examples/polearm_combat_plugin.py, /tmp/extra_plugin.py",
+                )
+                cmd_ret_plugin = m_cli.call_args_list[-1][0][0]
+                plugin_flags = [
+                    cmd_ret_plugin[i + 1]
+                    for i, tok in enumerate(cmd_ret_plugin)
+                    if tok == "--plugin"
+                ]
+                self.assertEqual(len(plugin_flags), 2)
+                self.assertTrue(plugin_flags[0].endswith("scripts/examples/polearm_combat_plugin.py"))
+                self.assertEqual(plugin_flags[1], str(Path("/tmp/extra_plugin.py").resolve()))
 
     def test_span_sr_node_calls_cli(self):
         with tempfile.TemporaryDirectory() as td:
@@ -272,6 +296,88 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 given_keys = set(spec["inputs"].keys())
                 self.assertTrue(req_keys.issubset(given_keys), f"{name} node {nid} ({cls_name}) missing {req_keys - given_keys}")
                 self.assertTrue(given_keys.issubset(all_keys), f"{name} node {nid} ({cls_name}) unknown {given_keys - all_keys}")
+
+    def test_shipped_workflows_and_colab_verifier_validate_recipes_with_declared_plugins(self):
+        """P0-1 regression: every BYOMocapBlenderCoupledIK workflow & Colab E2E mode must pass recipe validation."""
+        import importlib.util
+        import re
+
+        sys.path.insert(0, str(REPO_ROOT / "scripts" / "local"))
+        import retarget_strategies as strat
+
+        def _validate_node_inputs(label: str, inputs: dict) -> None:
+            cfg_path = REPO_ROOT / str(inputs["action_config"])
+            self.assertTrue(cfg_path.is_file(), f"{label}: missing action_config {cfg_path}")
+            action_filter = str(inputs.get("action_filter", "")).strip()
+            plugin_raw = str(inputs.get("plugin_path", ""))
+            plugins = [
+                REPO_ROOT / p.strip()
+                for p in re.split(r"[\n,]+", plugin_raw)
+                if p.strip()
+            ]
+            reg = strat.create_default_registry(plugins=plugins)
+            raw_list = json.loads(cfg_path.read_text(encoding="utf-8"))
+            selected = [
+                r for r in raw_list
+                if not action_filter or r.get("action") == action_filter or r.get("tag") == action_filter
+            ]
+            self.assertTrue(selected, f"{label}: action_filter={action_filter!r} matched no recipes")
+            for rec in selected:
+                parsed = strat.parse_action_recipe(
+                    rec,
+                    solver="coupled_ik",
+                    registry=reg,
+                    recipe_dir=cfg_path.parent,
+                )
+                self.assertTrue(parsed.action)
+
+        wf_dir = REPO_ROOT / "workflows" / "comfyui"
+        for name in (
+            "byomocap_full_e2e_minimax_h3_api.json",
+            "byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json",
+            "byomocap_gem_soma_extract.json",
+            "byomocap_steps3_to_7_api.json",
+        ):
+            wf = json.loads((wf_dir / name).read_text(encoding="utf-8"))
+            for nid, spec in wf.items():
+                if spec.get("class_type") == "BYOMocapBlenderCoupledIK":
+                    _validate_node_inputs(f"{name}#node{nid}", spec["inputs"])
+
+        spec = importlib.util.spec_from_file_location(
+            "run_comfyui_e2e_verify", REPO_ROOT / "scripts/colab/run_comfyui_e2e_verify.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fake_obj_info = {name: {} for name in NODE_CLASS_MAPPINGS}
+        with mock.patch.object(mod, "http_json", return_value=fake_obj_info):
+            for mode in ("single_i2v", "flf2v_2stage"):
+                af, length, tag = mod.resolve_mode_defaults(mode, None, None, None)
+                wf = mod.build_full_e2e_graph(
+                    "http://127.0.0.1:8188",
+                    mode=mode,
+                    models=None,
+                    comfy_dir=Path("/tmp/comfy"),
+                    span_model_name="span.safetensors",
+                    start_img_name="a.png",
+                    prompt_text="p1",
+                    width=1280,
+                    height=720,
+                    length=length,
+                    steps=4,
+                    seed=42,
+                    tag=tag,
+                    out_root=Path("/tmp/byomocap_test"),
+                    work_dir=Path("/tmp/work"),
+                    drive_root=Path("/tmp/drive"),
+                    remote_root="",
+                    smplh_npz="",
+                    blender_exe=Path("/usr/bin/blender"),
+                    blend_in="AUTO_TEST_RIG",
+                    action_filter=af,
+                    skip_h3_video="/tmp/input.mp4",
+                )
+                _validate_node_inputs(f"run_comfyui_e2e_verify:{mode}", wf["24"]["inputs"])
 
     def test_flowhmr_tar_archiving_excludes_self_and_tars(self):
         import tarfile
