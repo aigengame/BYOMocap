@@ -125,9 +125,8 @@ def test_shipped_default_and_workflow_rig_profile_paths_resolve_and_load() -> No
         sys.path.insert(0, str(REPO_ROOT))
     from comfyui_nodes.nodes import BYOMocapBlenderCoupledIK
 
-    # 1. ComfyUI node INPUT_TYPES default
-    default_rp = BYOMocapBlenderCoupledIK.INPUT_TYPES()["required"]["rig_profile"][1]["default"]
-    cs.RigProfile.from_json_file(REPO_ROOT / default_rp)
+    # 1. Core ComfyUI node INPUT_TYPES default stays empty generic (zero hardcoded example rig path)
+    assert BYOMocapBlenderCoupledIK.INPUT_TYPES()["required"]["rig_profile"][1]["default"] == ""
 
     # 2. All shipped ComfyUI workflow JSONs (including byomocap_gem_soma_extract.json)
     wf_paths = sorted((REPO_ROOT / "workflows" / "comfyui").glob("*.json"))
@@ -1020,29 +1019,17 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
     assert cik_plug.to_dict()["smooth_sigma"] == 2.5
 
 
-def test_refactored_slice1_to_slice3_modules_have_zero_bare_magic_numbers() -> None:
-    """AST guard: all 17 refactored production & reference plugin modules must contain zero bare inline magic numbers."""
+def test_all_production_modules_have_zero_bare_magic_numbers() -> None:
+    """AST guard (Issue #49 AC #6): auto-discover all production scripts/ & comfyui_nodes/ modules and enforce zero bare literals."""
     # Explicit signed trivial set: {0,1,2,3,4,-1,0.0,0.5,1.0,2.0,-1.0} plus tensor-axis `-2` and Gaussian `-0.5`.
     trivial_signed = {0, 1, 2, 3, 4, -1, -2, 0.0, 0.5, -0.5, 1.0, -1.0, 2.0}
-    checked_modules = (
-        "scripts/local/contract_schemas.py",
-        "scripts/local/generate_test_rig.py",
-        "scripts/local/motion_contract.py",
-        "scripts/local/motion_filters.py",
-        "scripts/local/fuse_body_hands.py",
-        "scripts/local/compare_extractions.py",
-        "scripts/local/extract_wilor_hands.py",
-        "scripts/local/extract_weapon_prior.py",
-        "scripts/local/run_extract.py",
-        "scripts/local/extraction_backends.py",
-        "scripts/local/retarget_strategies.py",
-        "scripts/local/ik_core.py",
-        "scripts/local/retarget_coupled_ik.py",
-        "scripts/local/retarget_fbx.py",
-        "scripts/local/validate_motion.py",
-        "scripts/local/validate_config.py",
-        "scripts/examples/polearm_combat_plugin.py",
+    checked_paths = sorted(
+        p
+        for root_dir in ("scripts", "comfyui_nodes")
+        for p in (REPO_ROOT / root_dir).rglob("*.py")
+        if "__pycache__" not in p.parts
     )
+    assert len(checked_paths) >= 27, f"Expected full-repo production module scan (>=27 files), got {len(checked_paths)}"
 
     def _scan_expr(
         expr: ast.AST,
@@ -1074,14 +1061,17 @@ def test_refactored_slice1_to_slice3_modules_have_zero_bare_magic_numbers() -> N
                     seen.add(pos)
                     offenders.append((sub.lineno, scope_name, sub.value))
 
-    for rel in checked_modules:
-        src_path = REPO_ROOT / rel
+    for src_path in checked_paths:
+        rel = src_path.relative_to(REPO_ROOT).as_posix()
         tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
         seen: set[tuple[int, int]] = set()
         offenders: list[tuple[int, str, float | int]] = []
 
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Static self-keyed ComfyUI widget metadata dicts (`INPUT_TYPES`) are explicitly exempted per Issue #49 AC #6
+                if rel == "comfyui_nodes/nodes.py" and node.name == "INPUT_TYPES":
+                    continue
                 _scan_expr(node, node.name, seen, offenders)
             elif isinstance(node, ast.Lambda):
                 _scan_expr(node, "<lambda>", seen, offenders)

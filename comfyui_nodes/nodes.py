@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .common import (
     REPO_ROOT,
+    UINT8_MAX_F,
     load_image_tensor,
     release_comfy_vram,
     resolve_blender_exe,
@@ -25,6 +26,10 @@ from .common import (
     resolve_repo_path,
     run_cli,
 )
+
+UINT8_MAX_I = 255
+FFMPEG_STDERR_TAIL_CHARS = 1000
+CLI_OUTPUT_TAIL_CHARS = 1200
 
 
 class BYOMocapSaveVideo:
@@ -75,7 +80,7 @@ class BYOMocapSaveVideo:
         arr = images.detach().cpu().numpy() if hasattr(images, "detach") else np.asarray(images)
         if arr.ndim == 3:
             arr = arr[None, ...]
-        arr_u8 = np.clip(np.round(arr * 255.0), 0, 255).astype(np.uint8)
+        arr_u8 = np.clip(np.round(arr * UINT8_MAX_F), 0, UINT8_MAX_I).astype(np.uint8)
         n_frames, h, w = arr_u8.shape[:3]
         # Ensure even dimensions for yuv420p
         if w % 2 != 0:
@@ -111,7 +116,7 @@ class BYOMocapSaveVideo:
         err = proc.stderr.read().decode(errors="replace") if proc.stderr else ""
         rc = proc.wait()
         if rc != 0 or not out_mp4.exists():
-            raise RuntimeError(f"ffmpeg failed (rc={rc}): {err[-1000:]}")
+            raise RuntimeError(f"ffmpeg failed (rc={rc}): {err[-FFMPEG_STDERR_TAIL_CHARS:]}")
         del arr, arr_u8
         if free_comfy_vram:
             release_comfy_vram()
@@ -358,7 +363,7 @@ class BYOMocapWiLoRHands:
                 "wrist_roi": (["fallback", "always", "off"], {"default": "fallback"}),
             },
             "optional": {
-                "config_path": ("STRING", {"default": "configs/pipeline.example.yaml"}),
+                "config_path": ("STRING", {"default": ""}),
                 "python_exe": ("STRING", {"default": ""}),
                 "free_comfy_vram": ("BOOLEAN", {"default": True}),
             },
@@ -377,7 +382,7 @@ class BYOMocapWiLoRHands:
         out_dir: str,
         det_imgsz_max: int,
         wrist_roi: str,
-        config_path: str = "configs/pipeline.example.yaml",
+        config_path: str = "",
         python_exe: str = "",
         free_comfy_vram: bool = True,
     ):
@@ -505,9 +510,9 @@ class BYOMocapBlenderCoupledIK:
         return {
             "required": {
                 "fullbody_npz": ("STRING", {"default": ""}),
-                "rig_profile": ("STRING", {"default": "configs/examples/rig_profiles/testrig54_staff.example.json"}),
-                "action_config": ("STRING", {"default": "configs/examples/thrust_leap_slam.json"}),
-                "action_filter": ("STRING", {"default": "staff_light_thrust"}),
+                "rig_profile": ("STRING", {"default": ""}),
+                "action_config": ("STRING", {"default": ""}),
+                "action_filter": ("STRING", {"default": ""}),
                 "tag": ("STRING", {"default": "clip"}),
                 "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/export"}),
             },
@@ -515,7 +520,7 @@ class BYOMocapBlenderCoupledIK:
                 "blend_in": ("STRING", {"default": "AUTO_TEST_RIG"}),
                 "blender_exe": ("STRING", {"default": ""}),
                 "render_qc": ("BOOLEAN", {"default": False}),
-                "plugin_path": ("STRING", {"default": "scripts/examples/polearm_combat_plugin.py"}),
+                "plugin_path": ("STRING", {"default": ""}),
             },
         }
 
@@ -644,7 +649,7 @@ class BYOMocapExtract3D:
                 "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/extract"}),
             },
             "optional": {
-                "config_path": ("STRING", {"default": "configs/pipeline.example.yaml"}),
+                "config_path": ("STRING", {"default": ""}),
                 "plugin_path": ("STRING", {"default": ""}),
                 "custom_backend": ("STRING", {"default": ""}),
                 "work_dir": ("STRING", {"default": ""}),
@@ -687,7 +692,7 @@ class BYOMocapExtract3D:
         camera_mode: str,
         postprocess: str,
         out_dir: str,
-        config_path: str = "configs/pipeline.example.yaml",
+        config_path: str = "",
         plugin_path: str = "",
         custom_backend: str = "",
         work_dir: str = "",
@@ -753,7 +758,7 @@ class BYOMocapExtract3D:
         if not parsed or not str(parsed.get("canonical_npz", "")).strip():
             raise RuntimeError(
                 "BYOMocapExtract3D failed to obtain a valid `canonical_npz` path from `run_extract.py`.\n"
-                f"Output tail:\n{raw_out[-1200:]}"
+                f"Output tail:\n{raw_out[-CLI_OUTPUT_TAIL_CHARS:]}"
             )
 
         canonical_npz = str(parsed["canonical_npz"])

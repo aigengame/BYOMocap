@@ -25,6 +25,23 @@ import tarfile
 import time
 from pathlib import Path
 
+SMPLH_JOINT_COUNT = 52
+SMPLH_FULL_POSE_DIM = 156  # 52 joints x 3 axis-angle
+SMPLH_BODY_JOINT_COUNT = 22
+SMPLH_BODY_POSE_DIM = 66  # 22 body joints x 3 axis-angle
+SMPLH_LEFT_HAND_END_IDX = 37  # 22 + 15 left-hand joints
+SMPLH_LEFT_ANKLE_IDX = 7
+SMPLH_RIGHT_ANKLE_IDX = 8
+RODRIGUES_EPS = 1e-8
+DEFAULT_MOCAP_FPS = 30.0
+M_TO_MM = 1000.0
+M_TO_CM = 100.0
+FLOOR_DRIFT_EDGE_FRAMES = 8
+BYTES_PER_MB = 1e6
+HIGH_VRAM_THRESHOLD_MIB = 20000
+SAM_CHUNK_HIGH_VRAM = "32"
+SAM_CHUNK_LOW_VRAM = "16"
+
 
 def default_work_dir() -> Path:
     if os.access("/content", os.W_OK):
@@ -56,11 +73,11 @@ def export_smplh_fk(raw_npz: Path, smplh_npz: Path, out_fk_npz: Path) -> dict:
 
     d = dict(np.load(raw_npz, allow_pickle=True))
     poses = np.asarray(d["poses"], dtype=np.float32)
-    if poses.ndim == 2 and poses.shape[1] == 156:
-        poses = poses.reshape(-1, 52, 3)
-    elif poses.ndim == 2 and poses.shape[1] == 66:
-        pad = np.zeros((poses.shape[0], 52, 3), dtype=np.float32)
-        pad[:, :22, :] = poses.reshape(-1, 22, 3)
+    if poses.ndim == 2 and poses.shape[1] == SMPLH_FULL_POSE_DIM:
+        poses = poses.reshape(-1, SMPLH_JOINT_COUNT, 3)
+    elif poses.ndim == 2 and poses.shape[1] == SMPLH_BODY_POSE_DIM:
+        pad = np.zeros((poses.shape[0], SMPLH_JOINT_COUNT, 3), dtype=np.float32)
+        pad[:, :SMPLH_BODY_JOINT_COUNT, :] = poses.reshape(-1, SMPLH_BODY_JOINT_COUNT, 3)
         poses = pad
     trans = np.asarray(d["trans"], dtype=np.float32)
     betas = np.asarray(d["betas"], dtype=np.float32)
@@ -81,7 +98,7 @@ def export_smplh_fk(raw_npz: Path, smplh_npz: Path, out_fk_npz: Path) -> dict:
 
     def rodrigues(aa: np.ndarray) -> np.ndarray:
         ang = np.linalg.norm(aa, axis=-1, keepdims=True)
-        axis = np.divide(aa, np.maximum(ang, 1e-8))
+        axis = np.divide(aa, np.maximum(ang, RODRIGUES_EPS))
         x, y, z = axis[..., 0], axis[..., 1], axis[..., 2]
         c = np.cos(ang[..., 0])
         s = np.sin(ang[..., 0])
@@ -110,7 +127,7 @@ def export_smplh_fk(raw_npz: Path, smplh_npz: Path, out_fk_npz: Path) -> dict:
         R_glob[:, j] = np.matmul(R_glob[:, p], R_local[:, j])
         J_glob[:, j] = J_glob[:, p] + np.einsum("tij,j->ti", R_glob[:, p], rel)
 
-    fps_val = float(np.asarray(d.get("mocap_framerate", 30.0)).ravel()[0])
+    fps_val = float(np.asarray(d.get("mocap_framerate", DEFAULT_MOCAP_FPS)).ravel()[0])
     np.savez_compressed(
         out_fk_npz,
         poses=poses,
@@ -118,22 +135,26 @@ def export_smplh_fk(raw_npz: Path, smplh_npz: Path, out_fk_npz: Path) -> dict:
         betas=betas,
         joints_3d=J_glob,
         global_orient=poses[:, 0, :],
-        body_pose=poses[:, 1:22, :],
-        hand_pose_l=poses[:, 22:37, :],
-        hand_pose_r=poses[:, 37:52, :],
+        body_pose=poses[:, 1:SMPLH_BODY_JOINT_COUNT, :],
+        hand_pose_l=poses[:, SMPLH_BODY_JOINT_COUNT:SMPLH_LEFT_HAND_END_IDX, :],
+        hand_pose_r=poses[:, SMPLH_LEFT_HAND_END_IDX:SMPLH_JOINT_COUNT, :],
         mocap_framerate=np.asarray(fps_val, dtype=np.float32),
         fps=np.array([fps_val], dtype=np.float32),
     )
-    ank_y = np.minimum(J_glob[:, 7, 1], J_glob[:, 8, 1])
+    ank_y = np.minimum(J_glob[:, SMPLH_LEFT_ANKLE_IDX, 1], J_glob[:, SMPLH_RIGHT_ANKLE_IDX, 1])
     pel_xz = J_glob[:, 0, [0, 2]]
     lunge_m = float(np.linalg.norm(pel_xz - pel_xz[0], axis=-1).max())
-    acc_body = np.diff(J_glob[:, :22, :], n=2, axis=0)
-    body_jitter_mm = float(np.sqrt(np.mean(np.sum(acc_body ** 2, axis=-1))) * 1000.0)
+    acc_body = np.diff(J_glob[:, :SMPLH_BODY_JOINT_COUNT, :], n=2, axis=0)
+    body_jitter_mm = float(np.sqrt(np.mean(np.sum(acc_body ** 2, axis=-1))) * M_TO_MM)
     meta = {
         "T": int(T),
-        "fps": float(np.asarray(d.get("mocap_framerate", 30.0)).ravel()[0]),
-        "floor_drift_cm": round(abs(float(np.median(ank_y[-8:]) - np.median(ank_y[:8]))) * 100.0, 2),
-        "floor_span_cm": round(float(ank_y.max() - ank_y.min()) * 100.0, 2),
+        "fps": fps_val,
+        "floor_drift_cm": round(
+            abs(float(np.median(ank_y[-FLOOR_DRIFT_EDGE_FRAMES:]) - np.median(ank_y[:FLOOR_DRIFT_EDGE_FRAMES])))
+            * M_TO_CM,
+            2,
+        ),
+        "floor_span_cm": round(float(ank_y.max() - ank_y.min()) * M_TO_CM, 2),
         "pelvis_lunge_span_m": round(lunge_m, 4),
         "body_jitter_mm": round(body_jitter_mm, 2),
     }
@@ -207,7 +228,7 @@ def main() -> None:
             for p in parts:
                 wf.write(Path(p).read_bytes())
                 Path(p).unlink()
-        print(f"[REASSEMBLE] {smplh_raw} ({smplh_raw.stat().st_size/1e6:.2f} MB)", flush=True)
+        print(f"[REASSEMBLE] {smplh_raw} ({smplh_raw.stat().st_size / BYTES_PER_MB:.2f} MB)", flush=True)
 
     run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader"])
     hf_token = token_file.read_text().strip() if token_file.exists() else os.environ.get("HF_TOKEN", "")
@@ -320,7 +341,7 @@ def main() -> None:
     vram_mb = int(subprocess.check_output(
         ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"], text=True
     ).splitlines()[0].strip())
-    chunk_sz = "32" if vram_mb >= 20000 else "16"
+    chunk_sz = SAM_CHUNK_HIGH_VRAM if vram_mb >= HIGH_VRAM_THRESHOLD_MIB else SAM_CHUNK_LOW_VRAM
 
     all_meta: dict = {"tag": args.tag, "vram_mb": vram_mb, "sam_chunk_size": int(chunk_sz), "variants": {}}
     out_raw_dir = repo / "output" / video.stem
@@ -354,7 +375,7 @@ def main() -> None:
         for p in sorted(out_dir.rglob("*")):
             if p.is_file() and p.resolve() != out_tar_resolved and p.suffix != ".tar":
                 tf.add(p, arcname=str(p.relative_to(out_dir)))
-    print(f"[ARCHIVE] Packed {out_tar} ({out_tar.stat().st_size/1e6:.2f} MB)", flush=True)
+    print(f"[ARCHIVE] Packed {out_tar} ({out_tar.stat().st_size / BYTES_PER_MB:.2f} MB)", flush=True)
     print(f"FLOWHMR_EXTRACT_DONE=OK in {time.time() - t0:.1f}s", flush=True)
 
 

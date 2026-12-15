@@ -23,6 +23,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 FORBIDDEN_PNG_CHUNKS = {"tEXt", "zTXt", "iTXt", "eXIf", "tIME"}
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_SIGNATURE_LEN = 8
+PNG_CHUNK_LEN_BYTES = 4
+PNG_CHUNK_TYPE_END = 8
+PNG_CHUNK_OVERHEAD_BYTES = 12  # 4B length + 4B type + 4B CRC32
 EXCLUDED_DIRS = {
     ".git", ".pytest_cache", ".ruff_cache", "__pycache__",
     "ComfyUI", "outputs", "venv", "work", "work_flowhmr", "tmp",
@@ -120,24 +125,24 @@ def check_png_chunks() -> list[str]:
     ]
     for png in png_files:
         data = png.read_bytes()
-        if data[:8] != b"\x89PNG\r\n\x1a\n":
+        if data[:PNG_SIGNATURE_LEN] != PNG_SIGNATURE:
             errors.append(f"invalid PNG header: {png.relative_to(REPO_ROOT)}")
             continue
-        pos = 8
+        pos = PNG_SIGNATURE_LEN
         found_bad: set[str] = set()
         truncated = False
         while pos < len(data):
-            if pos + 12 > len(data):
+            if pos + PNG_CHUNK_OVERHEAD_BYTES > len(data):
                 truncated = True
                 break
-            length = struct.unpack(">I", data[pos : pos + 4])[0]
-            if pos + 12 + length > len(data):
+            length = struct.unpack(">I", data[pos : pos + PNG_CHUNK_LEN_BYTES])[0]
+            if pos + PNG_CHUNK_OVERHEAD_BYTES + length > len(data):
                 truncated = True
                 break
-            ctype = data[pos + 4 : pos + 8].decode("ascii", errors="replace")
+            ctype = data[pos + PNG_CHUNK_LEN_BYTES : pos + PNG_CHUNK_TYPE_END].decode("ascii", errors="replace")
             if ctype in FORBIDDEN_PNG_CHUNKS:
                 found_bad.add(ctype)
-            pos += 12 + length
+            pos += PNG_CHUNK_OVERHEAD_BYTES + length
         if truncated:
             errors.append(f"truncated/corrupt PNG chunk in {png.relative_to(REPO_ROOT)}")
         if found_bad:
