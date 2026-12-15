@@ -542,7 +542,7 @@ def _validate_empty_strategy_params(strategy_name: str, params: Mapping[str, Any
 
 
 def _strategy_wrist_diff(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
-    _validate_empty_strategy_params("wrist_diff", cfg.get("strategy_params") or {})
+    _validate_empty_strategy_params("wrist_diff", cfg["strategy_params"] if "strategy_params" in cfg else {})
     ch_fwds, raw_pr, raw_pl = compute_chest_fwds_and_poles(kin)
     raw_dirs, raw_seps = compute_raw_wrist_diff_and_seps(kin, cfg)
     sm_dirs = normalize_rows(
@@ -560,7 +560,7 @@ def _strategy_wrist_diff(kin: BodyKinematicsInput, cfg: dict, weapon_spec: Weapo
 
 
 def _strategy_planar_fit(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
-    _validate_empty_strategy_params("planar_fit", cfg.get("strategy_params") or {})
+    _validate_empty_strategy_params("planar_fit", cfg["strategy_params"] if "strategy_params" in cfg else {})
     ch_fwds, raw_pr, raw_pl = compute_chest_fwds_and_poles(kin)
     raw_dirs, raw_seps = compute_raw_wrist_diff_and_seps(kin, cfg)
     sm_dirs = stabilize_weapon_axis_planar(
@@ -776,6 +776,7 @@ def validate_weapon_trajectory_plan(
             raise ValueError(
                 f"weapon_strategy {strategy_name!r} returned body_yaws_rad with shape {by.shape}, expected {(T,)}"
             )
+    cs.validate_plan_defaults(plan.defaults, strategy_name=strategy_name)
     return plan
 
 

@@ -23,10 +23,11 @@ Registered capabilities:
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import json
 import math
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -59,6 +60,7 @@ POLEARM_WEAPON_STRATEGY_NAMES: tuple[str, ...] = (
 EPS_WEIGHT = 1e-4
 SMOOTHSTEP_COEFF = 3.0
 DIR_MIN_NORM_M = strat.DIR_MIN_NORM_M
+VEC_NORM_EPS = strat.VEC_NORM_EPS
 
 OVERHEAD_PITCH_START_DEG = 25.0
 OVERHEAD_PITCH_SPAN_DEG = 75.0
@@ -91,70 +93,189 @@ OVERHEAD_POLE_Z = -0.15
 OVERHEAD_POLE_BLEND_GAIN = 0.65
 
 # ---------------------------------------------------------------------------
-# Runtime Preset Loader & Fail-Closed `strategy_params` Validation
+# Typed Domain Validators, Runtime Preset Loader & Fail-Closed `strategy_params`
 # ---------------------------------------------------------------------------
 
-_STRATEGY_PARAM_SPECS: dict[str, dict[str, str]] = {
-    "polearm:hand_faithful": {
-        "dir_smooth_sigma": "nonneg",
-        "max_pitch_deg": "pos",
-        "l_reach_ratio": "pos",
-        "plane_z_blend": "unit",
-    },
-    "polearm:linear_thrust": {
-        "thrust_pitch_deg": "finite",
-        "l_reach_ratio": "pos",
-        "plane_z_blend": "unit",
-    },
-    "polearm:torso_whip": {
-        "hand_sep": "pos",
-        "whip_gain": "nonneg",
-        "whip_max_deg": "pos",
-        "weapon_chest_angle_deg": "finite",
-        "weapon_elev_deg": "finite",
-        "dir_smooth_sigma": "nonneg",
-        "arc_radius": "pos",
-        "arc_z": "finite",
-        "plane_z_blend": "unit",
-        "l_reach_ratio": "pos",
-    },
-    "polearm:body_radial_sweep": {
-        "radial_sweep_z_weight": "nonneg",
-        "dir_smooth_sigma": "nonneg",
-        "l_reach_ratio": "pos",
-    },
-    "polearm:diagonal_guard": {
-        "sep_scale": "pos",
-        "dir_smooth_sigma": "nonneg",
-        "guard_dist_m": "pos",
-        "guard_x_offset_m": "finite",
-        "guard_z_m": "finite",
-        "l_reach_ratio": "pos",
-    },
-    "polearm:sagittal_cleave": {
-        "dir_smooth_sigma": "nonneg",
-        "l_reach_ratio": "pos",
-    },
-    "polearm:parametric_arc": {
-        "az_start_deg": "finite",
-        "az_end_deg": "finite",
-        "elev_start_deg": "finite",
-        "elev_end_deg": "finite",
-        "body_lag_deg": "finite",
-        "pelvis_share": "unit",
-        "arc_radius": "pos",
-        "arc_z": "finite",
-        "hand_sep": "pos",
-        "plane_z_blend": "unit",
-        "l_reach_ratio": "pos",
-    },
-}
-
-_PRESET_CACHE: dict[Path, dict[str, dict[str, Any]]] = {}
+_FieldValidator = Callable[[Any, str], Any]
 
 
-def load_polearm_strategy_presets(path: Path = POLEARM_WEAPON_STRATEGIES_PATH) -> dict[str, dict[str, Any]]:
-    """Load and validate runtime defaults for all 7 polearm combat weapon strategies from JSON."""
+def _v_finite(val: Any, label: str) -> float:
+    return cs.validate_finite_float(val, label)
+
+
+def _v_pos(val: Any, label: str) -> float:
+    return cs.validate_finite_float(val, label, positive=True)
+
+
+def _v_nonneg(val: Any, label: str) -> float:
+    return cs.validate_non_negative_float(val, label)
+
+
+def _v_unit(val: Any, label: str) -> float:
+    return cs.validate_unit_interval(val, label)
+
+
+def _v_vec3_nonzero(val: Any, label: str) -> tuple[float, float, float]:
+    if not isinstance(val, (list, tuple)) or len(val) != 3:
+        raise ValueError(f"{label} must be a 3-element numeric vector, got {val!r}")
+    coords = tuple(cs.validate_finite_float(c, f"{label}[{i}]") for i, c in enumerate(val))
+    nrm = math.sqrt(coords[0] * coords[0] + coords[1] * coords[1] + coords[2] * coords[2])
+    if nrm <= VEC_NORM_EPS:
+        raise ValueError(f"{label} must be a non-zero 3-vector, got norm={nrm:.3e}")
+    return coords
+
+
+# Strictly strategy-private `strategy_params` schemas (zero overlap with generic top-level ActionRecipe keys).
+_STRATEGY_PARAM_SPECS: Mapping[str, Mapping[str, _FieldValidator]] = MappingProxyType(
+    {
+        "polearm:hand_faithful": MappingProxyType({}),
+        "polearm:linear_thrust": MappingProxyType(
+            {
+                "thrust_pitch_deg": _v_finite,
+            }
+        ),
+        "polearm:torso_whip": MappingProxyType(
+            {
+                "whip_gain": _v_nonneg,
+                "whip_max_deg": _v_pos,
+                "weapon_chest_angle_deg": _v_finite,
+                "weapon_elev_deg": _v_finite,
+                "arc_radius": _v_pos,
+                "arc_z": _v_finite,
+            }
+        ),
+        "polearm:body_radial_sweep": MappingProxyType(
+            {
+                "radial_sweep_z_weight": _v_nonneg,
+            }
+        ),
+        "polearm:diagonal_guard": MappingProxyType(
+            {
+                "sep_scale": _v_pos,
+                "guard_dist_m": _v_pos,
+                "guard_x_offset_m": _v_finite,
+                "guard_z_m": _v_finite,
+            }
+        ),
+        "polearm:sagittal_cleave": MappingProxyType({}),
+        "polearm:parametric_arc": MappingProxyType(
+            {
+                "az_start_deg": _v_finite,
+                "az_end_deg": _v_finite,
+                "elev_start_deg": _v_finite,
+                "elev_end_deg": _v_finite,
+                "body_lag_deg": _v_finite,
+                "pelvis_share": _v_unit,
+                "arc_radius": _v_pos,
+                "arc_z": _v_finite,
+            }
+        ),
+    }
+)
+
+_PRESET_SCHEMAS: Mapping[str, Mapping[str, _FieldValidator]] = MappingProxyType(
+    {
+        "polearm:hand_faithful": MappingProxyType(
+            {
+                "dir_smooth_sigma": _v_nonneg,
+                "max_pitch_deg": _v_pos,
+                "sep_smooth_sigma": _v_nonneg,
+                "pole_smooth_sigma": _v_nonneg,
+                "chest_fwd_smooth_sigma": _v_nonneg,
+                "l_reach_ratio": _v_pos,
+                "plane_z_blend": _v_unit,
+            }
+        ),
+        "polearm:linear_thrust": MappingProxyType(
+            {
+                "thrust_pitch_deg": _v_finite,
+                "sep_smooth_sigma": _v_nonneg,
+                "pole_smooth_sigma": _v_nonneg,
+                "chest_fwd_smooth_sigma": _v_nonneg,
+                "l_reach_ratio": _v_pos,
+                "plane_z_blend": _v_unit,
+            }
+        ),
+        "polearm:torso_whip": MappingProxyType(
+            {
+                "hand_sep": _v_pos,
+                "whip_gain": _v_nonneg,
+                "whip_max_deg": _v_pos,
+                "weapon_chest_angle_abs_deg": _v_pos,
+                "weapon_elev_deg": _v_finite,
+                "dir_smooth_sigma": _v_nonneg,
+                "pole_smooth_sigma": _v_nonneg,
+                "chest_fwd_smooth_sigma": _v_nonneg,
+                "whip_pole_r": _v_vec3_nonzero,
+                "whip_pole_l": _v_vec3_nonzero,
+                "arc_radius": _v_pos,
+                "plane_z_blend": _v_unit,
+                "l_reach_ratio": _v_pos,
+            }
+        ),
+        "polearm:body_radial_sweep": MappingProxyType(
+            {
+                "radial_sweep_z_weight": _v_nonneg,
+                "dir_smooth_sigma": _v_nonneg,
+                "sep_smooth_sigma": _v_nonneg,
+                "pole_smooth_sigma": _v_nonneg,
+                "chest_fwd_smooth_sigma": _v_nonneg,
+                "l_reach_ratio": _v_pos,
+            }
+        ),
+        "polearm:diagonal_guard": MappingProxyType(
+            {
+                "sep_scale": _v_pos,
+                "dir_smooth_sigma": _v_nonneg,
+                "sep_smooth_sigma": _v_nonneg,
+                "pole_smooth_sigma": _v_nonneg,
+                "chest_fwd_smooth_sigma": _v_nonneg,
+                "fallback_dir": _v_vec3_nonzero,
+                "guard_dist_m": _v_pos,
+                "guard_x_offset_m": _v_finite,
+                "l_reach_ratio": _v_pos,
+            }
+        ),
+        "polearm:sagittal_cleave": MappingProxyType(
+            {
+                "dir_smooth_sigma": _v_nonneg,
+                "sep_smooth_sigma": _v_nonneg,
+                "pole_smooth_sigma": _v_nonneg,
+                "chest_fwd_smooth_sigma": _v_nonneg,
+                "l_reach_ratio": _v_pos,
+            }
+        ),
+        "polearm:parametric_arc": MappingProxyType(
+            {
+                "az_start_deg": _v_finite,
+                "az_end_deg": _v_finite,
+                "elev_start_deg": _v_finite,
+                "elev_end_deg": _v_finite,
+                "body_lag_deg": _v_finite,
+                "pelvis_share": _v_unit,
+                "arc_radius": _v_pos,
+                "hand_sep": _v_pos,
+                "phase_start_u": _v_unit,
+                "phase_span_u": _v_pos,
+                "windup_amp": _v_nonneg,
+                "windup_end_u": _v_pos,
+                "max_body_yaw_deg": _v_pos,
+                "whip_pole_r": _v_vec3_nonzero,
+                "whip_pole_l": _v_vec3_nonzero,
+                "plane_z_blend": _v_unit,
+                "l_reach_ratio": _v_pos,
+            }
+        ),
+    }
+)
+
+_PRESET_CACHE: dict[Path, Mapping[str, Mapping[str, Any]]] = {}
+
+
+def load_polearm_strategy_presets(
+    path: Path = POLEARM_WEAPON_STRATEGIES_PATH,
+) -> Mapping[str, Mapping[str, Any]]:
+    """Load, fail-closed validate, and freeze runtime defaults for all 7 polearm combat strategies."""
     resolved = Path(path).expanduser().resolve()
     cached = _PRESET_CACHE.get(resolved)
     if cached is not None:
@@ -167,17 +288,32 @@ def load_polearm_strategy_presets(path: Path = POLEARM_WEAPON_STRATEGIES_PATH) -
     missing = [name for name in POLEARM_WEAPON_STRATEGY_NAMES if name not in raw]
     if missing:
         raise ValueError(f"Missing polearm strategy preset(s) in {resolved}: {missing}")
-    parsed: dict[str, dict[str, Any]] = {}
+    unknown_top = sorted(set(raw.keys()) - set(POLEARM_WEAPON_STRATEGY_NAMES))
+    if unknown_top:
+        raise ValueError(f"Unknown polearm strategy preset(s) in {resolved}: {unknown_top}")
+    parsed: dict[str, Mapping[str, Any]] = {}
     for name in POLEARM_WEAPON_STRATEGY_NAMES:
         entry = raw[name]
         if not isinstance(entry, Mapping):
             raise ValueError(f"Preset {name!r} in {resolved} must be a JSON object.")
-        parsed[name] = dict(entry)
-    _PRESET_CACHE[resolved] = parsed
-    return parsed
+        schema = _PRESET_SCHEMAS[name]
+        missing_keys = sorted(set(schema.keys()) - set(entry.keys()))
+        if missing_keys:
+            raise ValueError(f"Preset {name!r} in {resolved} missing required key(s): {missing_keys}")
+        unknown_keys = sorted(set(entry.keys()) - set(schema.keys()))
+        if unknown_keys:
+            raise ValueError(f"Preset {name!r} in {resolved} contains unknown key(s): {unknown_keys}")
+        validated_entry = {
+            k: validator(entry[k], f"{name}.{k}")
+            for k, validator in schema.items()
+        }
+        parsed[name] = MappingProxyType(validated_entry)
+    frozen = MappingProxyType(parsed)
+    _PRESET_CACHE[resolved] = frozen
+    return frozen
 
 
-def validate_polearm_strategy_params(strategy_name: str, params: Mapping[str, Any]) -> dict[str, float]:
+def validate_polearm_strategy_params(strategy_name: str, params: Any) -> dict[str, float]:
     """Fail-closed validation of `ActionRecipe.strategy_params` for a `polearm:*` weapon strategy."""
     if not isinstance(params, Mapping):
         raise ValueError(
@@ -190,31 +326,43 @@ def validate_polearm_strategy_params(strategy_name: str, params: Mapping[str, An
             f"Unknown strategy_params key(s) for {strategy_name!r}: {unknown}; "
             f"allowed: {sorted(spec.keys())}"
         )
-    out: dict[str, float] = {}
-    for k, v in params.items():
-        kind = spec[k]
-        label = f"{strategy_name}.strategy_params.{k}"
-        if kind == "pos":
-            out[k] = cs.validate_finite_float(v, label, positive=True)
-        elif kind == "nonneg":
-            out[k] = cs.validate_non_negative_float(v, label)
-        elif kind == "unit":
-            out[k] = cs.validate_unit_interval(v, label)
-        else:
-            out[k] = cs.validate_finite_float(v, label)
-    return out
+    return {
+        k: spec[k](v, f"{strategy_name}.strategy_params.{k}")
+        for k, v in params.items()
+    }
 
 
-def _param_or_cfg_float(
-    params: Mapping[str, float],
-    cfg: Mapping[str, Any],
-    key: str,
-    default: float,
-) -> float:
-    if key in params:
-        return float(params[key])
+def _extract_strategy_params(strategy_name: str, cfg: Mapping[str, Any]) -> dict[str, float]:
+    raw_params = cfg["strategy_params"] if "strategy_params" in cfg else {}
+    return validate_polearm_strategy_params(strategy_name, raw_params)
+
+
+def _cfg_float(cfg: Mapping[str, Any], key: str, default: float) -> float:
     val = cfg.get(key)
     return default if val is None else float(val)
+
+
+def _build_smoothed_plan(
+    *,
+    dirs: np.ndarray,
+    seps: np.ndarray,
+    poles_r: np.ndarray,
+    poles_l: np.ndarray,
+    chest_fwds: np.ndarray,
+    presets: Mapping[str, Any],
+    anchor_mode: str,
+    defaults: dict[str, Any],
+    smooth_seps: bool = True,
+) -> strat.WeaponTrajectoryPlan:
+    return strat.WeaponTrajectoryPlan(
+        dirs=dirs,
+        seps=strat.gaussian_smooth_1d(seps, sigma=presets["sep_smooth_sigma"]) if smooth_seps else seps,
+        poles_r=strat.gaussian_smooth_1d(poles_r, sigma=presets["pole_smooth_sigma"]),
+        poles_l=strat.gaussian_smooth_1d(poles_l, sigma=presets["pole_smooth_sigma"]),
+        chest_fwds=strat.gaussian_smooth_1d(chest_fwds, sigma=presets["chest_fwd_smooth_sigma"]),
+        anchor_mode=anchor_mode,
+        defaults=defaults,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -228,24 +376,25 @@ def _strategy_hand_faithful(
     weapon_spec: strat.WeaponSpec,
 ) -> strat.WeaponTrajectoryPlan:
     presets = load_polearm_strategy_presets()["polearm:hand_faithful"]
-    params = validate_polearm_strategy_params("polearm:hand_faithful", cfg.get("strategy_params") or {})
+    _extract_strategy_params("polearm:hand_faithful", cfg)
     ch_fwds, raw_pr, raw_pl = strat.compute_chest_fwds_and_poles(kin)
     raw_dirs, raw_seps = strat.compute_raw_wrist_diff_and_seps(kin, cfg)
     sm_dirs = strat.stabilize_weapon_axis_planar(
         raw_dirs,
-        max_pitch_deg=_param_or_cfg_float(params, cfg, "max_pitch_deg", float(presets["max_pitch_deg"])),
-        smooth_sigma=_param_or_cfg_float(params, cfg, "dir_smooth_sigma", float(presets["dir_smooth_sigma"])),
+        max_pitch_deg=_cfg_float(cfg, "max_pitch_deg", presets["max_pitch_deg"]),
+        smooth_sigma=_cfg_float(cfg, "dir_smooth_sigma", presets["dir_smooth_sigma"]),
     )
-    return strat.WeaponTrajectoryPlan(
+    return _build_smoothed_plan(
         dirs=sm_dirs,
-        seps=strat.gaussian_smooth_1d(raw_seps, sigma=float(presets["sep_smooth_sigma"])),
-        poles_r=strat.gaussian_smooth_1d(raw_pr, sigma=float(presets["pole_smooth_sigma"])),
-        poles_l=strat.gaussian_smooth_1d(raw_pl, sigma=float(presets["pole_smooth_sigma"])),
-        chest_fwds=strat.gaussian_smooth_1d(ch_fwds, sigma=float(presets["chest_fwd_smooth_sigma"])),
+        seps=raw_seps,
+        poles_r=raw_pr,
+        poles_l=raw_pl,
+        chest_fwds=ch_fwds,
+        presets=presets,
         anchor_mode="wrist_r",
         defaults={
-            "l_reach_ratio": float(params.get("l_reach_ratio", presets["l_reach_ratio"])),
-            "plane_z_blend": float(params.get("plane_z_blend", presets["plane_z_blend"])),
+            "l_reach_ratio": presets["l_reach_ratio"],
+            "plane_z_blend": presets["plane_z_blend"],
         },
     )
 
@@ -256,22 +405,23 @@ def _strategy_linear_thrust(
     weapon_spec: strat.WeaponSpec,
 ) -> strat.WeaponTrajectoryPlan:
     presets = load_polearm_strategy_presets()["polearm:linear_thrust"]
-    params = validate_polearm_strategy_params("polearm:linear_thrust", cfg.get("strategy_params") or {})
+    params = _extract_strategy_params("polearm:linear_thrust", cfg)
     T = kin.num_frames
     ch_fwds, raw_pr, raw_pl = strat.compute_chest_fwds_and_poles(kin)
     _, raw_seps = strat.compute_raw_wrist_diff_and_seps(kin, cfg)
-    p_rad = math.radians(float(params.get("thrust_pitch_deg", presets["thrust_pitch_deg"])))
+    p_rad = math.radians(params.get("thrust_pitch_deg", presets["thrust_pitch_deg"]))
     sm_dirs = np.tile(np.array([0.0, -math.cos(p_rad), math.sin(p_rad)], dtype=np.float64), (T, 1))
-    return strat.WeaponTrajectoryPlan(
+    return _build_smoothed_plan(
         dirs=sm_dirs,
-        seps=strat.gaussian_smooth_1d(raw_seps, sigma=float(presets["sep_smooth_sigma"])),
-        poles_r=strat.gaussian_smooth_1d(raw_pr, sigma=float(presets["pole_smooth_sigma"])),
-        poles_l=strat.gaussian_smooth_1d(raw_pl, sigma=float(presets["pole_smooth_sigma"])),
-        chest_fwds=strat.gaussian_smooth_1d(ch_fwds, sigma=float(presets["chest_fwd_smooth_sigma"])),
+        seps=raw_seps,
+        poles_r=raw_pr,
+        poles_l=raw_pl,
+        chest_fwds=ch_fwds,
+        presets=presets,
         anchor_mode="wrist_r",
         defaults={
-            "l_reach_ratio": float(params.get("l_reach_ratio", presets["l_reach_ratio"])),
-            "plane_z_blend": float(params.get("plane_z_blend", presets["plane_z_blend"])),
+            "l_reach_ratio": presets["l_reach_ratio"],
+            "plane_z_blend": presets["plane_z_blend"],
         },
     )
 
@@ -282,7 +432,7 @@ def _strategy_torso_whip(
     weapon_spec: strat.WeaponSpec,
 ) -> strat.WeaponTrajectoryPlan:
     presets = load_polearm_strategy_presets()["polearm:torso_whip"]
-    params = validate_polearm_strategy_params("polearm:torso_whip", cfg.get("strategy_params") or {})
+    params = _extract_strategy_params("polearm:torso_whip", cfg)
     T = kin.num_frames
     front_hand = str(cfg.get("front_hand") or cs.DEFAULT_FRONT_HAND).upper()
     ch_fwds, _, _ = strat.compute_chest_fwds_and_poles(kin)
@@ -290,19 +440,19 @@ def _strategy_torso_whip(
     raw_pr = np.zeros((T, 3), dtype=np.float64)
     raw_pl = np.zeros((T, 3), dtype=np.float64)
 
-    hand_sep = _param_or_cfg_float(params, cfg, "hand_sep", float(presets["hand_sep"]))
-    whip_gain = float(params.get("whip_gain", presets["whip_gain"]))
-    whip_max = math.radians(float(params.get("whip_max_deg", presets["whip_max_deg"])))
+    hand_sep = _cfg_float(cfg, "hand_sep", presets["hand_sep"])
+    whip_gain = params.get("whip_gain", presets["whip_gain"])
+    whip_max = math.radians(params.get("whip_max_deg", presets["whip_max_deg"]))
     default_chest_ang = (
-        float(presets["weapon_chest_angle_abs_deg"])
+        presets["weapon_chest_angle_abs_deg"]
         if front_hand == "L"
-        else -float(presets["weapon_chest_angle_abs_deg"])
+        else -presets["weapon_chest_angle_abs_deg"]
     )
-    base_ang = math.radians(float(params.get("weapon_chest_angle_deg", default_chest_ang)))
-    elev_rad = math.radians(float(params.get("weapon_elev_deg", presets["weapon_elev_deg"])))
+    base_ang = math.radians(params.get("weapon_chest_angle_deg", default_chest_ang))
+    elev_rad = math.radians(params.get("weapon_elev_deg", presets["weapon_elev_deg"]))
     ce = math.cos(elev_rad)
-    whip_pole_r = tuple(float(x) for x in presets["whip_pole_r"])
-    whip_pole_l = tuple(float(x) for x in presets["whip_pole_l"])
+    whip_pole_r = presets["whip_pole_r"]
+    whip_pole_l = presets["whip_pole_l"]
 
     for t in range(T):
         cf = ch_fwds[t]
@@ -318,26 +468,25 @@ def _strategy_torso_whip(
         raw_pl[t] = strat.rotate_z_vec(az_ch, whip_pole_l)
 
     sm_dirs = strat.normalize_rows(
-        strat.gaussian_smooth_1d(
-            raw_dirs,
-            sigma=_param_or_cfg_float(params, cfg, "dir_smooth_sigma", float(presets["dir_smooth_sigma"])),
-        )
+        strat.gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", presets["dir_smooth_sigma"]))
     )
     plan_defaults: dict[str, Any] = {
-        "arc_radius": float(params.get("arc_radius", presets["arc_radius"])),
-        "plane_z_blend": float(params.get("plane_z_blend", presets["plane_z_blend"])),
-        "l_reach_ratio": float(params.get("l_reach_ratio", presets["l_reach_ratio"])),
+        "arc_radius": params.get("arc_radius", presets["arc_radius"]),
+        "plane_z_blend": presets["plane_z_blend"],
+        "l_reach_ratio": presets["l_reach_ratio"],
     }
     if "arc_z" in params:
-        plan_defaults["arc_z"] = float(params["arc_z"])
-    return strat.WeaponTrajectoryPlan(
+        plan_defaults["arc_z"] = params["arc_z"]
+    return _build_smoothed_plan(
         dirs=sm_dirs,
         seps=np.full(T, hand_sep, dtype=np.float64),
-        poles_r=strat.gaussian_smooth_1d(raw_pr, sigma=float(presets["pole_smooth_sigma"])),
-        poles_l=strat.gaussian_smooth_1d(raw_pl, sigma=float(presets["pole_smooth_sigma"])),
-        chest_fwds=strat.gaussian_smooth_1d(ch_fwds, sigma=float(presets["chest_fwd_smooth_sigma"])),
+        poles_r=raw_pr,
+        poles_l=raw_pl,
+        chest_fwds=ch_fwds,
+        presets=presets,
         anchor_mode="chest_arc",
         defaults=plan_defaults,
+        smooth_seps=False,
     )
 
 
@@ -347,11 +496,11 @@ def _strategy_body_radial_sweep(
     weapon_spec: strat.WeaponSpec,
 ) -> strat.WeaponTrajectoryPlan:
     presets = load_polearm_strategy_presets()["polearm:body_radial_sweep"]
-    params = validate_polearm_strategy_params("polearm:body_radial_sweep", cfg.get("strategy_params") or {})
+    params = _extract_strategy_params("polearm:body_radial_sweep", cfg)
     T = kin.num_frames
     ch_fwds, raw_pr, raw_pl = strat.compute_chest_fwds_and_poles(kin)
     _, raw_seps = strat.compute_raw_wrist_diff_and_seps(kin, cfg)
-    z_weight = float(params.get("radial_sweep_z_weight", presets["radial_sweep_z_weight"]))
+    z_weight = params.get("radial_sweep_z_weight", presets["radial_sweep_z_weight"])
     raw_dirs = np.zeros((T, 3), dtype=np.float64)
     for t in range(T):
         s_mid = 0.5 * (kin.S_r[t] + kin.S_l[t])
@@ -363,19 +512,17 @@ def _strategy_body_radial_sweep(
         nrm = float(np.linalg.norm(rad))
         raw_dirs[t] = (rad / nrm) if nrm > DIR_MIN_NORM_M else np.array([0.0, -1.0, 0.0], dtype=np.float64)
     sm_dirs = strat.normalize_rows(
-        strat.gaussian_smooth_1d(
-            raw_dirs,
-            sigma=_param_or_cfg_float(params, cfg, "dir_smooth_sigma", float(presets["dir_smooth_sigma"])),
-        )
+        strat.gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", presets["dir_smooth_sigma"]))
     )
-    return strat.WeaponTrajectoryPlan(
+    return _build_smoothed_plan(
         dirs=sm_dirs,
-        seps=strat.gaussian_smooth_1d(raw_seps, sigma=float(presets["sep_smooth_sigma"])),
-        poles_r=strat.gaussian_smooth_1d(raw_pr, sigma=float(presets["pole_smooth_sigma"])),
-        poles_l=strat.gaussian_smooth_1d(raw_pl, sigma=float(presets["pole_smooth_sigma"])),
-        chest_fwds=strat.gaussian_smooth_1d(ch_fwds, sigma=float(presets["chest_fwd_smooth_sigma"])),
+        seps=raw_seps,
+        poles_r=raw_pr,
+        poles_l=raw_pl,
+        chest_fwds=ch_fwds,
+        presets=presets,
         anchor_mode="wrist_midpoint",
-        defaults={"l_reach_ratio": float(params.get("l_reach_ratio", presets["l_reach_ratio"]))},
+        defaults={"l_reach_ratio": presets["l_reach_ratio"]},
     )
 
 
@@ -385,13 +532,13 @@ def _strategy_diagonal_guard(
     weapon_spec: strat.WeaponSpec,
 ) -> strat.WeaponTrajectoryPlan:
     presets = load_polearm_strategy_presets()["polearm:diagonal_guard"]
-    params = validate_polearm_strategy_params("polearm:diagonal_guard", cfg.get("strategy_params") or {})
+    params = _extract_strategy_params("polearm:diagonal_guard", cfg)
     T = kin.num_frames
     front_hand = str(cfg.get("front_hand") or cs.DEFAULT_FRONT_HAND).upper()
     ws_pol = strat.DEFAULT_WEAPON_STRATEGY_POLICY
-    min_sep = ws_pol.min_sep if cfg.get("min_sep") is None else float(cfg["min_sep"])
-    max_sep = ws_pol.max_sep if cfg.get("max_sep") is None else float(cfg["max_sep"])
-    sep_scale = float(params.get("sep_scale", presets["sep_scale"]))
+    min_sep = _cfg_float(cfg, "min_sep", ws_pol.min_sep)
+    max_sep = _cfg_float(cfg, "max_sep", ws_pol.max_sep)
+    sep_scale = params.get("sep_scale", presets["sep_scale"])
     ch_fwds, raw_pr, raw_pl = strat.compute_chest_fwds_and_poles(kin)
     raw_dirs = np.zeros((T, 3), dtype=np.float64)
     raw_seps = np.zeros(T, dtype=np.float64)
@@ -406,24 +553,22 @@ def _strategy_diagonal_guard(
         raw_seps[t] = max(min_sep, min(max_sep, d_len * sep_scale))
 
     sm_dirs = strat.normalize_rows(
-        strat.gaussian_smooth_1d(
-            raw_dirs,
-            sigma=_param_or_cfg_float(params, cfg, "dir_smooth_sigma", float(presets["dir_smooth_sigma"])),
-        )
+        strat.gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", presets["dir_smooth_sigma"]))
     )
     plan_defaults: dict[str, Any] = {
-        "guard_dist_m": float(params.get("guard_dist_m", presets["guard_dist_m"])),
-        "guard_x_offset_m": float(params.get("guard_x_offset_m", presets["guard_x_offset_m"])),
-        "l_reach_ratio": float(params.get("l_reach_ratio", presets["l_reach_ratio"])),
+        "guard_dist_m": params.get("guard_dist_m", presets["guard_dist_m"]),
+        "guard_x_offset_m": params.get("guard_x_offset_m", presets["guard_x_offset_m"]),
+        "l_reach_ratio": presets["l_reach_ratio"],
     }
     if "guard_z_m" in params:
-        plan_defaults["guard_z_m"] = float(params["guard_z_m"])
-    return strat.WeaponTrajectoryPlan(
+        plan_defaults["guard_z_m"] = params["guard_z_m"]
+    return _build_smoothed_plan(
         dirs=sm_dirs,
-        seps=strat.gaussian_smooth_1d(raw_seps, sigma=float(presets["sep_smooth_sigma"])),
-        poles_r=strat.gaussian_smooth_1d(raw_pr, sigma=float(presets["pole_smooth_sigma"])),
-        poles_l=strat.gaussian_smooth_1d(raw_pl, sigma=float(presets["pole_smooth_sigma"])),
-        chest_fwds=strat.gaussian_smooth_1d(ch_fwds, sigma=float(presets["chest_fwd_smooth_sigma"])),
+        seps=raw_seps,
+        poles_r=raw_pr,
+        poles_l=raw_pl,
+        chest_fwds=ch_fwds,
+        presets=presets,
         anchor_mode="chest_guard",
         defaults=plan_defaults,
     )
@@ -435,7 +580,7 @@ def _strategy_sagittal_cleave(
     weapon_spec: strat.WeaponSpec,
 ) -> strat.WeaponTrajectoryPlan:
     presets = load_polearm_strategy_presets()["polearm:sagittal_cleave"]
-    params = validate_polearm_strategy_params("polearm:sagittal_cleave", cfg.get("strategy_params") or {})
+    _extract_strategy_params("polearm:sagittal_cleave", cfg)
     T = kin.num_frames
     ch_fwds, raw_pr, raw_pl = strat.compute_chest_fwds_and_poles(kin)
     raw_dirs, raw_seps = strat.compute_raw_wrist_diff_and_seps(kin, cfg)
@@ -446,19 +591,17 @@ def _strategy_sagittal_cleave(
             sm_dirs[t] = [0.0, -math.cos(p_rad), math.sin(p_rad)]
     else:
         sm_dirs = strat.normalize_rows(
-            strat.gaussian_smooth_1d(
-                raw_dirs,
-                sigma=_param_or_cfg_float(params, cfg, "dir_smooth_sigma", float(presets["dir_smooth_sigma"])),
-            )
+            strat.gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", presets["dir_smooth_sigma"]))
         )
-    return strat.WeaponTrajectoryPlan(
+    return _build_smoothed_plan(
         dirs=sm_dirs,
-        seps=strat.gaussian_smooth_1d(raw_seps, sigma=float(presets["sep_smooth_sigma"])),
-        poles_r=strat.gaussian_smooth_1d(raw_pr, sigma=float(presets["pole_smooth_sigma"])),
-        poles_l=strat.gaussian_smooth_1d(raw_pl, sigma=float(presets["pole_smooth_sigma"])),
-        chest_fwds=strat.gaussian_smooth_1d(ch_fwds, sigma=float(presets["chest_fwd_smooth_sigma"])),
+        seps=raw_seps,
+        poles_r=raw_pr,
+        poles_l=raw_pl,
+        chest_fwds=ch_fwds,
+        presets=presets,
         anchor_mode="wrist_midpoint",
-        defaults={"l_reach_ratio": float(params.get("l_reach_ratio", presets["l_reach_ratio"]))},
+        defaults={"l_reach_ratio": presets["l_reach_ratio"]},
     )
 
 
@@ -468,21 +611,17 @@ def _strategy_parametric_arc(
     weapon_spec: strat.WeaponSpec,
 ) -> strat.WeaponTrajectoryPlan:
     presets = load_polearm_strategy_presets()["polearm:parametric_arc"]
-    params = validate_polearm_strategy_params("polearm:parametric_arc", cfg.get("strategy_params") or {})
+    params = _extract_strategy_params("polearm:parametric_arc", cfg)
     T = kin.num_frames
-    az0 = math.radians(float(params.get("az_start_deg", presets["az_start_deg"])))
-    az1 = math.radians(float(params.get("az_end_deg", presets["az_end_deg"])))
-    el0 = math.radians(float(params.get("elev_start_deg", presets["elev_start_deg"])))
-    el1 = math.radians(float(params.get("elev_end_deg", presets["elev_end_deg"])))
+    az0 = math.radians(params.get("az_start_deg", presets["az_start_deg"]))
+    az1 = math.radians(params.get("az_end_deg", presets["az_end_deg"]))
+    el0 = math.radians(params.get("elev_start_deg", presets["elev_start_deg"]))
+    el1 = math.radians(params.get("elev_end_deg", presets["elev_end_deg"]))
     u_arr = np.linspace(0.0, 1.0, T, dtype=np.float64)
-    s_phase = np.clip(
-        (u_arr - float(presets["phase_start_u"])) / float(presets["phase_span_u"]),
-        0.0,
-        1.0,
-    )
+    s_phase = np.clip((u_arr - presets["phase_start_u"]) / presets["phase_span_u"], 0.0, 1.0)
     s_phase = s_phase * s_phase * (SMOOTHSTEP_COEFF - 2.0 * s_phase)
-    s_phase = s_phase - float(presets["windup_amp"]) * np.sin(
-        np.clip(u_arr / float(presets["windup_end_u"]), 0.0, 1.0) * math.pi
+    s_phase = s_phase - presets["windup_amp"] * np.sin(
+        np.clip(u_arr / presets["windup_end_u"], 0.0, 1.0) * math.pi
     )
 
     sm_dirs = np.zeros((T, 3), dtype=np.float64)
@@ -490,10 +629,10 @@ def _strategy_parametric_arc(
     ch_fwds = np.zeros((T, 3), dtype=np.float64)
     poles_r = np.zeros((T, 3), dtype=np.float64)
     poles_l = np.zeros((T, 3), dtype=np.float64)
-    body_lag_rad = math.radians(float(params.get("body_lag_deg", presets["body_lag_deg"])))
-    max_body_yaw_rad = math.radians(float(presets["max_body_yaw_deg"]))
-    whip_pole_r = tuple(float(x) for x in presets["whip_pole_r"])
-    whip_pole_l = tuple(float(x) for x in presets["whip_pole_l"])
+    body_lag_rad = math.radians(params.get("body_lag_deg", presets["body_lag_deg"]))
+    max_body_yaw_rad = math.radians(presets["max_body_yaw_deg"])
+    whip_pole_r = presets["whip_pole_r"]
+    whip_pole_l = presets["whip_pole_l"]
 
     for t in range(T):
         az_t = az0 + (az1 - az0) * float(s_phase[t])
@@ -507,14 +646,14 @@ def _strategy_parametric_arc(
         poles_l[t] = strat.rotate_z_vec(by, whip_pole_l)
 
     plan_defaults: dict[str, Any] = {
-        "arc_radius": float(params.get("arc_radius", presets["arc_radius"])),
-        "pelvis_share": float(params.get("pelvis_share", presets["pelvis_share"])),
-        "plane_z_blend": float(params.get("plane_z_blend", presets["plane_z_blend"])),
-        "l_reach_ratio": float(params.get("l_reach_ratio", presets["l_reach_ratio"])),
+        "arc_radius": params.get("arc_radius", presets["arc_radius"]),
+        "pelvis_share": params.get("pelvis_share", presets["pelvis_share"]),
+        "plane_z_blend": presets["plane_z_blend"],
+        "l_reach_ratio": presets["l_reach_ratio"],
     }
     if "arc_z" in params:
-        plan_defaults["arc_z"] = float(params["arc_z"])
-    hand_sep = _param_or_cfg_float(params, cfg, "hand_sep", float(presets["hand_sep"]))
+        plan_defaults["arc_z"] = params["arc_z"]
+    hand_sep = _cfg_float(cfg, "hand_sep", presets["hand_sep"])
     return strat.WeaponTrajectoryPlan(
         dirs=sm_dirs,
         seps=np.full(T, hand_sep, dtype=np.float64),

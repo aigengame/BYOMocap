@@ -2454,8 +2454,28 @@ def _validate_strategy_params(raw: Any) -> Mapping[str, Any]:
     for k, v in raw.items():
         if not isinstance(k, str) or not k.strip():
             raise ValueError(f"strategy_params keys must be non-empty strings, got {k!r}")
-        out[k.strip()] = _freeze_json_value(v)
+        k_clean = k.strip()
+        if k_clean in out:
+            raise ValueError(f"Duplicate strategy_params key after whitespace normalization: {k_clean!r}")
+        out[k_clean] = _freeze_json_value(v)
     return MappingProxyType(out)
+
+
+def validate_plan_defaults(defaults: Any, *, strategy_name: str = "") -> Mapping[str, Any]:
+    """Fail-closed domain validation for `WeaponTrajectoryPlan.defaults`."""
+    ctx = f"weapon_strategy {strategy_name!r} " if strategy_name else ""
+    if not isinstance(defaults, Mapping):
+        raise ValueError(f"{ctx}plan.defaults must be a mapping, got {type(defaults).__name__}")
+    for key in ("arc_radius", "guard_dist_m", "l_reach_ratio"):
+        if key in defaults and defaults[key] is not None:
+            validate_finite_float(defaults[key], f"{ctx}plan.defaults.{key}", positive=True)
+    for key in ("pelvis_share", "plane_z_blend"):
+        if key in defaults and defaults[key] is not None:
+            validate_unit_interval(defaults[key], f"{ctx}plan.defaults.{key}")
+    for key in ("arc_z", "guard_x_offset_m", "guard_z_m"):
+        if key in defaults and defaults[key] is not None:
+            validate_finite_float(defaults[key], f"{ctx}plan.defaults.{key}")
+    return defaults
 
 
 def _validate_recipe_gate4_contract(raw: Any) -> Any:
@@ -2660,34 +2680,34 @@ class _WeaponAnchorRecipeMixin:
 
     def resolve_guard_dist_m(self, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
         if "guard_dist_m" in plan_defaults and plan_defaults["guard_dist_m"] is not None:
-            return float(plan_defaults["guard_dist_m"])
+            return validate_finite_float(plan_defaults["guard_dist_m"], "plan.defaults.guard_dist_m", positive=True)
         return DEFAULT_WEAPON_STRATEGY_POLICY.guard_dist_m
 
     def resolve_guard_x_offset_m(self, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
         if "guard_x_offset_m" in plan_defaults and plan_defaults["guard_x_offset_m"] is not None:
-            return float(plan_defaults["guard_x_offset_m"])
+            return validate_finite_float(plan_defaults["guard_x_offset_m"], "plan.defaults.guard_x_offset_m")
         return DEFAULT_WEAPON_STRATEGY_POLICY.guard_x_offset_m
 
     def resolve_arc_radius(self, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
         if "arc_radius" in plan_defaults and plan_defaults["arc_radius"] is not None:
-            return float(plan_defaults["arc_radius"])
+            return validate_finite_float(plan_defaults["arc_radius"], "plan.defaults.arc_radius", positive=True)
         return DEFAULT_WEAPON_STRATEGY_POLICY.arc_radius
 
     def resolve_arc_z(self, default_chest_z: float, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
         if "arc_z" in plan_defaults and plan_defaults["arc_z"] is not None:
-            return float(plan_defaults["arc_z"])
+            return validate_finite_float(plan_defaults["arc_z"], "plan.defaults.arc_z")
         return default_chest_z
 
     def resolve_guard_z_m(self, default_chest_z: float, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
         if "guard_z_m" in plan_defaults and plan_defaults["guard_z_m"] is not None:
-            return float(plan_defaults["guard_z_m"])
+            return validate_finite_float(plan_defaults["guard_z_m"], "plan.defaults.guard_z_m")
         return default_chest_z
 
     def resolve_plane_z_blend(self, plan_defaults: Mapping[str, Any], *, anchor_mode: str) -> float:
         if self.plane_z_blend is not None:
             return self.plane_z_blend
         if "plane_z_blend" in plan_defaults and plan_defaults["plane_z_blend"] is not None:
-            return float(plan_defaults["plane_z_blend"])
+            return validate_unit_interval(plan_defaults["plane_z_blend"], "plan.defaults.plane_z_blend")
         ws = DEFAULT_WEAPON_STRATEGY_POLICY
         return ws.plane_z_blend_arc if anchor_mode == "chest_arc" else ws.plane_z_blend_guard
 
@@ -2695,12 +2715,12 @@ class _WeaponAnchorRecipeMixin:
         if self.l_reach_ratio is not None:
             return self.l_reach_ratio
         if "l_reach_ratio" in plan_defaults and plan_defaults["l_reach_ratio"] is not None:
-            return float(plan_defaults["l_reach_ratio"])
+            return validate_finite_float(plan_defaults["l_reach_ratio"], "plan.defaults.l_reach_ratio", positive=True)
         return DEFAULT_WEAPON_STRATEGY_POLICY.l_reach_ratio
 
     def resolve_pelvis_share(self, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
         if "pelvis_share" in plan_defaults and plan_defaults["pelvis_share"] is not None:
-            return float(plan_defaults["pelvis_share"])
+            return validate_unit_interval(plan_defaults["pelvis_share"], "plan.defaults.pelvis_share")
         return DEFAULT_WEAPON_STRATEGY_POLICY.pelvis_share
 
 

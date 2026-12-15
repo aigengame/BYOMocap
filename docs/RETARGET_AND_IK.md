@@ -240,7 +240,11 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
        )
 
    def register(registry: strat.StrategyRegistry) -> None:
-       registry.register_weapon_strategy("mygame:dual_blade", my_dual_blade_strategy)
+       registry.register_weapon_strategy(
+           "mygame:dual_blade",
+           my_dual_blade_strategy,
+           params_validator=lambda p: p,  # Optional fail-closed validator run at recipe parse time
+       )
        registry.register_denoise_strategy("mygame:passthrough", my_denoise)
        registry.register_posture_modifier("mygame:forward_lean", my_lean_modifier)
        registry.register_gate4_contract("mygame:boss_slash", {"min_sweep_az_deg": 90.0, "max_active_elev_deg": 35.0})
@@ -258,8 +262,8 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | `arm_mode` | `fk` · `ik-hand` · `weapon-carry` · `weapon-2hand`. |
 | `clavicle_mode` | Declarative clavicle control across all `arm_mode`s using `<driver>_<mechanism>` grammar (`rig_auto` [default] · `ik_elevate` · `source_2dof`). `ik_elevate` applies 0°–20° 1-DOF elevation from pre-IK hand target height (evaluated prior to `pre_weapon_solve` modifiers such as `polearm:overhead_torso_align` on `weapon-2hand`). Optional `clavicle_gain` (`0.5`), `clavicle_elev_limits_deg` (`[-6, 22]`), and `clavicle_protract_limits_deg` (`[-15, 20]`) are valid only under `source_2dof` (fail closed otherwise); `ik_elevate` and `source_2dof` automatically mute and post-IK counter-compensate `RigProfile["clavicle_auto_bones"]`. |
 | `weapon_strategy` | `StrategyRegistry` key for `weapon-2hand`: generic core built-ins (`wrist_diff`, `planar_fit`) or `--plugin` keys (e.g. `polearm:*` from [`scripts/examples/polearm_combat_plugin.py`](../scripts/examples/polearm_combat_plugin.py), backed by [`configs/examples/action_presets/polearm_weapon_strategies.example.json`](../configs/examples/action_presets/polearm_weapon_strategies.example.json)). |
-| `strategy_params` | Optional JSON object on `weapon-2hand` `ActionRecipe`s carrying strategy-private parameters (validated fail-closed by the target strategy's optional `params_validator` during `parse_action_recipe()` and `validate_config.py`; fails closed if non-empty outside `weapon-2hand`). |
-| `anchor_mode` | Optional per-recipe JSON override for `arm_mode="weapon-2hand"` (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`; defaults to the selected `weapon_strategy`'s native anchor mode; fails closed if set outside `weapon-2hand`). Both `wrist_r` and `wrist_midpoint` honor optional `plane_z` / `plane_z_blend`. |
+| `strategy_params` | Optional JSON object on `weapon-2hand` `ActionRecipe`s carrying strictly strategy-private parameters (validated fail-closed by the target strategy's optional `params_validator` during `parse_action_recipe()` and `validate_config.py`; fails closed if non-empty outside `weapon-2hand` or if generic top-level keys are duplicated inside `strategy_params`). |
+| `anchor_mode` | Optional per-recipe JSON override for `arm_mode="weapon-2hand"` (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`; defaults to the selected `weapon_strategy`'s native anchor mode; fails closed if set outside `weapon-2hand`). Both `wrist_r` and `wrist_midpoint` honor optional `plane_z` / `plane_z_blend`; core built-ins (`wrist_diff`, `planar_fit`) use `WeaponStrategyPolicyDefaults` when overriding `anchor_mode` to `chest_arc`/`chest_guard`, while custom chest-anchor geometry offsets are configured via `--plugin` strategies (`plan.defaults`). |
 | `denoise_mode` | `StrategyRegistry` temporal filter for canonical motion: `adaptive` (default, `denoise_tau_still_s`, `denoise_tau_fast_s`, `denoise_v_ref_mps`), `fixed` (`smooth_sigma`), or a `--plugin` key (`register_denoise_strategy`). Setting `smooth_sigma` under `adaptive` or `denoise_tau_*`/`denoise_v_ref_mps` under `fixed` fails closed. |
 | `finger_mode` | `retarget` (30-bone source retarget) · `preset` (`Grip_Tight`, `Grip_Slide`, `Grip_ThumbSupport`, `Grip_Open`). |
 | `root_motion` | `in-place` · `root-xy` · `root-xyz` · `hips`. |

@@ -1050,7 +1050,7 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
     ):
         fn = reg_polearm.get_weapon_strategy(s_name)
         plan_default = fn(kin_in, {}, wspec)
-        plan_explicit = fn(kin_in, {"strategy_params": {"dir_smooth_sigma": presets_json[s_name]["dir_smooth_sigma"]}}, wspec)
+        plan_explicit = fn(kin_in, {"dir_smooth_sigma": presets_json[s_name]["dir_smooth_sigma"]}, wspec)
         assert np.allclose(plan_default.dirs, plan_explicit.dirs, atol=1e-12), f"{s_name} drifted from JSON preset"
 
     # REV-7 / Issue #57: all 7 polearm:* strategies produce normalized plans and honor JSON defaults + strategy_params
@@ -1067,11 +1067,73 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
         assert isinstance(plan, strat.WeaponTrajectoryPlan)
         assert plan.dirs.shape == (24, 3)
         assert np.allclose(np.linalg.norm(plan.dirs, axis=1), 1.0, atol=1e-5)
+        strat.validate_weapon_trajectory_plan(plan, 24, strategy_name=s_name)
         if s_name == "polearm:parametric_arc":
             assert plan.body_yaws_rad is not None and plan.body_yaws_rad.shape == (24,)
     assert reg_polearm.get_weapon_strategy("polearm:hand_faithful")(kin, {}, wspec).defaults["l_reach_ratio"] == presets_json["polearm:hand_faithful"]["l_reach_ratio"]
     assert reg_polearm.get_weapon_strategy("polearm:sagittal_cleave")(kin, {}, wspec).defaults["l_reach_ratio"] == presets_json["polearm:sagittal_cleave"]["l_reach_ratio"]
     assert reg_polearm.get_weapon_strategy("polearm:parametric_arc")(kin, {}, wspec).defaults["plane_z_blend"] == presets_json["polearm:parametric_arc"]["plane_z_blend"]
+
+    # PR #60 P0-2: generic top-level ActionRecipe fields must NOT be duplicated inside strategy_params
+    for dup_key, dup_val in (
+        ("dir_smooth_sigma", 1.5),
+        ("max_pitch_deg", 12.0),
+        ("hand_sep", 0.35),
+        ("l_reach_ratio", 0.92),
+        ("plane_z_blend", 0.5),
+    ):
+        with pytest.raises(ValueError, match="Unknown strategy_params"):
+            strat.parse_action_recipe(
+                {
+                    "action": "a",
+                    "npz": "c.npz",
+                    "weapon_strategy": "polearm:torso_whip",
+                    "strategy_params": {dup_key: dup_val},
+                },
+                solver="coupled_ik",
+                registry=reg_polearm,
+            )
+
+    # PR #60 P1-3: falsy non-mapping strategy_params fail closed even on direct strategy_fn calls
+    for bad_sp in (None, [], "", 0, False):
+        for s_name, r_use in (("wrist_diff", reg), ("planar_fit", reg), ("polearm:linear_thrust", reg_polearm)):
+            with pytest.raises(ValueError, match="strategy_params"):
+                r_use.get_weapon_strategy(s_name)(kin, {"strategy_params": bad_sp}, wspec)
+
+    # PR #60 P1-2: validate_weapon_trajectory_plan fails closed on invalid plan.defaults
+    bad_plan = reg.get_weapon_strategy("planar_fit")(kin, {}, wspec)
+    bad_plan.defaults = None  # type: ignore[assignment]
+    with pytest.raises(ValueError, match="plan.defaults"):
+        strat.validate_weapon_trajectory_plan(bad_plan, 24, strategy_name="planar_fit")
+    bad_plan.defaults = {"arc_radius": -1.0}
+    with pytest.raises(ValueError, match="arc_radius"):
+        strat.validate_weapon_trajectory_plan(bad_plan, 24, strategy_name="planar_fit")
+
+    # PR #60 P1-1: load_polearm_strategy_presets validates inner schema/domains fail-closed and freezes cache
+    import importlib.util
+    import tempfile
+
+    spec_p = importlib.util.spec_from_file_location("polearm_plugin_check", plugin_path)
+    assert spec_p and spec_p.loader
+    pcp = importlib.util.module_from_spec(spec_p)
+    spec_p.loader.exec_module(pcp)
+    frozen_presets = pcp.load_polearm_strategy_presets()
+    with pytest.raises(TypeError):
+        frozen_presets["polearm:linear_thrust"]["injected"] = 123  # type: ignore[index]
+    with tempfile.TemporaryDirectory() as td:
+        for bad_mut in (
+            lambda d: d["polearm:parametric_arc"].update({"phase_span_u": 0.0}),
+            lambda d: d["polearm:torso_whip"].update({"dir_smooth_sigma": -1.0}),
+            lambda d: d["polearm:diagonal_guard"].update({"fallback_dir": [0.0, 0.0, 0.0]}),
+            lambda d: d["polearm:linear_thrust"].pop("thrust_pitch_deg"),
+            lambda d: d["polearm:linear_thrust"].update({"unexpected_key": 1.0}),
+        ):
+            mutated = json.loads(json.dumps(presets_json))
+            bad_mut(mutated)
+            bad_p = Path(td) / f"bad_{id(bad_mut)}.json"
+            bad_p.write_text(json.dumps(mutated), encoding="utf-8")
+            with pytest.raises(ValueError):
+                pcp.load_polearm_strategy_presets(bad_p)
 
     # strategy_params validation fails closed on unknown keys and bad ranges for both core & polearm:* strategies
     with pytest.raises(ValueError, match="Unknown strategy_params"):

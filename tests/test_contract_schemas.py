@@ -731,6 +731,28 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
     assert cik.resolve_arc_z(1.21, {"arc_z": 1.12}) == 1.12
     assert cik.resolve_pelvis_share({"pelvis_share": 0.55}) == 0.55
     assert cik.strategy_params == {}
+    # P1-2: resolve_* helpers and validate_plan_defaults fail closed on invalid plan.defaults values
+    for bad_defaults in (
+        {"arc_radius": float("nan")},
+        {"arc_radius": -0.5},
+        {"guard_dist_m": 0.0},
+        {"pelvis_share": 1.5},
+        {"plane_z_blend": -0.1},
+        {"guard_z_m": True},
+        {"l_reach_ratio": False},
+    ):
+        with pytest.raises(ValueError):
+            cs.validate_plan_defaults(bad_defaults, strategy_name="test:s")
+    with pytest.raises(ValueError):
+        cs.validate_plan_defaults(None, strategy_name="test:s")
+    with pytest.raises(ValueError):
+        cik.resolve_arc_radius({"arc_radius": float("nan")})
+    with pytest.raises(ValueError):
+        cik.resolve_guard_dist_m({"guard_dist_m": -5.0})
+    with pytest.raises(ValueError):
+        cik.resolve_pelvis_share({"pelvis_share": 9.0})
+    with pytest.raises(ValueError):
+        cik.resolve_guard_z_m(1.2, {"guard_z_m": True})
     assert cik.s_l_rail_fixed is None
     assert cik.smooth_sigma_explicit is None
 
@@ -832,6 +854,7 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
         {"action": "a", "npz": "a.npz", "arc_radius": 0.41},
         {"action": "a", "npz": "a.npz", "strategy_params": None},
         {"action": "a", "npz": "a.npz", "strategy_params": ["bad"]},
+        {"action": "a", "npz": "a.npz", "strategy_params": {"k": 1, " k ": 2}},
         {"action": "a", "npz": "a.npz", "arm_mode": "fk", "strategy_params": {"k": 1}},
         {"action": "a", "npz": "a.npz", "gate4_contract": ""},
         {"action": "a", "npz": "a.npz", "gate4_contract": 12345},
@@ -1102,20 +1125,26 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
     assert "strategy_params" in cs.COUPLED_IK_RECIPE_KEYS
     assert "strategy_params" in cs.FBX_RECIPE_KEYS
 
+    # P1-4: substring/case-insensitive scan catches snake_case, camelCase, compound names, and removed combat keys
     forbidden_pattern = re.compile(
-        r"\b(?:"
-        r"linear_thrust|torso_whip|body_radial_sweep|diagonal_guard|"
-        r"sagittal_cleave|parametric_arc|hand_faithful|overhead_torso_align|"
-        r"horizontal_sweep|vertical_cleave|guard_stance|polearm"
-        r")\b",
+        r"(?:"
+        r"linear_thrust|linearthrust|torso_whip|torsowhip|body_radial_sweep|bodyradialsweep|"
+        r"diagonal_guard|diagonalguard|sagittal_cleave|sagittalcleave|parametric_arc|parametricarc|"
+        r"hand_faithful|handfaithful|overhead_torso_align|overheadtorsoalign|"
+        r"horizontal_sweep|horizontalsweep|vertical_cleave|verticalcleave|guard_stance|guardstance|"
+        r"polearm|thrust_pitch_deg|whip_gain|whip_max_deg|weapon_chest_angle_deg|"
+        r"weapon_elev_deg|weapon_arc|sep_scale"
+        r")",
         re.IGNORECASE,
     )
 
     offenders: list[tuple[str, int, str]] = []
-    scan_paths = sorted((REPO_ROOT / "scripts" / "local").glob("*.py")) + sorted(
-        (REPO_ROOT / "configs" / "retarget_policies").glob("*.json")
+    scan_paths = (
+        sorted(p for p in (REPO_ROOT / "scripts" / "local").rglob("*.py") if "__pycache__" not in p.parts)
+        + sorted((REPO_ROOT / "configs" / "retarget_policies").rglob("*.json"))
+        + sorted((REPO_ROOT / "configs" / "rig_profiles").rglob("*.json"))
     )
-    assert scan_paths, "Expected core modules and policy JSONs to scan"
+    assert scan_paths, "Expected core modules, policy JSONs, and generic rig profiles to scan"
     for p in scan_paths:
         rel = p.relative_to(REPO_ROOT).as_posix()
         for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), start=1):

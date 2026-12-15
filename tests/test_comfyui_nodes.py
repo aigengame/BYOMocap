@@ -343,6 +343,15 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 if spec.get("class_type") == "BYOMocapBlenderCoupledIK":
                     _validate_node_inputs(f"{name}#node{nid}", spec["inputs"])
 
+        # PR #60 P0-1: BYOMocapBlenderCoupledIK.INPUT_TYPES() defaults must also validate out-of-the-box
+        it_bl = BYOMocapBlenderCoupledIK.INPUT_TYPES()
+        default_inputs = {
+            "action_config": it_bl["required"]["action_config"][1]["default"],
+            "action_filter": it_bl["required"]["action_filter"][1]["default"],
+            "plugin_path": it_bl["optional"]["plugin_path"][1]["default"],
+        }
+        _validate_node_inputs("BYOMocapBlenderCoupledIK.INPUT_TYPES.defaults", default_inputs)
+
         spec = importlib.util.spec_from_file_location(
             "run_comfyui_e2e_verify", REPO_ROOT / "scripts/colab/run_comfyui_e2e_verify.py"
         )

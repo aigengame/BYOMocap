@@ -40,8 +40,8 @@ Usage (single FBX):
 Usage (batch JSON recipe):
     blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
         --blend-in hero_rigged.blend \\
-        --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \\
-        --config configs/examples/fbx_locomotion_combat.example.json \\
+        --rig-profile path/to/your_rig_profile.json \\
+        --config path/to/your_fbx_recipe.json \\
         --strict-gate4 \\
         --anims-out outputs/anim_pack.glb
 """
