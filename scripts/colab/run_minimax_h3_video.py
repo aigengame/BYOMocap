@@ -30,6 +30,32 @@ import urllib.request
 from pathlib import Path
 
 HF_REPO = "Comfy-Org/MiniMax-H3"
+DEFAULT_HTTP_TIMEOUT_S = 60
+HTTP_ERR_PREVIEW_CHARS = 2000
+MIN_MODEL_FILE_BYTES = 100_000_000
+KIB_PER_MIB = 1024
+BYTES_PER_MIB = 1024 * 1024
+BYTES_PER_GIB = 1024 ** 3
+FALLBACK_HOST_RAM_MIB = 32768
+MIN_VRAM_MIB = 20000
+BF16_MIN_VRAM_MIB = 75000
+BF16_MIN_RAM_MIB = 120000
+BF16_MIN_DISK_GIB = 140
+INT8_TE_MIN_RAM_MIB = 48000
+COMFY_STARTUP_POLL_MAX_S = 90
+COMFY_STARTUP_PROBE_TIMEOUT_S = 5
+COMFY_STARTUP_LOG_TAIL_CHARS = 3000
+DEFAULT_VIDEO_FPS = 24.0
+DEFAULT_H264_CRF = 15
+DEFAULT_H3_WIDTH = 1280
+DEFAULT_H3_HEIGHT = 704
+DEFAULT_H3_LENGTH = 73
+DEFAULT_H3_STEPS = 20
+DEFAULT_H3_SEED = 42
+DEFAULT_COMFY_PORT = 8188
+DEFAULT_H3_TIMEOUT_S = 1800
+HISTORY_POLL_INTERVAL_S = 4.0
+PROC_TERMINATE_TIMEOUT_S = 10
 
 
 def default_comfy_dir() -> str:
@@ -56,7 +82,7 @@ def run(cmd: list[str], *, cwd: Path | None = None, check: bool = True) -> None:
         raise subprocess.CalledProcessError(rc, cmd)
 
 
-def http_json(url: str, payload: dict | None = None, timeout: int = 60):
+def http_json(url: str, payload: dict | None = None, timeout: int = DEFAULT_HTTP_TIMEOUT_S):
     if payload is None:
         with urllib.request.urlopen(url, timeout=timeout) as r:
             return json.loads(r.read().decode())
@@ -71,7 +97,7 @@ def http_json(url: str, payload: dict | None = None, timeout: int = 60):
             txt = r.read().decode().strip()
             return json.loads(txt) if txt else {}
     except urllib.error.HTTPError as e:
-        print(f"[HTTP {e.code}] {url} -> {e.read().decode(errors='replace')[:2000]}", flush=True)
+        print(f"[HTTP {e.code}] {url} -> {e.read().decode(errors='replace')[:HTTP_ERR_PREVIEW_CHARS]}", flush=True)
         raise
 
 
@@ -79,14 +105,14 @@ def fetch_model(rel_path: str, dst_dir: Path, cache_root: Path | None = None) ->
     dst_dir.mkdir(parents=True, exist_ok=True)
     fname = os.path.basename(rel_path)
     out = dst_dir / fname
-    if out.exists() and out.stat().st_size > 100_000_000:
-        print(f"[CACHE] {out.name} ({out.stat().st_size / (1024**3):.2f} GiB)", flush=True)
+    if out.exists() and out.stat().st_size > MIN_MODEL_FILE_BYTES:
+        print(f"[CACHE] {out.name} ({out.stat().st_size / BYTES_PER_GIB:.2f} GiB)", flush=True)
         return out
     if out.is_symlink() or out.exists():
         out.unlink()
     if cache_root is not None:
         for cand in (cache_root / rel_path, cache_root / "01_models" / rel_path, cache_root / fname):
-            if cand.exists() and cand.stat().st_size > 100_000_000:
+            if cand.exists() and cand.stat().st_size > MIN_MODEL_FILE_BYTES:
                 print(f"[CACHE-LINK] {out} -> {cand}", flush=True)
                 out.symlink_to(cand)
                 return out
@@ -101,8 +127,8 @@ def fetch_model(rel_path: str, dst_dir: Path, cache_root: Path | None = None) ->
         ])
     else:
         run(["curl", "-fL", "--retry", "3", "-o", str(out), url])
-    assert out.exists() and out.stat().st_size > 100_000_000, f"Download failed: {out}"
-    print(f"[DL OK] {out.name} ({out.stat().st_size / (1024**3):.2f} GiB)", flush=True)
+    assert out.exists() and out.stat().st_size > MIN_MODEL_FILE_BYTES, f"Download failed: {out}"
+    print(f"[DL OK] {out.name} ({out.stat().st_size / BYTES_PER_GIB:.2f} GiB)", flush=True)
     return out
 
 
@@ -111,16 +137,16 @@ def _detect_host_ram_mb() -> int:
     if meminfo.exists():
         for line in meminfo.read_text().splitlines():
             if line.startswith("MemTotal:"):
-                return int(line.split()[1]) // 1024
+                return int(line.split()[1]) // KIB_PER_MIB
     try:
         import psutil  # type: ignore
-        return int(psutil.virtual_memory().total // (1024 * 1024))
+        return int(psutil.virtual_memory().total // BYTES_PER_MIB)
     except Exception:
         pass
     try:
-        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // (1024 * 1024))
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // BYTES_PER_MIB)
     except Exception:
-        return 32768
+        return FALLBACK_HOST_RAM_MIB
 
 
 def select_h3_models(comfy_dir: Path, cache_root: Path | None = None) -> tuple[dict[str, str], int]:
@@ -131,14 +157,14 @@ def select_h3_models(comfy_dir: Path, cache_root: Path | None = None) -> tuple[d
         ).strip().splitlines()[0].strip()
     )
     ram_mb = _detect_host_ram_mb()
-    disk_gb = int(shutil.disk_usage(comfy_dir.parent).free // (1024**3))
+    disk_gb = int(shutil.disk_usage(comfy_dir.parent).free // BYTES_PER_GIB)
     print(f"[HW] VRAM={vram_mb} MiB, RAM={ram_mb} MiB, DiskFree={disk_gb} GiB", flush=True)
-    if vram_mb < 20000:
+    if vram_mb < MIN_VRAM_MIB:
         raise RuntimeError(
             f"Full 33B MiniMax-H3 requires >= 24 GB VRAM (L4/A100/H100/G4); detected {vram_mb} MiB."
         )
 
-    if vram_mb >= 75000 and ram_mb >= 120000 and disk_gb >= 140:
+    if vram_mb >= BF16_MIN_VRAM_MIB and ram_mb >= BF16_MIN_RAM_MIB and disk_gb >= BF16_MIN_DISK_GIB:
         diff_rel = "diffusion_models/minimax_h3_fl2va_bf16.safetensors"
         te_rel = "text_encoders/qwen3vl_32b_minimax_h3_bf16.safetensors"
         vae_rel = "vae/minimax_h3_video_vae_fp16.safetensors"
@@ -147,7 +173,7 @@ def select_h3_models(comfy_dir: Path, cache_root: Path | None = None) -> tuple[d
         diff_rel = "diffusion_models/minimax_h3_fl2va_int8_convrot.safetensors"
         te_rel = (
             "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
-            if ram_mb >= 48000
+            if ram_mb >= INT8_TE_MIN_RAM_MIB
             else "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
         )
         vae_rel = "vae/minimax_h3_video_vae_fp16.safetensors"
@@ -179,7 +205,7 @@ def ensure_comfy_server(
     else:
         py_exe = sys.executable
     cmd = [py_exe, "main.py", "--listen", "127.0.0.1", "--port", str(port)]
-    if vram_mb >= 75000:
+    if vram_mb >= BF16_MIN_VRAM_MIB:
         cmd.append("--highvram")
     else:
         # On 24 GB VRAM / 52 GB RAM nodes (e.g. Colab L4), keep 33B MiniMax-H3 +
@@ -190,16 +216,16 @@ def ensure_comfy_server(
     log_path = Path(tempfile.gettempdir()) / f"comfy_h3_{port}.log"
     with open(log_path, "w", encoding="utf-8") as log_f:
         proc = subprocess.Popen(cmd, cwd=str(comfy_dir), stdout=log_f, stderr=subprocess.STDOUT)
-    for i in range(90):
+    for i in range(COMFY_STARTUP_POLL_MAX_S):
         if proc.poll() is not None:
             break
         try:
-            http_json(f"{base_url}/system_stats", timeout=5)
+            http_json(f"{base_url}/system_stats", timeout=COMFY_STARTUP_PROBE_TIMEOUT_S)
             print(f"[COMFY] Ready after {i + 1}s", flush=True)
             return proc
         except Exception:
             time.sleep(1.0)
-    print(log_path.read_text(encoding="utf-8", errors="replace")[-3000:], flush=True)
+    print(log_path.read_text(encoding="utf-8", errors="replace")[-COMFY_STARTUP_LOG_TAIL_CHARS:], flush=True)
     raise RuntimeError("ComfyUI failed to start")
 
 
@@ -292,8 +318,8 @@ def build_h3_prompt_graph(
                 "images": ["11", 0],
                 "output_dir": str(out_dir.resolve()),
                 "filename_prefix": filename_prefix,
-                "fps": 24.0,
-                "crf": 15,
+                "fps": DEFAULT_VIDEO_FPS,
+                "crf": DEFAULT_H264_CRF,
             },
         }
     else:
@@ -315,16 +341,16 @@ def main() -> None:
     ap.add_argument("--end-image", default="", help="Optional end anchor PNG for native FLF2V")
     ap.add_argument("--prompt", required=True, help="Studio slow-motion action prompt")
     ap.add_argument("--out-mp4", required=True, help="Output MP4 path (24 fps H.264)")
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=704)
-    ap.add_argument("--length", type=int, default=73, help="Frame count (4n+1, e.g. 49 or 73)")
-    ap.add_argument("--steps", type=int, default=20)
-    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--width", type=int, default=DEFAULT_H3_WIDTH)
+    ap.add_argument("--height", type=int, default=DEFAULT_H3_HEIGHT)
+    ap.add_argument("--length", type=int, default=DEFAULT_H3_LENGTH, help="Frame count (4n+1, e.g. 49 or 73)")
+    ap.add_argument("--steps", type=int, default=DEFAULT_H3_STEPS)
+    ap.add_argument("--seed", type=int, default=DEFAULT_H3_SEED)
     ap.add_argument("--comfy-dir", default=default_comfy_dir())
     ap.add_argument("--comfy-python", default="", help="Optional Python executable inside ComfyUI's own venv when auto-starting ComfyUI")
     ap.add_argument("--model-cache-dir", default="", help="Optional local or Google Drive directory containing cached MiniMax-H3 weights")
-    ap.add_argument("--port", type=int, default=8188)
-    ap.add_argument("--timeout", type=int, default=1800)
+    ap.add_argument("--port", type=int, default=DEFAULT_COMFY_PORT)
+    ap.add_argument("--timeout", type=int, default=DEFAULT_H3_TIMEOUT_S)
     args = ap.parse_args()
 
     comfy_dir = Path(args.comfy_dir).resolve()
@@ -392,12 +418,12 @@ def main() -> None:
                 break
             if time.time() - t0 > args.timeout:
                 raise TimeoutError(f"MiniMax-H3 timed out after {args.timeout}s")
-            time.sleep(4.0)
+            time.sleep(HISTORY_POLL_INTERVAL_S)
     finally:
         if proc is not None:
             proc.terminate()
             try:
-                proc.wait(timeout=10)
+                proc.wait(timeout=PROC_TERMINATE_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 proc.kill()
 

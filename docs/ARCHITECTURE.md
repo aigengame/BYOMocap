@@ -8,7 +8,7 @@ To avoid coupling pipeline responsibilities to specific hardware or cloud hosts,
 
 1. **Functional Domains (Data-Contract Partition)**:
    - **Domain 1 — Synthetic Video Capture (Steps 2–3)**: **Jet** (`Proxy Actor v2`) → `Pluggable AI Video Gen` → `1080p SPAN SR` → outputs **`clip_1080p.mp4`** (`1920×1080`, native generator FPS).
-   - **Domain 2 — Pluggable 3D Motion Recovery & Fusion (Steps 4–6)**: Dispatched via `ExtractionBackendRegistry` (`scripts/local/run_extract.py`), supporting both the **Research Default (`flowhmr_wilor`)** (`FlowHMR` + `WiLoR-mini` → `fuse_body_hands.py`) and the **Commercial-Clean SMPL-Free backend (`gem_soma`)** (`NVlabs/GEM-X` + `SOMA-X 0.3.3` 77-joint whole-body via `run_gem_soma_extract.py`) plus custom `--plugin` extractors → outputs **`CanonicalMotion v3`** (`*_canonical_v3.npz`, skeleton-agnostic Y-up world rotations, positions, and hand vectors; legacy `v2` SMPL-H `.npz` clips remain transparently supported via in-memory FK lift). See [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md).
+   - **Domain 2 — Pluggable 3D Motion Recovery & Fusion (Steps 4–6)**: Dispatched via `ExtractionBackendRegistry` (`scripts/local/run_extract.py`), supporting both the **Research Default (`flowhmr_wilor`)** (`FlowHMR` + `WiLoR-mini` → `fuse_body_hands.py`) and the **Commercial-Clean SMPL-Free backend (`gem_soma`)** (`NVlabs/GEM-X` + `SOMA-X 0.3.3` 77-joint whole-body via `run_gem_soma_extract.py`) plus custom `--plugin` extractors → outputs **`CanonicalMotion v3`** (`*_canonical_v3.npz`, strict native 22-joint skeleton-agnostic Y-up world rotations, positions, and hand vectors; legacy `v2` inputs fail closed). See [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md).
    - **Domain 3 — Rig Retargeting, QA & Engine Export (Step 7)**: `Two-Pass Coupled Weapon-Hand IK` + `Gate-4 Biomechanical QA` → outputs **animation-only (`--anims-out`) or decoupled (`--export-glb-dir`) `glTF 2.0 (.glb)`** for Godot / Unreal / Unity (see `docs/RETARGET_AND_IK.md`).
 2. **Orchestration Plane (Dual-Mode: Standalone Modular CLI + Full ComfyUI E2E Pipeline)**:
    - **Standalone Modular CLI Mode (Single Source of Truth)**: Every step (`run_minimax_h3_video.py`, `splice_video_segments.py`, `run_span_sr_1080p.py`, `run_extract.py`, `run_gem_soma_extract.py`, `run_flowhmr_extract.py`, `extract_wilor_hands.py`, `fuse_body_hands.py`, `retarget_coupled_ik.py`, `generate_test_rig.py`) is an independent, decoupled CLI script communicating strictly through `.mp4` / `.npz` / `.glb` file contracts. Users can invoke or re-run any single stage independently.
@@ -74,3 +74,24 @@ Both commercial-clean `gem_soma` (`run_gem_soma_extract.py`), research-default `
 | `cam_K` / `cam_R_w2c` / `cam_t_w2c` / `cam_wh` | all-or-none | Optional static OpenCV pinhole virtual camera metadata |
 
 See [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) §2 for full contract invariants and §4–§6 for live Colab L4 `flowhmr_wilor` vs. `gem_soma` benchmarks.
+
+---
+
+## 4. Pure-Stdlib Contract SSOT, Numeric Change Boundaries & Pre-v1.0 Breaking Changes
+
+All typed configuration and wire contracts across Domains 2 and 3 live in a single pure-stdlib module — **`scripts/local/contract_schemas.py`** (`@dataclass(frozen=True, slots=True)` + `MappingProxyType`-frozen maps, verified with `python -S` to carry zero `bpy` / `numpy` / `yaml` runtime dependencies) — aligned with upstream `BYORig` PR #40.
+
+### Three-Category Numeric Change Boundaries
+1. **Asset & Clip Instance Parameters** (`RigProfile`, `WeaponSpec`, `SourceProfile`, clip `f_start`/`f_end`/`yaw_deg`/`timing_knots`): strictly data-driven from JSON/YAML or CLI with zero hardcoded weapon-instance fallbacks (fail closed).
+2. **Policy Parameters**: governed by `contract_schemas.py` — `HumanoidRetargetPolicy` (`ClaviclePolicy`, `DenoisePolicy`, `FootContactPolicy`, `HumanoidSolverPolicy`) is bidirectionally locked via unit tests to `configs/retarget_policies/humanoid_base.json`; `ExtractionConfig` and `WiLoRHandsConfig` are bidirectionally locked to `configs/pipeline.example.yaml`; and `WeaponPriorConfig` plus `CORE_GATE4_CONTRACTS` (`Gate4Contract`) are governed as pure-stdlib SSOT defaults directly in `contract_schemas.py`.
+3. **Engine, Biomechanical & Math Constants**: documented module-level `UPPER_SNAKE_CASE` constants enforced across all production modules under `scripts/` and `comfyui_nodes/` by an auto-discovering AST guard in `tests/test_contract_schemas.py`.
+
+### Generic Core vs. Concrete Example Boundary
+- **Generic core**: `scripts/local/`, `configs/rig_profiles/*.json` (strictly unarmed templates), `configs/retarget_policies/humanoid_base.json`, `CORE_GATE4_CONTRACTS` (`unarmed`, `weapon_carry`, `weapon_2hand`), `BUILTIN_WEAPON_STRATEGIES` (`wrist_diff`, `planar_fit`), `BUILTIN_POSTURE_MODIFIERS` (`head_forward_gaze`, `weapon_floor_clamp`), and `comfyui_nodes/` (empty `""` optional/example defaults). An AST guard enforces zero core → `examples/` or `showcase/` runtime reverse dependencies.
+- **Concrete examples**: `configs/examples/rig_profiles/*.example.json`, `configs/examples/action_presets/*.example.json`, and `scripts/examples/polearm_combat_plugin.py` (7 `polearm:*` combat strategies + `polearm:overhead_torso_align` loaded via `--plugin`).
+
+### Pre-v1.0 Breaking Changes Summary (Issues #49–#64)
+- **Strict `--rig-profile` required**: `retarget_coupled_ik.py`, `retarget_fbx.py`, `validate_motion.py`, and `generate_test_rig.py` all require an explicit `--rig-profile` JSON (removed fabricated 2.14 m staff fallback and legacy `smpl_to_ctrl` / `weapon_spec.weapon_bone` keys).
+- **Native 22-joint `CanonicalMotion v3` only**: `load_canonical_motion()` fails closed on legacy `v2` SMPL-H or pickled `.npz` files; `fuse_body_hands.py` uses `--body-npz` / `--hands-npz` and emits native 22-joint `v3` directly.
+- **Combat presets extracted out of core**: `configs/defaults/` retired; combat `Gate4Contract` presets live in `configs/examples/action_presets/combat_gate4_contracts.example.json`, and 7 combat weapon strategies + `polearm:overhead_torso_align` live in `scripts/examples/polearm_combat_plugin.py` configured via validated `strategy_params`.
+- **45° A-pose `TestRig54`**: `generate_test_rig.py` generates a 45° A-pose procedural mannequin matching `BYORig64` (with ~8.5° posterior elbow micro-bend and 30 fingers in the 45° hand-local frame), exercising non-identity T-pose → A-pose calibration across Headless Blender E2E tests.

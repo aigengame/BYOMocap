@@ -53,6 +53,14 @@ GEM_WEIGHT_FILES = (
     "motion_stats_raw.npz",
     "body_video_native77.yaml",
 )
+NVIDIA_SMI_TIMEOUT_S = 5
+MIB_PER_GIB = 1024.0
+BYTES_PER_GIB = 1024.0 ** 3
+YOLOX_DOWNLOAD_TIMEOUT_S = 120
+SOMA_FK_ALIGN_MAX_TOL_M = 1e-3
+KABSCH_MIN_SPREAD_M = 1e-6
+CAMERA_SKEW_TOL = 1e-3
+SIGMOID_LOGIT_CLIP = 60.0
 
 
 def default_work_dir() -> Path:
@@ -105,7 +113,7 @@ def _query_gpu_used_mib() -> float | None:
         out = subprocess.check_output(
             [smi, "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
             text=True,
-            timeout=5,
+            timeout=NVIDIA_SMI_TIMEOUT_S,
         )
         vals = [float(line.strip()) for line in out.splitlines() if line.strip()]
         return max(vals) if vals else None
@@ -156,7 +164,7 @@ def _run(
             sampler.join(timeout=2.0)
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd)
-    return round(max(peak_mib) / 1024.0, 2) if peak_mib else None
+    return round(max(peak_mib) / MIB_PER_GIB, 2) if peak_mib else None
 
 
 def _ensure_gem_installed(work_dir: Path) -> Path:
@@ -270,7 +278,7 @@ def _ensure_weights_and_soma_assets(
             onnx_tmp = weights_dir / "yolox_humanart.onnx.tmp"
             print(f"[DOWNLOAD] {YOLOX_HUMANART_URL}", flush=True)
             try:
-                with urlopen(YOLOX_HUMANART_URL, timeout=120) as resp, zip_tmp.open("wb") as z_out:
+                with urlopen(YOLOX_HUMANART_URL, timeout=YOLOX_DOWNLOAD_TIMEOUT_S) as resp, zip_tmp.open("wb") as z_out:
                     shutil.copyfileobj(resp, z_out)
                 with ZipFile(zip_tmp) as zf:
                     member = next(n for n in zf.namelist() if n.endswith("/end2end.onnx") or n == "end2end.onnx")
@@ -323,7 +331,7 @@ def align_soma_fk_transforms(
     joints_w: np.ndarray,
     *,
     rest_pos_w: np.ndarray | None = None,
-    max_tol_m: float = 1e-3,
+    max_tol_m: float = SOMA_FK_ALIGN_MAX_TOL_M,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Align SOMA-X `transforms` `(T, 77|78, 4, 4)` with public 77-joint `joints` `(T, 77, 3)`.
 
@@ -389,7 +397,7 @@ def _fit_rigid_w2c(
     mu_y = Y.mean(axis=0)
     Xc = X - mu_x
     Yc = Y - mu_y
-    if float(np.max(np.linalg.norm(Xc, axis=1))) < 1e-6:
+    if float(np.max(np.linalg.norm(Xc, axis=1))) < KABSCH_MIN_SPREAD_M:
         return None
     H = Yc.T @ Xc
     if not np.all(np.isfinite(H)):
@@ -453,7 +461,7 @@ def extract_camera_from_gem_saved(
     K_arr = _peel_3x3(raw_K)
     if K_arr is None or K_arr[0, 0] <= 0.0 or K_arr[1, 1] <= 0.0:
         return None
-    if abs(float(K_arr[0, 1])) > 1e-3 or abs(float(K_arr[1, 0])) > 1e-3:
+    if abs(float(K_arr[0, 1])) > CAMERA_SKEW_TOL or abs(float(K_arr[1, 0])) > CAMERA_SKEW_TOL:
         return None
 
     R_w2c: np.ndarray | None = None
@@ -562,7 +570,7 @@ def extract_foot_contact_from_gem_saved(
     feet_logits = arr[:, :4].astype(np.float64)
     if not np.all(np.isfinite(feet_logits)):
         return None
-    clipped = np.clip(feet_logits, -60.0, 60.0)
+    clipped = np.clip(feet_logits, -SIGMOID_LOGIT_CLIP, SIGMOID_LOGIT_CLIP)
     probs = 1.0 / (1.0 + np.exp(-clipped))
     p_left = np.maximum(probs[:, 0], probs[:, 1])
     p_right = np.maximum(probs[:, 2], probs[:, 3])
@@ -672,7 +680,7 @@ def export_gem_motion_pt_to_canonical_v3(
         torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
     fk_peak_vram_gb = (
-        round(float(torch.cuda.max_memory_allocated(dev)) / (1024.0 ** 3), 2)
+        round(float(torch.cuda.max_memory_allocated(dev)) / BYTES_PER_GIB, 2)
         if dev.type == "cuda"
         else None
     )

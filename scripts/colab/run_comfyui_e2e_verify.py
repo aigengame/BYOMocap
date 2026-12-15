@@ -42,6 +42,32 @@ SPAN_URL = (
 BLENDER_VERSION = "5.2.1"
 BLENDER_TARBALL = f"blender-{BLENDER_VERSION}-linux-x64.tar.xz"
 BLENDER_URL = f"https://download.blender.org/release/Blender5.2/{BLENDER_TARBALL}"
+DEFAULT_HTTP_TIMEOUT_S = 60
+HTTP_ERR_PREVIEW_CHARS = 2000
+SPAN_MODEL_MIN_BYTES = 1_000_000
+DEFAULT_TARGET_WIDTH = 1920
+DEFAULT_TARGET_HEIGHT = 1080
+DEFAULT_VIDEO_FPS = 24.0
+DEFAULT_H264_CRF = 15
+DEFAULT_WILOR_DET_IMGSZ_MAX = 1280
+DEFAULT_H3_WIDTH = 1280
+DEFAULT_H3_HEIGHT = 704
+DEFAULT_SINGLE_I2V_LENGTH = 73
+DEFAULT_FLF2V_S1_LENGTH = 57
+DEFAULT_FLF2V_S2_LENGTH = 41
+DEFAULT_H3_STEPS = 20
+DEFAULT_H3_SEED = 42
+DEFAULT_H3_SEED_S2 = 43
+DEFAULT_COMFY_PORT = 8188
+DEFAULT_E2E_TIMEOUT_S = 3600
+DEFAULT_SKIP_H3_VRAM_MIB = 24000
+ERROR_LOG_TAIL_CHARS = 4000
+PROGRESS_LOG_INTERVAL_S = 25.0
+PROGRESS_HINT_TAIL_LINES = 3
+PROGRESS_HINT_MAX_CHARS = 180
+HISTORY_POLL_INTERVAL_S = 5.0
+BYTES_PER_MB = 1e6
+PROC_TERMINATE_TIMEOUT_S = 10
 
 DEFAULT_THRUST_PROMPT = (
     "Realistic motion-capture studio footage, static locked-off tripod camera at true 35-degree oblique angle, "
@@ -107,7 +133,7 @@ def run(cmd: list[str], *, cwd: Path | None = None, check: bool = True) -> None:
         raise subprocess.CalledProcessError(rc, cmd)
 
 
-def http_json(url: str, payload: dict | None = None, timeout: int = 60):
+def http_json(url: str, payload: dict | None = None, timeout: int = DEFAULT_HTTP_TIMEOUT_S):
     if payload is None:
         with urllib.request.urlopen(url, timeout=timeout) as r:
             return json.loads(r.read().decode())
@@ -122,7 +148,7 @@ def http_json(url: str, payload: dict | None = None, timeout: int = 60):
             txt = r.read().decode().strip()
             return json.loads(txt) if txt else {}
     except urllib.error.HTTPError as e:
-        print(f"[HTTP {e.code}] {url} -> {e.read().decode(errors='replace')[:2000]}", flush=True)
+        print(f"[HTTP {e.code}] {url} -> {e.read().decode(errors='replace')[:HTTP_ERR_PREVIEW_CHARS]}", flush=True)
         raise
 
 
@@ -213,7 +239,7 @@ def ensure_span_model(comfy_dir: Path, drive_root: Path, rclone_conf: Path, remo
     fname = "2xNomosUni_span_multijpg_ldl.safetensors"
     dst = comfy_dir / "models/upscale_models" / fname
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists() and dst.stat().st_size > 1_000_000:
+    if dst.exists() and dst.stat().st_size > SPAN_MODEL_MIN_BYTES:
         return fname
     cand = drive_root / "01_models/upscale_models" / fname
     if cand.exists():
@@ -252,8 +278,8 @@ def build_full_e2e_graph(
     key_b_name: str = "",
     key_c_name: str = "",
     prompt_s2: str = "",
-    length_s2: int = 41,
-    seed_s2: int = 43,
+    length_s2: int = DEFAULT_FLF2V_S2_LENGTH,
+    seed_s2: int = DEFAULT_H3_SEED_S2,
 ) -> dict:
     info_all = http_json(f"{base_url}/object_info")
     required_byo = [
@@ -278,9 +304,9 @@ def build_full_e2e_graph(
                 "video_path": skip_h3_video,
                 "out_dir": str((out_root / "video").resolve()),
                 "tag": tag,
-                "target_width": 1920,
-                "target_height": 1080,
-                "crf": 15,
+                "target_width": DEFAULT_TARGET_WIDTH,
+                "target_height": DEFAULT_TARGET_HEIGHT,
+                "crf": DEFAULT_H264_CRF,
                 "model_path": str((comfy_dir / "models/upscale_models" / span_model_name).resolve()),
                 "python_exe": "",
                 "free_comfy_vram": True,
@@ -367,8 +393,8 @@ def build_full_e2e_graph(
                         "images": ["11a", 0],
                         "output_dir": str((out_root / "video").resolve()),
                         "filename_prefix": f"{tag}_s1_720p",
-                        "fps": 24.0,
-                        "crf": 15,
+                        "fps": DEFAULT_VIDEO_FPS,
+                        "crf": DEFAULT_H264_CRF,
                         "free_comfy_vram": True,
                     },
                 },
@@ -392,8 +418,8 @@ def build_full_e2e_graph(
                         "images": ["11b", 0],
                         "output_dir": str((out_root / "video").resolve()),
                         "filename_prefix": f"{tag}_s2_720p",
-                        "fps": 24.0,
-                        "crf": 15,
+                        "fps": DEFAULT_VIDEO_FPS,
+                        "crf": DEFAULT_H264_CRF,
                         "free_comfy_vram": True,
                     },
                 },
@@ -406,7 +432,7 @@ def build_full_e2e_graph(
                         "out_dir": str((out_root / "video").resolve()),
                         "tag": tag,
                         "drop_seam_frames": 1,
-                        "crf": 15,
+                        "crf": DEFAULT_H264_CRF,
                         "video_3": "",
                         "video_4": "",
                         "python_exe": "",
@@ -419,9 +445,9 @@ def build_full_e2e_graph(
                         "video_path": ["12s", 0],
                         "out_dir": str((out_root / "video").resolve()),
                         "tag": tag,
-                        "target_width": 1920,
-                        "target_height": 1080,
-                        "crf": 15,
+                        "target_width": DEFAULT_TARGET_WIDTH,
+                        "target_height": DEFAULT_TARGET_HEIGHT,
+                        "crf": DEFAULT_H264_CRF,
                         "model_path": str((comfy_dir / "models/upscale_models" / span_model_name).resolve()),
                         "python_exe": "",
                         "free_comfy_vram": True,
@@ -455,8 +481,8 @@ def build_full_e2e_graph(
                         "images": ["11", 0],
                         "output_dir": str((out_root / "video").resolve()),
                         "filename_prefix": f"{tag}_720p",
-                        "fps": 24.0,
-                        "crf": 15,
+                        "fps": DEFAULT_VIDEO_FPS,
+                        "crf": DEFAULT_H264_CRF,
                         "free_comfy_vram": True,
                     },
                 },
@@ -466,9 +492,9 @@ def build_full_e2e_graph(
                         "video_path": ["12", 0],
                         "out_dir": str((out_root / "video").resolve()),
                         "tag": tag,
-                        "target_width": 1920,
-                        "target_height": 1080,
-                        "crf": 15,
+                        "target_width": DEFAULT_TARGET_WIDTH,
+                        "target_height": DEFAULT_TARGET_HEIGHT,
+                        "crf": DEFAULT_H264_CRF,
                         "model_path": str((comfy_dir / "models/upscale_models" / span_model_name).resolve()),
                         "python_exe": "",
                         "free_comfy_vram": True,
@@ -503,7 +529,7 @@ def build_full_e2e_graph(
                 "body_fk_npz": ["20", 0],
                 "tag": tag,
                 "out_dir": str((out_root / "wilor").resolve()),
-                "det_imgsz_max": 1280,
+                "det_imgsz_max": DEFAULT_WILOR_DET_IMGSZ_MAX,
                 "wrist_roi": "fallback",
                 "config_path": "configs/pipeline.example.yaml",
                 "python_exe": "",
@@ -548,12 +574,12 @@ def resolve_mode_defaults(mode: str, action_filter: str | None, length: int | No
     if mode == "flf2v_2stage":
         return (
             action_filter if action_filter is not None else "staff_skill_leap_slam",
-            length if length is not None else 57,
+            length if length is not None else DEFAULT_FLF2V_S1_LENGTH,
             tag if tag is not None else "e2e_leap_slam",
         )
     return (
         action_filter if action_filter is not None else "staff_light_thrust",
-        length if length is not None else 73,
+        length if length is not None else DEFAULT_SINGLE_I2V_LENGTH,
         tag if tag is not None else "e2e_thrust",
     )
 
@@ -578,19 +604,19 @@ def main() -> None:
     ap.add_argument("--key-c", default="", help="End anchor PNG for flf2v_2stage (S2 end)")
     ap.add_argument("--prompt", default="")
     ap.add_argument("--prompt-s2", default="")
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=704)
+    ap.add_argument("--width", type=int, default=DEFAULT_H3_WIDTH)
+    ap.add_argument("--height", type=int, default=DEFAULT_H3_HEIGHT)
     ap.add_argument("--length", type=int, default=None, help="Stage-1 length arg (default: 73 for single_i2v, 57 for flf2v_2stage)")
-    ap.add_argument("--length-s2", type=int, default=41, help="Stage-2 length arg for flf2v_2stage (default: 41)")
-    ap.add_argument("--steps", type=int, default=20)
-    ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--seed-s2", type=int, default=43)
+    ap.add_argument("--length-s2", type=int, default=DEFAULT_FLF2V_S2_LENGTH, help="Stage-2 length arg for flf2v_2stage (default: 41)")
+    ap.add_argument("--steps", type=int, default=DEFAULT_H3_STEPS)
+    ap.add_argument("--seed", type=int, default=DEFAULT_H3_SEED)
+    ap.add_argument("--seed-s2", type=int, default=DEFAULT_H3_SEED_S2)
     ap.add_argument("--tag", default=None, help="Output artifact tag (default: e2e_thrust for single_i2v, e2e_leap_slam for flf2v_2stage)")
     ap.add_argument("--out-root", default="/content/byomocap_e2e_out")
     ap.add_argument("--bundle-tar", default="/content/byomocap_e2e_bundle.tar")
     ap.add_argument("--skip-h3-video", default="", help="Optional existing MP4 to skip H3 generation and test Steps 3-7")
-    ap.add_argument("--port", type=int, default=8188)
-    ap.add_argument("--timeout", type=int, default=3600)
+    ap.add_argument("--port", type=int, default=DEFAULT_COMFY_PORT)
+    ap.add_argument("--timeout", type=int, default=DEFAULT_E2E_TIMEOUT_S)
     args = ap.parse_args()
     args.action_filter, args.length, args.tag = resolve_mode_defaults(
         args.mode, args.action_filter, args.length, args.tag
@@ -635,7 +661,7 @@ def main() -> None:
         key_b_name, key_c_name = "", ""
 
     models = None
-    vram_mb = 24000
+    vram_mb = DEFAULT_SKIP_H3_VRAM_MIB
     if not args.skip_h3_video:
         models, vram_mb = h3_mod.select_h3_models(comfy_dir, drive_root if drive_root.exists() else None)
 
@@ -688,11 +714,11 @@ def main() -> None:
                     print(json.dumps(st, indent=2), flush=True)
                     log_p = Path(tempfile.gettempdir()) / f"comfy_h3_{args.port}.log"
                     if log_p.exists():
-                        print(log_p.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+                        print(log_p.read_text(encoding="utf-8", errors="replace")[-ERROR_LOG_TAIL_CHARS:], flush=True)
                     raise RuntimeError("Full ComfyUI E2E Pipeline failed")
                 print(f"[E2E] ComfyUI graph completed in {time.time() - t_run:.1f}s!", flush=True)
                 break
-            if time.time() - last_log > 25.0:
+            if time.time() - last_log > PROGRESS_LOG_INTERVAL_S:
                 log_p = Path(tempfile.gettempdir()) / f"comfy_h3_{args.port}.log"
                 hint = ""
                 if log_p.exists():
@@ -700,13 +726,13 @@ def main() -> None:
                         ln.strip()
                         for ln in log_p.read_text(encoding="utf-8", errors="replace").splitlines()
                         if ln.strip()
-                    ][-3:]
-                    hint = " | ".join(lines)[-180:]
+                    ][-PROGRESS_HINT_TAIL_LINES:]
+                    hint = " | ".join(lines)[-PROGRESS_HINT_MAX_CHARS:]
                 print(f"  [E2E] {time.time() - t_run:.0f}s elapsed :: {hint}", flush=True)
                 last_log = time.time()
             if time.time() - t_run > args.timeout:
                 raise TimeoutError(f"E2E timed out after {args.timeout}s")
-            time.sleep(5.0)
+            time.sleep(HISTORY_POLL_INTERVAL_S)
 
         # Verify all expected outputs
         expected_files = [
@@ -746,13 +772,13 @@ def main() -> None:
             for p in sorted(out_root.rglob("*")):
                 if p.is_file() and not p.name.endswith(".tar"):
                     tf.add(p, arcname=str(p.relative_to(out_root)))
-        print(f"[BUNDLE] {bundle_p} ({bundle_p.stat().st_size / 1e6:.2f} MB)", flush=True)
+        print(f"[BUNDLE] {bundle_p} ({bundle_p.stat().st_size / BYTES_PER_MB:.2f} MB)", flush=True)
         print("BYOMOCAP_COMFYUI_E2E_DONE=OK", flush=True)
     finally:
         if proc is not None:
             proc.terminate()
             try:
-                proc.wait(timeout=10)
+                proc.wait(timeout=PROC_TERMINATE_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 proc.kill()
 

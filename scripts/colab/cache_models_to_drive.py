@@ -54,6 +54,26 @@ YOLOX_HUMANART_URL = (
     "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
     "yolox_x_8xb8-300e_humanart-a39d44ed.zip"
 )
+YOLOX_DOWNLOAD_TIMEOUT_S = 180
+BYTES_PER_MB = 1e6
+SMPLH_MIN_BYTES = 80_000_000
+FLOWHMR_URL_ITEMS: tuple[tuple[str, str, int], ...] = (
+    (
+        "https://raw.githubusercontent.com/zju3dv/GVHMR/main/hmr4d/utils/body_model/smpl_neutral_J_regressor.pt",
+        "01_models/flowhmr/assets/body_models/smpl_neutral_J_regressor.pt",
+        100_000,
+    ),
+    (
+        "https://github.com/facebookresearch/dinov3/zipball/main",
+        "01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip",
+        100_000,
+    ),
+    SPAN_SR_SPEC,
+)
+YOLO26M_MIN_BYTES = 20_000_000
+SAM3D_MIN_BYTES = 500_000_000
+FLOWHMR_CKPT_MIN_BYTES = 500_000_000
+YOLOX_MIN_BYTES = 50_000_000
 
 
 def _download_yolox_humanart_onnx(stage_dir: Path) -> Path:
@@ -62,7 +82,7 @@ def _download_yolox_humanart_onnx(stage_dir: Path) -> Path:
     onnx_tmp = stage_dir / "yolox_humanart.onnx.tmp"
     onnx_final = stage_dir / "yolox_humanart.onnx"
     try:
-        with urlopen(YOLOX_HUMANART_URL, timeout=180) as resp, zip_tmp.open("wb") as z_out:
+        with urlopen(YOLOX_HUMANART_URL, timeout=YOLOX_DOWNLOAD_TIMEOUT_S) as resp, zip_tmp.open("wb") as z_out:
             shutil.copyfileobj(resp, z_out)
         with ZipFile(zip_tmp) as zf:
             member = next(n for n in zf.namelist() if n.endswith("/end2end.onnx") or n == "end2end.onnx")
@@ -160,7 +180,7 @@ def main(argv: list[str] | None = None) -> None:
                 os.replace(tmp_dst, dst)
             finally:
                 tmp_dst.unlink(missing_ok=True)
-            print(f"[MOUNT-COPY] {local_path.name} -> {dst} ({local_path.stat().st_size/1e6:.2f} MB)", flush=True)
+            print(f"[MOUNT-COPY] {local_path.name} -> {dst} ({local_path.stat().st_size / BYTES_PER_MB:.2f} MB)", flush=True)
             return
         run([
             "rclone", "--config", str(conf), "copyto", str(local_path), f"{args.remote}/{rel_path}",
@@ -179,7 +199,7 @@ def main(argv: list[str] | None = None) -> None:
             target_rel = f"{rel_dir}/{rel}"
             expected_sz = p.stat().st_size
             if drive_file_size(target_rel) == expected_sz and expected_sz > 0:
-                print(f"[SKIP-FILE] {target_rel} ({expected_sz/1e6:.2f} MB)", flush=True)
+                print(f"[SKIP-FILE] {target_rel} ({expected_sz / BYTES_PER_MB:.2f} MB)", flush=True)
                 continue
             push_file(p, target_rel)
 
@@ -196,8 +216,8 @@ def main(argv: list[str] | None = None) -> None:
     def cache_url_item(url: str, rel: str, min_b: int, target_manifest: list[dict]) -> None:
         sz = drive_file_size(rel)
         if sz >= min_b:
-            print(f"[SKIP] Already cached: {rel} ({sz/1e6:.2f} MB)", flush=True)
-            target_manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "cached"})
+            print(f"[SKIP] Already cached: {rel} ({sz / BYTES_PER_MB:.2f} MB)", flush=True)
+            target_manifest.append({"path": rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "cached"})
             return
         dst = stage / Path(rel).name
         try:
@@ -205,7 +225,7 @@ def main(argv: list[str] | None = None) -> None:
             sz = dst.stat().st_size
             assert sz >= min_b, f"Downloaded {rel} too small ({sz} bytes)"
             push_file(dst, rel)
-            target_manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "uploaded"})
+            target_manifest.append({"path": rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "uploaded"})
         finally:
             dst.unlink(missing_ok=True)
 
@@ -218,50 +238,37 @@ def main(argv: list[str] | None = None) -> None:
             # 1. Verify pre-uploaded AMASS Extended SMPL-H neutral model under 01_models/
             smplh_rel = "01_models/body_models/smplh/neutral/model.npz"
             smplh_sz = drive_file_size(smplh_rel)
-            if smplh_sz > 80_000_000:
-                print(f"[OK-EXISTING] {smplh_rel} ({smplh_sz/1e6:.2f} MB)", flush=True)
-                manifest.append({"path": smplh_rel, "size_mb": round(smplh_sz / 1e6, 2), "status": "cached"})
+            if smplh_sz > SMPLH_MIN_BYTES:
+                print(f"[OK-EXISTING] {smplh_rel} ({smplh_sz / BYTES_PER_MB:.2f} MB)", flush=True)
+                manifest.append({"path": smplh_rel, "size_mb": round(smplh_sz / BYTES_PER_MB, 2), "status": "cached"})
             else:
                 print(f"[WARN] {smplh_rel} not yet uploaded; download from https://mano.is.tue.mpg.de/ and place there.", flush=True)
                 manifest.append({"path": smplh_rel, "status": "missing_user_upload"})
 
             # 2. Direct URL assets (SMPL J_regressor, DINOv3 hub archive, 2xNomosUni SPAN SR)
-            url_items = [
-                (
-                    "https://raw.githubusercontent.com/zju3dv/GVHMR/main/hmr4d/utils/body_model/smpl_neutral_J_regressor.pt",
-                    "01_models/flowhmr/assets/body_models/smpl_neutral_J_regressor.pt",
-                    100_000,
-                ),
-                (
-                    "https://github.com/facebookresearch/dinov3/zipball/main",
-                    "01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip",
-                    100_000,
-                ),
-                SPAN_SR_SPEC,
-            ]
-            for url, rel, min_b in url_items:
+            for url, rel, min_b in FLOWHMR_URL_ITEMS:
                 cache_url_item(url, rel, min_b, manifest)
 
             # 3. YOLO26m detector
             yolo_rel = "01_models/flowhmr/ckpts/yolo26m/yolo26m.pt"
             sz = drive_file_size(yolo_rel)
-            if sz >= 20_000_000:
-                print(f"[SKIP] Already cached: {yolo_rel} ({sz/1e6:.2f} MB)", flush=True)
-                manifest.append({"path": yolo_rel, "size_mb": round(sz / 1e6, 2), "status": "cached"})
+            if sz >= YOLO26M_MIN_BYTES:
+                print(f"[SKIP] Already cached: {yolo_rel} ({sz / BYTES_PER_MB:.2f} MB)", flush=True)
+                manifest.append({"path": yolo_rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "cached"})
             else:
                 p = Path(hf_hub_download("Ultralytics/YOLO26", "yolo26m.pt", local_dir=str(stage / "yolo26m"), token=hf_token))
                 sz = p.stat().st_size
                 push_file(p, yolo_rel)
                 shutil.rmtree(stage / "yolo26m", ignore_errors=True)
                 clear_hf_cache()
-                manifest.append({"path": yolo_rel, "size_mb": round(sz / 1e6, 2), "status": "uploaded"})
+                manifest.append({"path": yolo_rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "uploaded"})
 
             # 4. Gated SAM 3D Body DINOv3 snapshot
             sam_sentinel = "01_models/flowhmr/ckpts/sam-3d-body-dinov3/model.ckpt"
             sz = drive_file_size(sam_sentinel)
-            if sz >= 500_000_000:
-                print(f"[SKIP] Already cached: {sam_sentinel} ({sz/1e6:.1f} MB)", flush=True)
-                manifest.append({"path": "01_models/flowhmr/ckpts/sam-3d-body-dinov3/", "sentinel_mb": round(sz / 1e6, 1), "status": "cached"})
+            if sz >= SAM3D_MIN_BYTES:
+                print(f"[SKIP] Already cached: {sam_sentinel} ({sz / BYTES_PER_MB:.1f} MB)", flush=True)
+                manifest.append({"path": "01_models/flowhmr/ckpts/sam-3d-body-dinov3/", "sentinel_mb": round(sz / BYTES_PER_MB, 1), "status": "cached"})
             else:
                 sam_dir = stage / "sam-3d-body-dinov3"
                 if not (sam_dir / "model.ckpt").exists():
@@ -270,16 +277,16 @@ def main(argv: list[str] | None = None) -> None:
                 sz = (sam_dir / "model.ckpt").stat().st_size
                 shutil.rmtree(sam_dir, ignore_errors=True)
                 clear_hf_cache()
-                manifest.append({"path": "01_models/flowhmr/ckpts/sam-3d-body-dinov3/", "sentinel_mb": round(sz / 1e6, 1), "status": "uploaded"})
+                manifest.append({"path": "01_models/flowhmr/ckpts/sam-3d-body-dinov3/", "sentinel_mb": round(sz / BYTES_PER_MB, 1), "status": "uploaded"})
 
             # 5. FlowHMR base (+ optional latest) checkpoints
             variants = ["flowhmr_base"] if args.skip_latest else ["flowhmr_base", "flowhmr_latest"]
             for variant in variants:
                 rel_ckpt = f"01_models/flowhmr/checkpoints/{variant}/{variant}.ckpt"
                 sz = drive_file_size(rel_ckpt)
-                if sz >= 500_000_000:
-                    print(f"[SKIP] Already cached: {rel_ckpt} ({sz/1e6:.1f} MB)", flush=True)
-                    manifest.append({"path": rel_ckpt, "size_mb": round(sz / 1e6, 1), "status": "cached"})
+                if sz >= FLOWHMR_CKPT_MIN_BYTES:
+                    print(f"[SKIP] Already cached: {rel_ckpt} ({sz / BYTES_PER_MB:.1f} MB)", flush=True)
+                    manifest.append({"path": rel_ckpt, "size_mb": round(sz / BYTES_PER_MB, 1), "status": "cached"})
                 else:
                     ck_dir = stage / f"fh_{variant}"
                     snapshot_download(
@@ -292,7 +299,7 @@ def main(argv: list[str] | None = None) -> None:
                     sz = (ck_dir / variant / f"{variant}.ckpt").stat().st_size
                     shutil.rmtree(ck_dir, ignore_errors=True)
                     clear_hf_cache()
-                    manifest.append({"path": rel_ckpt, "size_mb": round(sz / 1e6, 1), "status": "uploaded"})
+                    manifest.append({"path": rel_ckpt, "size_mb": round(sz / BYTES_PER_MB, 1), "status": "uploaded"})
 
             # 6. Write FlowHMR manifest
             mpath = stage / "flowhmr_drive_manifest.json"
@@ -316,8 +323,8 @@ def main(argv: list[str] | None = None) -> None:
                 rel = f"01_models/gem_soma/weights/{fname}"
                 sz = drive_file_size(rel)
                 if sz >= min_b:
-                    print(f"[SKIP] Already cached: {rel} ({sz/1e6:.2f} MB)", flush=True)
-                    gem_manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "cached"})
+                    print(f"[SKIP] Already cached: {rel} ({sz / BYTES_PER_MB:.2f} MB)", flush=True)
+                    gem_manifest.append({"path": rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "cached"})
                     continue
                 p = Path(hf_hub_download("nvidia/GEM-X", fname, local_dir=str(gem_stage)))
                 sz = p.stat().st_size
@@ -325,21 +332,21 @@ def main(argv: list[str] | None = None) -> None:
                 push_file(p, rel)
                 p.unlink(missing_ok=True)
                 clear_hf_cache()
-                gem_manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "uploaded"})
+                gem_manifest.append({"path": rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "uploaded"})
 
             # 2. YOLOX-X HumanArt ONNX (OpenMMLab Apache-2.0) -> 01_models/gem_soma/weights/yolox_humanart.onnx
             yolox_rel = "01_models/gem_soma/weights/yolox_humanart.onnx"
             sz = drive_file_size(yolox_rel)
-            if sz >= 50_000_000:
-                print(f"[SKIP] Already cached: {yolox_rel} ({sz/1e6:.2f} MB)", flush=True)
-                gem_manifest.append({"path": yolox_rel, "size_mb": round(sz / 1e6, 2), "status": "cached"})
+            if sz >= YOLOX_MIN_BYTES:
+                print(f"[SKIP] Already cached: {yolox_rel} ({sz / BYTES_PER_MB:.2f} MB)", flush=True)
+                gem_manifest.append({"path": yolox_rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "cached"})
             else:
                 onnx_final = _download_yolox_humanart_onnx(gem_stage)
                 try:
                     sz = onnx_final.stat().st_size
-                    assert sz >= 50_000_000, f"Extracted {yolox_rel} too small ({sz} bytes)"
+                    assert sz >= YOLOX_MIN_BYTES, f"Extracted {yolox_rel} too small ({sz} bytes)"
                     push_file(onnx_final, yolox_rel)
-                    gem_manifest.append({"path": yolox_rel, "size_mb": round(sz / 1e6, 2), "status": "uploaded"})
+                    gem_manifest.append({"path": yolox_rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "uploaded"})
                 finally:
                     onnx_final.unlink(missing_ok=True)
             shutil.rmtree(gem_stage, ignore_errors=True)
@@ -351,8 +358,8 @@ def main(argv: list[str] | None = None) -> None:
                 rel = f"01_models/gem_soma/soma_v0.3.3/{fname}"
                 sz = drive_file_size(rel)
                 if sz >= min_b:
-                    print(f"[SKIP] Already cached: {rel} ({sz/1e6:.2f} MB)", flush=True)
-                    gem_manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "cached"})
+                    print(f"[SKIP] Already cached: {rel} ({sz / BYTES_PER_MB:.2f} MB)", flush=True)
+                    gem_manifest.append({"path": rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "cached"})
                     continue
                 p = Path(hf_hub_download("nvidia/SOMA-X", fname, revision="v0.3.3", local_dir=str(soma_stage)))
                 sz = p.stat().st_size
@@ -360,7 +367,7 @@ def main(argv: list[str] | None = None) -> None:
                 push_file(p, rel)
                 p.unlink(missing_ok=True)
                 clear_hf_cache()
-                gem_manifest.append({"path": rel, "size_mb": round(sz / 1e6, 2), "status": "uploaded"})
+                gem_manifest.append({"path": rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "uploaded"})
             shutil.rmtree(soma_stage, ignore_errors=True)
 
             # 4. Write GEM-SOMA manifest
