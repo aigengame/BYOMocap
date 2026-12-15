@@ -260,7 +260,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                     if tok == "--plugin"
                 ]
                 self.assertEqual(len(plugin_flags), 2)
-                self.assertTrue(plugin_flags[0].endswith("scripts/examples/polearm_combat_plugin.py"))
+                self.assertTrue(Path(plugin_flags[0]).as_posix().endswith("scripts/examples/polearm_combat_plugin.py"))
                 self.assertEqual(plugin_flags[1], str(Path("/tmp/extra_plugin.py").resolve()))
 
     def test_span_sr_node_calls_cli(self):

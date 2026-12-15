@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dev]
   push:
     branches: [main]
   workflow_dispatch:
@@ -82,7 +82,7 @@ jobs:
           mod = importlib.util.module_from_spec(spec)
           sys.modules['BYOMocap'] = mod
           spec.loader.exec_module(mod)
-          assert len(mod.NODE_CLASS_MAPPINGS) == 7, mod.NODE_CLASS_MAPPINGS
+          assert len(mod.NODE_CLASS_MAPPINGS) == 8, mod.NODE_CLASS_MAPPINGS
           assert mod.__version__ and mod.__version__ != '0.0.0+unknown', mod.__version__
           print('ComfyUI root discovery OK:', mod.__version__, len(mod.NODE_CLASS_MAPPINGS))
           "
@@ -102,7 +102,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            libgl1 libice6 libsm6 libx11-6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
+            libegl1 libegl-mesa0 libgbm1 libgl1 libgl1-mesa-dri libice6 libsm6 libx11-6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
 
       - name: Cache Blender ${{ env.BLENDER_VERSION }} LTS
         id: cache-blender
