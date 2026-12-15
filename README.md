@@ -332,7 +332,6 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
   --body-npz my_thrust_flowhmr_base_static_fk.npz \
   --hands-npz my_thrust_wilor.npz \
   --out-npz my_thrust_fullbody.npz
-# (Legacy aliases --flowhmr-fk / --wilor-fullbody remain supported)
 ```
 
 #### Step 7 — Headless Blender Retargeting with Coupled Weapon-Hand IK, QA & Decoupled glTF 2.0 Export

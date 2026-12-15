@@ -22,6 +22,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import contract_schemas as cs  # noqa: E402
 from extraction_backends import (  # noqa: E402
     VALID_CAMERA_MODES,
     ExtractionRequest,
@@ -29,10 +30,19 @@ from extraction_backends import (  # noqa: E402
     load_extractor_plugin,
 )
 
+# ---------------------------------------------------------------------------
+# Video FPS Probe & Advisory Constants (Tier 1 / Tier 2)
+# ---------------------------------------------------------------------------
 
-def load_extraction_config(config_path: str | None) -> dict[str, Any]:
+FPS_PROBE_MIN = 1.0  # Minimum plausible container FPS returned by ffmpeg header probe
+FPS_PROBE_MAX = 240.0  # Maximum plausible container FPS returned by ffmpeg header probe
+FPS_PROBE_ROUND_DECIMALS = 3  # Decimal places retained when rounding probed video FPS
+FPS_ADVISORY_DIFF_THRESH = 0.5  # Min |input_fps - native_fps| gap triggering FPS advisory
+
+
+def load_extraction_config(config_path: str | None) -> cs.ExtractionConfig:
     if not config_path:
-        return {}
+        return cs.ExtractionConfig()
     p = Path(config_path)
     if not p.is_file():
         raise FileNotFoundError(f"Pipeline config not found: {p}")
@@ -41,7 +51,7 @@ def load_extraction_config(config_path: str | None) -> dict[str, Any]:
         raise ValueError(f"Expected YAML mapping in {p}, got {type(raw).__name__}")
     section = raw.get("extraction")
     if section is None:
-        return {}
+        return cs.ExtractionConfig()
     if not isinstance(section, dict):
         raise ValueError(f"Expected YAML mapping under `extraction:` in {p}, got {type(section).__name__}")
     backends = section.get("backends")
@@ -49,7 +59,7 @@ def load_extraction_config(config_path: str | None) -> dict[str, Any]:
         raise ValueError(
             f"Expected YAML mapping under `extraction.backends:` in {p}, got {type(backends).__name__}"
         )
-    return section
+    return cs.ExtractionConfig.from_dict(section)
 
 
 def _probe_video_fps(video_path: Path) -> float | None:
@@ -65,8 +75,8 @@ def _probe_video_fps(video_path: Path) -> float | None:
         finally:
             gen.close()
         fps = meta.get("fps")
-        if fps is not None and 1.0 <= float(fps) <= 240.0:
-            return round(float(fps), 3)
+        if fps is not None and FPS_PROBE_MIN <= float(fps) <= FPS_PROBE_MAX:
+            return round(float(fps), FPS_PROBE_ROUND_DECIMALS)
     except Exception:
         return None
     return None
@@ -159,37 +169,18 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--video is required unless --list-backends is specified.")
 
     cfg_ext = load_extraction_config(args.config)
-    raw_backend = args.backend if args.backend is not None else cfg_ext.get("backend")
-    if raw_backend is None or (isinstance(raw_backend, str) and not raw_backend.strip()):
-        backend_name = "flowhmr_wilor"
-    elif isinstance(raw_backend, str):
-        backend_name = raw_backend.strip()
+    if args.backend is not None:
+        backend_name = args.backend.strip() or cfg_ext.backend
     else:
-        raise ValueError(f"`extraction.backend` must be a string, got {type(raw_backend).__name__}")
+        backend_name = cfg_ext.backend
 
-    raw_cam = args.camera_mode if args.camera_mode is not None else cfg_ext.get("camera_mode")
-    if raw_cam is None or (isinstance(raw_cam, str) and not raw_cam.strip()):
-        camera_mode = "static"
-    elif isinstance(raw_cam, str):
-        camera_mode = raw_cam.strip()
-    else:
-        raise ValueError(f"`extraction.camera_mode` must be a string, got {type(raw_cam).__name__}")
+    camera_mode = args.camera_mode.strip() if args.camera_mode is not None else cfg_ext.camera_mode
     if camera_mode not in VALID_CAMERA_MODES:
         raise ValueError(
             f"Unsupported camera_mode={camera_mode!r}; expected one of {sorted(VALID_CAMERA_MODES)}."
         )
 
-    backends_cfg = cfg_ext.get("backends") or {}
-    raw_backend_opts = backends_cfg.get(backend_name)
-    if raw_backend_opts is None:
-        backend_opts: dict[str, Any] = {}
-    elif isinstance(raw_backend_opts, dict):
-        backend_opts = dict(raw_backend_opts)
-    else:
-        raise ValueError(
-            f"Expected YAML mapping under `extraction.backends.{backend_name}:`, "
-            f"got {type(raw_backend_opts).__name__}"
-        )
+    backend_opts = cfg_ext.options_for_backend(backend_name)
 
     if args.postprocess is not None:
         if backend_name == "flowhmr_wilor":
@@ -215,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if backend.capabilities.native_fps is not None:
         in_fps = _probe_video_fps(req.video_path)
-        if in_fps is not None and abs(in_fps - backend.capabilities.native_fps) >= 0.5:
+        if in_fps is not None and abs(in_fps - backend.capabilities.native_fps) >= FPS_ADVISORY_DIFF_THRESH:
             print(
                 f"[FPS-ADVISORY] Input video is ~{in_fps:.2f} fps while backend `{backend.capabilities.name}` "
                 f"operates natively at {backend.capabilities.native_fps:.1f} fps; upstream will internally resample "

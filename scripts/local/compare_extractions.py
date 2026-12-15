@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Quantitative A/B Benchmark & Scorecard Comparator for BYOMocap Extraction Backends.
 
-Compares two or more `CanonicalMotion` (`v3` or legacy `v2`) extraction runs (e.g.,
-`flowhmr_wilor` vs `gem_soma`) on the exact same Jet clip across:
+Compares two or more `CanonicalMotion v3` extraction runs (e.g., `flowhmr_wilor` vs
+`gem_soma`) on the exact same Jet clip across:
   1. Domain 2 raw extraction metrics (floor drift, floor span, pelvis lunge span,
      body jitter, wrist speed P95, hand valid ratios, palm-thumb orthogonality).
   2. Domain 3 optional Blender Coupled-IK Gate-4 scorecards (`G1`, `G2`, `G3`, `OVERALL_HARD_PASS`).
@@ -23,6 +23,17 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import motion_contract as mc  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# Telemetry Unit & Percentile Constants (Tier 1 / Tier 2)
+# ---------------------------------------------------------------------------
+
+EDGE_WINDOW_MAX_FRAMES = 8  # Max start/end frame window used for median floor-drift comparison
+METERS_TO_CM = 100.0  # SI meters to centimeters conversion factor
+METERS_TO_MM = 1000.0  # SI meters to millimeters conversion factor
+RATIO_TO_PERCENT = 100.0  # Unit ratio [0..1] to percentage [0..100] conversion factor
+PERCENTILE_P95 = 95  # 95th percentile for foot-skate and wrist-speed telemetry
+HAND_VALID_CONF_THRESH = 0.5  # Minimum hand confidence counted as valid in telemetry summary
 
 
 def _fmt_opt(val: Any, *, suffix: str = "") -> str:
@@ -48,9 +59,9 @@ def compute_domain2_metrics_from_motion(
     i_hr = motion.joint_index("hand.R")
 
     ank_y = np.minimum(pos[:, i_fl, 1], pos[:, i_fr, 1])
-    k_edge = min(8, max(1, T // 4))
-    floor_drift_cm = abs(float(np.median(ank_y[-k_edge:]) - np.median(ank_y[:k_edge]))) * 100.0
-    floor_span_cm = float(ank_y.max() - ank_y.min()) * 100.0
+    k_edge = min(EDGE_WINDOW_MAX_FRAMES, max(1, T // 4))
+    floor_drift_cm = abs(float(np.median(ank_y[-k_edge:]) - np.median(ank_y[:k_edge]))) * METERS_TO_CM
+    floor_span_cm = float(ank_y.max() - ank_y.min()) * METERS_TO_CM
 
     pel_xz = pos[:, i_hips, [0, 2]]
     pelvis_lunge_m = float(np.linalg.norm(pel_xz - pel_xz[0], axis=-1).max())
@@ -58,26 +69,34 @@ def compute_domain2_metrics_from_motion(
     if T >= 3:
         acc_body = np.diff(pos, n=2, axis=0)
         rms_acc_m_f2 = float(np.sqrt(np.mean(np.sum(acc_body ** 2, axis=-1))))
-        body_jitter_mm_f2 = rms_acc_m_f2 * 1000.0
+        body_jitter_mm_f2 = rms_acc_m_f2 * METERS_TO_MM
         body_jitter_mps2 = rms_acc_m_f2 * (fps ** 2)
     else:
         body_jitter_mm_f2 = 0.0
         body_jitter_mps2 = 0.0
 
     if T >= 2:
-        foot_vel_l_cm_f = np.linalg.norm(np.diff(pos[:, i_fl, [0, 2]], axis=0), axis=-1) * 100.0
-        foot_vel_r_cm_f = np.linalg.norm(np.diff(pos[:, i_fr, [0, 2]], axis=0), axis=-1) * 100.0
-        planted_skate_p95_cm_f = float(np.percentile(np.minimum(foot_vel_l_cm_f, foot_vel_r_cm_f), 95))
+        foot_vel_l_cm_f = np.linalg.norm(np.diff(pos[:, i_fl, [0, 2]], axis=0), axis=-1) * METERS_TO_CM
+        foot_vel_r_cm_f = np.linalg.norm(np.diff(pos[:, i_fr, [0, 2]], axis=0), axis=-1) * METERS_TO_CM
+        planted_skate_p95_cm_f = float(np.percentile(np.minimum(foot_vel_l_cm_f, foot_vel_r_cm_f), PERCENTILE_P95))
         planted_skate_p95_cm_s = planted_skate_p95_cm_f * fps
         wrist_vel = np.linalg.norm(np.diff(pos[:, [i_hl, i_hr], :], axis=0), axis=-1) * fps
-        wrist_speed_p95_mps = float(np.percentile(wrist_vel, 95))
+        wrist_speed_p95_mps = float(np.percentile(wrist_vel, PERCENTILE_P95))
     else:
         planted_skate_p95_cm_f = 0.0
         planted_skate_p95_cm_s = 0.0
         wrist_speed_p95_mps = 0.0
 
-    hand_valid_l = float(np.mean(motion.hand_conf[:, 0] > 0.5)) if motion.hand_conf is not None else 0.0
-    hand_valid_r = float(np.mean(motion.hand_conf[:, 1] > 0.5)) if motion.hand_conf is not None else 0.0
+    hand_valid_l = (
+        float(np.mean(motion.hand_conf[:, 0] > HAND_VALID_CONF_THRESH))
+        if motion.hand_conf is not None
+        else 0.0
+    )
+    hand_valid_r = (
+        float(np.mean(motion.hand_conf[:, 1] > HAND_VALID_CONF_THRESH))
+        if motion.hand_conf is not None
+        else 0.0
+    )
 
     palm_thumb_orth_max: float | None = None
     if motion.palm_normal_world is not None and motion.thumb_axis_world is not None:
@@ -181,7 +200,7 @@ def format_markdown_table(rows: list[dict[str, Any]], *, clip_name: str = "") ->
             f"{r['floor_drift_cm']:.2f}",
             f"{r['planted_skate_p95_cm_s']:.2f}",
             f"{r['body_jitter_mps2']:.2f}",
-            f"{r['hand_valid_ratio_L'] * 100:.1f}% / {r['hand_valid_ratio_R'] * 100:.1f}%",
+            f"{r['hand_valid_ratio_L'] * RATIO_TO_PERCENT:.1f}% / {r['hand_valid_ratio_R'] * RATIO_TO_PERCENT:.1f}%",
         ]
         if has_runtime:
             inf = r.get("infer_runtime_s")

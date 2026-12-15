@@ -12,8 +12,7 @@ Architecture:
     tailored to Jet's high-contrast orange-tip wooden prop, extensible via
     `--plugin <module.py>` exporting `register(registry)` and selectable via `--tracker`.
   - Streams frames lazily (`imageio.v3.imiter`) so peak RAM stays `O(H * W)`.
-  - Writes updated `CanonicalMotion v3` atomically (temp file + `os.replace`) and
-    supports lifting legacy `v2` SMPL-H `.npz` clips seamlessly.
+  - Writes updated `CanonicalMotion v3` atomically (temp file + `os.replace`).
 """
 from __future__ import annotations
 
@@ -36,13 +35,50 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+import contract_schemas as cs
 import motion_contract as mc
 import motion_filters as mf
 
-DEFAULT_TRACKER = "color_line"
-DEFAULT_MIN_CONF = 0.15
-VALID_FACING_MODES: tuple[str, ...] = ("left", "right")
-VALID_INIT_SIGNS: tuple[str, ...] = ("forward", "backward")
+# ---------------------------------------------------------------------------
+# Policy Defaults (SSOT from `contract_schemas.WeaponPriorConfig`) & Constants
+# ---------------------------------------------------------------------------
+
+_DEFAULT_PRIOR_CFG = cs.WeaponPriorConfig()
+DEFAULT_TRACKER = cs.DEFAULT_WEAPON_PRIOR_TRACKER
+DEFAULT_MIN_CONF = cs.DEFAULT_WEAPON_PRIOR_MIN_CONF
+VALID_FACING_MODES: tuple[str, ...] = cs.VALID_WEAPON_PRIOR_FACING_MODES
+VALID_INIT_SIGNS: tuple[str, ...] = cs.VALID_WEAPON_PRIOR_INIT_SIGNS
+
+# Deterministic color_line RANSAC + PCA prop tracker parameters (Tier 2)
+DEFAULT_RANSAC_SAMPLE_PTS = 1500  # Max warm-prop pixels sampled per frame for RANSAC
+DEFAULT_RANSAC_ITERS = 120  # Number of random 2-point line hypotheses per frame
+COLOR_MASK_MIN_RED = 90.0  # Minimum R channel (0..255) for warm orange/wood shaft mask
+COLOR_MASK_MIN_RB_DIFF = 45.0  # Minimum (R - B) channel gap for warm prop mask
+COLOR_MASK_MIN_SAT_RB = 0.42  # Minimum (R - B) / max(R, 1) red-blue saturation
+COLOR_MASK_MAX_GREEN_RED_RATIO = 0.78  # Upper G/R ratio excluding yellow/skin tones
+COLOR_MASK_MIN_PX_FLOOR = 15  # Hard floor on masked pixel count regardless of downsample
+COLOR_MASK_BASE_MIN_PX = 40.0  # Masked pixel threshold at reference downsample=2
+
+RANSAC_BASE_MIN_PAIR_DIST_PX = 25.0  # Min pair separation (px at ds=2) for line hypothesis
+RANSAC_BASE_INLIER_THRESH_PX = 7.0  # Distance threshold (px at ds=2) for RANSAC scoring
+RANSAC_BASE_REFINE_THRESH_PX = 8.0  # Distance threshold (px at ds=2) for final PCA refinement
+RANSAC_MIN_INLIERS_FLOOR = 12  # Hard floor on RANSAC inlier count
+RANSAC_BASE_MIN_INLIERS = 25.0  # Reference inlier count threshold at ds=2
+
+SPAN_PERCENTILE_HIGH = 98  # Upper percentile used to measure robust shaft span
+SPAN_PERCENTILE_LOW = 2  # Lower percentile used to measure robust shaft span
+PCA_SINGULAR_VAL_EPS = 1e-3  # Floor on minor singular value for elongation ratio
+MIN_SHAFT_ELONGATION = 4.0  # Minimum major/minor PCA singular-value ratio for a rigid shaft
+AXIS_SIGN_EPS = 1e-12  # Threshold near vertical shaft when canonicalizing axis sign
+RIGHT_ANGLE_DEG = 90.0  # Quarter-turn angle (deg) for (-90, +90] modulo-180 normalization
+HALF_TURN_DEG = 180.0  # Half-turn angle (deg) for undirected axis unwrapping
+CONF_ELONG_NORM = 15.0  # Elongation ratio mapped to unit elongation confidence
+CONF_MIN_INLIER_NORM = 30.0  # Floor on reference inlier count for confidence scaling
+CONF_BASE_INLIER_NORM = 300.0  # Reference inlier count at ds=2 for unit density confidence
+
+PLUGIN_HASH_HEX_LEN = 12  # Short SHA-256 hex digest length for unique plugin module names
+FPS_PROBE_MIN = 1.0  # Minimum plausible video container FPS
+FPS_PROBE_MAX = 240.0  # Maximum plausible video container FPS
 
 
 @dataclass(frozen=True)
@@ -103,25 +139,38 @@ def _track_frame_color_line(frame_rgb: np.ndarray, opts: dict[str, Any]) -> Weap
     if arr.ndim != 3 or arr.shape[2] < 3:
         raise ValueError(f"Expected RGB frame shape (H, W, >=3), got {arr.shape}.")
 
-    ds = _validate_positive_int(opts.get("downsample", 2), "downsample", minimum=1)
-    facing = str(opts.get("facing", "left")).strip().lower()
+    ds = _validate_positive_int(
+        opts.get("downsample", _DEFAULT_PRIOR_CFG.downsample), "downsample", minimum=1
+    )
+    facing = str(opts.get("facing", _DEFAULT_PRIOR_CFG.facing)).strip().lower()
     if facing not in VALID_FACING_MODES:
         raise ValueError(f"facing must be one of {VALID_FACING_MODES}, got {facing!r}.")
     facing_sign = -1.0 if facing == "left" else +1.0
-    max_sample = _validate_positive_int(opts.get("ransac_sample_pts", 1500), "ransac_sample_pts", minimum=2)
-    n_iter = _validate_positive_int(opts.get("ransac_iters", 120), "ransac_iters", minimum=1)
+    max_sample = _validate_positive_int(
+        opts.get("ransac_sample_pts", DEFAULT_RANSAC_SAMPLE_PTS), "ransac_sample_pts", minimum=2
+    )
+    n_iter = _validate_positive_int(
+        opts.get("ransac_iters", DEFAULT_RANSAC_ITERS), "ransac_iters", minimum=1
+    )
 
-    seed = int(opts.get("seed", 42))
+    seed = int(opts.get("seed", _DEFAULT_PRIOR_CFG.seed))
     frame_idx = int(opts.get("frame_index", 0))
     rng = np.random.default_rng(np.random.SeedSequence([seed, frame_idx]))
 
     f = arr[::ds, ::ds, :3].astype(np.float32)
     r, g, b = f[..., 0], f[..., 1], f[..., 2]
     sat_rb = (r - b) / np.maximum(r, 1.0)
-    mask = (r > 90.0) & ((r - b) > 45.0) & (sat_rb > 0.42) & (r > g) & (g >= b) & (g < r * 0.78)
+    mask = (
+        (r > COLOR_MASK_MIN_RED)
+        & ((r - b) > COLOR_MASK_MIN_RB_DIFF)
+        & (sat_rb > COLOR_MASK_MIN_SAT_RB)
+        & (r > g)
+        & (g >= b)
+        & (g < r * COLOR_MASK_MAX_GREEN_RED_RATIO)
+    )
     ys, xs = np.where(mask)
 
-    min_px = max(15, int(round(40.0 * (2.0 / ds) ** 2)))
+    min_px = max(COLOR_MASK_MIN_PX_FLOOR, int(round(COLOR_MASK_BASE_MIN_PX * (2.0 / ds) ** 2)))
     if len(xs) < min_px:
         return WeaponAxisFrame(angle_mod180_deg=float("nan"), confidence=0.0, span_px=0.0)
 
@@ -133,10 +182,10 @@ def _track_frame_color_line(frame_rgb: np.ndarray, opts: dict[str, Any]) -> Weap
         sample_pts = pts
 
     scale = 2.0 / float(ds)
-    min_pair_dist = 25.0 * scale
-    inlier_thresh = 7.0 * scale
-    refine_thresh = 8.0 * scale
-    min_inliers = max(12, int(round(25.0 * scale * scale)))
+    min_pair_dist = RANSAC_BASE_MIN_PAIR_DIST_PX * scale
+    inlier_thresh = RANSAC_BASE_INLIER_THRESH_PX * scale
+    refine_thresh = RANSAC_BASE_REFINE_THRESH_PX * scale
+    min_inliers = max(RANSAC_MIN_INLIERS_FLOOR, int(round(RANSAC_BASE_MIN_INLIERS * scale * scale)))
 
     i1 = rng.integers(0, len(sample_pts), size=n_iter)
     i2 = rng.integers(0, len(sample_pts), size=n_iter)
@@ -163,7 +212,7 @@ def _track_frame_color_line(frame_rgb: np.ndarray, opts: dict[str, Any]) -> Weap
         if cnt < min_inliers:
             continue
         pr = proj[m_i, inl]
-        span = float(np.percentile(pr, 98) - np.percentile(pr, 2))
+        span = float(np.percentile(pr, SPAN_PERCENTILE_HIGH) - np.percentile(pr, SPAN_PERCENTILE_LOW))
         score = span * math.sqrt(cnt)
         if score > best_score:
             best_score = score
@@ -180,23 +229,26 @@ def _track_frame_color_line(frame_rgb: np.ndarray, opts: dict[str, Any]) -> Weap
     centered = in_pts - np.mean(in_pts, axis=0)
     _, svals, vt = np.linalg.svd(centered, full_matrices=False)
     axis = vt[0]
-    elong = float(svals[0] / max(svals[1], 1e-3))
-    if elong < 4.0:
+    elong = float(svals[0] / max(svals[1], PCA_SINGULAR_VAL_EPS))
+    if elong < MIN_SHAFT_ELONGATION:
         return WeaponAxisFrame(angle_mod180_deg=float("nan"), confidence=0.0, span_px=0.0)
 
     proj_all = centered @ axis
-    span_full_px = float((np.percentile(proj_all, 98) - np.percentile(proj_all, 2)) * ds)
+    span_full_px = float(
+        (np.percentile(proj_all, SPAN_PERCENTILE_HIGH) - np.percentile(proj_all, SPAN_PERCENTILE_LOW)) * ds
+    )
 
     # Canonical sagittal coordinates in (-90, +90]:
     # u_fwd > 0 along actor facing direction; vertical shafts (u_fwd ~= 0) canonicalize to +90 deg.
     u_fwd = float(axis[0]) * facing_sign
     u_up = -float(axis[1])
-    if u_fwd < -1e-12 or (abs(u_fwd) <= 1e-12 and u_up < 0.0):
+    if u_fwd < -AXIS_SIGN_EPS or (abs(u_fwd) <= AXIS_SIGN_EPS and u_up < 0.0):
         u_fwd, u_up = -u_fwd, -u_up
     angle_deg = math.degrees(math.atan2(u_up, u_fwd))
-    if angle_deg <= -90.0:
-        angle_deg += 180.0
-    conf = min(1.0, (elong / 15.0) * min(1.0, len(in_pts) / max(30.0, 300.0 * scale * scale)))
+    if angle_deg <= -RIGHT_ANGLE_DEG:
+        angle_deg += HALF_TURN_DEG
+    inlier_norm = max(CONF_MIN_INLIER_NORM, CONF_BASE_INLIER_NORM * scale * scale)
+    conf = min(1.0, (elong / CONF_ELONG_NORM) * min(1.0, len(in_pts) / inlier_norm))
     return WeaponAxisFrame(angle_mod180_deg=angle_deg, confidence=conf, span_px=span_full_px)
 
 
@@ -233,7 +285,7 @@ class WeaponTrackerRegistry:
             raise FileNotFoundError(f"WeaponTracker plugin file not found: {p}")
         if p in self._loaded_plugins:
             return p
-        digest = hashlib.sha256(str(p).encode("utf-8")).hexdigest()[:12]
+        digest = hashlib.sha256(str(p).encode("utf-8")).hexdigest()[:PLUGIN_HASH_HEX_LEN]
         mod_name = f"byomocap_weapon_tracker_{p.stem}_{digest}"
         spec = importlib.util.spec_from_file_location(mod_name, p)
         if spec is None or spec.loader is None:
@@ -267,12 +319,12 @@ def unwrap_and_smooth_weapon_pitch(
     angles_mod180_deg: np.ndarray,
     confidences: np.ndarray,
     *,
-    fps: float = 24.0,
-    init_sign: str = "forward",
-    smooth_tau_s: float = 0.04,
-    pitch_offset_deg: float = 0.0,
-    min_conf: float = DEFAULT_MIN_CONF,
-    min_detect_ratio: float = 0.25,
+    fps: float = _DEFAULT_PRIOR_CFG.fps,
+    init_sign: str = _DEFAULT_PRIOR_CFG.init_sign,
+    smooth_tau_s: float = _DEFAULT_PRIOR_CFG.smooth_tau_s,
+    pitch_offset_deg: float = _DEFAULT_PRIOR_CFG.pitch_offset_deg,
+    min_conf: float = _DEFAULT_PRIOR_CFG.min_conf,
+    min_detect_ratio: float = _DEFAULT_PRIOR_CFG.min_detect_ratio,
 ) -> np.ndarray:
     """Unwrap modulo-180 angles continuously, interpolate gaps, and zero-phase smooth."""
     if not math.isfinite(fps) or fps <= 0.0:
@@ -307,17 +359,17 @@ def unwrap_and_smooth_weapon_pitch(
 
     idx_v = np.where(valid)[0]
     # Normalize each valid angle into exact (-90, +90] (so +90 stays +90 and -90 maps to +90)
-    norm_deg = 90.0 - ((90.0 - ang[idx_v]) % 180.0)
+    norm_deg = RIGHT_ANGLE_DEG - ((RIGHT_ANGLE_DEG - ang[idx_v]) % HALF_TURN_DEG)
     rad2 = np.unwrap(2.0 * np.radians(norm_deg)) / 2.0
     unwrapped_valid = np.degrees(rad2)
     if init_sign == "backward":
-        unwrapped_valid = unwrapped_valid + 180.0
+        unwrapped_valid = unwrapped_valid + HALF_TURN_DEG
 
     dense = np.interp(np.arange(T, dtype=np.float64), idx_v.astype(np.float64), unwrapped_valid)
     dense = dense + float(pitch_offset_deg)
 
     sigma_frames = float(smooth_tau_s) * float(fps)
-    if sigma_frames > 0.05 and T >= 5:
+    if sigma_frames > mf.MIN_SMOOTH_SIGMA and T >= mf.MIN_SMOOTH_FRAMES:
         dense = mf.fixed_gaussian_smooth_1d(dense, sigma=sigma_frames)
     return dense.astype(np.float64)
 
@@ -343,17 +395,17 @@ def resample_prior_by_normalized_duration(values: np.ndarray, target_len: int) -
 def extract_weapon_prior_from_frames(
     frames: Sequence[np.ndarray] | Any,
     *,
-    fps: float = 24.0,
-    tracker_name: str = DEFAULT_TRACKER,
+    fps: float = _DEFAULT_PRIOR_CFG.fps,
+    tracker_name: str = _DEFAULT_PRIOR_CFG.tracker,
     registry: WeaponTrackerRegistry | None = None,
-    facing: str = "left",
-    init_sign: str = "forward",
-    smooth_tau_s: float = 0.04,
-    pitch_offset_deg: float = 0.0,
-    downsample: int = 2,
-    min_conf: float = DEFAULT_MIN_CONF,
-    min_detect_ratio: float = 0.25,
-    seed: int = 42,
+    facing: str = _DEFAULT_PRIOR_CFG.facing,
+    init_sign: str = _DEFAULT_PRIOR_CFG.init_sign,
+    smooth_tau_s: float = _DEFAULT_PRIOR_CFG.smooth_tau_s,
+    pitch_offset_deg: float = _DEFAULT_PRIOR_CFG.pitch_offset_deg,
+    downsample: int = _DEFAULT_PRIOR_CFG.downsample,
+    min_conf: float = _DEFAULT_PRIOR_CFG.min_conf,
+    min_detect_ratio: float = _DEFAULT_PRIOR_CFG.min_detect_ratio,
+    seed: int = _DEFAULT_PRIOR_CFG.seed,
     extra_opts: dict[str, Any] | None = None,
 ) -> WeaponPriorResult:
     """Track weapon pitch across an iterable of RGB frames using a registered tracker."""
@@ -373,7 +425,9 @@ def extract_weapon_prior_from_frames(
     if merged_facing not in VALID_FACING_MODES:
         raise ValueError(f"facing must be one of {VALID_FACING_MODES}, got {base_opts.get('facing')!r}")
     base_opts["facing"] = merged_facing
-    base_opts["downsample"] = _validate_positive_int(base_opts.get("downsample", 2), "downsample", minimum=1)
+    base_opts["downsample"] = _validate_positive_int(
+        base_opts.get("downsample", _DEFAULT_PRIOR_CFG.downsample), "downsample", minimum=1
+    )
     if not math.isfinite(min_conf) or not (0.0 <= min_conf <= 1.0):
         raise ValueError(f"min_conf must be finite in [0, 1], got {min_conf!r}")
 
@@ -413,7 +467,7 @@ def extract_weapon_prior_from_frames(
     )
 
 
-def _probe_video_fps(video_path: Path, fallback_fps: float = 24.0) -> float:
+def _probe_video_fps(video_path: Path, fallback_fps: float = _DEFAULT_PRIOR_CFG.fps) -> float:
     try:
         raw_fps = iio.immeta(video_path).get("fps")
     except Exception:
@@ -424,7 +478,7 @@ def _probe_video_fps(video_path: Path, fallback_fps: float = 24.0) -> float:
         val = float(raw_fps)
     except (TypeError, ValueError):
         return fallback_fps
-    if not math.isfinite(val) or not (1.0 <= val <= 240.0):
+    if not math.isfinite(val) or not (FPS_PROBE_MIN <= val <= FPS_PROBE_MAX):
         return fallback_fps
     return val
 
@@ -442,7 +496,7 @@ def extract_weapon_prior_from_video(
     vp = Path(video_path)
     if not vp.is_file():
         raise FileNotFoundError(f"Input video not found: {vp}")
-    resolved_fps = float(fps) if fps is not None else _probe_video_fps(vp, fallback_fps=24.0)
+    resolved_fps = float(fps) if fps is not None else _probe_video_fps(vp, fallback_fps=_DEFAULT_PRIOR_CFG.fps)
     return extract_weapon_prior_from_frames(iio.imiter(vp), fps=resolved_fps, **kwargs)
 
 
@@ -457,9 +511,6 @@ def inject_weapon_pitch_into_motion(
     motion = mc.load_canonical_motion(in_p)
     resampled = resample_prior_by_normalized_duration(weapon_pitch_deg, motion.num_frames)
     motion.weapon_pitch_deg = resampled
-    if motion.schema_version == "2.0-lifted" and out_p.expanduser().resolve() == in_p.expanduser().resolve():
-        # Avoid leaving native_sidecar_path pointing self-referentially at the overwritten v3 file
-        motion.native_sidecar_path = ""
 
     out_p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{out_p.stem}_", suffix=".npz", dir=str(out_p.parent))
@@ -475,22 +526,70 @@ def inject_weapon_pitch_into_motion(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
+    dcfg = _DEFAULT_PRIOR_CFG
     ap = argparse.ArgumentParser(
         description="Extract 2D weapon sagittal pitch prior from video and inject into CanonicalMotion v3."
     )
     ap.add_argument("--video", help="Input video path (e.g. 1080p Jet clip)")
-    ap.add_argument("--motion-npz", help="Optional input CanonicalMotion v3 or legacy v2 .npz to inject prior into (requires --out-npz)")
+    ap.add_argument(
+        "--motion-npz",
+        help="Optional input CanonicalMotion v3 .npz to inject prior into (requires --out-npz)",
+    )
     ap.add_argument("--out-npz", help="Output CanonicalMotion v3 .npz path (must be paired with --motion-npz)")
-    ap.add_argument("--tracker", default=DEFAULT_TRACKER, help=f"Registered 2D weapon tracker (default: {DEFAULT_TRACKER})")
+    ap.add_argument(
+        "--tracker",
+        default=dcfg.tracker,
+        help=f"Registered 2D weapon tracker (default: {dcfg.tracker})",
+    )
     ap.add_argument("--plugin", action="append", default=[], help="External tracker plugin .py defining register(registry)")
-    ap.add_argument("--facing", default="left", choices=VALID_FACING_MODES, help="Actor facing direction in video (default: left)")
-    ap.add_argument("--init-sign", default="forward", choices=VALID_INIT_SIGNS, help="Initial weapon tip sign on frame 0 (default: forward)")
-    ap.add_argument("--pitch-offset-deg", type=float, default=0.0, help="Optional constant pitch calibration offset in degrees")
-    ap.add_argument("--smooth-tau-s", type=float, default=0.04, help=f"Zero-phase smoothing time constant in seconds [0..{mf.MAX_TAU_S}] (default: 0.04)")
-    ap.add_argument("--downsample", type=int, default=2, help="Spatial downsample factor >= 1 for color_line (default: 2)")
-    ap.add_argument("--min-conf", type=float, default=DEFAULT_MIN_CONF, help=f"Minimum per-frame tracker confidence [0..1] (default: {DEFAULT_MIN_CONF})")
-    ap.add_argument("--min-detect-ratio", type=float, default=0.25, help="Minimum fraction of detected frames in (0..1] (default: 0.25)")
-    ap.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed (default: 42)")
+    ap.add_argument(
+        "--facing",
+        default=dcfg.facing,
+        choices=VALID_FACING_MODES,
+        help=f"Actor facing direction in video (default: {dcfg.facing})",
+    )
+    ap.add_argument(
+        "--init-sign",
+        default=dcfg.init_sign,
+        choices=VALID_INIT_SIGNS,
+        help=f"Initial weapon tip sign on frame 0 (default: {dcfg.init_sign})",
+    )
+    ap.add_argument(
+        "--pitch-offset-deg",
+        type=float,
+        default=dcfg.pitch_offset_deg,
+        help="Optional constant pitch calibration offset in degrees",
+    )
+    ap.add_argument(
+        "--smooth-tau-s",
+        type=float,
+        default=dcfg.smooth_tau_s,
+        help=f"Zero-phase smoothing time constant in seconds [0..{mf.MAX_TAU_S}] (default: {dcfg.smooth_tau_s})",
+    )
+    ap.add_argument(
+        "--downsample",
+        type=int,
+        default=dcfg.downsample,
+        help=f"Spatial downsample factor >= 1 for color_line (default: {dcfg.downsample})",
+    )
+    ap.add_argument(
+        "--min-conf",
+        type=float,
+        default=dcfg.min_conf,
+        help=f"Minimum per-frame tracker confidence [0..1] (default: {dcfg.min_conf})",
+    )
+    ap.add_argument(
+        "--min-detect-ratio",
+        type=float,
+        default=dcfg.min_detect_ratio,
+        help=f"Minimum fraction of detected frames in (0..1] (default: {dcfg.min_detect_ratio})",
+    )
+    ap.add_argument(
+        "--seed",
+        type=int,
+        default=dcfg.seed,
+        help=f"Deterministic RNG seed (default: {dcfg.seed})",
+    )
     ap.add_argument("--json-out", help="Optional diagnostic JSON report output path")
     ap.add_argument("--list-trackers", action="store_true", help="List available 2D weapon trackers and exit")
     return ap

@@ -19,11 +19,7 @@ if _IK_CORE_DIR not in sys.path:
     sys.path.insert(0, _IK_CORE_DIR)
 
 import contract_schemas as cs
-import motion_contract as mc
 import retarget_strategies as strat
-
-# SMPL 22-joint parent indices: 0=Pelvis, 1..21 correspond to body_pose[0..20]
-SMPL_PARENTS = list(mc.SMPL22_PARENTS)
 
 # Proper rotation canonical Y-up (+Y up, +Z facing, +X left) -> Blender Z-up (+Z up, -Y facing, +X left), det = +1
 R_GV2BL = Matrix((
@@ -112,15 +108,6 @@ def gaussian_smooth_1d(arr: np.ndarray, sigma: float = 1.2) -> np.ndarray:
     return out
 
 
-def build_smpl_global_rots_bl(global_orient_t, body_pose_t, R_yaw: Matrix) -> list[Matrix]:
-    R_smpl = [None] * 22
-    R_smpl[0] = axis_angle_to_mat3(global_orient_t)
-    for j in range(1, 22):
-        R_smpl[j] = R_smpl[SMPL_PARENTS[j]] @ axis_angle_to_mat3(body_pose_t[j - 1])
-    R_conv = R_yaw @ R_GV2BL
-    return [R_conv @ R @ R_GV2BL_T for R in R_smpl]
-
-
 def build_canonical_global_rots_bl(
     joint_rot_world_t: np.ndarray,
     joint_names: tuple[str, ...],
@@ -178,7 +165,7 @@ def compute_rest_alignment(arm, body_map=None, *, profile: cs.RigProfile | None 
     for key, bn in bmap:
         if bn not in arm.data.bones:
             continue
-        cname = mc.SMPL_INDEX_TO_CANONICAL.get(int(key)) if isinstance(key, int) else str(key)
+        cname = str(key)
         b = arm.data.bones[bn]
         R_rest = (mw @ b.matrix_local).to_3x3()
         t_dir = canonical_t_by_name.get(cname) if cname is not None else None

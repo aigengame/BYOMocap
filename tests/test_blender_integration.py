@@ -2211,7 +2211,7 @@ print("AUTO_CLAV_RIG_READY=1")
     pos_sub[:, lifted.joint_index("hand.R"), 1] += 0.55
 
     motion_22 = mc.CanonicalMotion(
-        schema_version=3,
+        schema_version=mc.SCHEMA_VERSION_V3,
         backend="gem_soma",
         source_skeleton="somaskel77",
         license_tier="commercial_clean",

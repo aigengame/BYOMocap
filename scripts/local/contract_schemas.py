@@ -14,6 +14,11 @@ profiles, and `WeaponSpec` models the `RigProfile` wire schema without `RigSpec`
   - `EngineContract` (downstream engine Pure-LBS & importer handoff metadata)
   - `RigProfile` (frozen target rig contract with `MappingProxyType` mappings, consumer
     `from_dict`/`from_json_file` deserializers, and optional `finger_bones`)
+
+Slice 2 contracts (Domain 2 extraction, WiLoR hands & weapon-prior policy SSOT):
+  - `FlowHMRWiLoROptions`, `GemSomaOptions`, `ExtractionConfig` (locked 1:1 to `pipeline.example.yaml` `extraction:`)
+  - `WiLoRHandsConfig` (locked 1:1 to `pipeline.example.yaml` `wilor_hands:`)
+  - `WeaponPriorConfig` (centralizes `extract_weapon_prior.py` CLI/function policy defaults)
 """
 from __future__ import annotations
 
@@ -48,6 +53,48 @@ DEFAULT_MCH_GRIP_L_BONE = "MCH-grip.L"
 DEFAULT_BODY_CTRL_PREFIX = "CTRL-"
 DEFAULT_FINGER_CTRL_PREFIX = "CTRL-"
 DEFAULT_DEF_PREFIX = "DEF-"
+
+# Domain 2 CanonicalMotion v3, Extraction & Prior Policy Constants (SSOT)
+SCHEMA_VERSION_V3 = "3.0"
+VALID_LICENSE_TIERS: frozenset[str] = frozenset({"commercial_clean", "research_noncommercial"})
+VALID_CAMERA_MODES: frozenset[str] = frozenset({"static", "dynamic"})
+VALID_WRIST_ROI_MODES: frozenset[str] = frozenset({"off", "fallback", "always"})
+VALID_DET_IMGSZ_AUTO_SPECS: frozenset[str] = frozenset({"auto", "adaptive", "native"})
+VALID_WEAPON_PRIOR_FACING_MODES: tuple[str, ...] = ("left", "right")
+VALID_WEAPON_PRIOR_INIT_SIGNS: tuple[str, ...] = ("forward", "backward")
+
+DEFAULT_EXTRACTION_BACKEND = "flowhmr_wilor"
+DEFAULT_CAMERA_MODE = "static"
+DEFAULT_GEM_SOMA_DEVICE = "cuda"
+
+DEFAULT_WILOR_DET_IMGSZ = "auto"
+DEFAULT_WILOR_DET_IMGSZ_MIN = 640
+DEFAULT_WILOR_DET_IMGSZ_MAX = 1280
+DEFAULT_WILOR_DET_IMGSZ_SCALE = 1.0
+DEFAULT_WILOR_DET_CONF = 0.22
+DEFAULT_WILOR_VALID_CONF = 0.20
+DEFAULT_WILOR_PNP_CONF_MIN = 0.35
+DEFAULT_WILOR_PNP_ERR_RATIO = 0.020
+DEFAULT_WILOR_WRIST_ROI = "fallback"
+DEFAULT_WILOR_ROI_TRIGGER_CONF = 0.35
+DEFAULT_WILOR_ROI_SIZE_RATIO = 0.24
+DEFAULT_WILOR_ROI_MIN_PX = 256
+DEFAULT_WILOR_ROI_MAX_PX = 480
+DEFAULT_WILOR_ROI_DET_CONF = 0.15
+DEFAULT_WILOR_ROI_ALLOW_HANDEDNESS_OVERRIDE = True
+DEFAULT_WILOR_ROI_DIRECT_VIT_FALLBACK = False
+
+DEFAULT_WEAPON_PRIOR_TRACKER = "color_line"
+DEFAULT_WEAPON_PRIOR_FACING = "left"
+DEFAULT_WEAPON_PRIOR_INIT_SIGN = "forward"
+DEFAULT_WEAPON_PRIOR_FPS = 24.0
+DEFAULT_WEAPON_PRIOR_SMOOTH_TAU_S = 0.04
+DEFAULT_WEAPON_PRIOR_MAX_TAU_S = 2.0
+DEFAULT_WEAPON_PRIOR_PITCH_OFFSET_DEG = 0.0
+DEFAULT_WEAPON_PRIOR_DOWNSAMPLE = 2
+DEFAULT_WEAPON_PRIOR_MIN_CONF = 0.15
+DEFAULT_WEAPON_PRIOR_MIN_DETECT_RATIO = 0.25
+DEFAULT_WEAPON_PRIOR_SEED = 42
 
 # Canonical `def_bones` keys whose underlying bone stem differs from the lookup alias
 DEF_BONE_CANONICAL_STEMS: Mapping[str, str] = MappingProxyType({"chest": "spine.002"})
@@ -771,3 +818,495 @@ def coerce_rig_profile(
     if profile is None:
         return RigProfile()
     return RigProfile.from_dict(profile, source=source)
+
+
+# ---------------------------------------------------------------------------
+# Domain 2 Policy Contracts (Extraction, WiLoR Hands & Weapon-Axis Prior)
+# ---------------------------------------------------------------------------
+
+
+def _validate_strict_bool(val: Any, field_name: str) -> bool:
+    if not isinstance(val, bool):
+        raise ValueError(f"{field_name} must be a boolean, got {type(val).__name__}: {val!r}")
+    return val
+
+
+def _validate_det_imgsz(val: Any, field_name: str) -> str | int:
+    if isinstance(val, bool):
+        raise ValueError(f"{field_name} must be 'auto'|'adaptive'|'native' or a positive integer, got {val!r}")
+    if isinstance(val, int):
+        if val < 1:
+            raise ValueError(f"{field_name} must be >= 1, got {val!r}")
+        return int(val)
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in VALID_DET_IMGSZ_AUTO_SPECS:
+            return s
+        try:
+            num = int(s)
+        except ValueError as exc:
+            raise ValueError(
+                f"{field_name} must be one of {sorted(VALID_DET_IMGSZ_AUTO_SPECS)} or a positive integer, got {val!r}"
+            ) from exc
+        if num < 1:
+            raise ValueError(f"{field_name} must be >= 1, got {val!r}")
+        return num
+    raise ValueError(
+        f"{field_name} must be one of {sorted(VALID_DET_IMGSZ_AUTO_SPECS)} or a positive integer, got {val!r}"
+    )
+
+
+def _validate_opt_nonempty_str(val: Any, field_name: str) -> str | None:
+    if val is None:
+        return None
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"{field_name} must be a non-empty string, got {val!r}")
+    return val.strip()
+
+
+@dataclass(frozen=True, slots=True)
+class FlowHMRWiLoROptions:
+    """Typed `extraction.backends.flowhmr_wilor` options (fail-closed on unknown keys)."""
+
+    also_latest: bool = False
+    use_latest: bool = False
+    smplh_npz: str | None = None
+    drive_root: str | None = None
+    det_imgsz: str | int | None = None
+    det_imgsz_max: int | None = None
+    wrist_roi: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_strict_bool(self.also_latest, "extraction.backends.flowhmr_wilor.also_latest")
+        _validate_strict_bool(self.use_latest, "extraction.backends.flowhmr_wilor.use_latest")
+        object.__setattr__(
+            self,
+            "smplh_npz",
+            _validate_opt_nonempty_str(self.smplh_npz, "extraction.backends.flowhmr_wilor.smplh_npz"),
+        )
+        object.__setattr__(
+            self,
+            "drive_root",
+            _validate_opt_nonempty_str(self.drive_root, "extraction.backends.flowhmr_wilor.drive_root"),
+        )
+        if self.det_imgsz is not None:
+            object.__setattr__(
+                self,
+                "det_imgsz",
+                _validate_det_imgsz(self.det_imgsz, "extraction.backends.flowhmr_wilor.det_imgsz"),
+            )
+        if self.det_imgsz_max is not None:
+            object.__setattr__(
+                self,
+                "det_imgsz_max",
+                validate_int(self.det_imgsz_max, "extraction.backends.flowhmr_wilor.det_imgsz_max", min_value=1),
+            )
+        if self.wrist_roi is not None:
+            wr = _validate_opt_nonempty_str(self.wrist_roi, "extraction.backends.flowhmr_wilor.wrist_roi")
+            assert wr is not None
+            wr_low = wr.lower()
+            if wr_low not in VALID_WRIST_ROI_MODES:
+                raise ValueError(
+                    f"extraction.backends.flowhmr_wilor.wrist_roi must be one of "
+                    f"{sorted(VALID_WRIST_ROI_MODES)}, got {self.wrist_roi!r}"
+                )
+            object.__setattr__(self, "wrist_roi", wr_low)
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> FlowHMRWiLoROptions:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                f"Expected mapping under `extraction.backends.flowhmr_wilor:`{ctx}, got {type(raw).__name__}"
+            )
+        allowed = {f.name for f in fields(cls)}
+        unknown = sorted(set(raw.keys()) - allowed)
+        if unknown:
+            raise ValueError(f"Unknown `extraction.backends.flowhmr_wilor` key(s){ctx}: {unknown}")
+        also_latest = (
+            _validate_strict_bool(raw["also_latest"], f"extraction.backends.flowhmr_wilor.also_latest{ctx}")
+            if "also_latest" in raw and raw["also_latest"] is not None
+            else False
+        )
+        use_latest = (
+            _validate_strict_bool(raw["use_latest"], f"extraction.backends.flowhmr_wilor.use_latest{ctx}")
+            if "use_latest" in raw and raw["use_latest"] is not None
+            else False
+        )
+        return cls(
+            also_latest=also_latest,
+            use_latest=use_latest,
+            smplh_npz=raw.get("smplh_npz"),
+            drive_root=raw.get("drive_root"),
+            det_imgsz=raw.get("det_imgsz"),
+            det_imgsz_max=raw.get("det_imgsz_max"),
+            wrist_roi=raw.get("wrist_roi"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "also_latest": self.also_latest,
+            "use_latest": self.use_latest,
+        }
+        for key in ("smplh_npz", "drive_root", "det_imgsz", "det_imgsz_max", "wrist_roi"):
+            val = getattr(self, key)
+            if val is not None:
+                out[key] = val
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class GemSomaOptions:
+    """Typed `extraction.backends.gem_soma` options (fail-closed on unknown keys)."""
+
+    postprocess: bool = True
+    device: str = DEFAULT_GEM_SOMA_DEVICE
+    drive_root: str | None = None
+    remote: str | None = None
+    rclone_conf: str | None = None
+    soma_assets: str | None = None
+    gem_config: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_strict_bool(self.postprocess, "extraction.backends.gem_soma.postprocess")
+        if not isinstance(self.device, str) or not self.device.strip():
+            raise ValueError(f"extraction.backends.gem_soma.device must be a non-empty string, got {self.device!r}")
+        object.__setattr__(self, "device", self.device.strip())
+        for key in ("drive_root", "remote", "rclone_conf", "soma_assets", "gem_config"):
+            object.__setattr__(
+                self,
+                key,
+                _validate_opt_nonempty_str(getattr(self, key), f"extraction.backends.gem_soma.{key}"),
+            )
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> GemSomaOptions:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected mapping under `extraction.backends.gem_soma:`{ctx}, got {type(raw).__name__}")
+        allowed = {f.name for f in fields(cls)}
+        unknown = sorted(set(raw.keys()) - allowed)
+        if unknown:
+            raise ValueError(f"Unknown `extraction.backends.gem_soma` key(s){ctx}: {unknown}")
+        postprocess = (
+            _validate_strict_bool(raw["postprocess"], f"extraction.backends.gem_soma.postprocess{ctx}")
+            if "postprocess" in raw and raw["postprocess"] is not None
+            else True
+        )
+        if "device" in raw and raw["device"] is not None:
+            if not isinstance(raw["device"], str) or not raw["device"].strip():
+                raise ValueError(
+                    f"extraction.backends.gem_soma.device{ctx} must be a non-empty string, got {raw['device']!r}"
+                )
+            device = raw["device"].strip()
+        else:
+            device = DEFAULT_GEM_SOMA_DEVICE
+        return cls(
+            postprocess=postprocess,
+            device=device,
+            drive_root=raw.get("drive_root"),
+            remote=raw.get("remote"),
+            rclone_conf=raw.get("rclone_conf"),
+            soma_assets=raw.get("soma_assets"),
+            gem_config=raw.get("gem_config"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "postprocess": self.postprocess,
+            "device": self.device,
+        }
+        for key in ("drive_root", "remote", "rclone_conf", "soma_assets", "gem_config"):
+            val = getattr(self, key)
+            if val is not None:
+                out[key] = val
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractionConfig:
+    """Authoritative Domain 2 `extraction:` config contract (locked 1:1 to `configs/pipeline.example.yaml`)."""
+
+    backend: str = DEFAULT_EXTRACTION_BACKEND
+    camera_mode: str = DEFAULT_CAMERA_MODE
+    flowhmr_wilor: FlowHMRWiLoROptions = field(default_factory=FlowHMRWiLoROptions)
+    gem_soma: GemSomaOptions = field(default_factory=GemSomaOptions)
+    plugin_backends: Mapping[str, Mapping[str, Any]] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.backend, str) or not self.backend.strip():
+            raise ValueError(f"`extraction.backend` must be a non-empty string, got {self.backend!r}")
+        if not isinstance(self.camera_mode, str) or self.camera_mode.strip() not in VALID_CAMERA_MODES:
+            raise ValueError(
+                f"Unsupported camera_mode={self.camera_mode!r}; expected one of {sorted(VALID_CAMERA_MODES)}."
+            )
+        if not isinstance(self.flowhmr_wilor, FlowHMRWiLoROptions):
+            raise ValueError(f"extraction.flowhmr_wilor must be FlowHMRWiLoROptions, got {type(self.flowhmr_wilor).__name__}")
+        if not isinstance(self.gem_soma, GemSomaOptions):
+            raise ValueError(f"extraction.gem_soma must be GemSomaOptions, got {type(self.gem_soma).__name__}")
+        if not isinstance(self.plugin_backends, Mapping):
+            raise ValueError(
+                f"extraction.plugin_backends must be a mapping, got {type(self.plugin_backends).__name__}"
+            )
+        frozen_plugins: dict[str, Mapping[str, Any]] = {}
+        for bk, bv in self.plugin_backends.items():
+            if not isinstance(bk, str) or not bk.strip():
+                raise ValueError(f"extraction.backends key must be a non-empty string, got {bk!r}")
+            if not isinstance(bv, Mapping):
+                raise ValueError(f"Expected YAML mapping under `extraction.backends.{bk}:`, got {type(bv).__name__}")
+            frozen_plugins[bk.strip()] = MappingProxyType(dict(bv))
+        object.__setattr__(self, "backend", self.backend.strip())
+        object.__setattr__(self, "camera_mode", self.camera_mode.strip())
+        object.__setattr__(self, "plugin_backends", MappingProxyType(frozen_plugins))
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> ExtractionConfig:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected YAML mapping under `extraction:`{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, frozenset({"backend", "camera_mode", "backends"}), "extraction", source)
+
+        raw_backend = raw.get("backend")
+        if raw_backend is None or (isinstance(raw_backend, str) and not raw_backend.strip()):
+            backend = DEFAULT_EXTRACTION_BACKEND
+        elif isinstance(raw_backend, str):
+            backend = raw_backend.strip()
+        else:
+            raise ValueError(f"`extraction.backend`{ctx} must be a string, got {type(raw_backend).__name__}")
+
+        raw_cam = raw.get("camera_mode")
+        if raw_cam is None or (isinstance(raw_cam, str) and not raw_cam.strip()):
+            camera_mode = DEFAULT_CAMERA_MODE
+        elif isinstance(raw_cam, str):
+            camera_mode = raw_cam.strip()
+        else:
+            raise ValueError(f"`extraction.camera_mode`{ctx} must be a string, got {type(raw_cam).__name__}")
+
+        raw_backends = raw.get("backends")
+        if raw_backends is None:
+            backends_map: Mapping[str, Any] = {}
+        elif isinstance(raw_backends, Mapping):
+            backends_map = raw_backends
+        else:
+            raise ValueError(
+                f"Expected YAML mapping under `extraction.backends:`{ctx}, got {type(raw_backends).__name__}"
+            )
+
+        fh_opts = FlowHMRWiLoROptions.from_dict(backends_map.get("flowhmr_wilor"), source=source)
+        gs_opts = GemSomaOptions.from_dict(backends_map.get("gem_soma"), source=source)
+        plugin_backends: dict[str, Mapping[str, Any]] = {}
+        for bk, bv in backends_map.items():
+            if bk in ("flowhmr_wilor", "gem_soma"):
+                continue
+            if bv is None:
+                plugin_backends[bk] = {}
+            elif isinstance(bv, Mapping):
+                plugin_backends[bk] = dict(bv)
+            else:
+                raise ValueError(
+                    f"Expected YAML mapping under `extraction.backends.{bk}:`{ctx}, got {type(bv).__name__}"
+                )
+
+        return cls(
+            backend=backend,
+            camera_mode=camera_mode,
+            flowhmr_wilor=fh_opts,
+            gem_soma=gs_opts,
+            plugin_backends=plugin_backends,
+        )
+
+    def options_for_backend(self, backend_name: str) -> dict[str, Any]:
+        if backend_name == "flowhmr_wilor":
+            return self.flowhmr_wilor.to_dict()
+        if backend_name == "gem_soma":
+            return self.gem_soma.to_dict()
+        if backend_name in self.plugin_backends:
+            return dict(self.plugin_backends[backend_name])
+        return {}
+
+    def to_yaml_dict(self) -> dict[str, Any]:
+        backends: dict[str, Any] = {
+            "flowhmr_wilor": self.flowhmr_wilor.to_dict(),
+            "gem_soma": self.gem_soma.to_dict(),
+        }
+        for bk, bv in self.plugin_backends.items():
+            backends[bk] = dict(bv)
+        return {
+            "backend": self.backend,
+            "camera_mode": self.camera_mode,
+            "backends": backends,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class WiLoRHandsConfig:
+    """Authoritative Domain 2 `wilor_hands:` config contract (locked 1:1 to `configs/pipeline.example.yaml`)."""
+
+    det_imgsz: str | int = DEFAULT_WILOR_DET_IMGSZ
+    det_imgsz_min: int = DEFAULT_WILOR_DET_IMGSZ_MIN
+    det_imgsz_max: int = DEFAULT_WILOR_DET_IMGSZ_MAX
+    det_imgsz_scale: float = DEFAULT_WILOR_DET_IMGSZ_SCALE
+    det_conf: float = DEFAULT_WILOR_DET_CONF
+    valid_conf: float = DEFAULT_WILOR_VALID_CONF
+    pnp_conf_min: float = DEFAULT_WILOR_PNP_CONF_MIN
+    pnp_err_ratio: float = DEFAULT_WILOR_PNP_ERR_RATIO
+    wrist_roi: str = DEFAULT_WILOR_WRIST_ROI
+    roi_trigger_conf: float = DEFAULT_WILOR_ROI_TRIGGER_CONF
+    roi_size_ratio: float = DEFAULT_WILOR_ROI_SIZE_RATIO
+    roi_min_px: int = DEFAULT_WILOR_ROI_MIN_PX
+    roi_max_px: int = DEFAULT_WILOR_ROI_MAX_PX
+    roi_det_conf: float = DEFAULT_WILOR_ROI_DET_CONF
+    roi_allow_handedness_override: bool = DEFAULT_WILOR_ROI_ALLOW_HANDEDNESS_OVERRIDE
+    roi_direct_vit_fallback: bool = DEFAULT_WILOR_ROI_DIRECT_VIT_FALLBACK
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "det_imgsz", _validate_det_imgsz(self.det_imgsz, "wilor_hands.det_imgsz"))
+        det_min = validate_int(self.det_imgsz_min, "wilor_hands.det_imgsz_min", min_value=1)
+        det_max = validate_int(self.det_imgsz_max, "wilor_hands.det_imgsz_max", min_value=1)
+        if det_max < det_min:
+            raise ValueError(f"wilor_hands.det_imgsz_max ({det_max}) must be >= det_imgsz_min ({det_min}).")
+        object.__setattr__(self, "det_imgsz_min", det_min)
+        object.__setattr__(self, "det_imgsz_max", det_max)
+        object.__setattr__(
+            self,
+            "det_imgsz_scale",
+            validate_finite_float(self.det_imgsz_scale, "wilor_hands.det_imgsz_scale", positive=True),
+        )
+        for fk in ("det_conf", "valid_conf", "pnp_conf_min", "roi_trigger_conf", "roi_det_conf"):
+            object.__setattr__(self, fk, validate_unit_interval(getattr(self, fk), f"wilor_hands.{fk}"))
+        object.__setattr__(
+            self,
+            "pnp_err_ratio",
+            validate_finite_float(self.pnp_err_ratio, "wilor_hands.pnp_err_ratio", positive=True),
+        )
+        if not isinstance(self.wrist_roi, str) or self.wrist_roi.strip().lower() not in VALID_WRIST_ROI_MODES:
+            raise ValueError(
+                f"wilor_hands.wrist_roi must be one of {sorted(VALID_WRIST_ROI_MODES)}, got {self.wrist_roi!r}"
+            )
+        object.__setattr__(self, "wrist_roi", self.wrist_roi.strip().lower())
+        object.__setattr__(
+            self,
+            "roi_size_ratio",
+            validate_finite_float(self.roi_size_ratio, "wilor_hands.roi_size_ratio", positive=True),
+        )
+        roi_min = validate_int(self.roi_min_px, "wilor_hands.roi_min_px", min_value=1)
+        roi_max = validate_int(self.roi_max_px, "wilor_hands.roi_max_px", min_value=1)
+        if roi_max < roi_min:
+            raise ValueError(f"wilor_hands.roi_max_px ({roi_max}) must be >= roi_min_px ({roi_min}).")
+        object.__setattr__(self, "roi_min_px", roi_min)
+        object.__setattr__(self, "roi_max_px", roi_max)
+        _validate_strict_bool(self.roi_allow_handedness_override, "wilor_hands.roi_allow_handedness_override")
+        _validate_strict_bool(self.roi_direct_vit_fallback, "wilor_hands.roi_direct_vit_fallback")
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> WiLoRHandsConfig:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected mapping under `wilor_hands:`{ctx}, got {type(raw).__name__}")
+        valid_keys = _field_names(cls)
+        _check_unknown_keys(raw, valid_keys, "wilor_hands", source)
+        kwargs = {k: v for k, v in raw.items() if v is not None}
+        return cls(**kwargs)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "det_imgsz": self.det_imgsz,
+            "det_imgsz_min": self.det_imgsz_min,
+            "det_imgsz_max": self.det_imgsz_max,
+            "det_imgsz_scale": self.det_imgsz_scale,
+            "det_conf": self.det_conf,
+            "valid_conf": self.valid_conf,
+            "pnp_conf_min": self.pnp_conf_min,
+            "pnp_err_ratio": self.pnp_err_ratio,
+            "wrist_roi": self.wrist_roi,
+            "roi_trigger_conf": self.roi_trigger_conf,
+            "roi_size_ratio": self.roi_size_ratio,
+            "roi_min_px": self.roi_min_px,
+            "roi_max_px": self.roi_max_px,
+            "roi_det_conf": self.roi_det_conf,
+            "roi_allow_handedness_override": self.roi_allow_handedness_override,
+            "roi_direct_vit_fallback": self.roi_direct_vit_fallback,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class WeaponPriorConfig:
+    """Authoritative Domain 2 `extract_weapon_prior.py` CLI/function policy defaults."""
+
+    tracker: str = DEFAULT_WEAPON_PRIOR_TRACKER
+    facing: str = DEFAULT_WEAPON_PRIOR_FACING
+    init_sign: str = DEFAULT_WEAPON_PRIOR_INIT_SIGN
+    fps: float = DEFAULT_WEAPON_PRIOR_FPS
+    smooth_tau_s: float = DEFAULT_WEAPON_PRIOR_SMOOTH_TAU_S
+    pitch_offset_deg: float = DEFAULT_WEAPON_PRIOR_PITCH_OFFSET_DEG
+    downsample: int = DEFAULT_WEAPON_PRIOR_DOWNSAMPLE
+    min_conf: float = DEFAULT_WEAPON_PRIOR_MIN_CONF
+    min_detect_ratio: float = DEFAULT_WEAPON_PRIOR_MIN_DETECT_RATIO
+    seed: int = DEFAULT_WEAPON_PRIOR_SEED
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tracker, str) or not self.tracker.strip():
+            raise ValueError(f"weapon_prior.tracker must be a non-empty string, got {self.tracker!r}")
+        object.__setattr__(self, "tracker", self.tracker.strip())
+        if not isinstance(self.facing, str) or self.facing.strip().lower() not in VALID_WEAPON_PRIOR_FACING_MODES:
+            raise ValueError(
+                f"weapon_prior.facing must be one of {VALID_WEAPON_PRIOR_FACING_MODES}, got {self.facing!r}"
+            )
+        object.__setattr__(self, "facing", self.facing.strip().lower())
+        if not isinstance(self.init_sign, str) or self.init_sign.strip().lower() not in VALID_WEAPON_PRIOR_INIT_SIGNS:
+            raise ValueError(
+                f"weapon_prior.init_sign must be one of {VALID_WEAPON_PRIOR_INIT_SIGNS}, got {self.init_sign!r}"
+            )
+        object.__setattr__(self, "init_sign", self.init_sign.strip().lower())
+        object.__setattr__(self, "fps", validate_finite_float(self.fps, "weapon_prior.fps", positive=True))
+        tau = validate_non_negative_float(self.smooth_tau_s, "weapon_prior.smooth_tau_s")
+        if tau > DEFAULT_WEAPON_PRIOR_MAX_TAU_S:
+            raise ValueError(
+                f"weapon_prior.smooth_tau_s ({tau}) must lie in [0.0, {DEFAULT_WEAPON_PRIOR_MAX_TAU_S}]."
+            )
+        object.__setattr__(self, "smooth_tau_s", tau)
+        object.__setattr__(
+            self,
+            "pitch_offset_deg",
+            validate_finite_float(self.pitch_offset_deg, "weapon_prior.pitch_offset_deg"),
+        )
+        object.__setattr__(self, "downsample", validate_int(self.downsample, "weapon_prior.downsample", min_value=1))
+        object.__setattr__(self, "min_conf", validate_unit_interval(self.min_conf, "weapon_prior.min_conf"))
+        mdr = validate_unit_interval(self.min_detect_ratio, "weapon_prior.min_detect_ratio")
+        if mdr <= 0.0:
+            raise ValueError(f"weapon_prior.min_detect_ratio must lie in (0.0, 1.0], got {mdr}.")
+        object.__setattr__(self, "min_detect_ratio", mdr)
+        object.__setattr__(self, "seed", validate_int(self.seed, "weapon_prior.seed"))
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> WeaponPriorConfig:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected mapping for WeaponPriorConfig{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "weapon_prior", source)
+        kwargs = {k: v for k, v in raw.items() if v is not None}
+        return cls(**kwargs)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tracker": self.tracker,
+            "facing": self.facing,
+            "init_sign": self.init_sign,
+            "fps": self.fps,
+            "smooth_tau_s": self.smooth_tau_s,
+            "pitch_offset_deg": self.pitch_offset_deg,
+            "downsample": self.downsample,
+            "min_conf": self.min_conf,
+            "min_detect_ratio": self.min_detect_ratio,
+            "seed": self.seed,
+        }

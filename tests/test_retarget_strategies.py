@@ -642,19 +642,18 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
     assert exc_info.value.code == 1
 
 
-def test_fuse_body_hands_cli_accepts_generic_and_legacy_flags() -> None:
+def test_fuse_body_hands_cli_canonical_flags_and_legacy_rejected() -> None:
     import fuse_body_hands as fbh
 
     ap = fbh.build_arg_parser()
     a_generic = ap.parse_args(["--body-npz", "body.npz", "--hands-npz", "hands.npz", "--out-npz", "out.npz"])
-    assert a_generic.flowhmr_fk == "body.npz"
-    assert a_generic.wilor_fullbody == "hands.npz"
+    assert a_generic.body_npz == "body.npz"
+    assert a_generic.hands_npz == "hands.npz"
     assert a_generic.out_npz == "out.npz"
 
-    a_legacy = ap.parse_args(["--flowhmr-fk", "fk.npz", "--wilor-fullbody", "w.npz", "--out-npz", "o.npz"])
-    assert a_legacy.flowhmr_fk == "fk.npz"
-    assert a_legacy.wilor_fullbody == "w.npz"
-    assert a_legacy.out_npz == "o.npz"
+    with pytest.raises(SystemExit) as exc_legacy:
+        ap.parse_args(["--flowhmr-fk", "fk.npz", "--wilor-fullbody", "w.npz", "--out-npz", "o.npz"])
+    assert exc_legacy.value.code == 2
 
 
 def test_declarative_anchor_mode_validation_and_plan_override() -> None:

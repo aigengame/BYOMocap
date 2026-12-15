@@ -332,7 +332,6 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
   --body-npz my_thrust_flowhmr_base_static_fk.npz \
   --hands-npz my_thrust_wilor.npz \
   --out-npz my_thrust_fullbody.npz
-# （兼容别名 --flowhmr-fk / --wilor-fullbody 继续可用）
 ```
 
 #### 7. headless Blender 手械耦合 IK 重定向、自动门禁与网格/动画解耦 glTF 2.0（GLB）导出

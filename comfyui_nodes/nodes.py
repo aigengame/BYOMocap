@@ -454,8 +454,8 @@ class BYOMocapFuseBodyHands:
         cmd = [
             resolve_python_exe(python_exe),
             script,
-            "--flowhmr-fk", fk,
-            "--wilor-fullbody", wl,
+            "--body-npz", fk,
+            "--hands-npz", wl,
             "--out-npz", str(out_npz),
         ]
         log_txt = run_cli(cmd, label="BYOMocapFuseBodyHands")
