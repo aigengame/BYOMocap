@@ -63,12 +63,12 @@ _BYORIG_LIMB_Z_AXES: dict[str, tuple[float, float, float]] = {
 TEST_RIG_ARM_APOSE_DROP_DEG = 45.0  # Arm downward drop angle from horizontal (deg)
 TEST_RIG_CLAVICLE_HEAD_L_M: tuple[float, float, float] = (0.03, 0.00, 1.45)
 TEST_RIG_SHOULDER_HEAD_L_M: tuple[float, float, float] = (0.18, 0.00, 1.45)
-TEST_RIG_UPPER_ARM_LEN_M = 0.28
-TEST_RIG_FOREARM_LEN_M = 0.26
+TEST_RIG_UPPER_ARM_LEN_M = 0.28  # XZ-projected upper-arm span (m; 3D length ~0.2807 m with elbow Y offset)
+TEST_RIG_FOREARM_LEN_M = 0.26  # XZ-projected forearm span (m; 3D length ~0.2608 m with elbow Y offset)
 TEST_RIG_HAND_LEN_M = 0.09
-TEST_RIG_ELBOW_POSTERIOR_OFFSET_Y_M = 0.02  # ~8.5 deg posterior elbow micro-bend (+Y is posterior)
-TEST_RIG_THUMB_AXIAL_OFFSET_M = 0.030  # Thumb metacarpal axial offset along hand +Y from wrist (m)
-TEST_RIG_FINGER_AXIAL_OFFSET_M = 0.085  # Fingers 2-5 MCP axial offset along hand +Y from wrist (m)
+TEST_RIG_ELBOW_POSTERIOR_OFFSET_Y_M = 0.02  # ~8.5 deg posterior elbow micro-bend (world +Y is posterior)
+TEST_RIG_THUMB_AXIAL_OFFSET_M = 0.030  # Thumb metacarpal axial offset along hand local +Y (distal) from wrist (m)
+TEST_RIG_FINGER_AXIAL_OFFSET_M = 0.085  # Fingers 2-5 MCP axial offset along hand local +Y (distal) from wrist (m)
 
 _APOSE_COS = math.cos(math.radians(TEST_RIG_ARM_APOSE_DROP_DEG))
 _APOSE_SIN = math.sin(math.radians(TEST_RIG_ARM_APOSE_DROP_DEG))
@@ -108,7 +108,7 @@ TEST_RIG_LIMB_BONES_L: tuple[tuple[str, tuple[float, float, float], tuple[float,
     ("forearm",   _ELBOW_L_M, _WRIST_L_M, "upper_arm"),
     ("hand",      _WRIST_L_M, _HAND_TIP_L_M, "forearm"),
 )
-# 5 fingers x 3 phalanges in 45-deg A-pose hand-local frame (lat +Y posterior, dorsal +Z_finger, palm-down BYORig64 parity)
+# 5 fingers x 3 phalanges in 45-deg A-pose hand-local frame (lat: world +Y posterior; dorsal: finger local +Z, palm-down)
 TEST_RIG_FINGER_LAYOUT: tuple[tuple[str, float, float, tuple[float, float, float]], ...] = (
     ("thumb",  -0.035, -0.012, (0.030, 0.028, 0.024)),
     ("index",  -0.028,  0.000, (0.036, 0.026, 0.020)),
