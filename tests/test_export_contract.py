@@ -469,6 +469,59 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
             vm_mod.main()
 
 
+def test_validate_motion_render_engine_resolution_and_configure(monkeypatch: pytest.MonkeyPatch) -> None:
+    arm = _FakeArmature("Hero_Rig")
+    fake_bpy = _make_fake_bpy([arm], [], [])
+    fake_mathutils = _make_fake_mathutils()
+    fake_ik = types.ModuleType("ik_core")
+
+    vm_path = REPO_ROOT / "scripts" / "local" / "validate_motion.py"
+    spec = importlib.util.spec_from_file_location("validate_motion_engine_test_mod", vm_path)
+    assert spec and spec.loader
+    vm_mod = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik}):
+        spec.loader.exec_module(vm_mod)
+
+        # Unset, empty, and whitespace default to BLENDER_EEVEE
+        monkeypatch.delenv("BYOMOCAP_RENDER_ENGINE", raising=False)
+        assert vm_mod._resolve_qa_render_engine() == "BLENDER_EEVEE"
+
+        monkeypatch.setenv("BYOMOCAP_RENDER_ENGINE", "")
+        assert vm_mod._resolve_qa_render_engine() == "BLENDER_EEVEE"
+
+        monkeypatch.setenv("BYOMOCAP_RENDER_ENGINE", "   ")
+        assert vm_mod._resolve_qa_render_engine() == "BLENDER_EEVEE"
+
+        # Case/whitespace normalization for allowed engines
+        monkeypatch.setenv("BYOMOCAP_RENDER_ENGINE", " blender_workbench ")
+        assert vm_mod._resolve_qa_render_engine() == "BLENDER_WORKBENCH"
+
+        # Unsupported or legacy/speculative engines fail closed with ValueError
+        for bad_val in ("EEVEE", "BLENDER_EEVEE_NEXT", "CYCLES"):
+            monkeypatch.setenv("BYOMOCAP_RENDER_ENGINE", bad_val)
+            with pytest.raises(ValueError, match="Unsupported BYOMOCAP_RENDER_ENGINE"):
+                vm_mod._resolve_qa_render_engine()
+
+        # _configure_qa_render_engine applies EEVEE TAA sample cap only for BLENDER_EEVEE
+        scene_eevee = types.SimpleNamespace(
+            render=types.SimpleNamespace(engine=""),
+            eevee=types.SimpleNamespace(taa_render_samples=999),
+        )
+        monkeypatch.delenv("BYOMOCAP_RENDER_ENGINE", raising=False)
+        assert vm_mod._configure_qa_render_engine(scene_eevee) == "BLENDER_EEVEE"
+        assert scene_eevee.render.engine == "BLENDER_EEVEE"
+        assert scene_eevee.eevee.taa_render_samples == vm_mod.STUDIO_EEVEE_TAA_SAMPLES
+
+        scene_wb = types.SimpleNamespace(
+            render=types.SimpleNamespace(engine=""),
+            eevee=types.SimpleNamespace(taa_render_samples=999),
+        )
+        monkeypatch.setenv("BYOMOCAP_RENDER_ENGINE", "BLENDER_WORKBENCH")
+        assert vm_mod._configure_qa_render_engine(scene_wb) == "BLENDER_WORKBENCH"
+        assert scene_wb.render.engine == "BLENDER_WORKBENCH"
+        assert scene_wb.eevee.taa_render_samples == 999
+
+
 def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))

@@ -8,7 +8,8 @@ Enforces BOTH:
     peak weapon-tip angular velocity, and forward (-Y) attack reach.
   - Soft Gate (4-View Auto Contact Sheet):
     Renders Front / Side / Top / 3rd-Person GameCam across 4 automatically
-    selected phase frames via headless Blender EEVEE.
+    selected phase frames via headless Blender EEVEE (or BLENDER_WORKBENCH
+    when BYOMOCAP_RENDER_ENGINE=BLENDER_WORKBENCH is set).
 
 Usage:
   blender -b --factory-startup --python-exit-code 1 character.blend --python scripts/local/validate_motion.py -- \
@@ -56,7 +57,7 @@ ACTIVE_WINDOW_MIN_ANGVEL_DPS = 30.0
 FOLLOW_THROUGH_FRACTION = 0.88
 
 DEFAULT_QA_RENDER_ENGINE = "BLENDER_EEVEE"
-VALID_QA_RENDER_ENGINES: tuple[str, ...] = ("BLENDER_EEVEE", "BLENDER_WORKBENCH", "CYCLES")
+VALID_QA_RENDER_ENGINES: tuple[str, ...] = ("BLENDER_EEVEE", "BLENDER_WORKBENCH")
 STUDIO_EEVEE_TAA_SAMPLES = 12
 STUDIO_EXPOSURE_EV = 0.25
 STUDIO_TILE_RES_PX = 480
@@ -378,13 +379,19 @@ def _resolve_qa_render_engine() -> str:
     return raw
 
 
+def _configure_qa_render_engine(scene) -> str:
+    """Apply the resolved QA render engine to `scene`, setting EEVEE TAA samples only for EEVEE."""
+    render_engine = _resolve_qa_render_engine()
+    scene.render.engine = render_engine
+    if render_engine == DEFAULT_QA_RENDER_ENGINE:
+        scene.eevee.taa_render_samples = STUDIO_EEVEE_TAA_SAMPLES
+    return render_engine
+
+
 def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profile=None):
     """Render 4x4 grid: rows = [Front, Right-Side, Top-Down, Godot-3rd-Person-Behind], cols = 4 key frames."""
     scene = bpy.context.scene
-    render_engine = _resolve_qa_render_engine()
-    scene.render.engine = render_engine
-    if render_engine == "BLENDER_EEVEE":
-        scene.eevee.taa_render_samples = STUDIO_EEVEE_TAA_SAMPLES
+    _configure_qa_render_engine(scene)
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.color_mode = 'RGB'
     scene.view_settings.view_transform = 'AgX'
@@ -696,10 +703,7 @@ def render_sourcecam_comparison_sheet(
     cam_d = None
 
     try:
-        render_engine = _resolve_qa_render_engine()
-        scene.render.engine = render_engine
-        if render_engine == "BLENDER_EEVEE":
-            scene.eevee.taa_render_samples = STUDIO_EEVEE_TAA_SAMPLES
+        _configure_qa_render_engine(scene)
         scene.render.image_settings.file_format = "PNG"
         scene.render.image_settings.color_mode = "RGB"
         scene.view_settings.view_transform = "AgX"

@@ -51,11 +51,17 @@ def _resolve_blender() -> str:
     pytest.fail("Blender 5.2+ not found. Set BLENDER_BIN or add blender to PATH.")
 
 
-def _run_blender(blender_bin: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+def _run_blender(
+    blender_bin: str,
+    args: list[str],
+    *,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     cmd = [blender_bin, "-b", "--factory-startup", "--python-exit-code", "1", *args]
     proc = subprocess.run(
         cmd,
         cwd=str(REPO_ROOT),
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -3344,6 +3350,42 @@ def register(registry: strat.StrategyRegistry) -> None:
     )
     assert bad_hook_proc.returncode != 0
     assert "test:bad_sep" in (bad_hook_proc.stdout + bad_hook_proc.stderr)
+
+
+def test_headless_eevee_default_render_smoke(tmp_path: Path) -> None:
+    """Verify default BLENDER_EEVEE + EGL offscreen rendering stays CI-tested even when full QA uses Workbench."""
+    blender_bin = _resolve_blender()
+    out_png = tmp_path / "eevee_smoke.png"
+    smoke_script = tmp_path / "eevee_smoke.py"
+    smoke_script.write_text(
+        "\n".join(
+            [
+                "import sys",
+                "import bpy",
+                f"sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})",
+                "import validate_motion as vm",
+                "scene = bpy.context.scene",
+                "engine = vm._configure_qa_render_engine(scene)",
+                "assert engine == 'BLENDER_EEVEE', engine",
+                "assert scene.eevee.taa_render_samples == vm.STUDIO_EEVEE_TAA_SAMPLES, scene.eevee.taa_render_samples",
+                "scene.eevee.taa_render_samples = 1",
+                "scene.render.resolution_x = vm.STUDIO_MIN_TILE_RES_PX",
+                "scene.render.resolution_y = vm.STUDIO_MIN_TILE_RES_PX",
+                "scene.render.image_settings.file_format = 'PNG'",
+                f"scene.render.filepath = {str(out_png)!r}",
+                "bpy.ops.render.render(write_still=True)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    clean_env = os.environ.copy()
+    clean_env.pop("BYOMOCAP_RENDER_ENGINE", None)
+    _run_blender(blender_bin, ["--python", str(smoke_script)], env=clean_env)
+    assert out_png.is_file(), f"Expected EEVEE smoke PNG at {out_png}"
+    raw = out_png.read_bytes()
+    assert raw.startswith(b"\x89PNG\r\n\x1a\n") and len(raw) > 100
+
 
 
 
