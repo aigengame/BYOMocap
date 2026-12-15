@@ -83,7 +83,7 @@ All typed configuration and wire contracts across Domains 2 and 3 live in a sing
 
 ### Three-Category Numeric Change Boundaries
 1. **Asset & Clip Instance Parameters** (`RigProfile`, `WeaponSpec`, `SourceProfile`, clip `f_start`/`f_end`/`yaw_deg`/`timing_knots`): strictly data-driven from JSON/YAML or CLI with zero hardcoded weapon-instance fallbacks (fail closed).
-2. **Policy Parameters** (`HumanoidRetargetPolicy`, `ClaviclePolicy`, `DenoisePolicy`, `FootContactPolicy`, `Gate4Contract`, `ExtractionConfig`, `WiLoRHandsConfig`, `WeaponPriorConfig`): governed by `contract_schemas.py` and bidirectionally locked via unit tests to bundled generic templates (`configs/retarget_policies/humanoid_base.json` and `configs/pipeline.example.yaml`).
+2. **Policy Parameters**: governed by `contract_schemas.py` — `HumanoidRetargetPolicy` (`ClaviclePolicy`, `DenoisePolicy`, `FootContactPolicy`, `HumanoidSolverPolicy`) is bidirectionally locked via unit tests to `configs/retarget_policies/humanoid_base.json`; `ExtractionConfig` and `WiLoRHandsConfig` are bidirectionally locked to `configs/pipeline.example.yaml`; and `WeaponPriorConfig` plus `CORE_GATE4_CONTRACTS` (`Gate4Contract`) are governed as pure-stdlib SSOT defaults directly in `contract_schemas.py`.
 3. **Engine, Biomechanical & Math Constants**: documented module-level `UPPER_SNAKE_CASE` constants enforced across all production modules under `scripts/` and `comfyui_nodes/` by an auto-discovering AST guard in `tests/test_contract_schemas.py`.
 
 ### Generic Core vs. Concrete Example Boundary

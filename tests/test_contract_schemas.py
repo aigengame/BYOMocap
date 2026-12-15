@@ -1019,24 +1019,48 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
     assert cik_plug.to_dict()["smooth_sigma"] == 2.5
 
 
-def test_all_production_modules_have_zero_bare_magic_numbers() -> None:
-    """AST guard (Issue #49 AC #6): auto-discover all production scripts/ & comfyui_nodes/ modules and enforce zero bare literals."""
+def _is_static_widget_metadata_input_types(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Return True iff `INPUT_TYPES` body is purely an optional docstring + single static dict-literal return."""
+    body = list(fn_node.body)
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        body = body[1:]
+    if len(body) != 1 or not isinstance(body[0], ast.Return) or not isinstance(body[0].value, ast.Dict):
+        return False
+
+    def _is_static_literal(expr: ast.AST | None) -> bool:
+        if expr is None:
+            return False
+        if isinstance(expr, ast.Constant):
+            return True
+        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub)):
+            return (
+                isinstance(expr.operand, ast.Constant)
+                and isinstance(expr.operand.value, (int, float))
+                and not isinstance(expr.operand.value, bool)
+            )
+        if isinstance(expr, ast.Dict):
+            return all(_is_static_literal(k) and _is_static_literal(v) for k, v in zip(expr.keys, expr.values))
+        if isinstance(expr, (ast.List, ast.Tuple)):
+            return all(_is_static_literal(elt) for elt in expr.elts)
+        return False
+
+    return _is_static_literal(body[0].value)
+
+
+def _scan_module_for_bare_magic_numbers(source: str, rel: str) -> list[tuple[int, str, float | int]]:
+    """Scan Python source AST for bare inline numeric literals outside documented constants and static INPUT_TYPES."""
     # Explicit signed trivial set: {0,1,2,3,4,-1,0.0,0.5,1.0,2.0,-1.0} plus tensor-axis `-2` and Gaussian `-0.5`.
     trivial_signed = {0, 1, 2, 3, 4, -1, -2, 0.0, 0.5, -0.5, 1.0, -1.0, 2.0}
-    checked_paths = sorted(
-        p
-        for root_dir in ("scripts", "comfyui_nodes")
-        for p in (REPO_ROOT / root_dir).rglob("*.py")
-        if "__pycache__" not in p.parts
-    )
-    assert len(checked_paths) >= 27, f"Expected full-repo production module scan (>=27 files), got {len(checked_paths)}"
+    tree = ast.parse(source, filename=rel)
+    seen: set[tuple[int, int]] = set()
+    offenders: list[tuple[int, str, float | int]] = []
 
-    def _scan_expr(
-        expr: ast.AST,
-        scope_name: str,
-        seen: set[tuple[int, int]],
-        offenders: list[tuple[int, str, float | int]],
-    ) -> None:
+    def _scan_expr(expr: ast.AST, scope_name: str) -> None:
         negated_const_ids: set[int] = set()
         for sub in ast.walk(expr):
             if (
@@ -1061,30 +1085,49 @@ def test_all_production_modules_have_zero_bare_magic_numbers() -> None:
                     seen.add(pos)
                     offenders.append((sub.lineno, scope_name, sub.value))
 
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # Strictly exempt only structurally pure static dict-literal ComfyUI INPUT_TYPES metadata (Issue #49 AC #6)
+            if rel == "comfyui_nodes/nodes.py" and node.name == "INPUT_TYPES":
+                if _is_static_widget_metadata_input_types(node):
+                    continue
+            _scan_expr(node, node.name)
+        elif isinstance(node, ast.Lambda):
+            _scan_expr(node, "<lambda>")
+        elif isinstance(node, ast.ClassDef):
+            for stmt in node.body:
+                if isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                    tgt_name = stmt.target.id if isinstance(stmt.target, ast.Name) else ""
+                    if not tgt_name.isupper():
+                        _scan_expr(stmt.value, f"{node.name}.{tgt_name}")
+                elif isinstance(stmt, ast.Assign):
+                    if all(isinstance(t, ast.Name) and t.id.isupper() for t in stmt.targets):
+                        continue
+                    _scan_expr(stmt.value, node.name)
+    return offenders
+
+
+def test_all_production_modules_have_zero_bare_magic_numbers() -> None:
+    """AST guard (Issue #49 AC #6): auto-discover all production scripts/ & comfyui_nodes/ modules and enforce zero bare literals."""
+    # Negative self-tests (PR #65 P1-2): executable logic or calls inside INPUT_TYPES must NOT be exempted
+    bypass_stmt = 'class N:\n    @classmethod\n    def INPUT_TYPES(cls):\n        timeout = 999\n        return {"required": {"x": ("INT", {"default": 15})}}\n'
+    bypass_call = 'class N:\n    @classmethod\n    def INPUT_TYPES(cls):\n        return {"required": {"x": ("INT", {"default": compute(42)})}}\n'
+    pure_static = 'class N:\n    @classmethod\n    def INPUT_TYPES(cls):\n        return {"required": {"x": ("INT", {"default": 15, "min": -10, "max": 35})}}\n'
+    assert _scan_module_for_bare_magic_numbers(bypass_stmt, "comfyui_nodes/nodes.py")
+    assert _scan_module_for_bare_magic_numbers(bypass_call, "comfyui_nodes/nodes.py")
+    assert _scan_module_for_bare_magic_numbers(pure_static, "comfyui_nodes/nodes.py") == []
+
+    checked_paths = sorted(
+        p
+        for root_dir in ("scripts", "comfyui_nodes")
+        for p in (REPO_ROOT / root_dir).rglob("*.py")
+        if "__pycache__" not in p.parts
+    )
+    assert len(checked_paths) >= 28, f"Expected full-repo production module scan (>=28 files), got {len(checked_paths)}"
+
     for src_path in checked_paths:
         rel = src_path.relative_to(REPO_ROOT).as_posix()
-        tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
-        seen: set[tuple[int, int]] = set()
-        offenders: list[tuple[int, str, float | int]] = []
-
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                # Static self-keyed ComfyUI widget metadata dicts (`INPUT_TYPES`) are explicitly exempted per Issue #49 AC #6
-                if rel == "comfyui_nodes/nodes.py" and node.name == "INPUT_TYPES":
-                    continue
-                _scan_expr(node, node.name, seen, offenders)
-            elif isinstance(node, ast.Lambda):
-                _scan_expr(node, "<lambda>", seen, offenders)
-            elif isinstance(node, ast.ClassDef):
-                for stmt in node.body:
-                    if isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-                        tgt_name = stmt.target.id if isinstance(stmt.target, ast.Name) else ""
-                        if not tgt_name.isupper():
-                            _scan_expr(stmt.value, f"{node.name}.{tgt_name}", seen, offenders)
-                    elif isinstance(stmt, ast.Assign):
-                        if all(isinstance(t, ast.Name) and t.id.isupper() for t in stmt.targets):
-                            continue
-                        _scan_expr(stmt.value, node.name, seen, offenders)
+        offenders = _scan_module_for_bare_magic_numbers(src_path.read_text(encoding="utf-8"), rel)
         assert offenders == [], f"Bare inline numeric literals found in {rel}: {offenders}"
 
 
@@ -1367,15 +1410,20 @@ def test_core_executable_code_contains_zero_example_or_showcase_references() -> 
     )
     assert _scan_ast_for_example_references(allowed_prose, "<synthetic:allowed_prose>") == []
 
-    # Real scan across every core Python module under scripts/local/
+    # Real scan across every core Python module under scripts/local/ and comfyui_nodes/ (Issue #61 + #49 Slice 4 P1-3)
     exec_example_offenders: list[tuple[str, int, str]] = []
-    py_paths = sorted(p for p in (REPO_ROOT / "scripts" / "local").rglob("*.py") if "__pycache__" not in p.parts)
-    assert py_paths, "Expected scripts/local/*.py modules to scan"
+    py_paths = sorted(
+        p
+        for root_dir in (REPO_ROOT / "scripts" / "local", REPO_ROOT / "comfyui_nodes")
+        for p in root_dir.rglob("*.py")
+        if "__pycache__" not in p.parts
+    )
+    assert len(py_paths) >= 20, f"Expected scripts/local/ + comfyui_nodes/ modules to scan (>=20), got {len(py_paths)}"
     for py_path in py_paths:
         rel = py_path.relative_to(REPO_ROOT).as_posix()
         exec_example_offenders.extend(
             _scan_ast_for_example_references(py_path.read_text(encoding="utf-8"), rel)
         )
     assert exec_example_offenders == [], (
-        f"Executable core code under scripts/local/ references example/showcase paths or imports: {exec_example_offenders}"
+        f"Executable core code under scripts/local/ or comfyui_nodes/ references example/showcase paths or imports: {exec_example_offenders}"
     )

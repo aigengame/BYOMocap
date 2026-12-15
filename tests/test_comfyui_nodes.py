@@ -76,8 +76,10 @@ class TestComfyUINodeRegistry(unittest.TestCase):
             self.assertTrue(cls.CATEGORY.startswith("BYOMocap/"), name)
 
     def test_comfyui_node_defaults_contain_zero_example_paths(self):
-        """Issue #49 Slice 4 / #61 boundary: ComfyUI node widget defaults never hardcode examples/ or pipeline.example.yaml."""
-        forbidden_tokens = ("configs/examples", "scripts/examples", "pipeline.example.yaml", "staff_light_thrust")
+        """Issue #49 Slice 4 / #61 boundary: ComfyUI node widget & method defaults never hardcode examples/ or showcase/."""
+        import inspect
+
+        forbidden_tokens = ("configs/examples", "scripts/examples", "pipeline.example.yaml", "showcase", "staff_light_thrust")
         for name, cls in NODE_CLASS_MAPPINGS.items():
             inp = cls.INPUT_TYPES()
             for section in ("required", "optional"):
@@ -91,6 +93,15 @@ class TestComfyUINodeRegistry(unittest.TestCase):
                                     default_val,
                                     f"{name}.{section}.{field} default must not embed example token {tok!r}: {default_val!r}",
                                 )
+            sig = inspect.signature(getattr(cls, cls.FUNCTION))
+            for pname, param in sig.parameters.items():
+                if isinstance(param.default, str):
+                    for tok in forbidden_tokens:
+                        self.assertNotIn(
+                            tok,
+                            param.default,
+                            f"{name}.{cls.FUNCTION}({pname}=...) default must not embed example token {tok!r}: {param.default!r}",
+                        )
 
 
 class TestThinWrapperDelegation(unittest.TestCase):
@@ -209,6 +220,25 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 self.assertTrue(a_glb.endswith("character_anims.glb"))
                 self.assertTrue(b_out.endswith("demo_animated.blend"))
                 self.assertEqual(json.loads(qa), {"OVERALL_HARD_PASS": True})
+
+                # PR #65 P1-1: fail fast before any CLI spawn or scorecard unlink when required paths are empty
+                sentinel_sc = eval_dir / "demo_keep_scorecard.json"
+                sentinel_sc.write_text('{"keep": true}', encoding="utf-8")
+                m_cli.reset_mock()
+                for kwargs in (
+                    {"fullbody_npz": "", "rig_profile": "configs/rig_profiles/biped_byorig.json", "action_config": "a.json"},
+                    {"fullbody_npz": "/tmp/in.npz", "rig_profile": "   ", "action_config": "a.json"},
+                    {"fullbody_npz": "/tmp/in.npz", "rig_profile": "configs/rig_profiles/biped_byorig.json", "action_config": ""},
+                ):
+                    with self.assertRaises(ValueError):
+                        node.run_retarget(
+                            action_filter="",
+                            tag="demo",
+                            out_dir=str(od),
+                            **kwargs,
+                        )
+                m_cli.assert_not_called()
+                self.assertTrue(sentinel_sc.is_file())
 
                 # P0-1: plugin_path forwards one or multiple --plugin flags resolved against REPO_ROOT
                 m_cli.reset_mock()

@@ -543,6 +543,16 @@ class BYOMocapBlenderCoupledIK:
         render_qc: bool = False,
         plugin_path: str = "",
     ):
+        resolved_fullbody_npz = resolve_repo_path(fullbody_npz)
+        if not resolved_fullbody_npz:
+            raise ValueError("BYOMocapBlenderCoupledIK requires a non-empty `fullbody_npz` path.")
+        resolved_rig_profile = resolve_repo_path(rig_profile)
+        if not resolved_rig_profile:
+            raise ValueError("BYOMocapBlenderCoupledIK requires a non-empty `rig_profile` path.")
+        resolved_action_config = resolve_repo_path(action_config)
+        if not resolved_action_config:
+            raise ValueError("BYOMocapBlenderCoupledIK requires a non-empty `action_config` path.")
+
         blender = resolve_blender_exe(blender_exe)
         od = Path(out_dir).expanduser()
         if not od.is_absolute():
@@ -553,7 +563,6 @@ class BYOMocapBlenderCoupledIK:
         eval_dir = (od / "eval").resolve()
         blend_out = (od / f"{tag}_animated.blend").resolve()
 
-        resolved_rig_profile = resolve_repo_path(rig_profile)
         raw_blend_in = (blend_in or "").strip()
         if not raw_blend_in or raw_blend_in.upper() == "AUTO_TEST_RIG":
             auto_rig = (od / "byomocap_auto_test_rig.blend").resolve()
@@ -585,8 +594,8 @@ class BYOMocapBlenderCoupledIK:
             "--python", retarget_script, "--",
             "--blend-in", resolved_blend_in,
             "--rig-profile", resolved_rig_profile,
-            "--config", resolve_repo_path(action_config),
-            "--npz-override", resolve_repo_path(fullbody_npz),
+            "--config", resolved_action_config,
+            "--npz-override", resolved_fullbody_npz,
             "--blend-out", str(blend_out),
             "--export-glb-dir", str(glb_dir),
             "--eval-dir", str(eval_dir),
