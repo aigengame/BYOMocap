@@ -136,22 +136,23 @@ def test_gate4_contract_presets_and_inline_overrides() -> None:
     assert set(reg.list_gate4_contracts()) == set(strat.BUILTIN_GATE4_CONTRACTS)
 
     unarmed = reg.resolve_gate4_contract("unarmed")
-    assert unarmed["require_weapon"] is False
-    assert unarmed["weapon_hands"] == "none"
+    assert isinstance(unarmed, strat.Gate4Contract)
+    assert unarmed.require_weapon is False
+    assert unarmed.weapon_hands == "none"
 
     carry = reg.resolve_gate4_contract("single_hand_carry")
-    assert carry["require_weapon"] is True
-    assert carry["weapon_hands"] == "R"
+    assert carry.require_weapon is True
+    assert carry.weapon_hands == "R"
 
     custom = reg.resolve_gate4_contract({"preset": "horizontal_sweep", "min_sweep_az_deg": 110.0, "max_wb_deg": 35.0})
-    assert custom["min_sweep_az_deg"] == 110.0
-    assert custom["max_wb_deg"] == 35.0
-    assert custom["min_peak_angvel_dps"] == 220.0
+    assert custom.min_sweep_az_deg == 110.0
+    assert custom.max_wb_deg == 35.0
+    assert custom.min_peak_angvel_dps == 220.0
 
     inline_only = reg.resolve_gate4_contract({"name": "inline_custom", "max_wb_deg": 40.0, "require_weapon": False})
-    assert inline_only["name"] == "inline_custom"
-    assert inline_only["max_wb_deg"] == 40.0
-    assert inline_only["require_weapon"] is False
+    assert inline_only.name == "inline_custom"
+    assert inline_only.max_wb_deg == 40.0
+    assert inline_only.require_weapon is False
 
     with pytest.raises(ValueError, match="Unknown gate4_contract"):
         reg.resolve_gate4_contract("nonexistent_contract")
@@ -193,8 +194,9 @@ def register(registry):
     assert mods == ["weapon_floor_clamp", "game:custom_mod"]
 
     c = reg.resolve_gate4_contract("game:boss_cleave")
-    assert c["min_sweep_az_deg"] == 90.0
-    assert c["max_active_elev_deg"] == 45.0
+    assert isinstance(c, strat.Gate4Contract)
+    assert c.min_sweep_az_deg == 90.0
+    assert c.max_active_elev_deg == 45.0
 
     # Custom strategy, posture modifier & gate4 contract all validate cleanly inside retarget_fbx ActionRecipe!
     norm = rfbx.validate_clip_config(

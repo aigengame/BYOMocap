@@ -36,10 +36,10 @@ def _rot_z(deg: float) -> np.ndarray:
 
 def test_source_profile_mixamo_resolves_prefixed_numbered_and_unprefixed_bones() -> None:
     prof = rfbx.load_source_profile(REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json")
-    assert prof["name"] == "mixamo_humanoid"
-    assert len(prof["finger_map"]) == 30
+    assert prof.name == "mixamo_humanoid"
+    assert len(prof.finger_map) == 30
 
-    bare_names = [v[0] for v in prof["body_map"].values()] + [v[0] for v in prof["finger_map"].values()]
+    bare_names = [v[0] for v in prof.body_map.values()] + [v[0] for v in prof.finger_map.values()]
     for prefix in ("", "mixamorig:", "mixamorig1:", "mixamorig12:"):
         avail = [f"{prefix}{bn}" for bn in bare_names]
         res = rfbx.resolve_source_bones(avail, prof, include_fingers=True)

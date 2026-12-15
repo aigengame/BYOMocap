@@ -70,6 +70,108 @@ import retarget_strategies as strat  # noqa: E402
 
 DEFAULT_SOURCE_PROFILE_PATH = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
 
+# ---------------------------------------------------------------------------
+# FBX Retargeting Geometry, IK, Grounding & Carry Constants (Category 3)
+# ---------------------------------------------------------------------------
+
+MIN_BLENDER_VERSION: tuple[int, int, int] = (5, 2, 0)
+EPS_AXIS = 1e-8
+EPS_QUAT = 1e-6
+EPS_DIST = 1e-5
+EPS_NORM = 1e-4
+CARRY_SHIFT_TRIGGER_M = 1e-3
+SENTINEL_SOLE_CM = 999.0
+VALID_SOLE_SENTINEL_CM = 900.0
+SENTINEL_COST = 1e9
+METERS_TO_CM = 100.0
+
+HALF_TURN_DEG = 180.0
+FULL_TURN_DEG = 360.0
+CARDINAL_SNAP_DEG = 90.0
+SMOOTHSTEP_COEFF = 3.0
+GAUSSIAN_TRUNCATE_SIGMA = 3.0
+
+HEAD_NECK_YAW_SHARE = 0.35
+HEAD_SKULL_YAW_SHARE = 0.65
+
+FALLBACK_SOLE_OFFSET_M = 0.08
+FALLBACK_CHEST_ABOVE_HIPS_M = 0.09
+MIN_SOURCE_LEG_SPAN_M = 0.25
+MIN_SOURCE_ARM_LEN_M = 0.20
+SOLE_Z_GROUND_PERCENTILE = 10
+SAMPLE_BONE_PREVIEW_COUNT = 12
+
+LEG_IK_MAX_REACH_RATIO = 0.985
+LEG_IK_MIN_REACH_MARGIN_M = 0.04
+LEG_POLE_MIN_LEN_M = 0.03
+FOOT_FLATTEN_TOE_ZERO_THRESH = 0.8
+FOOT_FALLBACK_FLATTEN_WEIGHT = 0.85
+
+ARM_IK_MAX_REACH_RATIO = 0.985
+ARM_IK_MIN_REACH_MARGIN_M = 0.055
+ARM_TORSO_CLEARANCE_Z_MIN_M = 0.72
+ARM_TORSO_CLEARANCE_Z_MAX_M = 1.48
+ARM_WRIST_TORSO_MIN_R_M = 0.22
+ARM_FALLBACK_POLE_Y = 0.4
+ARM_FALLBACK_POLE_Z = -0.6
+
+PARAM_ARC_SPINE1_SHARE = 0.30
+PARAM_ARC_SPINE2_SHARE = 0.35
+PARAM_ARC_SPINE3_SHARE = 0.35
+
+GRIP_VOTE_SAMPLE_COUNT = 7
+GRIP_VOTE_POLE_Y = 0.3
+GRIP_VOTE_POLE_Z = -0.7
+GRIP_VOTE_ELBOW_OFFSET_M = 0.15
+GRIP_VOTE_UP_REF_Z_THRESH = 0.9
+GRIP_VOTE_PALM_SAMPLES = 16
+GRIP_VOTE_WRIST_BEND_WEIGHT = 5.0
+GRIP_VOTE_TWIST_LINEAR_WEIGHT = 0.15
+GRIP_VOTE_TWIST_EXCESS_WEIGHT = 6.0
+
+PELVIS_HEADING_MIN_FRAMES = 5
+PELVIS_HEADING_SMOOTH_SIGMA = 4.0
+
+CARRY_POLE_SIDE_WEIGHT = 0.14
+CARRY_POLE_BACK_WEIGHT = 0.96
+CARRY_POLE_DOWN_WEIGHT = 0.24
+CARRY_IK_SWIVEL_ROLL_LOCK_DEG = 70
+CARRY_IK_SWIVEL_FREE_DEG = 26
+CARRY_IK_PALM_WEIGHT_ROLL_LOCK = 40.0
+CARRY_IK_PALM_WEIGHT_FREE = 16.0
+CARRY_IK_TW_FREE_DEG = 110.0
+CARRY_WRIST_GUARD_MAX_STEP_M = 0.06
+CARRY_WRIST_GUARD_CAND_OFFSETS_M: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0),
+    (0.04, 0.0),
+    (-0.04, 0.0),
+    (0.08, 0.0),
+    (-0.08, 0.0),
+    (0.12, 0.0),
+    (-0.12, 0.0),
+    (0.16, 0.0),
+    (0.20, 0.0),
+    (0.26, 0.0),
+    (0.0, 0.06),
+    (0.0, 0.12),
+    (0.0, -0.06),
+    (0.0, -0.12),
+    (0.0, -0.18),
+    (0.08, -0.08),
+    (0.16, -0.08),
+    (0.08, -0.16),
+    (0.16, -0.16),
+    (-0.06, -0.10),
+    (-0.10, -0.16),
+    (0.08, 0.08),
+    (-0.08, 0.08),
+)
+
+TWO_HAND_FALLBACK_POLE_X = 0.6
+TWO_HAND_FALLBACK_POLE_Y = 0.3
+TWO_HAND_FALLBACK_POLE_Z = -0.7
+TWO_HAND_MAX_SWIVEL_DEG = 56
+
 VALID_ARM_MODES = strat.VALID_ARM_MODES
 VALID_FINGER_MODES = strat.VALID_FINGER_MODES
 VALID_ROOT_MOTION_MODES = strat.VALID_ROOT_MOTION_MODES
@@ -110,28 +212,14 @@ REQUIRED_BODY_KEYS: tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 
 
-def load_source_profile(path: str | Path | None = None) -> dict:
-    """Load and validate a declarative FBX source skeleton profile JSON."""
+def load_source_profile(path: str | Path | None = None) -> cs.SourceProfile:
+    """Load and validate a declarative FBX source skeleton profile JSON into a frozen `SourceProfile`."""
     p = Path(path) if path else DEFAULT_SOURCE_PROFILE_PATH
     if not p.is_absolute() and not p.exists():
         alt = REPO_ROOT / p
         if alt.exists():
             p = alt
-    if not p.is_file():
-        raise FileNotFoundError(f"Source profile not found: {p}")
-    data = json.loads(p.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"Source profile must be a JSON object: {p}")
-    if "body_map" not in data or not isinstance(data["body_map"], dict):
-        raise ValueError(f"Source profile missing 'body_map' dictionary: {p}")
-    data.setdefault("name", p.stem)
-    data.setdefault("optional_prefixes", [""])
-    data.setdefault("prefix_regex", "")
-    data.setdefault("facing_bones", {"foot": "LeftFoot", "toe": "LeftToeBase"})
-    data.setdefault("leg_reference_bones", {"hips": "Hips", "ankle_l": "LeftFoot", "ankle_r": "RightFoot"})
-    data.setdefault("axial_align_keys", ["upper_arm.L", "forearm.L", "hand.L", "upper_arm.R", "forearm.R", "hand.R"])
-    data.setdefault("finger_map", {})
-    return data
+    return cs.SourceProfile.from_json_file(p)
 
 
 def resolve_source_bone_name(
@@ -184,17 +272,18 @@ def resolve_source_bone_name(
 
 def resolve_source_bones(
     available_bones: Iterable[str],
-    source_profile: dict,
+    source_profile: cs.SourceProfile | Mapping[str, Any],
     include_fingers: bool = True,
 ) -> dict:
     """Resolve all body, finger, facing, and leg-reference bones for a source armature."""
+    sp = cs.coerce_source_profile(source_profile)
     avail = list(available_bones)
-    prefixes = source_profile.get("optional_prefixes", [""])
-    pref_re = source_profile.get("prefix_regex", "")
+    prefixes = sp.optional_prefixes
+    pref_re = sp.prefix_regex
 
     body_resolved: dict[str, str] = {}
     for canon_key in CANONICAL_BODY_KEYS:
-        cands = source_profile.get("body_map", {}).get(canon_key)
+        cands = sp.body_map.get(canon_key)
         if not cands:
             continue
         hit = resolve_source_bone_name(avail, cands, prefixes, pref_re)
@@ -203,24 +292,21 @@ def resolve_source_bones(
 
     finger_resolved: dict[str, str] = {}
     if include_fingers:
-        fmap = source_profile.get("finger_map", {})
         for fkey in CANONICAL_FINGER_KEYS:
-            cands = fmap.get(fkey)
+            cands = sp.finger_map.get(fkey)
             if not cands:
                 continue
             hit = resolve_source_bone_name(avail, cands, prefixes, pref_re)
             if hit:
                 finger_resolved[fkey] = hit
 
-    facing_cfg = source_profile.get("facing_bones", {})
     facing_resolved = {
         k: resolve_source_bone_name(avail, v, prefixes, pref_re)
-        for k, v in facing_cfg.items()
+        for k, v in sp.facing_bones.items()
     }
-    leg_cfg = source_profile.get("leg_reference_bones", {})
     leg_resolved = {
         k: resolve_source_bone_name(avail, v, prefixes, pref_re)
-        for k, v in leg_cfg.items()
+        for k, v in sp.leg_reference_bones.items()
     }
     missing_req = [k for k in REQUIRED_BODY_KEYS if k not in body_resolved]
     return {
@@ -280,15 +366,15 @@ def compute_facing_yaw_deg(
     """Compute Z-axis rotation (degrees) aligning source foot->toe facing to target forward (-Y)."""
     fx, fy = float(foot_to_toe_xy[0]), float(foot_to_toe_xy[1])
     tx, ty = float(target_forward_xy[0]), float(target_forward_xy[1])
-    if math.hypot(fx, fy) < 1e-6 or math.hypot(tx, ty) < 1e-6:
+    if math.hypot(fx, fy) < EPS_QUAT or math.hypot(tx, ty) < EPS_QUAT:
         return 0.0
     src_ang = math.atan2(fy, fx)
     tgt_ang = math.atan2(ty, tx)
-    raw_deg = (math.degrees(tgt_ang - src_ang) + 180.0) % 360.0 - 180.0
+    raw_deg = (math.degrees(tgt_ang - src_ang) + HALF_TURN_DEG) % FULL_TURN_DEG - HALF_TURN_DEG
     if snap_cardinal:
-        snapped = round(raw_deg / 90.0) * 90.0
-        if snapped == -180.0:
-            snapped = 180.0
+        snapped = round(raw_deg / CARDINAL_SNAP_DEG) * CARDINAL_SNAP_DEG
+        if snapped == -HALF_TURN_DEG:
+            snapped = HALF_TURN_DEG
         return float(snapped)
     return float(raw_deg)
 
@@ -307,7 +393,7 @@ def build_fbx_sample_times(
     span = max(0.0, float(src_f1) - float(src_f0))
     if target_frames is not None:
         n_out = max(2, int(target_frames))
-    elif span <= 1e-6:
+    elif span <= EPS_QUAT:
         n_out = 2
     else:
         duration_sec = span / float(src_fps)
@@ -364,10 +450,10 @@ def compute_foot_plant_xy_targets(
     ankle_xyz: np.ndarray,
     sole_z: np.ndarray,
     fps: float,
-    height_thresh_m: float = 0.045,
-    speed_thresh_mps: float = 0.28,
-    min_plant_frames: int = 3,
-    blend_frames: int = 2,
+    height_thresh_m: float = cs.DEFAULT_PLANT_HEIGHT_THRESH_M,
+    speed_thresh_mps: float = cs.DEFAULT_PLANT_SPEED_THRESH_MPS,
+    min_plant_frames: int = cs.DEFAULT_PLANT_MIN_FRAMES,
+    blend_frames: int = cs.DEFAULT_PLANT_BLEND_FRAMES,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Detect stance-foot contact spans and return smooth XY lock targets + weights in `[0, 1]`.
 
@@ -422,7 +508,7 @@ def compute_foot_plant_xy_targets(
             if t_in < 0 or weights[t_in] >= 1.0:
                 break
             u = 1.0 - (k / (bf + 1.0))
-            w = u * u * (3.0 - 2.0 * u)
+            w = u * u * (SMOOTHSTEP_COEFF - 2.0 * u)
             if w > weights[t_in]:
                 weights[t_in] = w
                 target_xy[t_in] = pos[t_in, :2] * (1.0 - w) + anchor_xy * w
@@ -432,7 +518,7 @@ def compute_foot_plant_xy_targets(
             if t_out >= T or weights[t_out] >= 1.0:
                 break
             u = 1.0 - (k / (bf + 1.0))
-            w = u * u * (3.0 - 2.0 * u)
+            w = u * u * (SMOOTHSTEP_COEFF - 2.0 * u)
             if w > weights[t_out]:
                 weights[t_out] = w
                 target_xy[t_out] = pos[t_out, :2] * (1.0 - w) + anchor_xy * w
@@ -545,7 +631,7 @@ def _apply_head_forward_gaze_fbx(arm, rig_profile: cs.RigProfile, avail_dst: Seq
     f_v = R_cur @ (R_rst.transposed() @ Vector((0.0, -1.0, 0.0)))
     az_hd = math.atan2(f_v.x, -f_v.y)
     dyaw_hd = -az_hd * float(weight)
-    for ckey, frac in (("neck", 0.35), ("head", 0.65)):
+    for ckey, frac in (("neck", HEAD_NECK_YAW_SHARE), ("head", HEAD_SKULL_YAW_SHARE)):
         bn_ctrl = resolve_target_ctrl_bone(ckey, rig_profile, avail_dst)
         if bn_ctrl and bn_ctrl in arm.pose.bones:
             pb_n = arm.pose.bones[bn_ctrl]
@@ -560,7 +646,7 @@ def _clamp_wrist_world_rot(R_forearm_w, R_hand_w, R_hand_to_forearm_rest, max_be
     R_rel = R_neutral.transposed() @ R_hand_w
     q = R_rel.to_quaternion()
     q_tw = Quaternion((q.w, 0.0, q.y, 0.0))
-    if q_tw.magnitude > 1e-6:
+    if q_tw.magnitude > EPS_QUAT:
         q_tw.normalize()
     else:
         q_tw = Quaternion((1.0, 0.0, 0.0, 0.0))
@@ -570,7 +656,7 @@ def _clamp_wrist_world_rot(R_forearm_w, R_hand_w, R_hand_to_forearm_rest, max_be
     if sw_rad <= max_rad:
         return R_hand_w
     axis, _ = q_sw.to_axis_angle()
-    if axis.length < 1e-6:
+    if axis.length < EPS_QUAT:
         return R_hand_w
     q_sw_clamped = Quaternion(axis.normalized(), max_rad)
     return R_neutral @ (q_sw_clamped @ q_tw).to_matrix()
@@ -606,26 +692,26 @@ def _solve_single_foot_2bone_ik(
     A = (mw @ arm.pose.bones[foot_def].head).copy()
     f_tail = (mw @ arm.pose.bones[foot_def].tail).copy()
     fwd_xy = Vector((f_tail.x - A.x, f_tail.y - A.y, 0.0))
-    fwd_xy = fwd_xy.normalized() if fwd_xy.length > 1e-4 else Vector((0.0, -1.0, 0.0))
+    fwd_xy = fwd_xy.normalized() if fwd_xy.length > EPS_NORM else Vector((0.0, -1.0, 0.0))
 
     L1 = (mw @ arm.data.bones[thigh_def].tail_local - mw @ arm.data.bones[thigh_def].head_local).length
     L2 = (mw @ arm.data.bones[shin_def].tail_local - mw @ arm.data.bones[shin_def].head_local).length
-    max_r = (L1 + L2) * 0.985
+    max_r = (L1 + L2) * LEG_IK_MAX_REACH_RATIO
 
     pole = K - H.lerp(A, 0.5)
-    if pole.length < 0.03:
+    if pole.length < LEG_POLE_MIN_LEN_M:
         pole = fwd_xy
     pole = pole.normalized()
 
     to_a = ankle_target_w - H
     dist = to_a.length
-    d_c = max(abs(L1 - L2) + 0.04, min(max_r, dist))
-    dir_ha = to_a.normalized() if dist > 1e-5 else Vector((0.0, 0.0, -1.0))
+    d_c = max(abs(L1 - L2) + LEG_IK_MIN_REACH_MARGIN_M, min(max_r, dist))
+    dir_ha = to_a.normalized() if dist > EPS_DIST else Vector((0.0, 0.0, -1.0))
 
     cos_a = max(-1.0, min(1.0, (L1 * L1 + d_c * d_c - L2 * L2) / (2.0 * L1 * d_c)))
     sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
     p_perp = pole - dir_ha * pole.dot(dir_ha)
-    if p_perp.length < 1e-4:
+    if p_perp.length < EPS_NORM:
         p_perp = fwd_xy - dir_ha * fwd_xy.dot(dir_ha)
     p_perp.normalize()
 
@@ -641,7 +727,7 @@ def _solve_single_foot_2bone_ik(
     R_thigh = Matrix((x_t, thigh_dir, z_t)).transposed()
 
     z_s = x_t.cross(shin_dir)
-    z_s = z_s.normalized() if z_s.length > 1e-4 else z_t
+    z_s = z_s.normalized() if z_s.length > EPS_NORM else z_t
     if z_s.dot(p_perp) < 0.0:
         z_s = -z_s
     x_s = shin_dir.cross(z_s).normalized()
@@ -653,7 +739,7 @@ def _solve_single_foot_2bone_ik(
     base.set_pose_bone_world_rot(arm, arm.pose.bones[shin_ctrl], R_shin)
 
     fw = max(0.0, min(1.0, float(flatten_weight)))
-    if fw > 1e-4:
+    if fw > EPS_NORM:
         rest_b = arm.data.bones[foot_def]
         rd = rest_b.tail_local - rest_b.head_local
         rest_pitch = math.atan2(rd.z, math.hypot(rd.x, rd.y))
@@ -664,7 +750,7 @@ def _solve_single_foot_2bone_ik(
         R_foot_flat = Matrix((x_des, y_des, z_des)).transposed()
         q_bl = R_foot_fk.to_quaternion().slerp(R_foot_flat.to_quaternion(), fw)
         base.set_pose_bone_world_rot(arm, arm.pose.bones[foot_ctrl], q_bl.to_matrix())
-        if toe_ctrl and fw >= 0.8:
+        if toe_ctrl and fw >= FOOT_FLATTEN_TOE_ZERO_THRESH:
             arm.pose.bones[toe_ctrl].rotation_euler = (0.0, 0.0, 0.0)
     else:
         base.set_pose_bone_world_rot(arm, arm.pose.bones[foot_ctrl], R_foot_fk)
@@ -699,8 +785,8 @@ def _solve_unarmed_hand_ik(
 
     L1 = (mw @ arm.data.bones[u_def].tail_local - mw @ arm.data.bones[u_def].head_local).length
     L2 = (mw @ arm.data.bones[f_def].tail_local - mw @ arm.data.bones[f_def].head_local).length
-    max_reach = (L1 + L2) * 0.985
-    min_reach = abs(L1 - L2) + 0.055
+    max_reach = (L1 + L2) * ARM_IK_MAX_REACH_RATIO
+    min_reach = abs(L1 - L2) + ARM_IK_MIN_REACH_MARGIN_M
 
     for _ in range(3):
         bpy.context.view_layer.update()
@@ -709,12 +795,12 @@ def _solve_unarmed_hand_ik(
 
         # Gentle torso cylinder clearance on wrist target
         wt = wrist_target_w.copy()
-        if 0.72 <= wt.z <= 1.48:
+        if ARM_TORSO_CLEARANCE_Z_MIN_M <= wt.z <= ARM_TORSO_CLEARANCE_Z_MAX_M:
             dx = wt.x - C_chest.x
             dy = wt.y - C_chest.y
             r_xy = math.hypot(dx, dy)
-            min_r = 0.22
-            if 1e-4 < r_xy < min_r:
+            min_r = ARM_WRIST_TORSO_MIN_R_M
+            if EPS_NORM < r_xy < min_r:
                 scale = min_r / r_xy
                 wt.x = C_chest.x + dx * scale
                 wt.y = C_chest.y + dy * scale
@@ -722,14 +808,14 @@ def _solve_unarmed_hand_ik(
         to_w = wt - S
         dist = to_w.length
         d_c = max(min_reach, min(max_reach, dist))
-        dir_sw = to_w.normalized() if dist > 1e-5 else Vector((0.0, -1.0, 0.0))
+        dir_sw = to_w.normalized() if dist > EPS_DIST else Vector((0.0, -1.0, 0.0))
         W_c = S + dir_sw * d_c
 
         cos_a = max(-1.0, min(1.0, (L1 * L1 + d_c * d_c - L2 * L2) / (2.0 * L1 * d_c)))
         sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
         bp = elbow_pole_w - dir_sw * elbow_pole_w.dot(dir_sw)
-        if bp.length < 1e-4:
-            bp = Vector((+1.0 if side == "L" else -1.0, +0.4, -0.6))
+        if bp.length < EPS_NORM:
+            bp = Vector((+1.0 if side == "L" else -1.0, ARM_FALLBACK_POLE_Y, ARM_FALLBACK_POLE_Z))
             bp = bp - dir_sw * bp.dot(dir_sw)
         bp.normalize()
 
@@ -796,12 +882,12 @@ def _apply_seamless_loop_blend(
             diff = wrap_angle_diff_rad(v0, v_end)
         else:
             diff = v0 - v_end
-        if abs(diff) < 1e-6:
+        if abs(diff) < EPS_QUAT:
             continue
         for k in range(bf + 1):
             idx = n - 1 - (bf - k)
             u = k / float(bf)
-            w = u * u * (3.0 - 2.0 * u)
+            w = u * u * (SMOOTHSTEP_COEFF - 2.0 * u)
             kps[idx].co.y = kps[idx].co.y + diff * w
         fc.update()
 
@@ -823,7 +909,7 @@ def _set_action_linear_interpolation(act) -> None:
 def evaluate_fbx_action(
     arm,
     action_name: str,
-    cfg: dict,
+    cfg: cs.FbxActionRecipe | Mapping[str, Any],
     rig_profile: cs.RigProfile,
     sole_offsets: dict,
     grip_r: dict | None,
@@ -834,6 +920,18 @@ def evaluate_fbx_action(
     act = bpy.data.actions.get(action_name)
     if act is None:
         raise ValueError(f"Action {action_name!r} not found in bpy.data.actions")
+    if isinstance(cfg, cs.FbxActionRecipe):
+        arm_mode_v = cfg.arm_mode
+        carry_hand_v = cfg.carry_hand
+        finger_mode_v = cfg.finger_mode
+        root_motion_v = cfg.root_motion
+        foot_ik_v = cfg.foot_ik
+    else:
+        arm_mode_v = cfg["arm_mode"]
+        carry_hand_v = cfg["carry_hand"]
+        finger_mode_v = cfg["finger_mode"]
+        root_motion_v = cfg["root_motion"]
+        foot_ik_v = cfg["foot_ik"]
 
     mw = arm.matrix_world
     root_def = rig_profile.resolve_def_bone("root")
@@ -848,7 +946,7 @@ def evaluate_fbx_action(
     f1 = int(round(act.frame_range[1]))
     frames = list(range(f0, f1 + 1))
 
-    min_sole_cm = 999.0
+    min_sole_cm = SENTINEL_SOLE_CM
     max_wb = {"R": None, "L": None}
     max_tw = {"R": None, "L": None}
     max_ge = {"R": None, "L": None}
@@ -865,7 +963,7 @@ def evaluate_fbx_action(
         "L": (grip_l["R_hand_to_forearm_rest"] if grip_l else _compute_hand_to_forearm_rest(arm, "L", rig_profile)),
     }
 
-    has_weapon = weapon_def in arm.pose.bones and cfg["arm_mode"] in ("weapon-carry", "weapon-2hand")
+    has_weapon = weapon_def in arm.pose.bones and arm_mode_v in ("weapon-carry", "weapon-2hand")
     distinct_root_hips = (root_def in arm.pose.bones) and (hips_def in arm.pose.bones) and (root_def != hips_def)
 
     for fr in frames:
@@ -873,8 +971,8 @@ def evaluate_fbx_action(
         bpy.context.view_layer.update()
 
         if foot_l_def in arm.pose.bones and foot_r_def in arm.pose.bones:
-            zl = ((mw @ arm.pose.bones[foot_l_def].head).z - sole_offsets.get("L", 0.08)) * 100.0
-            zr = ((mw @ arm.pose.bones[foot_r_def].head).z - sole_offsets.get("R", 0.08)) * 100.0
+            zl = ((mw @ arm.pose.bones[foot_l_def].head).z - sole_offsets.get("L", FALLBACK_SOLE_OFFSET_M)) * METERS_TO_CM
+            zr = ((mw @ arm.pose.bones[foot_r_def].head).z - sole_offsets.get("R", FALLBACK_SOLE_OFFSET_M)) * METERS_TO_CM
             min_sole_cm = min(min_sole_cm, zl, zr)
 
         if root_def in arm.pose.bones:
@@ -899,14 +997,14 @@ def evaluate_fbx_action(
                 max_wb[side] = wb if max_wb[side] is None else max(max_wb[side], wb)
                 max_tw[side] = tw if max_tw[side] is None else max(max_tw[side], tw)
                 measure_side_weapon = has_weapon and gd is not None and (
-                    cfg["arm_mode"] == "weapon-2hand" or cfg["carry_hand"] == side
+                    arm_mode_v == "weapon-2hand" or carry_hand_v == side
                 )
                 if measure_side_weapon:
                     wm = mw @ arm.pose.bones[weapon_def].matrix
                     w0 = wm.translation
                     s_ax = (wm.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
                     g_w = (mw @ arm.pose.bones[h_def].matrix) @ gd["grip_ctr_loc"]
-                    ge = ((g_w - w0) - s_ax * (g_w - w0).dot(s_ax)).length * 100.0
+                    ge = ((g_w - w0) - s_ax * (g_w - w0).dot(s_ax)).length * METERS_TO_CM
                     max_ge[side] = ge if max_ge[side] is None else max(max_ge[side], ge)
 
         for fbn in finger_ctrls:
@@ -935,12 +1033,12 @@ def evaluate_fbx_action(
         "action": action_name,
         "frames": [f0, f1],
         "fps": bpy.context.scene.render.fps / bpy.context.scene.render.fps_base,
-        "arm_mode": cfg["arm_mode"],
-        "finger_mode": cfg["finger_mode"],
-        "root_motion": cfg["root_motion"],
-        "foot_ik": cfg["foot_ik"],
+        "arm_mode": arm_mode_v,
+        "finger_mode": finger_mode_v,
+        "root_motion": root_motion_v,
+        "foot_ik": foot_ik_v,
         "metrics": {
-            "min_sole_cm": round(min_sole_cm, 2) if min_sole_cm < 900.0 else None,
+            "min_sole_cm": round(min_sole_cm, 2) if min_sole_cm < VALID_SOLE_SENTINEL_CM else None,
             "max_wb_R_deg": round(max_wb["R"], 1) if max_wb["R"] is not None else None,
             "max_wb_L_deg": round(max_wb["L"], 1) if max_wb["L"] is not None else None,
             "max_tw_R_deg": round(max_tw["R"], 1) if max_tw["R"] is not None else None,
@@ -958,31 +1056,38 @@ def evaluate_fbx_action(
 
 def retarget_fbx_action(
     arm,
-    cfg: dict,
+    cfg: cs.FbxActionRecipe | Mapping[str, Any],
     rig_profile: cs.RigProfile | Mapping[str, Any],
-    source_profile: dict,
+    source_profile: cs.SourceProfile | Mapping[str, Any],
     sole_offsets: dict,
     grip_r: dict | None,
     grip_l: dict | None,
     *,
     registry: strat.StrategyRegistry | None = None,
 ) -> tuple[object, dict]:
-    """Import an FBX clip and retarget it onto `arm` according to `cfg`, profiles, and `StrategyRegistry`."""
+    """Import an FBX clip and retarget it onto `arm` according to typed `FbxActionRecipe`, profiles, and `StrategyRegistry`."""
     bpy, Vector, Matrix, Euler, Quaternion, base = _import_blender_deps()
     reg = registry if registry is not None else strat.create_default_registry()
-    cfg = validate_clip_config(cfg, registry=reg)
+    recipe = (
+        cfg
+        if isinstance(cfg, cs.FbxActionRecipe)
+        else strat.parse_action_recipe(cfg, solver="fbx", registry=reg)
+    )
+    assert isinstance(recipe, cs.FbxActionRecipe)
+    cfg_dict = recipe.to_dict()
     rig_profile = strat.validate_rig_profile_contract(rig_profile)
+    src_profile = cs.coerce_source_profile(source_profile)
     weapon_spec = rig_profile.weapon_spec
-    fbx_path = os.path.abspath(str(cfg["fbx"]))
+    fbx_path = os.path.abspath(recipe.fbx)
     if not os.path.isfile(fbx_path):
         raise FileNotFoundError(f"FBX file not found: {fbx_path}")
 
-    action_name = str(cfg["action"])
-    fps_out = float(cfg["fps_out"])
-    arm_mode = cfg["arm_mode"]
-    finger_mode = cfg["finger_mode"]
-    root_motion = cfg["root_motion"]
-    foot_ik = cfg["foot_ik"]
+    action_name = recipe.action
+    fps_out = recipe.fps_out
+    arm_mode = recipe.arm_mode
+    finger_mode = recipe.finger_mode
+    root_motion = recipe.root_motion
+    foot_ik = recipe.foot_ik
 
     avail_dst = [b.name for b in arm.pose.bones]
     root_ctrl = resolve_target_ctrl_bone("root", rig_profile, avail_dst)
@@ -1032,7 +1137,7 @@ def retarget_fbx_action(
             automatic_bone_orientation=False,
             ignore_leaf_bones=True,
         )
-        src_fps = float(scene.render.fps) / max(float(scene.render.fps_base), 1e-6)
+        src_fps = float(scene.render.fps) / max(float(scene.render.fps_base), EPS_QUAT)
         scene.render.fps = int(round(fps_out))
         scene.render.fps_base = 1.0
 
@@ -1052,12 +1157,12 @@ def retarget_fbx_action(
             raise RuntimeError(f"Imported FBX contains no animation action: {fbx_path}")
 
         src_f0_raw, src_f1_raw = float(src_act.frame_range[0]), float(src_act.frame_range[1])
-        src_f0 = float(cfg.get("f_start", src_f0_raw))
-        src_f1 = float(cfg.get("f_end", src_f1_raw))
-        if "t_start" in cfg:
-            src_f0 = src_f0_raw + float(cfg["t_start"]) * src_fps
-        if "t_end" in cfg:
-            src_f1 = src_f0_raw + float(cfg["t_end"]) * src_fps
+        src_f0 = float(recipe.f_start) if recipe.f_start is not None else src_f0_raw
+        src_f1 = float(recipe.f_end) if recipe.f_end is not None else src_f1_raw
+        if recipe.t_start is not None:
+            src_f0 = src_f0_raw + recipe.t_start * src_fps
+        if recipe.t_end is not None:
+            src_f1 = src_f0_raw + recipe.t_end * src_fps
         src_f0 = max(src_f0_raw, min(src_f1_raw, src_f0))
         src_f1 = max(src_f0, min(src_f1_raw, src_f1))
 
@@ -1066,8 +1171,8 @@ def retarget_fbx_action(
             src_f1,
             src_fps=src_fps,
             fps_out=fps_out,
-            target_frames=cfg.get("target_frames"),
-            timing_knots=cfg.get("timing_knots"),
+            target_frames=recipe.target_frames,
+            timing_knots=recipe.timing_knots,
         )
         T = len(sample_times)
 
@@ -1075,21 +1180,19 @@ def retarget_fbx_action(
         src_bone_names = [b.name for b in src_arm.data.bones]
         resolved = resolve_source_bones(
             src_bone_names,
-            source_profile,
+            src_profile,
             include_fingers=(finger_mode == "retarget"),
         )
         if resolved["missing_required"]:
             raise RuntimeError(
-                f"FBX {fbx_path} missing required bones for profile {source_profile['name']!r}: "
-                f"{resolved['missing_required']} (available sample: {src_bone_names[:12]})"
+                f"FBX {fbx_path} missing required bones for profile {src_profile.name!r}: "
+                f"{resolved['missing_required']} (available sample: {src_bone_names[:SAMPLE_BONE_PREVIEW_COUNT]})"
             )
 
-        clavicle_mode = str(cfg["clavicle_mode"])
-        clavicle_gain = float(cfg.get("clavicle_gain", strat.DEFAULT_CLAVICLE_GAIN))
-        clavicle_elev_limits = tuple(cfg.get("clavicle_elev_limits_deg", strat.DEFAULT_CLAVICLE_ELEV_LIMITS_DEG))
-        clavicle_protract_limits = tuple(
-            cfg.get("clavicle_protract_limits_deg", strat.DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG)
-        )
+        clavicle_mode = recipe.clavicle.mode
+        clavicle_gain = recipe.clavicle.gain
+        clavicle_elev_limits = recipe.clavicle.elev_limits_deg
+        clavicle_protract_limits = recipe.clavicle.protract_limits_deg
         clav_ctrl = strat.resolve_clavicle_ctrl_bones(rig_profile)
         clav_auto = strat.resolve_clavicle_auto_bones(rig_profile)
         clavicle_canonical_joints = frozenset({"clavicle.L", "clavicle.R"})
@@ -1132,8 +1235,8 @@ def retarget_fbx_action(
         R_smw = smw.to_3x3()
         R_dmw = dmw.to_3x3()
 
-        if cfg.get("yaw_deg") is not None:
-            yaw_deg = float(cfg["yaw_deg"])
+        if recipe.yaw_deg is not None:
+            yaw_deg = recipe.yaw_deg
         else:
             f_foot = resolved["facing"].get("foot")
             f_toe = resolved["facing"].get("toe")
@@ -1153,7 +1256,7 @@ def retarget_fbx_action(
             p_sl_rest = smw @ src_arm.data.bones[resolved["body"]["upper_arm.L"]].head_local
             p_sr_rest = smw @ src_arm.data.bones[resolved["body"]["upper_arm.R"]].head_local
             v_lr_xy = (p_sl_rest.x - p_sr_rest.x, p_sl_rest.y - p_sr_rest.y)
-            if math.hypot(v_lr_xy[0], v_lr_xy[1]) > 1e-5:
+            if math.hypot(v_lr_xy[0], v_lr_xy[1]) > EPS_DIST:
                 src_canon_yaw_deg = compute_facing_yaw_deg(v_lr_xy, (1.0, 0.0), snap_cardinal=False)
             else:
                 f_foot = resolved["facing"].get("foot")
@@ -1188,7 +1291,7 @@ def retarget_fbx_action(
         dst_foot_l_def = rig_profile.resolve_def_bone("foot.L")
         dst_hips_z = (dmw @ arm.data.bones[dst_hips_def].head_local).z
         dst_ank_z = (dmw @ arm.data.bones[dst_foot_l_def].head_local).z
-        leg_ratio = (dst_hips_z - dst_ank_z) / max(src_hips_z - src_ank_z, 0.25)
+        leg_ratio = (dst_hips_z - dst_ank_z) / max(src_hips_z - src_ank_z, MIN_SOURCE_LEG_SPAN_M)
 
         src_arm_len = {}
         dst_arm_len = {}
@@ -1199,7 +1302,7 @@ def retarget_fbx_action(
             p_s = smw @ src_arm.data.bones[su].head_local
             p_e = smw @ src_arm.data.bones[sf].head_local
             p_w = smw @ src_arm.data.bones[sh].head_local
-            src_arm_len[side] = max((p_e - p_s).length + (p_w - p_e).length, 0.20)
+            src_arm_len[side] = max((p_e - p_s).length + (p_w - p_e).length, MIN_SOURCE_ARM_LEN_M)
             du = rig_profile.resolve_def_bone(f"upper_arm.{side}")
             df = rig_profile.resolve_def_bone(f"forearm.{side}")
             dst_arm_len[side] = (
@@ -1208,7 +1311,7 @@ def retarget_fbx_action(
             )
 
         # Compute exact rest-pose alignment matrices M_align[ckey] = R_sr.T @ R_ax.T @ R_dr
-        axial_keys = set(source_profile.get("axial_align_keys", []))
+        axial_keys = set(src_profile.axial_align_keys)
         M_align: dict[str, object] = {}
         R_hand_align_np: dict[str, np.ndarray] = {}
         for ckey, s_bn, d_bn in body_pairs:
@@ -1300,7 +1403,7 @@ def retarget_fbx_action(
         root_disp_arr, hips_local_arr = compute_root_motion_split(
             raw_hips_disp,
             mode=root_motion,
-            xy_scale=float(cfg["root_xy_scale"]),
+            xy_scale=recipe.root_xy_scale,
         )
 
         # Pass 1: Apply FK body poses on target rig to measure floor offset, foot contacts, and weapon-2hand wrists
@@ -1315,7 +1418,7 @@ def retarget_fbx_action(
         root_rest_rot = (dmw @ arm.data.bones[root_ctrl].matrix_local).to_3x3() if root_ctrl else Matrix.Identity(3)
         foot_l_def = rig_profile.resolve_def_bone("foot.L")
         foot_r_def = rig_profile.resolve_def_bone("foot.R")
-        floor_z = float(cfg["floor_z"])
+        floor_z = recipe.floor_z
 
         ankle_l_p1 = np.zeros((T, 3), dtype=np.float64)
         ankle_r_p1 = np.zeros((T, 3), dtype=np.float64)
@@ -1350,8 +1453,8 @@ def retarget_fbx_action(
             ar = (dmw @ arm.pose.bones[foot_r_def].head).copy()
             ankle_l_p1[t] = (al.x, al.y, al.z)
             ankle_r_p1[t] = (ar.x, ar.y, ar.z)
-            sole_l_p1[t] = al.z - sole_offsets.get("L", 0.08)
-            sole_r_p1[t] = ar.z - sole_offsets.get("R", 0.08)
+            sole_l_p1[t] = al.z - sole_offsets.get("L", FALLBACK_SOLE_OFFSET_M)
+            sole_r_p1[t] = ar.z - sole_offsets.get("R", FALLBACK_SOLE_OFFSET_M)
             p1_arms.append(
                 {
                     "C_ch": (dmw @ arm.pose.bones[rig_profile.resolve_def_bone("chest")].head).copy(),
@@ -1366,7 +1469,7 @@ def retarget_fbx_action(
 
         # Ground baseline offset so stance soles sit cleanly at floor_z
         min_soles = np.minimum(sole_l_p1, sole_r_p1)
-        dz_gnd = floor_z - float(np.percentile(min_soles, 10))
+        dz_gnd = floor_z - float(np.percentile(min_soles, SOLE_Z_GROUND_PERCENTILE))
         sole_l_gnd = sole_l_p1 + dz_gnd
         sole_r_gnd = sole_r_p1 + dz_gnd
         ankle_l_gnd = ankle_l_p1.copy()
@@ -1382,26 +1485,26 @@ def retarget_fbx_action(
                 ankle_l_gnd,
                 sole_l_gnd,
                 fps=fps_out,
-                height_thresh_m=float(cfg["plant_height_thresh_m"]),
-                speed_thresh_mps=float(cfg["plant_speed_thresh_mps"]),
-                min_plant_frames=int(cfg["plant_min_frames"]),
-                blend_frames=int(cfg["plant_blend_frames"]),
+                height_thresh_m=recipe.plant_height_thresh_m,
+                speed_thresh_mps=recipe.plant_speed_thresh_mps,
+                min_plant_frames=recipe.plant_min_frames,
+                blend_frames=recipe.plant_blend_frames,
             )
             plant_xy["R"], plant_w["R"] = compute_foot_plant_xy_targets(
                 ankle_r_gnd,
                 sole_r_gnd,
                 fps=fps_out,
-                height_thresh_m=float(cfg["plant_height_thresh_m"]),
-                speed_thresh_mps=float(cfg["plant_speed_thresh_mps"]),
-                min_plant_frames=int(cfg["plant_min_frames"]),
-                blend_frames=int(cfg["plant_blend_frames"]),
+                height_thresh_m=recipe.plant_height_thresh_m,
+                speed_thresh_mps=recipe.plant_speed_thresh_mps,
+                min_plant_frames=recipe.plant_min_frames,
+                blend_frames=recipe.plant_blend_frames,
             )
 
         # Precompute WeaponTrajectoryPlan via shared StrategyRegistry for weapon-2hand mode
-        front_hand = cfg["front_hand"]
+        front_hand = recipe.front_hand
         plan: strat.WeaponTrajectoryPlan | None = None
-        r_gs = float(cfg.get("r_grip_sign", +1.0))
-        l_gs = float(cfg.get("l_grip_sign", -1.0))
+        r_gs = recipe.resolve_r_grip_sign()
+        l_gs = recipe.resolve_l_grip_sign()
         if arm_mode == "weapon-2hand":
             kin_in = strat.BodyKinematicsInput(
                 C_ch=np.array([tuple(pa["C_ch"]) for pa in p1_arms], dtype=np.float64),
@@ -1412,21 +1515,21 @@ def retarget_fbx_action(
                 E_r=np.array([tuple(pa["E_r"]) for pa in p1_arms], dtype=np.float64),
                 W_r=np.array([tuple(pa["W_r"]) for pa in p1_arms], dtype=np.float64),
             )
-            strategy_fn = reg.get_weapon_strategy(cfg["weapon_strategy"])
-            plan = strategy_fn(kin_in, cfg, weapon_spec)
-            strat.validate_weapon_trajectory_plan(plan, T, strategy_name=cfg["weapon_strategy"])
-            strat.apply_recipe_plan_overrides(plan, cfg)
+            strategy_fn = reg.get_weapon_strategy(recipe.weapon_strategy)
+            plan = strategy_fn(kin_in, cfg_dict, weapon_spec)
+            strat.validate_weapon_trajectory_plan(plan, T, strategy_name=recipe.weapon_strategy)
+            strat.apply_recipe_plan_overrides(plan, cfg_dict)
 
             # Optional parametric body-yaw override (e.g. parametric_arc strategy)
             if plan.body_yaws_rad is not None:
-                pelvis_share = float(plan.defaults.get("pelvis_share", 0.45))
+                pelvis_share = float(plan.defaults.get("pelvis_share", recipe.resolve_pelvis_share()))
                 for t in range(T):
                     by = float(plan.body_yaws_rad[t])
                     Rp = Matrix.Rotation(by * pelvis_share, 3, "Z")
                     sp = by * (1.0 - pelvis_share)
-                    Rs1 = Matrix.Rotation(sp * 0.30, 3, "Z")
-                    Rs2 = Matrix.Rotation(sp * 0.35, 3, "Z")
-                    Rs3 = Matrix.Rotation(sp * 0.35, 3, "Z")
+                    Rs1 = Matrix.Rotation(sp * PARAM_ARC_SPINE1_SHARE, 3, "Z")
+                    Rs2 = Matrix.Rotation(sp * PARAM_ARC_SPINE2_SHARE, 3, "Z")
+                    Rs3 = Matrix.Rotation(sp * PARAM_ARC_SPINE3_SHARE, 3, "Z")
                     brots = dict(sampled_frames[t]["body_rots"])
                     if "hips" in brots:
                         brots["hips"] = Rp @ brots["hips"]
@@ -1441,11 +1544,10 @@ def retarget_fbx_action(
                     sampled_frames[t]["body_rots"] = brots
 
             # Auto-vote optimal Yin-Yang grip signs using Pass-2 target geometry if not explicitly set
-            if "r_grip_sign" not in cfg or "l_grip_sign" not in cfg:
-                sample_ts = np.linspace(0, T - 1, min(7, T), dtype=int)
-                arc_cfg = cfg.get("weapon_arc") or {}
-                for side, gd in (("R", grip_r), ("L", grip_l)):
-                    if f"{side.lower()}_grip_sign" in cfg or gd is None:
+            if recipe.r_grip_sign is None or recipe.l_grip_sign is None:
+                sample_ts = np.linspace(0, T - 1, min(GRIP_VOTE_SAMPLE_COUNT, T), dtype=int)
+                for side, gd, explicit_gs in (("R", grip_r, recipe.r_grip_sign), ("L", grip_l, recipe.l_grip_sign)):
+                    if explicit_gs is not None or gd is None:
                         continue
                     scores = {}
                     for gs in (+1.0, -1.0):
@@ -1455,7 +1557,11 @@ def retarget_fbx_action(
                             pa = p1_arms[ti]
                             sdir = Vector(plan.dirs[ti]).normalized()
                             pole = Vector(plan.poles_r[ti] if side == "R" else plan.poles_l[ti])
-                            pole = pole.normalized() if pole.length > 1e-4 else Vector((-1.0 if side == "R" else 1.0, 0.3, -0.7)).normalized()
+                            pole = (
+                                pole.normalized()
+                                if pole.length > EPS_NORM
+                                else Vector((-1.0 if side == "R" else 1.0, GRIP_VOTE_POLE_Y, GRIP_VOTE_POLE_Z)).normalized()
+                            )
                             c_ch = pa["C_ch"]
                             S = pa[f"S_{side.lower()}"]
                             if plan.body_yaws_rad is not None:
@@ -1464,14 +1570,14 @@ def retarget_fbx_action(
                             if plan.anchor_mode in ("chest_arc", "chest_guard"):
                                 cf = Vector(plan.chest_fwds[ti]).normalized()
                                 r_d = (
-                                    float(cfg.get("arc_radius", arc_cfg.get("arc_radius", plan.defaults.get("arc_radius", 0.41))))
+                                    recipe.resolve_arc_radius(plan.defaults)
                                     if plan.anchor_mode == "chest_arc"
-                                    else float(cfg.get("guard_dist_m", plan.defaults.get("guard_dist_m", 0.33)))
+                                    else recipe.resolve_guard_dist_m(plan.defaults)
                                 )
                                 grip_mid = Vector((c_ch.x + cf.x * r_d, c_ch.y + cf.y * r_d, c_ch.z))
                                 sep_t = float(plan.seps[ti])
                                 W = (grip_mid + sdir * (sep_t * 0.5)) if side == front_hand else (grip_mid - sdir * (sep_t * 0.5))
-                                E = S.lerp(W, 0.5) + pole * 0.15
+                                E = S.lerp(W, 0.5) + pole * GRIP_VOTE_ELBOW_OFFSET_M
                             else:
                                 E = pa[f"E_{side.lower()}"]
                                 W = pa[f"W_{side.lower()}"]
@@ -1479,16 +1585,20 @@ def retarget_fbx_action(
                                     E = c_ch + R_by @ (E - c_ch)
                                     W = c_ch + R_by @ (W - c_ch)
                             _, R_f_w = base.build_v2_arm_frames(S, E, W, pole)
-                            ref = Vector((0, 0, 1)) if abs(sdir.z) < 0.9 else Vector((1, 0, 0))
+                            ref = Vector((0, 0, 1)) if abs(sdir.z) < GRIP_VOTE_UP_REF_Z_THRESH else Vector((1, 0, 0))
                             u = (ref - sdir * ref.dot(sdir)).normalized()
                             v = sdir.cross(u).normalized()
-                            best_c = 1e9
-                            for k in range(16):
-                                phi = k * math.pi / 8.0
+                            best_c = SENTINEL_COST
+                            for k in range(GRIP_VOTE_PALM_SAMPLES):
+                                phi = k * (2.0 * math.pi / float(GRIP_VOTE_PALM_SAMPLES))
                                 pc = (u * math.cos(phi) + v * math.sin(phi)).normalized()
                                 Rh = base.build_explicit_grip_hand_rot(sdir, gs, pc, gd)
                                 wb, tw = base.decompose_forearm_hand_angles(R_f_w, Rh, gd["R_hand_to_forearm_rest"])
-                                c = wb * 5.0 + tw * 0.15 + max(0.0, tw - 95.0) * 6.0
+                                c = (
+                                    wb * GRIP_VOTE_WRIST_BEND_WEIGHT
+                                    + tw * GRIP_VOTE_TWIST_LINEAR_WEIGHT
+                                    + max(0.0, tw - cs.DEFAULT_TW_FREE_DEG_NO_OBS) * GRIP_VOTE_TWIST_EXCESS_WEIGHT
+                                )
                                 if c < best_c:
                                     best_c = c
                             tot += best_c
@@ -1528,20 +1638,20 @@ def retarget_fbx_action(
                 ctrl_names.append(f_bn)
 
         solver_state = strat.FrameSolverState()
-        posture_mods = list(cfg["posture_modifiers"])
+        posture_mods = list(recipe.posture_modifiers)
         posture_set = set(posture_mods)
         custom_posture_mods = [
             (m_name, reg.get_posture_modifier(m_name))
             for m_name in posture_mods
             if m_name not in strat.BUILTIN_POSTURE_MODIFIERS
         ]
-        carry_hand = cfg["carry_hand"]
-        carry_rail_pos = float(cfg["carry_rail_pos"])
-        carry_abduction_rad = math.radians(float(cfg["carry_abduction_deg"]))
-        carry_yaw_deg = cfg.get("carry_yaw_deg")
-        carry_pitch_deg = cfg.get("carry_pitch_deg")
-        carry_roll_deg = cfg.get("carry_roll_deg")
-        carry_min_lateral_m = cfg.get("carry_min_lateral_m")
+        carry_hand = recipe.carry_hand
+        carry_rail_pos = recipe.carry_rail_pos
+        carry_abduction_rad = math.radians(recipe.carry_abduction_deg)
+        carry_yaw_deg = recipe.carry_yaw_deg
+        carry_pitch_deg = recipe.carry_pitch_deg
+        carry_roll_deg = recipe.carry_roll_deg
+        carry_min_lateral_m = recipe.carry_min_lateral_m
         prev_carry_palms: dict = {}
 
         # Precompute smoothed horizontal pelvis heading across clip (invariant to bone rest roll;
@@ -1553,18 +1663,18 @@ def retarget_fbx_action(
             R_h_w = sampled_frames[ti]["body_rots"]["hips"] @ M_align["hips"]
             fwd_v = (R_h_w @ hips_rest_inv) @ Vector((0.0, -1.0, 0.0))
             n_xy = math.hypot(float(fwd_v.x), float(fwd_v.y))
-            if n_xy > 1e-4:
+            if n_xy > EPS_NORM:
                 raw_hdg[ti] = (float(fwd_v.x) / n_xy, float(fwd_v.y) / n_xy)
             else:
                 raw_hdg[ti] = (0.0, -1.0)
-        if T >= 5:
-            sig_h = 4.0
-            rad_h = int(math.ceil(3.0 * sig_h))
+        if T >= PELVIS_HEADING_MIN_FRAMES:
+            sig_h = PELVIS_HEADING_SMOOTH_SIGMA
+            rad_h = int(math.ceil(GAUSSIAN_TRUNCATE_SIGMA * sig_h))
             ks_h = np.arange(-rad_h, rad_h + 1, dtype=np.float64)
             ws_h = np.exp(-0.5 * (ks_h / sig_h) ** 2)
             ws_h /= ws_h.sum()
             sm_hdg = np.zeros_like(raw_hdg)
-            loop_h = bool(cfg.get("loop_seamless", False))
+            loop_h = recipe.loop_seamless
             per_h = max(1, T - 1)
             for ti in range(T):
                 acc = np.zeros(2, dtype=np.float64)
@@ -1572,17 +1682,21 @@ def retarget_fbx_action(
                     idx_i = (ti + int(k_i)) % per_h if loop_h else max(0, min(T - 1, ti + int(k_i)))
                     acc += w_i * raw_hdg[idx_i]
                 n_a = float(np.linalg.norm(acc))
-                sm_hdg[ti] = (acc / n_a) if n_a > 1e-4 else raw_hdg[ti]
+                sm_hdg[ti] = (acc / n_a) if n_a > EPS_NORM else raw_hdg[ti]
             if loop_h:
                 sm_hdg[-1] = sm_hdg[0]
             pelvis_headings = sm_hdg
         else:
             pelvis_headings = raw_hdg
-        max_wb_deg = float(cfg["max_wrist_bend_deg"])
-        s_r_rail = float(cfg["s_r_rail"])
+        max_wb_deg = recipe.max_wrist_bend_deg
+        s_r_rail = recipe.resolve_s_r_rail()
         half_w_len = weapon_spec.half_length_m if weapon_spec.enabled else 0.0
         chest_def_bn = rig_profile.resolve_def_bone("chest")
-        default_chest_z = (dmw @ arm.data.bones[chest_def_bn].head_local).z if chest_def_bn in arm.data.bones else hips_rest_w.z + 0.09
+        default_chest_z = (
+            (dmw @ arm.data.bones[chest_def_bn].head_local).z
+            if chest_def_bn in arm.data.bones
+            else hips_rest_w.z + FALLBACK_CHEST_ABOVE_HIPS_M
+        )
         w_mid_z_ref = float(np.mean([0.5 * (pa["W_r"].z + pa["W_l"].z) + dz_gnd for pa in p1_arms])) if p1_arms else default_chest_z
         upper_arm_ctrls = {
             side: resolve_target_ctrl_bone(f"upper_arm.{side}", rig_profile, avail_dst) or f"CTRL-upper_arm.{side}"
@@ -1623,15 +1737,15 @@ def retarget_fbx_action(
             # Foot IK: none / ground / plant-lock
             hip_drop = 0.0
             if foot_ik == "ground":
-                if bool(cfg["plant_both_feet"]):
+                if recipe.plant_both_feet:
                     for side, fdef in (("L", foot_l_def), ("R", foot_r_def)):
                         cur_a = (dmw @ arm.pose.bones[fdef].head).copy()
-                        tgt_a = Vector((cur_a.x, cur_a.y, sole_offsets.get(side, 0.08) + floor_z))
+                        tgt_a = Vector((cur_a.x, cur_a.y, sole_offsets.get(side, FALLBACK_SOLE_OFFSET_M) + floor_z))
                         _solve_single_foot_2bone_ik(arm, side, tgt_a, 1.0, rig_profile, bpy, Vector, Matrix, base)
                 else:
                     for side, fdef in (("L", foot_l_def), ("R", foot_r_def)):
                         cur_a = (dmw @ arm.pose.bones[fdef].head).copy()
-                        min_a_z = sole_offsets.get(side, 0.08) + floor_z
+                        min_a_z = sole_offsets.get(side, FALLBACK_SOLE_OFFSET_M) + floor_z
                         if cur_a.z < min_a_z:
                             tgt_a = Vector((cur_a.x, cur_a.y, min_a_z))
                             _solve_single_foot_2bone_ik(arm, side, tgt_a, 1.0, rig_profile, bpy, Vector, Matrix, base)
@@ -1639,8 +1753,8 @@ def retarget_fbx_action(
                 for side, fdef in (("L", foot_l_def), ("R", foot_r_def)):
                     w_p = float(plant_w[side][t])
                     cur_a = (dmw @ arm.pose.bones[fdef].head).copy()
-                    min_a_z = sole_offsets.get(side, 0.08) + floor_z
-                    if w_p > 1e-4:
+                    min_a_z = sole_offsets.get(side, FALLBACK_SOLE_OFFSET_M) + floor_z
+                    if w_p > EPS_NORM:
                         px, py = float(plant_xy[side][t, 0]), float(plant_xy[side][t, 1])
                         tgt_x = cur_a.x * (1.0 - w_p) + px * w_p
                         tgt_y = cur_a.y * (1.0 - w_p) + py * w_p
@@ -1651,16 +1765,24 @@ def retarget_fbx_action(
                         )
                     elif cur_a.z < min_a_z:
                         _solve_single_foot_2bone_ik(
-                            arm, side, Vector((cur_a.x, cur_a.y, min_a_z)), 0.85, rig_profile, bpy, Vector, Matrix, base
+                            arm,
+                            side,
+                            Vector((cur_a.x, cur_a.y, min_a_z)),
+                            FOOT_FALLBACK_FLATTEN_WEIGHT,
+                            rig_profile,
+                            bpy,
+                            Vector,
+                            Matrix,
+                            base,
                         )
 
             # Posture modifiers (pre-arm)
             if "head_forward_gaze" in posture_set:
                 _apply_head_forward_gaze_fbx(
-                    arm, rig_profile, avail_dst, float(cfg.get("head_forward_weight", 0.85)), bpy, Vector, Matrix, base
+                    arm, rig_profile, avail_dst, recipe.head_forward_weight, bpy, Vector, Matrix, base
                 )
             for _m_name, m_fn in custom_posture_mods:
-                m_fn(arm, {"frame": t, "total_frames": T, "cfg": cfg, "w_air": 0.0, "phase": "pre_arm"})
+                m_fn(arm, {"frame": t, "total_frames": T, "cfg": cfg_dict, "w_air": 0.0, "phase": "pre_arm"})
 
             # Arm Mode Solver (with shared clavicle_mode + auto-clavicle protection)
             saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "rig_auto" else []
@@ -1725,7 +1847,11 @@ def retarget_fbx_action(
                         dst_sh = (dmw @ arm.pose.bones[u_def].head).copy()
                         wrist_tgt = dst_sh + (s_wr - s_sh) * scale
                         pole = (s_el - s_sh.lerp(s_wr, 0.5))
-                        pole = pole.normalized() if pole.length > 1e-4 else Vector((+1.0 if side == "L" else -1.0, 0.3, -0.7)).normalized()
+                        pole = (
+                            pole.normalized()
+                            if pole.length > EPS_NORM
+                            else Vector((+1.0 if side == "L" else -1.0, GRIP_VOTE_POLE_Y, GRIP_VOTE_POLE_Z)).normalized()
+                        )
                         R_hand_des = sf["body_rots"][f"hand.{side}"] @ M_align[f"hand.{side}"]
                         _solve_unarmed_hand_ik(
                             arm,
@@ -1771,10 +1897,10 @@ def retarget_fbx_action(
                     s_r_live = dmw @ arm.pose.bones[rig_profile.resolve_def_bone("upper_arm.R")].head
                     v_lr_live = s_l_live - s_r_live
                     cf_live = Vector((v_lr_live.x, v_lr_live.y, 0.0)).cross(Vector((0.0, 0.0, 1.0)))
-                    cf_live = cf_live.normalized() if cf_live.length > 1e-4 else Vector((0.0, -1.0, 0.0))
+                    cf_live = cf_live.normalized() if cf_live.length > EPS_NORM else Vector((0.0, -1.0, 0.0))
 
                     # Gentle outward abduction on carry shoulder around live torso forward so weapon clears thigh/hip
-                    if abs(carry_abduction_rad) > 1e-5:
+                    if abs(carry_abduction_rad) > EPS_DIST:
                         sgn_ab = +1.0 if carry_hand == "L" else -1.0
                         R_abd = Matrix.Rotation(carry_abduction_rad * sgn_ab, 3, cf_live)
                         R_u_cur = (dmw @ arm.pose.bones[u_def].matrix).to_3x3()
@@ -1807,7 +1933,7 @@ def retarget_fbx_action(
 
                         def _palm_from_basis(x_b: np.ndarray, _z_b: np.ndarray) -> np.ndarray:
                             p_v = -x_b if carry_hand == "R" else +x_b
-                            return p_v / max(float(np.linalg.norm(p_v)), 1e-8)
+                            return p_v / max(float(np.linalg.norm(p_v)), EPS_AXIS)
 
                         if guided_axis:
                             yaw_val = float(carry_yaw_deg or 0.0)
@@ -1831,8 +1957,12 @@ def retarget_fbx_action(
                             )
                             pref_palm_np = _palm_from_basis(x_st_np, z_st_np)
 
-                        carry_gs = float(cfg.get("r_grip_sign", 1.0) if carry_hand == "R" else cfg.get("l_grip_sign", 1.0))
-                        if cfg.get("carry_flip_axis", False):
+                        carry_gs = (
+                            (recipe.r_grip_sign if recipe.r_grip_sign is not None else 1.0)
+                            if carry_hand == "R"
+                            else (recipe.l_grip_sign if recipe.l_grip_sign is not None else 1.0)
+                        )
+                        if recipe.carry_flip_axis:
                             s_ax_np = -s_ax_np
                             carry_horiz_np = -carry_horiz_np
                             carry_gs = -carry_gs
@@ -1855,9 +1985,9 @@ def retarget_fbx_action(
                                 s_cur,
                                 carry_rail_pos,
                                 half_w_len,
-                                float(cfg.get("weapon_floor_z", 0.028)),
+                                recipe.weapon_floor_z,
                             )
-                            if float(np.linalg.norm(s_cl - s_cur)) <= 1e-6:
+                            if float(np.linalg.norm(s_cl - s_cur)) <= EPS_QUAT:
                                 return s_cur, x_cur, z_cur, p_cur, False
                             x_cl, s_cl_u, z_cl = strat.build_weapon_basis_with_roll(
                                 s_cl, roll_deg=roll_val, fallback_fwd=carry_horiz_np
@@ -1872,7 +2002,11 @@ def retarget_fbx_action(
                         x_st = Vector((float(x_st_np[0]), float(x_st_np[1]), float(x_st_np[2]))).normalized()
                         z_st = Vector((float(z_st_np[0]), float(z_st_np[1]), float(z_st_np[2]))).normalized()
                         pref_palm_w = Vector((float(pref_palm_np[0]), float(pref_palm_np[1]), float(pref_palm_np[2]))).normalized()
-                        pole_c = (side_out * 0.14 - heading_fwd * 0.96 - up_v * 0.24).normalized()
+                        pole_c = (
+                            side_out * CARRY_POLE_SIDE_WEIGHT
+                            - heading_fwd * CARRY_POLE_BACK_WEIGHT
+                            - up_v * CARRY_POLE_DOWN_WEIGHT
+                        ).normalized()
 
                         if f_bn:
                             arm.pose.bones[f_bn].rotation_euler.y = 0.0
@@ -1880,8 +2014,8 @@ def retarget_fbx_action(
                         # Lock palm orientation to pref_palm_w when carry_roll_deg is explicitly specified so the
                         # gripping hand and weapon roll rigidly together (0 deg weapon-in-fist slip); widen elbow
                         # swivel so forearm/elbow naturally accommodate blade-edge / palm roll.
-                        ik_swivel = 70 if explicit_roll else 26
-                        ik_palm_w = 40.0 if explicit_roll else 16.0
+                        ik_swivel = CARRY_IK_SWIVEL_ROLL_LOCK_DEG if explicit_roll else CARRY_IK_SWIVEL_FREE_DEG
+                        ik_palm_w = CARRY_IK_PALM_WEIGHT_ROLL_LOCK if explicit_roll else CARRY_IK_PALM_WEIGHT_FREE
 
                         def _solve_carry(tgt_w: Vector, sax_v: Vector, pref_p: Vector):
                             return base.solve_arm_on_staff_closed_loop(
@@ -1898,7 +2032,7 @@ def retarget_fbx_action(
                                 lock_palm=explicit_roll,
                                 max_swivel_deg=ik_swivel,
                                 palm_weight=ik_palm_w,
-                                tw_free_deg=110.0,
+                                tw_free_deg=CARRY_IK_TW_FREE_DEG,
                             )
 
                         # Smooth biomechanical wrist-guard in the sagittal (heading_fwd, up) plane — strictly
@@ -1909,19 +2043,14 @@ def retarget_fbx_action(
                         cand_tgt = grip_tgt_w + heading_fwd * prev_shift_h + up_v * prev_shift_z
                         palm_out, pole_out, wb_out, _ = _solve_carry(cand_tgt, s_ax, pref_palm_w)
                         best_sh, best_sz = prev_shift_h, prev_shift_z
-                        if wb_out > max_wb_deg or abs(prev_shift_h) > 1e-3 or abs(prev_shift_z) > 1e-3:
+                        if (
+                            wb_out > max_wb_deg
+                            or abs(prev_shift_h) > CARRY_SHIFT_TRIGGER_M
+                            or abs(prev_shift_z) > CARRY_SHIFT_TRIGGER_M
+                        ):
                             best_cand = (wb_out, math.hypot(prev_shift_h, prev_shift_z), prev_shift_h, prev_shift_z, palm_out, pole_out)
-                            cand_offsets = [
-                                (0.0, 0.0),
-                                (0.04, 0.0), (-0.04, 0.0), (0.08, 0.0), (-0.08, 0.0),
-                                (0.12, 0.0), (-0.12, 0.0), (0.16, 0.0), (0.20, 0.0), (0.26, 0.0),
-                                (0.0, 0.06), (0.0, 0.12),
-                                (0.0, -0.06), (0.0, -0.12), (0.0, -0.18),
-                                (0.08, -0.08), (0.16, -0.08), (0.08, -0.16), (0.16, -0.16),
-                                (-0.06, -0.10), (-0.10, -0.16), (0.08, 0.08), (-0.08, 0.08),
-                            ]
-                            for dh, dz in cand_offsets:
-                                if abs(dh - prev_shift_h) < 1e-4 and abs(dz - prev_shift_z) < 1e-4:
+                            for dh, dz in CARRY_WRIST_GUARD_CAND_OFFSETS_M:
+                                if abs(dh - prev_shift_h) < EPS_NORM and abs(dz - prev_shift_z) < EPS_NORM:
                                     continue
                                 p_t, pl_t, wb_t, _ = _solve_carry(
                                     grip_tgt_w + heading_fwd * dh + up_v * dz, s_ax, pref_palm_w
@@ -1935,8 +2064,14 @@ def retarget_fbx_action(
                                 elif (not cur_ok) and (not new_ok) and wb_t < best_cand[0]:
                                     best_cand = cand
                             if has_prev:
-                                best_sh = prev_shift_h + max(-0.06, min(0.06, best_cand[2] - prev_shift_h))
-                                best_sz = prev_shift_z + max(-0.06, min(0.06, best_cand[3] - prev_shift_z))
+                                best_sh = prev_shift_h + max(
+                                    -CARRY_WRIST_GUARD_MAX_STEP_M,
+                                    min(CARRY_WRIST_GUARD_MAX_STEP_M, best_cand[2] - prev_shift_h),
+                                )
+                                best_sz = prev_shift_z + max(
+                                    -CARRY_WRIST_GUARD_MAX_STEP_M,
+                                    min(CARRY_WRIST_GUARD_MAX_STEP_M, best_cand[3] - prev_shift_z),
+                                )
                             else:
                                 best_sh, best_sz = best_cand[2], best_cand[3]
                             final_tgt = grip_tgt_w + heading_fwd * best_sh + up_v * best_sz
@@ -1968,7 +2103,7 @@ def retarget_fbx_action(
                                 "true_palm_n_loc", gd_c["palm_n_loc"]
                             )
                             p_perp = live_palm_w - s_ax * live_palm_w.dot(s_ax)
-                            if p_perp.length > 1e-4:
+                            if p_perp.length > EPS_NORM:
                                 p_perp.normalize()
                                 x_st = (-p_perp if carry_hand == "R" else p_perp).normalized()
                                 z_st = x_st.cross(s_ax).normalized()
@@ -1989,7 +2124,7 @@ def retarget_fbx_action(
                         hm_live = dmw @ arm.pose.bones[h_def].matrix
                         grip_ctr_w = hm_live @ gd_c["grip_ctr_loc"]
                         s_ax = (hm_live.to_3x3() @ gd_c["staff_ax_loc"]).normalized()
-                        if cfg.get("carry_flip_axis", False):
+                        if recipe.carry_flip_axis:
                             s_ax = -s_ax
                         s_ax_np = np.array([s_ax.x, s_ax.y, s_ax.z], dtype=np.float64)
                         if "weapon_floor_clamp" in posture_set:
@@ -1998,7 +2133,7 @@ def retarget_fbx_action(
                                 s_ax_np,
                                 carry_rail_pos,
                                 half_w_len,
-                                float(cfg.get("weapon_floor_z", 0.028)),
+                                recipe.weapon_floor_z,
                             )
                         cf_np = np.array([cf_live.x, cf_live.y, 0.0], dtype=np.float64)
                         x_st_np, s_ax_np, z_st_np = strat.build_weapon_basis_with_roll(
@@ -2032,9 +2167,17 @@ def retarget_fbx_action(
                     sdir = Vector(plan.dirs[t]).normalized()
                     sep = float(plan.seps[t])
                     pole_r = Vector(plan.poles_r[t])
-                    pole_r = pole_r.normalized() if pole_r.length > 1e-4 else Vector((-0.6, 0.3, -0.7)).normalized()
+                    pole_r = (
+                        pole_r.normalized()
+                        if pole_r.length > EPS_NORM
+                        else Vector((-TWO_HAND_FALLBACK_POLE_X, TWO_HAND_FALLBACK_POLE_Y, TWO_HAND_FALLBACK_POLE_Z)).normalized()
+                    )
                     pole_l = Vector(plan.poles_l[t])
-                    pole_l = pole_l.normalized() if pole_l.length > 1e-4 else Vector((+0.6, 0.3, -0.7)).normalized()
+                    pole_l = (
+                        pole_l.normalized()
+                        if pole_l.length > EPS_NORM
+                        else Vector((+TWO_HAND_FALLBACK_POLE_X, TWO_HAND_FALLBACK_POLE_Y, TWO_HAND_FALLBACK_POLE_Z)).normalized()
+                    )
 
                     z_shift = Vector((0.0, 0.0, dz_gnd - hip_drop))
                     if plan.anchor_mode == "custom" and plan.custom_anchors is not None:
@@ -2042,42 +2185,40 @@ def retarget_fbx_action(
                     elif plan.anchor_mode == "chest_arc":
                         c_ch = (dmw @ arm.pose.bones[chest_def_bn].head).copy()
                         cf = Vector(plan.chest_fwds[t]).normalized()
-                        arc_cfg = cfg.get("weapon_arc") or {}
-                        arc_r = float(cfg.get("arc_radius", arc_cfg.get("arc_radius", plan.defaults.get("arc_radius", 0.41))))
+                        arc_r = recipe.resolve_arc_radius(plan.defaults)
                         w_mid_z = 0.5 * (pa["W_r"].z + pa["W_l"].z) + dz_gnd - hip_drop
-                        arc_z = float(cfg.get("arc_z", arc_cfg.get("arc_z", default_chest_z))) + r_off.z
-                        z_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.60)))
+                        arc_z = recipe.resolve_arc_z(default_chest_z) + r_off.z
+                        z_blend = recipe.resolve_plane_z_blend(plan.defaults, anchor_mode="chest_arc")
                         grip_mid = Vector((c_ch.x + cf.x * arc_r, c_ch.y + cf.y * arc_r, w_mid_z * (1.0 - z_blend) + arc_z * z_blend))
                         r_tgt = (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
                     elif plan.anchor_mode == "chest_guard":
                         c_ch = (dmw @ arm.pose.bones[chest_def_bn].head).copy()
                         cf = Vector(plan.chest_fwds[t]).normalized()
-                        guard_dist = float(cfg.get("guard_dist_m", plan.defaults.get("guard_dist_m", 0.33)))
-                        guard_z = float(cfg.get("guard_z_m", default_chest_z)) + r_off.z
+                        guard_dist = recipe.resolve_guard_dist_m(plan.defaults)
+                        guard_z = recipe.resolve_guard_z_m(default_chest_z) + r_off.z
                         breath_dz = (0.5 * (pa["W_r"].z + pa["W_l"].z) + dz_gnd) - w_mid_z_ref
-                        guard_x_off = float(cfg.get("guard_x_offset_m", 0.0))
+                        guard_x_off = recipe.resolve_guard_x_offset_m()
                         grip_mid = Vector((c_ch.x + cf.x * guard_dist + guard_x_off, c_ch.y + cf.y * guard_dist, guard_z + breath_dz))
                         r_tgt = (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
                     else:
                         is_midpoint = plan.anchor_mode != "wrist_r"
                         anchor = (pa["W_r"].lerp(pa["W_l"], 0.5) if is_midpoint else pa["W_r"]) + z_shift
-                        plane_z = cfg.get("plane_z")
-                        if plane_z is not None:
-                            pz_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.35)))
-                            anchor.z = anchor.z * (1.0 - pz_blend) + (float(plane_z) + r_off.z) * pz_blend
+                        if recipe.plane_z is not None:
+                            pz_blend = recipe.resolve_plane_z_blend(plan.defaults, anchor_mode=plan.anchor_mode)
+                            anchor.z = anchor.z * (1.0 - pz_blend) + (recipe.plane_z + r_off.z) * pz_blend
                         if is_midpoint:
                             r_tgt = (anchor - sdir * (sep * 0.5)) if front_hand == "L" else (anchor + sdir * (sep * 0.5))
                         else:
                             r_tgt = anchor
 
-                    if "s_l_rail_fixed" in cfg:
-                        s_l_t = float(cfg["s_l_rail_fixed"])
+                    if recipe.s_l_rail_fixed is not None:
+                        s_l_t = recipe.s_l_rail_fixed
                         s_r_t = (s_l_t - sep) if front_hand == "L" else (s_l_t + sep)
                     else:
                         s_r_t = s_r_rail
                         s_l_t = (s_r_rail + sep) if front_hand == "L" else (s_r_rail - sep)
 
-                    l_reach = float(cfg.get("l_reach_ratio", plan.defaults.get("l_reach_ratio", 0.89)))
+                    l_reach = recipe.resolve_l_reach_ratio(plan.defaults)
 
                     if clavicle_mode != "rig_auto":
                         l_tgt_approx = r_tgt - sdir * sep if front_hand == "R" else r_tgt + sdir * sep
@@ -2100,7 +2241,7 @@ def retarget_fbx_action(
                             np.array([sdir.x, sdir.y, sdir.z]),
                             s_r_t,
                             half_w_len,
-                            float(cfg.get("weapon_floor_z", 0.028)),
+                            recipe.weapon_floor_z,
                         )
                         sdir = Vector((float(sdir_np[0]), float(sdir_np[1]), float(sdir_np[2]))).normalized()
 
@@ -2118,7 +2259,7 @@ def retarget_fbx_action(
                         r_grip_sign=r_gs,
                         l_grip_sign=l_gs,
                         prev_palms=solver_state.prev_palms,
-                        max_swivel_deg=56,
+                        max_swivel_deg=TWO_HAND_MAX_SWIVEL_DEG,
                         l_reach_ratio=l_reach,
                         ctrl_weapon_bone=ctrl_weapon_bn,
                         mch_grip_r_bone=mch_grip_r_bn,
@@ -2144,22 +2285,20 @@ def retarget_fbx_action(
                         pb_f.rotation_mode = "XYZ"
                         pb_f.rotation_euler = R_loc.to_euler("XYZ", pb_f.rotation_euler)
             else:
-                r_preset = str(cfg["r_preset"])
-                l_preset = str(cfg["l_preset"])
-                base.set_hand_pose_preset(arm, "R", r_preset)
-                base.set_hand_pose_preset(arm, "L", l_preset)
+                base.set_hand_pose_preset(arm, "R", recipe.r_preset)
+                base.set_hand_pose_preset(arm, "L", recipe.l_preset)
 
             # Custom downstream --plugin posture modifiers (post-arm)
             for _m_name, m_fn in custom_posture_mods:
-                m_fn(arm, {"frame": t, "total_frames": T, "cfg": cfg, "w_air": 0.0, "phase": "post_arm"})
+                m_fn(arm, {"frame": t, "total_frames": T, "cfg": cfg_dict, "w_air": 0.0, "phase": "post_arm"})
 
             bpy.context.view_layer.update()
             base.keyframe_ctrl_bones(arm, ctrl_names, t + 1, solver_state.prev_eul)
 
-        if bool(cfg["loop_seamless"]):
+        if recipe.loop_seamless:
             _apply_seamless_loop_blend(
                 dst_act,
-                int(cfg["loop_blend_frames"]),
+                recipe.loop_blend_frames,
                 root_motion=root_motion,
                 root_ctrl=root_ctrl,
                 hips_ctrl=hips_ctrl,
@@ -2167,7 +2306,7 @@ def retarget_fbx_action(
         _set_action_linear_interpolation(dst_act)
         arm.animation_data.action = None
 
-        report = evaluate_fbx_action(arm, action_name, cfg, rig_profile, sole_offsets, grip_r, grip_l)
+        report = evaluate_fbx_action(arm, action_name, recipe, rig_profile, sole_offsets, grip_r, grip_l)
         print(
             f"[FBX->RIG] Built `{action_name}` ({T}f @ {fps_out:.0f}fps, src={src_fps:.0f}fps, "
             f"yaw={yaw_deg:+.0f}°, arm={arm_mode}, clavicle={clavicle_mode}, fingers={finger_mode}, "
@@ -2215,7 +2354,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--finger-mode", default="retarget", choices=VALID_FINGER_MODES, help="Finger retargeting mode (30-bone retarget or preset)")
     ap.add_argument("--root-motion", default="in-place", choices=VALID_ROOT_MOTION_MODES, help="Root motion projection mode")
     ap.add_argument("--foot-ik", default="ground", choices=VALID_FOOT_IK_MODES, help="Foot IK grounding / stance plant lock mode")
-    ap.add_argument("--fps-out", type=float, default=60.0, help="Target output frame rate (default: 60)")
+    ap.add_argument("--fps-out", type=float, default=cs.DEFAULT_FPS_OUT, help="Target output frame rate (default: 60)")
     ap.add_argument("--yaw-deg", type=float, default=None, help="Optional manual Z-yaw override (degrees); auto-detected if omitted")
     ap.add_argument("--carry-hand", default="R", choices=("L", "R"), help="Hand carrying weapon in --arm-mode weapon-carry")
     ap.add_argument(
@@ -2358,7 +2497,7 @@ def main() -> None:
     cfgs = _load_clip_configs_from_args(args, ap, registry=registry)
 
     bpy, _, _, _, _, base = _import_blender_deps()
-    if bpy.app.version < (5, 2, 0):
+    if bpy.app.version < MIN_BLENDER_VERSION:
         raise RuntimeError(
             f"BYOMocap requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
         )

@@ -1,0 +1,97 @@
+{
+  "clavicle": {
+    "mode": "rig_auto",
+    "gain": 0.5,
+    "elev_limits_deg": [
+      -6.0,
+      22.0
+    ],
+    "protract_limits_deg": [
+      -15.0,
+      20.0
+    ]
+  },
+  "denoise": {
+    "mode": "adaptive",
+    "smooth_sigma": 1.2,
+    "tau_still_s": 0.08,
+    "tau_fast_s": 0.015,
+    "v_ref_mps": 0.5,
+    "vel_smooth_s": 0.03
+  },
+  "foot_contact": {
+    "use_foot_contact_grounding": false,
+    "foot_contact_low": 0.25,
+    "foot_contact_high": 0.65,
+    "height_low_m": 0.05,
+    "height_high_m": 0.11,
+    "penetration_ramp_m": 0.015,
+    "floor_z": 0.002,
+    "plant_height_thresh_m": 0.045,
+    "plant_speed_thresh_mps": 0.28,
+    "plant_min_frames": 3,
+    "plant_blend_frames": 2
+  },
+  "weapon_strategy": {
+    "arc_radius": 0.41,
+    "min_sep": 0.28,
+    "max_sep": 0.56,
+    "sep_scale": 0.84,
+    "pelvis_share": 0.45,
+    "guard_dist_m": 0.33,
+    "guard_x_offset_m": 0.0,
+    "plane_z_blend_arc": 0.6,
+    "plane_z_blend_guard": 0.35,
+    "l_reach_ratio": 0.89,
+    "s_r_rail_left_front": -0.52,
+    "s_r_rail_right_front": 0.14,
+    "max_pitch_deg": 14.0,
+    "thrust_pitch_deg": -1.5,
+    "whip_gain": 0.5,
+    "whip_max_deg": 22.0,
+    "weapon_chest_angle_abs_deg": 65.0,
+    "weapon_elev_deg": -2.5,
+    "az_start_deg": -100.0,
+    "az_end_deg": 80.0,
+    "elev_start_deg": -4.0,
+    "elev_end_deg": 4.0,
+    "body_lag_deg": 60.0,
+    "hand_sep_standard": 0.34,
+    "hand_sep_whip": 0.38,
+    "hand_sep_arc": 0.36,
+    "dir_smooth_planar_fit": 2.2,
+    "dir_smooth_hand_faithful": 1.6,
+    "dir_smooth_wrist_diff": 1.8,
+    "dir_smooth_radial_sweep": 2.0,
+    "dir_smooth_diagonal_guard": 1.8,
+    "dir_smooth_sagittal_cleave": 2.0,
+    "dir_smooth_video_pitch": 1.8
+  },
+  "carry_pose": {
+    "carry_hand": "R",
+    "carry_rail_pos": -0.35,
+    "carry_abduction_deg": 14.0,
+    "carry_flip_axis": false,
+    "max_wrist_bend_deg": 30.0,
+    "r_grip_sign_default": 1.0,
+    "l_grip_sign_default": -1.0,
+    "palm_weight_with_obs": 180.0,
+    "palm_weight_no_obs": 4.0,
+    "tw_free_deg_with_obs": 148.0,
+    "tw_free_deg_no_obs": 95.0
+  },
+  "posture_modifier": {
+    "default_modifiers": [
+      "weapon_floor_clamp"
+    ],
+    "head_forward_weight": 0.85,
+    "weapon_floor_z": 0.028,
+    "jump_scale": 2.1,
+    "airborne_thresh_m": 0.015,
+    "xy_motion_scale": 0.35,
+    "default_target_frames": 47,
+    "default_fps_out": 60.0,
+    "default_root_xy_scale": 1.0,
+    "default_loop_blend_frames": 4
+  }
+}

@@ -36,6 +36,82 @@ import motion_filters as mflt
 import retarget_strategies as strat
 import validate_motion as g4
 
+# ---------------------------------------------------------------------------
+# Coupled-IK Posture, Anchor, Grip-Vote & Bake Constants (Category 3)
+# ---------------------------------------------------------------------------
+
+MIN_BLENDER_VERSION: tuple[int, int, int] = (5, 2, 0)
+SCENE_RENDER_FPS = int(cs.DEFAULT_FPS_OUT)
+
+EPS_NORM = 1e-4
+EPS_DIST = 1e-5
+EPS_QUAT = 1e-6
+SENTINEL_COST = 1e9
+SMOOTHSTEP_COEFF = 3.0
+GROUND_FULL_WEIGHT_EPS = 0.999
+
+OVERHEAD_TORSO_YAW_GAIN = 0.90
+OVERHEAD_HIP_YAW_SHARE = 0.45
+OVERHEAD_SPINE_EXT_DEG = 8.0
+OVERHEAD_SPINE1_YAW_SHARE = 0.25
+OVERHEAD_SPINE2_YAW_SHARE = 0.35
+OVERHEAD_SPINE2_EXT_SHARE = 0.45
+OVERHEAD_SPINE3_YAW_SHARE = 0.40
+OVERHEAD_SPINE3_EXT_SHARE = 0.55
+OVERHEAD_HEAD_YAW_GAIN = 0.92
+OVERHEAD_HEAD_PITCH_DEG = 10.0
+HEAD_NECK_YAW_SHARE = 0.35
+HEAD_SKULL_YAW_SHARE = 0.65
+
+YAW_AUTO_WINDOW_DIV = 5
+ROOT_Z_BASE_PERCENTILE = 12
+SOLE_Z_GROUND_PERCENTILE = 10
+
+PARAM_ARC_SPINE1_SHARE = 0.30
+PARAM_ARC_SPINE2_SHARE = 0.35
+PARAM_ARC_SPINE3_SHARE = 0.35
+
+HAND_OBS_MIN_CONF_WEIGHT = 0.05
+GRIP_VOTE_SAMPLE_COUNT = 7
+GRIP_VOTE_POLE_Y = 0.3
+GRIP_VOTE_POLE_Z = -0.7
+GRIP_VOTE_ELBOW_OFFSET_M = 0.15
+GRIP_VOTE_UP_REF_Z_THRESH = 0.9
+GRIP_VOTE_PALM_SAMPLES = 16
+GRIP_VOTE_WRIST_BEND_WEIGHT = 5.0
+GRIP_VOTE_TWIST_LINEAR_WEIGHT = 0.15
+GRIP_VOTE_TWIST_EXCESS_WEIGHT = 6.0
+
+AIRBORNE_RAMP_HEIGHT_M = 0.10
+OVERHEAD_PITCH_START_DEG = 25.0
+OVERHEAD_PITCH_SPAN_DEG = 75.0
+OVERHEAD_TARGET_HAND_SEP_M = 0.26
+OVERHEAD_PALM_X = 0.92
+OVERHEAD_PALM_Z = -0.38
+CONF_GATE_PALM_MIN_CONF = 0.10
+CONF_GATE_PALM_CONF_SPAN = 0.35
+
+OVERHEAD_MID_MAX_ABOVE_SHOULDER_M = 0.435
+OVERHEAD_MID_MIN_ABOVE_HEAD_M = 0.10
+OVERHEAD_MID_MIN_ABOVE_SHOULDER_M = 0.38
+OVERHEAD_MID_FWD_OFFSET_M = 0.02
+OVERHEAD_REACH_CLAMP_RATIO = 0.88
+OVERHEAD_POLE_X = 0.90
+OVERHEAD_POLE_Y = -0.32
+OVERHEAD_POLE_Z = -0.15
+OVERHEAD_POLE_BLEND_GAIN = 0.65
+
+STAFF_UP_REF_Z_THRESH = 0.92
+FALLBACK_POLE_X = 0.6
+FALLBACK_POLE_Y = 0.3
+FALLBACK_POLE_Z = -0.7
+COUPLED_IK_MAX_SWIVEL_DEG = 56
+
+CURL_THUMB_BASE = 0.82
+CURL_THUMB_GAIN = 0.28
+CURL_INDEX_BASE = 0.85
+CURL_INDEX_GAIN = 0.22
+
 
 def build_timing_sample_grid(src_len: int, target_frames: int, timing_knots=None) -> np.ndarray:
     """Map target frame indices `[0..target_frames-1]` -> continuous source indices `[0..src_len-1]`."""
@@ -72,8 +148,8 @@ def _apply_overhead_torso_align(arm, ov_w: float, w_air: float) -> None:
     """Square upper torso and gaze smoothly toward sagittal plane (-Y) during overhead arcs."""
     mw = arm.matrix_world
     az_ch = _bone_fwd_xy(arm, "DEF-spine.003")
-    dyaw_total = -az_ch * 0.90 * ov_w
-    h_share = 0.45 * w_air
+    dyaw_total = -az_ch * OVERHEAD_TORSO_YAW_GAIN * ov_w
+    h_share = OVERHEAD_HIP_YAW_SHARE * w_air
     R_hy = Matrix.Rotation(dyaw_total * h_share, 3, "Z")
     pb_h = arm.pose.bones["CTRL-hips"]
     cur_hp = (mw @ pb_h.head).copy()
@@ -82,11 +158,11 @@ def _apply_overhead_torso_align(arm, ov_w: float, w_air: float) -> None:
     bpy.context.view_layer.update()
 
     rem_y = dyaw_total * (1.0 - h_share)
-    ext_rad = math.radians(8.0 * ov_w)
+    ext_rad = math.radians(OVERHEAD_SPINE_EXT_DEG * ov_w)
     for bn_s, wy, wx in (
-        ("CTRL-spine.001", 0.25, 0.0),
-        ("CTRL-spine.002", 0.35, 0.45),
-        ("CTRL-spine.003", 0.40, 0.55),
+        ("CTRL-spine.001", OVERHEAD_SPINE1_YAW_SHARE, 0.0),
+        ("CTRL-spine.002", OVERHEAD_SPINE2_YAW_SHARE, OVERHEAD_SPINE2_EXT_SHARE),
+        ("CTRL-spine.003", OVERHEAD_SPINE3_YAW_SHARE, OVERHEAD_SPINE3_EXT_SHARE),
     ):
         pb_s = arm.pose.bones[bn_s]
         R_cur = (mw @ pb_s.matrix).to_3x3()
@@ -95,9 +171,9 @@ def _apply_overhead_torso_align(arm, ov_w: float, w_air: float) -> None:
         bpy.context.view_layer.update()
 
     az_hd = _bone_fwd_xy(arm, "DEF-head")
-    dyaw_hd = -az_hd * 0.92 * ov_w
-    pitch_hd = math.radians(+10.0 * ov_w)
-    for bn_n, frac in (("CTRL-neck", 0.35), ("CTRL-head", 0.65)):
+    dyaw_hd = -az_hd * OVERHEAD_HEAD_YAW_GAIN * ov_w
+    pitch_hd = math.radians(OVERHEAD_HEAD_PITCH_DEG * ov_w)
+    for bn_n, frac in (("CTRL-neck", HEAD_NECK_YAW_SHARE), ("CTRL-head", HEAD_SKULL_YAW_SHARE)):
         pb_n = arm.pose.bones[bn_n]
         R_cur = (mw @ pb_n.matrix).to_3x3()
         R_nd = Matrix.Rotation(dyaw_hd * frac, 3, "Z") @ Matrix.Rotation(pitch_hd * frac, 3, "X")
@@ -105,12 +181,12 @@ def _apply_overhead_torso_align(arm, ov_w: float, w_air: float) -> None:
         bpy.context.view_layer.update()
 
 
-def _apply_head_forward_gaze(arm, weight: float = 0.85) -> None:
+def _apply_head_forward_gaze(arm, weight: float = cs.DEFAULT_HEAD_FORWARD_WEIGHT) -> None:
     """Align neck/head yaw smoothly toward dead-forward (-Y)."""
     mw = arm.matrix_world
     az_hd = _bone_fwd_xy(arm, "DEF-head")
     dyaw_hd = -az_hd * float(weight)
-    for bn_n, frac in (("CTRL-neck", 0.35), ("CTRL-head", 0.65)):
+    for bn_n, frac in (("CTRL-neck", HEAD_NECK_YAW_SHARE), ("CTRL-head", HEAD_SKULL_YAW_SHARE)):
         pb_n = arm.pose.bones[bn_n]
         R_cur = (mw @ pb_n.matrix).to_3x3()
         base.set_pose_bone_world_rot(arm, pb_n, Matrix.Rotation(dyaw_hd * frac, 3, "Z") @ R_cur)
@@ -122,7 +198,7 @@ def _clamp_wrist_world_rot(R_forearm_w, R_hand_w, R_hand_to_forearm_rest, max_be
     R_rel = R_neutral.transposed() @ R_hand_w
     q = R_rel.to_quaternion()
     q_tw = Quaternion((q.w, 0.0, q.y, 0.0))
-    if q_tw.magnitude > 1e-6:
+    if q_tw.magnitude > EPS_QUAT:
         q_tw.normalize()
     else:
         q_tw = Quaternion((1.0, 0.0, 0.0, 0.0))
@@ -132,7 +208,7 @@ def _clamp_wrist_world_rot(R_forearm_w, R_hand_w, R_hand_to_forearm_rest, max_be
     if sw_rad <= max_rad:
         return R_hand_w
     axis, _ = q_sw.to_axis_angle()
-    if axis.length < 1e-6:
+    if axis.length < EPS_QUAT:
         return R_hand_w
     q_sw_clamped = Quaternion(axis.normalized(), max_rad)
     return R_neutral @ (q_sw_clamped @ q_tw).to_matrix()
@@ -143,7 +219,7 @@ def _compute_anchor_from_plan(
     t: int,
     mf: dict,
     plan: strat.WeaponTrajectoryPlan,
-    cfg: dict,
+    recipe: cs.CoupledIKRecipe,
     dz_gnd: float,
     hip_drop: float,
     jump_lift: float,
@@ -161,32 +237,30 @@ def _compute_anchor_from_plan(
     if plan.anchor_mode == "chest_guard":
         C_ch = mw @ arm.pose.bones["DEF-spine.002"].head
         cf = Vector(plan.chest_fwds[t]).normalized()
-        guard_dist = float(cfg.get("guard_dist_m", plan.defaults.get("guard_dist_m", 0.33)))
-        guard_z = float(cfg.get("guard_z_m", default_chest_z))
+        guard_dist = recipe.resolve_guard_dist_m(plan.defaults)
+        guard_z = recipe.resolve_guard_z_m(default_chest_z)
         w_mid_z = 0.5 * (mf["W_r"].z + mf["W_l"].z) + dz_gnd
         breath_dz = w_mid_z - w_mid_z_ref
-        guard_x_off = float(cfg.get("guard_x_offset_m", 0.0))
+        guard_x_off = recipe.resolve_guard_x_offset_m()
         grip_mid = Vector((C_ch.x + cf.x * guard_dist + guard_x_off, C_ch.y + cf.y * guard_dist, guard_z + breath_dz))
         return (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
 
     if plan.anchor_mode == "chest_arc":
         C_ch = mw @ arm.pose.bones["DEF-spine.002"].head
         cf = Vector(plan.chest_fwds[t]).normalized()
-        arc_cfg = cfg.get("weapon_arc") or {}
-        arc_r = float(cfg.get("arc_radius", arc_cfg.get("arc_radius", plan.defaults.get("arc_radius", 0.41))))
-        arc_z = float(cfg.get("arc_z", arc_cfg.get("arc_z", default_chest_z)))
+        arc_r = recipe.resolve_arc_radius(plan.defaults)
+        arc_z = recipe.resolve_arc_z(default_chest_z)
         w_opt_z = 0.5 * (mf["W_r"].z + mf["W_l"].z) + z_shift
-        z_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.60)))
+        z_blend = recipe.resolve_plane_z_blend(plan.defaults, anchor_mode="chest_arc")
         grip_mid = Vector((C_ch.x + cf.x * arc_r, C_ch.y + cf.y * arc_r, w_opt_z * (1.0 - z_blend) + arc_z * z_blend))
         return (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
 
     # Wrist-anchored modes (`wrist_midpoint` or default `wrist_r`), both honoring optional `plane_z`
     is_midpoint = plan.anchor_mode == "wrist_midpoint"
     anchor = (mf["W_r"].lerp(mf["W_l"], 0.5) if is_midpoint else mf["W_r"]) + Vector((0.0, 0.0, z_shift))
-    plane_z = cfg.get("plane_z")
-    if plane_z is not None:
-        pz_blend = float(cfg.get("plane_z_blend", plan.defaults.get("plane_z_blend", 0.35)))
-        anchor.z = anchor.z * (1.0 - pz_blend) + float(plane_z) * pz_blend
+    if recipe.plane_z is not None:
+        pz_blend = recipe.resolve_plane_z_blend(plan.defaults, anchor_mode=plan.anchor_mode)
+        anchor.z = anchor.z * (1.0 - pz_blend) + recipe.plane_z * pz_blend
     if is_midpoint:
         return (anchor - sdir * (sep * 0.5)) if front_hand == "L" else (anchor + sdir * (sep * 0.5))
     return anchor
@@ -222,7 +296,7 @@ def _fallback_hand_to_forearm_rest(arm, side: str, profile: cs.RigProfile | None
 
 def retarget_decoupled_action(
     arm,
-    cfg: dict,
+    cfg: dict | cs.CoupledIKRecipe,
     M_align,
     sole_offsets,
     grip_r,
@@ -233,18 +307,24 @@ def retarget_decoupled_action(
     registry: strat.StrategyRegistry | None = None,
     config_dir: Path | None = None,
 ):
-    """Retarget a `CanonicalMotion v3` or legacy SMPL-H `v2` `.npz` clip via `StrategyRegistry` & `FrameSolverState`."""
+    """Retarget a `CanonicalMotion v3` `.npz` clip via `StrategyRegistry`, typed `CoupledIKRecipe`, & `FrameSolverState`."""
     reg = registry if registry is not None else strat.create_default_registry()
-    cfg = strat.validate_action_recipe(cfg, solver="coupled_ik", registry=reg)
+    recipe = (
+        cfg
+        if isinstance(cfg, cs.CoupledIKRecipe)
+        else strat.parse_action_recipe(cfg, solver="coupled_ik", registry=reg)
+    )
+    assert isinstance(recipe, cs.CoupledIKRecipe)
+    cfg_dict = recipe.to_dict()
     profile = cs.coerce_rig_profile(profile)
     weapon_spec = profile.weapon_spec
-    action_name = cfg["action"]
+    action_name = recipe.action
 
-    arm_mode = cfg["arm_mode"]
+    arm_mode = recipe.arm_mode
     if arm_mode in ("weapon-carry", "weapon-2hand") and not weapon_spec.enabled:
         raise ValueError(f"arm_mode={arm_mode!r} is disabled by RigProfile weapon_spec.enabled=False.")
 
-    carry_hand = cfg["carry_hand"]
+    carry_hand = recipe.carry_hand
     if arm_mode in ("weapon-carry", "weapon-2hand"):
         required_bones = [weapon_spec.ctrl_weapon_bone]
         if arm_mode == "weapon-2hand":
@@ -261,20 +341,18 @@ def retarget_decoupled_action(
         if arm_mode == "weapon-2hand" and (grip_r is None or grip_l is None):
             raise RuntimeError("arm_mode='weapon-2hand' requires curled finger grip measurements for both hands.")
 
-    weapon_strategy_name = cfg["weapon_strategy"]
+    weapon_strategy_name = recipe.weapon_strategy
     strategy_fn = reg.get_weapon_strategy(weapon_strategy_name) if arm_mode == "weapon-2hand" else None
 
-    posture_mods = list(cfg["posture_modifiers"])
+    posture_mods = list(recipe.posture_modifiers)
     posture_set = set(posture_mods)
-    clavicle_mode = str(cfg["clavicle_mode"])
-    clavicle_gain = float(cfg.get("clavicle_gain", strat.DEFAULT_CLAVICLE_GAIN))
-    clavicle_elev_limits = tuple(cfg.get("clavicle_elev_limits_deg", strat.DEFAULT_CLAVICLE_ELEV_LIMITS_DEG))
-    clavicle_protract_limits = tuple(
-        cfg.get("clavicle_protract_limits_deg", strat.DEFAULT_CLAVICLE_PROTRACT_LIMITS_DEG)
-    )
-    r_preset, l_preset = cfg["r_preset"], cfg["l_preset"]
+    clavicle_mode = recipe.clavicle.mode
+    clavicle_gain = recipe.clavicle.gain
+    clavicle_elev_limits = recipe.clavicle.elev_limits_deg
+    clavicle_protract_limits = recipe.clavicle.protract_limits_deg
+    r_preset, l_preset = recipe.r_preset, recipe.l_preset
 
-    npz_path = _resolve_npz_path(cfg["npz"], config_dir=config_dir)
+    npz_path = _resolve_npz_path(recipe.npz, config_dir=config_dir)
     motion = mc.load_canonical_motion(npz_path)
 
     if clavicle_mode != "rig_auto":
@@ -290,20 +368,20 @@ def retarget_decoupled_action(
     idx_hand_l = motion.joint_index("hand.L")
     idx_hand_r = motion.joint_index("hand.R")
 
-    if "t_start" in cfg and "t_end" in cfg:
-        i0 = max(0, min(N_all - 2, int(round(cfg["t_start"] * src_fps))))
-        i1 = max(i0 + 2, min(N_all - 1, int(round(cfg["t_end"] * src_fps))))
+    if recipe.t_start is not None and recipe.t_end is not None:
+        i0 = max(0, min(N_all - 2, int(round(recipe.t_start * src_fps))))
+        i1 = max(i0 + 2, min(N_all - 1, int(round(recipe.t_end * src_fps))))
     else:
-        i0 = max(0, int(cfg.get("f_start", 0)))
-        i1 = min(N_all - 1, int(cfg.get("f_end", N_all - 1)))
+        i0 = max(0, recipe.f_start if recipe.f_start is not None else 0)
+        i1 = min(N_all - 1, recipe.f_end if recipe.f_end is not None else N_all - 1)
 
-    denoise_mode = cfg["denoise_mode"]
+    denoise_mode = recipe.denoise.mode
     denoise_fn = reg.get_denoise_strategy(denoise_mode)
     j3_slice = j3_all[i0 : i1 + 1]
     rot_slice = rot_all[i0 : i1 + 1]
     tr_slice = tr_all[i0 : i1 + 1]
     denoised = mflt.validate_denoised_motion(
-        denoise_fn(j3_slice, rot_slice, tr_slice, src_fps, cfg),
+        denoise_fn(j3_slice, rot_slice, tr_slice, src_fps, cfg_dict),
         expected_pos_shape=j3_slice.shape,
         expected_rot_shape=rot_slice.shape,
         expected_transl_shape=tr_slice.shape,
@@ -312,13 +390,13 @@ def retarget_decoupled_action(
     tr_w = denoised.root_transl
     j3_w = denoised.joint_pos_world
 
-    target_frames = int(cfg.get("target_frames", 47))
-    if bool(cfg.get("ping_pong_loop", False)):
+    target_frames = recipe.resolve_target_frames()
+    if recipe.ping_pong_loop:
         u = np.linspace(0.0, 1.0, target_frames, dtype=np.float64)
         src_u = 0.5 * (1.0 - np.cos(2.0 * math.pi * u))
         grid = src_u * max(len(tr_w) - 1, 1)
     else:
-        grid = build_timing_sample_grid(len(tr_w), target_frames, cfg.get("timing_knots"))
+        grid = build_timing_sample_grid(len(tr_w), target_frames, recipe.timing_knots)
     if denoised.joint_quat_world is not None:
         rot_w = mc.resample_quats_to_mat3(denoised.joint_quat_world, grid)
     else:
@@ -331,7 +409,7 @@ def retarget_decoupled_action(
         motion.palm_normal_world is not None
         and motion.thumb_axis_world is not None
         and motion.hand_conf is not None
-        and bool(cfg.get("use_hand_obs", True))
+        and recipe.use_hand_obs
     )
     if has_hands:
         h_palm_gv = resample_array_at_grid(motion.palm_normal_world[i0 : i1 + 1], grid)
@@ -345,25 +423,25 @@ def retarget_decoupled_action(
     else:
         h_palm_gv = h_thumb_gv = h_conf = h_curl = None
 
-    # Optional external video priors (canonical names with legacy npz key support for showcase data)
+    # Optional external video priors
     vid_jump_z = (
         resample_array_at_grid(motion.jump_z_m[i0 : i1 + 1], grid)
-        if motion.jump_z_m is not None and bool(cfg.get("use_video_jump", False))
+        if motion.jump_z_m is not None and recipe.use_video_jump
         else None
     )
     vid_pitch_deg = (
         resample_array_at_grid(motion.weapon_pitch_deg[i0 : i1 + 1], grid)
-        if motion.weapon_pitch_deg is not None and bool(cfg.get("use_video_pitch", False))
+        if motion.weapon_pitch_deg is not None and recipe.use_video_pitch
         else None
     )
     fc_weights: np.ndarray | None = None
-    if bool(cfg.get("use_foot_contact_grounding", False)):
+    if recipe.foot_contact.use_foot_contact_grounding:
         if motion.foot_contact_prob is not None:
             fc_resamp = np.clip(resample_array_at_grid(motion.foot_contact_prob[i0 : i1 + 1], grid), 0.0, 1.0)
             fc_weights = mc.compute_foot_contact_weights(
                 fc_resamp,
-                low=float(cfg.get("foot_contact_low", 0.25)),
-                high=float(cfg.get("foot_contact_high", 0.65)),
+                low=recipe.foot_contact.foot_contact_low,
+                high=recipe.foot_contact.foot_contact_high,
             )
         else:
             print(
@@ -384,10 +462,12 @@ def retarget_decoupled_action(
     default_chest_z = (mw @ arm.data.bones[chest_def].head_local).z
     leg_ratio = (ws_hip_z - ws_ank_z) / src_leg_span
 
-    yaw_deg = cfg.get("yaw_deg", None)
+    yaw_deg = recipe.yaw_deg
     if yaw_deg is None:
         fwd_acc = Vector((0.0, 0.0, 0.0))
-        for t in range(target_frames // 5, max(target_frames // 5 + 1, (4 * target_frames) // 5)):
+        yaw_start = target_frames // YAW_AUTO_WINDOW_DIV
+        yaw_end = max(yaw_start + 1, (4 * target_frames) // YAW_AUTO_WINDOW_DIV)
+        for t in range(yaw_start, yaw_end):
             m0 = rot_w[t, idx_hips]
             R_h_yup = Matrix((
                 (float(m0[0, 0]), float(m0[0, 1]), float(m0[0, 2])),
@@ -397,7 +477,7 @@ def retarget_decoupled_action(
             R0 = base.R_GV2BL @ R_h_yup @ base.R_GV2BL_T
             fwd = R0 @ Vector((0.0, -1.0, 0.0))
             fwd.z = 0.0
-            if fwd.length > 1e-4:
+            if fwd.length > EPS_NORM:
                 fwd_acc += fwd.normalized()
         yaw_deg = -math.degrees(math.atan2(fwd_acc.x, -fwd_acc.y))
     R_yaw = Matrix.Rotation(math.radians(float(yaw_deg)), 3, "Z")
@@ -407,8 +487,8 @@ def retarget_decoupled_action(
         for t in range(target_frames)
     ]
     xy_origin = Vector((root_bl[0].x, root_bl[0].y, 0.0))
-    xy_scale = float(cfg.get("xy_motion_scale", 0.35))
-    z_base_src = float(np.percentile([p.z for p in root_bl], 12))
+    xy_scale = recipe.xy_motion_scale
+    z_base_src = float(np.percentile([p.z for p in root_bl], ROOT_Z_BASE_PERCENTILE))
     body_map = _resolve_body_map(profile)
     ctrl_map = dict(body_map)
     hips_ctrl = ctrl_map.get("hips", "CTRL-hips")
@@ -480,11 +560,11 @@ def retarget_decoupled_action(
             }
         )
 
-    dz_gnd = 0.002 - float(np.percentile(sole_zs, 10))
+    dz_gnd = cs.DEFAULT_FLOOR_Z_M - float(np.percentile(sole_zs, SOLE_Z_GROUND_PERCENTILE))
     w_mid_z_ref = float(np.mean([0.5 * (m["W_r"].z + m["W_l"].z) + dz_gnd for m in mocap_frames]))
 
     # Dispatch WeaponTrajectoryStrategy via StrategyRegistry (zero scattered if/elif!)
-    front_hand = str(cfg.get("front_hand", "L")).upper()
+    front_hand = recipe.front_hand
     plan: strat.WeaponTrajectoryPlan | None = None
     if strategy_fn is not None:
         kin_in = strat.BodyKinematicsInput(
@@ -499,20 +579,20 @@ def retarget_decoupled_action(
             j3_wrist_r=j3_wr_arr,
             video_weapon_pitch_deg=vid_pitch_deg,
         )
-        plan = strategy_fn(kin_in, cfg, weapon_spec)
+        plan = strategy_fn(kin_in, cfg_dict, weapon_spec)
         strat.validate_weapon_trajectory_plan(plan, target_frames, strategy_name=weapon_strategy_name)
-        strat.apply_recipe_plan_overrides(plan, cfg)
+        strat.apply_recipe_plan_overrides(plan, cfg_dict)
 
         # Optional parametric body-yaw override (e.g. parametric_arc strategy)
         if plan.body_yaws_rad is not None:
-            pelvis_share = float(plan.defaults.get("pelvis_share", 0.45))
+            pelvis_share = float(plan.defaults.get("pelvis_share", recipe.resolve_pelvis_share()))
             for t in range(target_frames):
                 by = float(plan.body_yaws_rad[t])
                 Rp = Matrix.Rotation(by * pelvis_share, 3, "Z")
                 sp = by * (1.0 - pelvis_share)
-                Rs1 = Matrix.Rotation(sp * 0.30, 3, "Z")
-                Rs2 = Matrix.Rotation(sp * 0.35, 3, "Z")
-                Rs3 = Matrix.Rotation(sp * 0.35, 3, "Z")
+                Rs1 = Matrix.Rotation(sp * PARAM_ARC_SPINE1_SHARE, 3, "Z")
+                Rs2 = Matrix.Rotation(sp * PARAM_ARC_SPINE2_SHARE, 3, "Z")
+                Rs3 = Matrix.Rotation(sp * PARAM_ARC_SPINE3_SHARE, 3, "Z")
                 mf = mocap_frames[t]
                 R_bl = dict(mf["R_bl"])
                 for cj_k, R_delta in (
@@ -537,34 +617,33 @@ def retarget_decoupled_action(
             for s_i in (0, 1):
                 pv = R_yaw @ (base.R_GV2BL @ Vector(h_palm_gv[t, s_i]))
                 tv = R_yaw @ (base.R_GV2BL @ Vector(h_thumb_gv[t, s_i]))
-                palm_bl[t, s_i] = np.array(pv.normalized()) if pv.length > 1e-4 else np.array([0.0, 0.0, 1.0])
-                thumb_bl[t, s_i] = np.array(tv.normalized()) if tv.length > 1e-4 else np.array([1.0, 0.0, 0.0])
+                palm_bl[t, s_i] = np.array(pv.normalized()) if pv.length > EPS_NORM else np.array([0.0, 0.0, 1.0])
+                thumb_bl[t, s_i] = np.array(tv.normalized()) if tv.length > EPS_NORM else np.array([1.0, 0.0, 0.0])
 
     # Vote grip signs for weapon-2hand
-    r_gs = float(cfg.get("r_grip_sign", +1.0))
-    l_gs = float(cfg.get("l_grip_sign", -1.0))
+    r_gs = recipe.resolve_r_grip_sign()
+    l_gs = recipe.resolve_l_grip_sign()
     if arm_mode == "weapon-2hand" and plan is not None:
-        if has_hands and ("r_grip_sign" not in cfg or "l_grip_sign" not in cfg):
-            for side, s_i in (("R", 1), ("L", 0)):
-                if f"{side.lower()}_grip_sign" in cfg:
+        if has_hands and (recipe.r_grip_sign is None or recipe.l_grip_sign is None):
+            for side, s_i, explicit_gs in (("R", 1, recipe.r_grip_sign), ("L", 0, recipe.l_grip_sign)):
+                if explicit_gs is not None:
                     continue
                 w_sum = 0.0
                 dot_sum = 0.0
                 for t in range(target_frames):
-                    w = max(0.05, float(h_conf[t, s_i]))
+                    w = max(HAND_OBS_MIN_CONF_WEIGHT, float(h_conf[t, s_i]))
                     dot_sum += w * float(np.dot(thumb_bl[t, s_i], plan.dirs[t]))
                     w_sum += w
-                mean_dot = dot_sum / max(w_sum, 1e-6)
+                mean_dot = dot_sum / max(w_sum, EPS_QUAT)
                 gs_obs = +1.0 if mean_dot >= 0.0 else -1.0
                 if side == "R":
                     r_gs = gs_obs
                 else:
                     l_gs = gs_obs
-        elif "r_grip_sign" not in cfg or "l_grip_sign" not in cfg:
-            sample_ts = np.linspace(0, target_frames - 1, min(7, target_frames), dtype=int)
-            arc_cfg = cfg.get("weapon_arc") or {}
-            for side, gd in (("R", grip_r), ("L", grip_l)):
-                if f"{side.lower()}_grip_sign" in cfg:
+        elif recipe.r_grip_sign is None or recipe.l_grip_sign is None:
+            sample_ts = np.linspace(0, target_frames - 1, min(GRIP_VOTE_SAMPLE_COUNT, target_frames), dtype=int)
+            for side, gd, explicit_gs in (("R", grip_r, recipe.r_grip_sign), ("L", grip_l, recipe.l_grip_sign)):
+                if explicit_gs is not None:
                     continue
                 scores = {}
                 for gs in (+1.0, -1.0):
@@ -574,7 +653,11 @@ def retarget_decoupled_action(
                         mf = mocap_frames[ti]
                         sdir = Vector(plan.dirs[ti]).normalized()
                         pole = Vector(plan.poles_r[ti] if side == "R" else plan.poles_l[ti])
-                        pole = pole.normalized() if pole.length > 1e-4 else Vector((-1.0 if side == "R" else 1.0, 0.3, -0.7)).normalized()
+                        pole = (
+                            pole.normalized()
+                            if pole.length > EPS_NORM
+                            else Vector((-1.0 if side == "R" else 1.0, GRIP_VOTE_POLE_Y, GRIP_VOTE_POLE_Z)).normalized()
+                        )
                         c_ch = mf["C_ch"]
                         S = mf[f"S_{side.lower()}"]
                         if plan.body_yaws_rad is not None:
@@ -583,14 +666,14 @@ def retarget_decoupled_action(
                         if plan.anchor_mode in ("chest_arc", "chest_guard"):
                             cf = Vector(plan.chest_fwds[ti]).normalized()
                             r_d = (
-                                float(cfg.get("arc_radius", arc_cfg.get("arc_radius", plan.defaults.get("arc_radius", 0.41))))
+                                recipe.resolve_arc_radius(plan.defaults)
                                 if plan.anchor_mode == "chest_arc"
-                                else float(cfg.get("guard_dist_m", plan.defaults.get("guard_dist_m", 0.33)))
+                                else recipe.resolve_guard_dist_m(plan.defaults)
                             )
                             grip_mid = Vector((c_ch.x + cf.x * r_d, c_ch.y + cf.y * r_d, c_ch.z))
                             sep_t = float(plan.seps[ti])
                             W = (grip_mid + sdir * (sep_t * 0.5)) if side == front_hand else (grip_mid - sdir * (sep_t * 0.5))
-                            E = S.lerp(W, 0.5) + pole * 0.15
+                            E = S.lerp(W, 0.5) + pole * GRIP_VOTE_ELBOW_OFFSET_M
                         else:
                             E = mf[f"E_{side.lower()}"]
                             W = mf[f"W_{side.lower()}"]
@@ -598,16 +681,20 @@ def retarget_decoupled_action(
                                 E = c_ch + R_by @ (E - c_ch)
                                 W = c_ch + R_by @ (W - c_ch)
                         _, R_f_w = base.build_v2_arm_frames(S, E, W, pole)
-                        ref = Vector((0, 0, 1)) if abs(sdir.z) < 0.9 else Vector((1, 0, 0))
+                        ref = Vector((0, 0, 1)) if abs(sdir.z) < GRIP_VOTE_UP_REF_Z_THRESH else Vector((1, 0, 0))
                         u_v = (ref - sdir * ref.dot(sdir)).normalized()
                         v_v = sdir.cross(u_v).normalized()
-                        best_c = 1e9
-                        for k in range(16):
-                            phi = k * math.pi / 8.0
+                        best_c = SENTINEL_COST
+                        for k in range(GRIP_VOTE_PALM_SAMPLES):
+                            phi = k * (2.0 * math.pi / float(GRIP_VOTE_PALM_SAMPLES))
                             pc = (u_v * math.cos(phi) + v_v * math.sin(phi)).normalized()
                             Rh = base.build_explicit_grip_hand_rot(sdir, gs, pc, gd)
                             wb, tw = base.decompose_forearm_hand_angles(R_f_w, Rh, gd["R_hand_to_forearm_rest"])
-                            c = wb * 5.0 + tw * 0.15 + max(0.0, tw - 95.0) * 6.0
+                            c = (
+                                wb * GRIP_VOTE_WRIST_BEND_WEIGHT
+                                + tw * GRIP_VOTE_TWIST_LINEAR_WEIGHT
+                                + max(0.0, tw - cs.DEFAULT_TW_FREE_DEG_NO_OBS) * GRIP_VOTE_TWIST_EXCESS_WEIGHT
+                            )
                             if c < best_c:
                                 best_c = c
                         tot += best_c
@@ -618,10 +705,10 @@ def retarget_decoupled_action(
                 else:
                     l_gs = best_gs
 
-    s_r_rail = float(cfg.get("s_r_rail", -0.52 if front_hand == "L" else +0.14))
-    carry_rail_pos = float(cfg.get("carry_rail_pos", -0.35))
-    carry_abduction_rad = math.radians(float(cfg.get("carry_abduction_deg", 14.0)))
-    max_wb_deg = float(cfg.get("max_wrist_bend_deg", 30.0))
+    s_r_rail = recipe.resolve_s_r_rail()
+    carry_rail_pos = recipe.carry_rail_pos
+    carry_abduction_rad = math.radians(recipe.carry_abduction_deg)
+    max_wb_deg = recipe.max_wrist_bend_deg
 
     # Pass 2: Bake clean 60fps Action on rig CTRL-* bones with explicit FrameSolverState
     old = bpy.data.actions.get(action_name)
@@ -661,10 +748,10 @@ def retarget_decoupled_action(
         bpy.context.view_layer.update()
 
         # Airborne jump lift + C1-blended grounded dual-foot 2-bone IK
-        raw_jl = float(vid_jump_z[t]) * float(cfg.get("jump_scale", 2.1)) if vid_jump_z is not None else 0.0
-        air_th = float(cfg.get("airborne_thresh_m", 0.015))
-        t_air = max(0.0, min(1.0, (raw_jl - air_th) / 0.10))
-        w_air = t_air * t_air * (3.0 - 2.0 * t_air)
+        raw_jl = float(vid_jump_z[t]) * recipe.jump_scale if vid_jump_z is not None else 0.0
+        air_th = recipe.airborne_thresh_m
+        t_air = max(0.0, min(1.0, (raw_jl - air_th) / AIRBORNE_RAMP_HEIGHT_M))
+        w_air = t_air * t_air * (SMOOTHSTEP_COEFF - 2.0 * t_air)
         w_gnd = 1.0 - w_air
         jump_lift = raw_jl * w_air
         hip_drop = 0.0
@@ -684,23 +771,23 @@ def retarget_decoupled_action(
                 float(fc_weights[t, 1]) * w_gnd,
                 sole_z_l,
                 sole_z_r,
-                floor_z=0.002,
+                floor_z=cs.DEFAULT_FLOOR_Z_M,
             )
             w_air = max(w_air, 1.0 - max(w_l_fc, w_r_fc))
             # Solve contact-weighted leg grounding from unlifted hips first (matching legacy
             # plant_both_feet transition contract), then apply jump_lift so grounding never cancels lift.
-            hip_drop = base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_l_fc, w_r_fc, floor_z=0.002)
-            if jump_lift > 1e-4:
+            hip_drop = base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_l_fc, w_r_fc, floor_z=cs.DEFAULT_FLOOR_Z_M)
+            if jump_lift > EPS_NORM:
                 _offset_hips_z(jump_lift)
-        elif bool(cfg.get("plant_both_feet", False)) and w_gnd > 1e-4:
-            if w_gnd >= 0.999:
-                hip_drop = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002)
+        elif recipe.plant_both_feet and w_gnd > EPS_NORM:
+            if w_gnd >= GROUND_FULL_WEIGHT_EPS:
+                hip_drop = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=cs.DEFAULT_FLOOR_Z_M)
             else:
                 leg_bones = [f"CTRL-{p}.{s}" for s in ("L", "R") for p in ("thigh", "shin", "foot", "toe")]
                 air_quats = {bn: arm.pose.bones[bn].rotation_euler.to_quaternion() for bn in leg_bones}
                 air_hp = (mw @ arm.pose.bones["CTRL-hips"].head).copy()
                 air_hR = (mw @ arm.pose.bones["CTRL-hips"].matrix).to_3x3()
-                hd_full = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=0.002)
+                hd_full = base.ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=cs.DEFAULT_FLOOR_Z_M)
                 gnd_quats = {bn: arm.pose.bones[bn].rotation_euler.to_quaternion() for bn in leg_bones}
                 for bn in leg_bones:
                     q_bl = air_quats[bn].slerp(gnd_quats[bn], w_gnd)
@@ -713,22 +800,22 @@ def retarget_decoupled_action(
                     air_hR,
                 )
                 bpy.context.view_layer.update()
-        elif jump_lift > 1e-4:
+        elif jump_lift > EPS_NORM:
             _offset_hips_z(jump_lift)
 
         # Built-in posture modifiers: overhead_torso_align & head_forward_gaze
         ov_w = 0.0
         if "overhead_torso_align" in posture_set and vid_pitch_deg is not None:
-            ov_u = max(0.0, min(1.0, (float(vid_pitch_deg[t]) - 25.0) / 75.0))
-            ov_w = ov_u * ov_u * (3.0 - 2.0 * ov_u)
-            if ov_w > 1e-4:
+            ov_u = max(0.0, min(1.0, (float(vid_pitch_deg[t]) - OVERHEAD_PITCH_START_DEG) / OVERHEAD_PITCH_SPAN_DEG))
+            ov_w = ov_u * ov_u * (SMOOTHSTEP_COEFF - 2.0 * ov_u)
+            if ov_w > EPS_NORM:
                 _apply_overhead_torso_align(arm, ov_w, w_air)
         if "head_forward_gaze" in posture_set:
-            _apply_head_forward_gaze(arm, float(cfg.get("head_forward_weight", 0.85)))
+            _apply_head_forward_gaze(arm, recipe.head_forward_weight)
 
         # Custom downstream --plugin posture modifiers (pre-arm)
         for m_name, m_fn in custom_posture_mods:
-            m_fn(arm, {"frame": t, "total_frames": target_frames, "cfg": cfg, "w_air": w_air, "phase": "pre_arm"})
+            m_fn(arm, {"frame": t, "total_frames": target_frames, "cfg": cfg_dict, "w_air": w_air, "phase": "pre_arm"})
 
         # Arm & Weapon Solve by arm_mode (with shared clavicle_mode + auto-clavicle protection)
         saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "rig_auto" else []
@@ -774,7 +861,11 @@ def retarget_decoupled_action(
                 for side, gd in (("L", grip_l), ("R", grip_r)):
                     gd_eff = gd if gd is not None else _fallback_hand_to_forearm_rest(arm, side, profile)
                     pole = mf[f"E_{side.lower()}"] - mf[f"S_{side.lower()}"].lerp(mf[f"W_{side.lower()}"], 0.5)
-                    pole = pole.normalized() if pole.length > 1e-4 else Vector((+1.0 if side == "L" else -1.0, 0.3, -0.7)).normalized()
+                    pole = (
+                        pole.normalized()
+                        if pole.length > EPS_NORM
+                        else Vector((+1.0 if side == "L" else -1.0, FALLBACK_POLE_Y, FALLBACK_POLE_Z)).normalized()
+                    )
                     base.solve_relaxed_free_arm_ik(arm, side, hand_tgts[side], gd_eff, pole, forearm_roll_deg=0.0)
 
             elif arm_mode == "weapon-carry":
@@ -793,12 +884,12 @@ def retarget_decoupled_action(
                         arm, clav_rots, clav_ctrl, preserve_upper_arm_ctrls=upper_arm_ctrls
                     )
                 gd_c = grip_r if carry_hand == "R" else grip_l
-                if abs(carry_abduction_rad) > 1e-5:
+                if abs(carry_abduction_rad) > EPS_DIST:
                     s_l_live = mw @ arm.pose.bones["DEF-upper_arm.L"].head
                     s_r_live = mw @ arm.pose.bones["DEF-upper_arm.R"].head
                     v_lr_live = s_l_live - s_r_live
                     cf_live = Vector((v_lr_live.x, v_lr_live.y, 0.0)).cross(Vector((0.0, 0.0, 1.0)))
-                    cf_live = cf_live.normalized() if cf_live.length > 1e-4 else Vector((0.0, -1.0, 0.0))
+                    cf_live = cf_live.normalized() if cf_live.length > EPS_NORM else Vector((0.0, -1.0, 0.0))
                     sgn_ab = +1.0 if carry_hand == "L" else -1.0
                     R_abd = Matrix.Rotation(carry_abduction_rad * sgn_ab, 3, cf_live)
                     R_u_cur = (mw @ arm.pose.bones[f"DEF-upper_arm.{carry_hand}"].matrix).to_3x3()
@@ -821,10 +912,10 @@ def retarget_decoupled_action(
                         np.array([s_ax.x, s_ax.y, s_ax.z]),
                         carry_rail_pos,
                         weapon_spec.half_length_m,
-                        float(cfg.get("weapon_floor_z", 0.028)),
+                        recipe.weapon_floor_z,
                     )
                     s_ax = Vector((float(s_ax_np[0]), float(s_ax_np[1]), float(s_ax_np[2]))).normalized()
-                up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < 0.92 else Vector((1.0, 0.0, 0.0))
+                up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < STAFF_UP_REF_Z_THRESH else Vector((1.0, 0.0, 0.0))
                 x_st = s_ax.cross(up_ref).normalized()
                 z_st = x_st.cross(s_ax).normalized()
                 R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
@@ -846,21 +937,29 @@ def retarget_decoupled_action(
 
             elif arm_mode == "weapon-2hand" and plan is not None:
                 pole_r = Vector(plan.poles_r[t])
-                pole_r = pole_r.normalized() if pole_r.length > 1e-4 else Vector((-0.6, 0.3, -0.7)).normalized()
+                pole_r = (
+                    pole_r.normalized()
+                    if pole_r.length > EPS_NORM
+                    else Vector((-FALLBACK_POLE_X, FALLBACK_POLE_Y, FALLBACK_POLE_Z)).normalized()
+                )
                 pole_l = Vector(plan.poles_l[t])
-                pole_l = pole_l.normalized() if pole_l.length > 1e-4 else Vector((+0.6, 0.3, -0.7)).normalized()
+                pole_l = (
+                    pole_l.normalized()
+                    if pole_l.length > EPS_NORM
+                    else Vector((+FALLBACK_POLE_X, FALLBACK_POLE_Y, FALLBACK_POLE_Z)).normalized()
+                )
                 sdir = Vector(plan.dirs[t]).normalized()
                 sep = float(plan.seps[t])
 
-                if ov_w > 1e-4 and "overhead_torso_align" in posture_set:
-                    sep = sep * (1.0 - ov_w) + 0.26 * ov_w
+                if ov_w > EPS_NORM and "overhead_torso_align" in posture_set:
+                    sep = sep * (1.0 - ov_w) + OVERHEAD_TARGET_HAND_SEP_M * ov_w
 
                 r_tgt = _compute_anchor_from_plan(
                     arm,
                     t,
                     mf,
                     plan,
-                    cfg,
+                    recipe,
                     dz_gnd,
                     hip_drop,
                     jump_lift,
@@ -871,8 +970,8 @@ def retarget_decoupled_action(
                     w_mid_z_ref,
                 )
 
-                if "s_l_rail_fixed" in cfg:
-                    s_l_rail_t = float(cfg["s_l_rail_fixed"])
+                if recipe.s_l_rail_fixed is not None:
+                    s_l_rail_t = recipe.s_l_rail_fixed
                     s_r_rail_t = (s_l_rail_t - sep) if front_hand == "L" else (s_l_rail_t + sep)
                 else:
                     s_r_rail_t = s_r_rail
@@ -880,20 +979,21 @@ def retarget_decoupled_action(
 
                 pref_r_p = Vector(palm_bl[t, 1]).normalized() if palm_bl is not None else None
                 pref_l_p = Vector(palm_bl[t, 0]).normalized() if palm_bl is not None else None
-                if ov_w > 1e-4 and "overhead_torso_align" in posture_set:
-                    ov_pr = Vector((+0.92, 0.0, -0.38)).normalized()
-                    ov_pl = Vector((-0.92, 0.0, -0.38)).normalized()
+                if ov_w > EPS_NORM and "overhead_torso_align" in posture_set:
+                    ov_pr = Vector((+OVERHEAD_PALM_X, 0.0, OVERHEAD_PALM_Z)).normalized()
+                    ov_pl = Vector((-OVERHEAD_PALM_X, 0.0, OVERHEAD_PALM_Z)).normalized()
                     pref_r_p = pref_r_p.lerp(ov_pr, ov_w).normalized() if pref_r_p is not None else ov_pr
                     pref_l_p = pref_l_p.lerp(ov_pl, ov_w).normalized() if pref_l_p is not None else ov_pl
 
-                p_weight = float(cfg.get("palm_weight", 180.0 if palm_bl is not None else 4.0))
-                if bool(cfg.get("conf_gate_palm", False)) and h_conf is not None:
+                p_weight = recipe.resolve_palm_weight(palm_bl is not None)
+                if recipe.conf_gate_palm and h_conf is not None:
                     c_avg = 0.5 * (float(h_conf[t, 0]) + float(h_conf[t, 1]))
-                    u_c = max(0.0, min(1.0, (c_avg - 0.10) / 0.35))
-                    w_c = u_c * u_c * (3.0 - 2.0 * u_c)
-                    p_weight = 4.0 + (p_weight - 4.0) * w_c
-                tw_free = float(cfg.get("tw_free_deg", 148.0 if palm_bl is not None else 95.0))
-                l_reach = float(cfg.get("l_reach_ratio", plan.defaults.get("l_reach_ratio", 0.89)))
+                    u_c = max(0.0, min(1.0, (c_avg - CONF_GATE_PALM_MIN_CONF) / CONF_GATE_PALM_CONF_SPAN))
+                    w_c = u_c * u_c * (SMOOTHSTEP_COEFF - 2.0 * u_c)
+                    base_no_obs_w = cs.DEFAULT_PALM_WEIGHT_NO_OBS
+                    p_weight = base_no_obs_w + (p_weight - base_no_obs_w) * w_c
+                tw_free = recipe.resolve_tw_free_deg(palm_bl is not None)
+                l_reach = recipe.resolve_l_reach_ratio(plan.defaults)
 
                 if clavicle_mode != "rig_auto":
                     l_tgt_approx = r_tgt - sdir * sep if front_hand == "R" else r_tgt + sdir * sep
@@ -910,18 +1010,24 @@ def retarget_decoupled_action(
                     )
                     base.apply_clavicle_world_targets(arm, clav_rots, clav_ctrl)
 
-                if ov_w > 1e-4 and "overhead_torso_align" in posture_set:
+                if ov_w > EPS_NORM and "overhead_torso_align" in posture_set:
                     S_L_live = mw @ arm.pose.bones["DEF-upper_arm.L"].head
                     S_R_live = mw @ arm.pose.bones["DEF-upper_arm.R"].head
                     S_mid_live = 0.5 * (S_L_live + S_R_live)
                     H_top_live = mw @ arm.pose.bones["DEF-head"].tail
                     arm_len = arm.data.bones["DEF-upper_arm.L"].length + arm.data.bones["DEF-forearm.L"].length
-                    ideal_z = min(S_mid_live.z + 0.435, max(H_top_live.z + 0.10, S_mid_live.z + 0.38))
-                    ideal_mid = Vector((S_mid_live.x, S_mid_live.y - 0.02, ideal_z))
+                    ideal_z = min(
+                        S_mid_live.z + OVERHEAD_MID_MAX_ABOVE_SHOULDER_M,
+                        max(
+                            H_top_live.z + OVERHEAD_MID_MIN_ABOVE_HEAD_M,
+                            S_mid_live.z + OVERHEAD_MID_MIN_ABOVE_SHOULDER_M,
+                        ),
+                    )
+                    ideal_mid = Vector((S_mid_live.x, S_mid_live.y - OVERHEAD_MID_FWD_OFFSET_M, ideal_z))
                     cur_mid = (r_tgt - sdir * (sep * 0.5)) if front_hand == "R" else (r_tgt + sdir * (sep * 0.5))
                     blended_mid = cur_mid.lerp(ideal_mid, ov_w)
 
-                    max_r = 0.88 * arm_len
+                    max_r = OVERHEAD_REACH_CLAMP_RATIO * arm_len
                     for _ in range(3):
                         rt_chk = blended_mid + sdir * (sep * 0.5) if front_hand == "R" else blended_mid - sdir * (sep * 0.5)
                         lt_chk = blended_mid - sdir * (sep * 0.5) if front_hand == "R" else blended_mid + sdir * (sep * 0.5)
@@ -933,8 +1039,14 @@ def retarget_decoupled_action(
                         blended_mid = S_mid_live + (blended_mid - S_mid_live) * scale_in
 
                     r_tgt = blended_mid + sdir * (sep * 0.5) if front_hand == "R" else blended_mid - sdir * (sep * 0.5)
-                    pole_r = pole_r.lerp(Vector((-0.90, -0.32, -0.15)).normalized(), ov_w * 0.65).normalized()
-                    pole_l = pole_l.lerp(Vector((+0.90, -0.32, -0.15)).normalized(), ov_w * 0.65).normalized()
+                    pole_r = pole_r.lerp(
+                        Vector((-OVERHEAD_POLE_X, OVERHEAD_POLE_Y, OVERHEAD_POLE_Z)).normalized(),
+                        ov_w * OVERHEAD_POLE_BLEND_GAIN,
+                    ).normalized()
+                    pole_l = pole_l.lerp(
+                        Vector((+OVERHEAD_POLE_X, OVERHEAD_POLE_Y, OVERHEAD_POLE_Z)).normalized(),
+                        ov_w * OVERHEAD_POLE_BLEND_GAIN,
+                    ).normalized()
 
                 if "weapon_floor_clamp" in posture_set:
                     sdir_np = strat.clamp_weapon_axis_floor_np(
@@ -942,7 +1054,7 @@ def retarget_decoupled_action(
                         np.array([sdir.x, sdir.y, sdir.z]),
                         s_r_rail_t,
                         weapon_spec.half_length_m,
-                        float(cfg.get("weapon_floor_z", 0.028)),
+                        recipe.weapon_floor_z,
                     )
                     sdir = Vector((float(sdir_np[0]), float(sdir_np[1]), float(sdir_np[2]))).normalized()
 
@@ -962,7 +1074,7 @@ def retarget_decoupled_action(
                     r_grip_sign=r_gs,
                     l_grip_sign=l_gs,
                     prev_palms=solver_state.prev_palms,
-                    max_swivel_deg=56,
+                    max_swivel_deg=COUPLED_IK_MAX_SWIVEL_DEG,
                     palm_weight=p_weight,
                     tw_free_deg=tw_free,
                     l_reach_ratio=l_reach,
@@ -985,10 +1097,10 @@ def retarget_decoupled_action(
         # Hands & optional WiLoR finger curl modulation
         base.set_hand_pose_preset(arm, "R", r_preset)
         base.set_hand_pose_preset(arm, "L", l_preset)
-        if h_curl is not None and bool(cfg.get("use_finger_curl", True)):
+        if h_curl is not None and recipe.use_finger_curl:
             for side, s_i in (("R", 1), ("L", 0)):
-                th_scale = 0.82 + 0.28 * float(h_curl[t, s_i, 0])
-                ix_scale = 0.85 + 0.22 * float(h_curl[t, s_i, 1])
+                th_scale = CURL_THUMB_BASE + CURL_THUMB_GAIN * float(h_curl[t, s_i, 0])
+                ix_scale = CURL_INDEX_BASE + CURL_INDEX_GAIN * float(h_curl[t, s_i, 1])
                 for seg in ("01", "02", "03"):
                     pb_th = arm.pose.bones.get(f"CTRL-thumb.{seg}.{side}")
                     if pb_th:
@@ -999,7 +1111,7 @@ def retarget_decoupled_action(
 
         # Custom downstream --plugin posture modifiers (post-arm)
         for m_name, m_fn in custom_posture_mods:
-            m_fn(arm, {"frame": t, "total_frames": target_frames, "cfg": cfg, "w_air": w_air, "phase": "post_arm"})
+            m_fn(arm, {"frame": t, "total_frames": target_frames, "cfg": cfg_dict, "w_air": w_air, "phase": "post_arm"})
 
         bpy.context.view_layer.update()
         base.keyframe_ctrl_bones(arm, ctrl_names, t + 1, solver_state.prev_eul)
@@ -1054,7 +1166,7 @@ def main():
     export_glb_dir = args.export_glb_dir.strip()
     if anims_out and export_glb_dir:
         ap.error("--anims-out and --export-glb-dir are mutually exclusive; choose one export mode.")
-    if bpy.app.version < (5, 2, 0):
+    if bpy.app.version < MIN_BLENDER_VERSION:
         raise RuntimeError(
             f"BYOMocap requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
         )
@@ -1074,11 +1186,13 @@ def main():
             c["npz"] = args.npz_override
             for key in ("f_start", "f_end", "t_start", "t_end"):
                 c.pop(key, None)
-    cfgs = [strat.validate_action_recipe(c, solver="coupled_ik", registry=registry) for c in cfgs]
+    recipes: list[cs.CoupledIKRecipe] = [
+        strat.parse_action_recipe(c, solver="coupled_ik", registry=registry) for c in cfgs
+    ]
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
-    scene.render.fps = 60
+    scene.render.fps = SCENE_RENDER_FPS
     scene.render.fps_base = 1.0
 
     arm = base.resolve_armature(profile)
@@ -1129,10 +1243,10 @@ def main():
 
     cfg_dir = Path(args.config).resolve().parent
     failed_gate4: list[str] = []
-    for cfg in cfgs:
+    for recipe in recipes:
         act = retarget_decoupled_action(
             arm,
-            cfg,
+            recipe,
             M_align,
             sole_offsets,
             grip_r,
@@ -1142,41 +1256,40 @@ def main():
             registry=registry,
             config_dir=cfg_dir,
         )
-        arm_mode = str(cfg.get("arm_mode", "weapon-2hand")).strip()
-        if arm_mode in ("fk", "ik-hand"):
+        if recipe.arm_mode in ("fk", "ik-hand"):
             default_contract: str | dict = "unarmed"
-        elif arm_mode == "weapon-carry":
-            default_contract = {"preset": "single_hand_carry", "weapon_hands": str(cfg.get("carry_hand", "R")).upper()}
+        elif recipe.arm_mode == "weapon-carry":
+            default_contract = {"preset": "single_hand_carry", "weapon_hands": recipe.carry_hand}
         else:
             default_contract = "linear_thrust"
-        contract_spec = cfg.get("gate4_contract") or default_contract
+        contract_spec = recipe.gate4_contract if recipe.gate4_contract is not None else default_contract
         rep = g4.evaluate_action(
             arm,
-            cfg["action"],
+            recipe.action,
             contract=contract_spec,
             profile=profile,
             registry=registry,
         )
         if not rep.get("OVERALL_HARD_PASS", False):
-            failed_gate4.append(cfg["action"])
+            failed_gate4.append(recipe.action)
         os.makedirs(args.eval_dir, exist_ok=True)
-        rp = os.path.join(args.eval_dir, f"{args.tag}_{cfg['action']}_scorecard.json")
+        rp = os.path.join(args.eval_dir, f"{args.tag}_{recipe.action}_scorecard.json")
         with open(rp, "w", encoding="utf-8") as f:
             json.dump(rep, f, indent=2)
-        print(f"\n=== SCORECARD [{args.tag} / {cfg['action']}] ===", flush=True)
+        print(f"\n=== SCORECARD [{args.tag} / {recipe.action}] ===", flush=True)
         print(json.dumps(rep, indent=2), flush=True)
         if args.render:
             mp = g4.render_4view_contact_sheet(
-                arm, cfg["action"], rep["key_frames"], args.eval_dir, args.tag, profile=profile
+                arm, recipe.action, rep["key_frames"], args.eval_dir, args.tag, profile=profile
             )
             print(f"GATE4_RENDER_MANIFEST={mp}", flush=True)
-            npz_for_cam = str(_resolve_npz_path(cfg["npz"], config_dir=cfg_dir))
-            resolved_yaw = float(act.get("byomocap_yaw_deg", cfg.get("yaw_deg") or 0.0))
+            npz_for_cam = str(_resolve_npz_path(recipe.npz, config_dir=cfg_dir))
+            resolved_yaw = float(act.get("byomocap_yaw_deg", recipe.yaw_deg or 0.0))
             src_idx_raw = act.get("byomocap_src_frame_indices")
             src_idx_list = json.loads(src_idx_raw) if isinstance(src_idx_raw, str) else None
             sc_man = g4.render_sourcecam_comparison_sheet(
                 arm,
-                cfg["action"],
+                recipe.action,
                 rep["key_frames"],
                 args.eval_dir,
                 args.tag,
@@ -1200,7 +1313,7 @@ def main():
         elif export_glb_dir:
             base.export_decoupled_gltf_files(arm, export_glb_dir, profile=profile)
             print("EXPORTED_DECOUPLED_GLBS=OK", flush=True)
-        arm.animation_data.action = bpy.data.actions[cfgs[-1]["action"]]
+        arm.animation_data.action = bpy.data.actions[recipes[-1].action]
         if args.save or args.blend_out:
             out_p = args.blend_out or args.blend_in
             os.makedirs(os.path.dirname(os.path.abspath(out_p)), exist_ok=True)
