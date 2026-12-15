@@ -504,7 +504,7 @@ class BYOMocapBlenderCoupledIK:
         return {
             "required": {
                 "fullbody_npz": ("STRING", {"default": ""}),
-                "rig_profile": ("STRING", {"default": "configs/rig_profiles/biped_arp_staff.json"}),
+                "rig_profile": ("STRING", {"default": "configs/examples/rig_profiles/testrig54_staff.example.json"}),
                 "action_config": ("STRING", {"default": "configs/examples/thrust_leap_slam.json"}),
                 "action_filter": ("STRING", {"default": "staff_light_thrust"}),
                 "tag": ("STRING", {"default": "clip"}),

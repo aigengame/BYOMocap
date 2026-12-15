@@ -405,29 +405,36 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
         "thigh.L", "shin.L", "foot.L",
         "thigh.R", "shin.R", "foot.R",
     ]
-    for prof_name in (
-        "biped_byorig_staff.json",
-        "biped_arp_staff.json",
-        "biped_arp_native.json",
-        "biped_mixamo_template.json",
-    ):
-        p_data = json.loads((REPO_ROOT / "configs" / "rig_profiles" / prof_name).read_text(encoding="utf-8"))
+    bundled_profiles = (
+        REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig.json",
+        REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_native.json",
+        REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo.json",
+        REPO_ROOT / "configs" / "examples" / "rig_profiles" / "biped_byorig_staff.example.json",
+        REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json",
+    )
+    for prof_path in bundled_profiles:
+        prof_name = prof_path.name
+        p_data = json.loads(prof_path.read_text(encoding="utf-8"))
         strat.validate_rig_profile_contract(p_data, source=prof_name)
         assert "smpl_to_ctrl" not in p_data
         assert list(p_data["ctrl_bones"].keys()) == expected_ctrl_keys
         assert list(p_data["def_bones"].keys()) == expected_def_keys
         assert "body_ctrl" in p_data["ctrl_prefixes"]
-        if prof_name == "biped_mixamo_template.json":
+        if prof_name == "biped_mixamo.json":
             # Standard Mixamo has no separate Root bone; root_ctrl must NOT alias hips
             assert not p_data.get("root_ctrl")
             assert "engine_contract" in p_data
         else:
             assert p_data.get("root_ctrl")
             assert p_data["root_ctrl"] != p_data["ctrl_bones"]["hips"]
-        if prof_name != "biped_arp_native.json":
+        if prof_path.parent.name == "rig_profiles" and prof_path.parent.parent.name == "configs":
+            # Generic templates under configs/rig_profiles/ are strictly unarmed
+            assert strat.resolve_weapon_spec(p_data).enabled is False
+        else:
             assert "weapon_bone" not in p_data["weapon_spec"]
+            assert strat.resolve_weapon_spec(p_data).enabled is True
             assert strat.resolve_weapon_spec(p_data).weapon_socket == "DEF-weapon_root"
-        if prof_name == "biped_byorig_staff.json":
+        if prof_name in ("biped_byorig.json", "biped_byorig_staff.example.json"):
             assert strat.resolve_clavicle_auto_bones(p_data) == {
                 "L": "MCH-clavicle_auto.L",
                 "R": "MCH-clavicle_auto.R",
@@ -491,9 +498,13 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
 
 
 def test_testrig54_profile_strict_subset_of_byorig64() -> None:
-    """TestRig54 (`biped_arp_staff.json`) must match BYORig64 (`biped_byorig_staff.json`) on all shared contract keys."""
-    byorig_p = json.loads((REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig_staff.json").read_text(encoding="utf-8"))
-    testrig_p = json.loads((REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json").read_text(encoding="utf-8"))
+    """TestRig54 (`testrig54_staff.example.json`) must match BYORig64 (`biped_byorig_staff.example.json`) on all shared contract keys."""
+    byorig_p = json.loads(
+        (REPO_ROOT / "configs" / "examples" / "rig_profiles" / "biped_byorig_staff.example.json").read_text(encoding="utf-8")
+    )
+    testrig_p = json.loads(
+        (REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json").read_text(encoding="utf-8")
+    )
     shared_contract_keys = (
         "archetype",
         "armature_name",

@@ -528,7 +528,7 @@ def build_full_e2e_graph(
             "class_type": "BYOMocapBlenderCoupledIK",
             "inputs": {
                 "fullbody_npz": ["23", 0],
-                "rig_profile": "configs/rig_profiles/biped_arp_staff.json",
+                "rig_profile": "configs/examples/rig_profiles/testrig54_staff.example.json",
                 "action_config": "configs/examples/thrust_leap_slam.json",
                 "action_filter": action_filter,
                 "tag": tag,

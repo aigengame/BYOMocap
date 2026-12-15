@@ -36,34 +36,55 @@ def test_contract_schemas_imports_cleanly_under_stdlib_only_python() -> None:
 
 
 def test_bundled_rig_profiles_load_and_roundtrip_without_drift() -> None:
-    """Every bundled `configs/rig_profiles/*.json` must parse into `RigProfile` and round-trip 1:1."""
-    profiles_dir = REPO_ROOT / "configs" / "rig_profiles"
-    profile_paths = sorted(profiles_dir.glob("*.json"))
-    assert len(profile_paths) == 4
+    """Enforce generic-template vs concrete-example taxonomy and 1:1 round-trip parity (#51)."""
+    templates_dir = REPO_ROOT / "configs" / "rig_profiles"
+    examples_dir = REPO_ROOT / "configs" / "examples" / "rig_profiles"
+    template_paths = sorted(templates_dir.glob("*.json"))
+    example_paths = sorted(examples_dir.glob("*.json"))
 
-    for path in profile_paths:
+    assert [p.name for p in template_paths] == [
+        "biped_arp_native.json",
+        "biped_byorig.json",
+        "biped_mixamo.json",
+    ]
+    assert [p.name for p in example_paths] == [
+        "biped_byorig_staff.example.json",
+        "testrig54_staff.example.json",
+    ]
+
+    # Taxonomy invariant: generic templates under configs/rig_profiles/ MUST be strictly unarmed
+    for path in template_paths:
         raw = json.loads(path.read_text(encoding="utf-8"))
         prof = cs.RigProfile.from_json_file(path)
+        assert prof.to_json_dict() == raw, f"Round-trip drift in template {path.name}"
+        assert prof.archetype == "biped_unarmed", f"Generic template {path.name} must be unarmed"
+        assert prof.weapon_spec.enabled is False, f"Generic template {path.name} must not embed weapon_spec instance data"
+        assert prof.weapon_mesh_name == "", f"Generic template {path.name} must not hardcode weapon_mesh_name"
+        assert prof.engine_contract.weapon_socket == "", f"Generic template {path.name} must leave engine_contract.weapon_socket empty"
+        assert prof.weapon_spec.length_m is None and prof.weapon_spec.rail_bounds_y is None
 
-        # Round-trip wire parity directly against JSON SSOT (no duplicated asset constants in tests)
-        assert prof.to_json_dict() == raw, f"Round-trip drift in {path.name}"
+    # Concrete examples under configs/examples/rig_profiles/ use .example.json & validate armed bounds
+    for path in example_paths:
+        assert path.name.endswith(".example.json"), f"Example instance must use .example.json suffix: {path.name}"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        prof = cs.RigProfile.from_json_file(path)
+        assert prof.to_json_dict() == raw, f"Round-trip drift in example {path.name}"
+        assert prof.weapon_spec.enabled is True
+        assert prof.weapon_spec.rail_bounds_y is not None
+        r_lo, r_hi = prof.weapon_spec.grip_local_y_bounds(0.0)
+        l_lo, l_hi = prof.weapon_spec.grip_local_y_bounds(prof.weapon_spec.grip_l_rest_offset_y)
+        assert math.isclose(r_lo, prof.weapon_spec.rail_bounds_y[0], abs_tol=1e-6)
+        assert math.isclose(r_hi, prof.weapon_spec.rail_bounds_y[1], abs_tol=1e-6)
+        assert math.isclose(l_lo + prof.weapon_spec.grip_l_rest_offset_y, prof.weapon_spec.rail_bounds_y[0], abs_tol=1e-6)
+        assert math.isclose(l_hi + prof.weapon_spec.grip_l_rest_offset_y, prof.weapon_spec.rail_bounds_y[1], abs_tol=1e-6)
 
-        # Immutability: frozen dataclass + MappingProxyType maps reject mutation
-        with pytest.raises(AttributeError):
-            prof.name = "mutated"  # type: ignore[misc]
-        assert prof.ctrl_bones is not None
-        with pytest.raises(TypeError):
-            prof.ctrl_bones["hips"] = "MUTATED"  # type: ignore[index]
-
-        # Armed profiles must resolve explicit rail_bounds_y and valid grip_local_y_bounds
-        if prof.weapon_spec.enabled:
-            assert prof.weapon_spec.rail_bounds_y is not None
-            r_lo, r_hi = prof.weapon_spec.grip_local_y_bounds(0.0)
-            l_lo, l_hi = prof.weapon_spec.grip_local_y_bounds(prof.weapon_spec.grip_l_rest_offset_y)
-            assert math.isclose(r_lo, prof.weapon_spec.rail_bounds_y[0], abs_tol=1e-6)
-            assert math.isclose(r_hi, prof.weapon_spec.rail_bounds_y[1], abs_tol=1e-6)
-            assert math.isclose(l_lo + prof.weapon_spec.grip_l_rest_offset_y, prof.weapon_spec.rail_bounds_y[0], abs_tol=1e-6)
-            assert math.isclose(l_hi + prof.weapon_spec.grip_l_rest_offset_y, prof.weapon_spec.rail_bounds_y[1], abs_tol=1e-6)
+    # Immutability: frozen dataclass + MappingProxyType maps reject mutation
+    sample_prof = cs.RigProfile.from_json_file(template_paths[0])
+    with pytest.raises(AttributeError):
+        sample_prof.name = "mutated"  # type: ignore[misc]
+    assert sample_prof.ctrl_bones is not None
+    with pytest.raises(TypeError):
+        sample_prof.ctrl_bones["hips"] = "MUTATED"  # type: ignore[index]
 
 
 def test_weapon_spec_rail_bounds_derivation_asymmetry_and_fail_closed_validation() -> None:
@@ -234,7 +255,7 @@ def test_shared_primitive_validators_and_def_bone_prefix_resolution() -> None:
     p_empty = cs.RigProfile.from_json_file(REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_native.json")
     assert p_empty.resolve_def_bone("head") == "head"
     assert p_empty.resolve_def_bone("chest") == p_empty.def_bones["chest"]
-    p_mix = cs.RigProfile.from_json_file(REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo_template.json")
+    p_mix = cs.RigProfile.from_json_file(REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo.json")
     assert p_mix.resolve_def_bone("head") == "mixamorig:head"
 
     # coerce_rig_profile helper

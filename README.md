@@ -112,7 +112,7 @@ See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for canonical prompt cont
 ```bash
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
-  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
   --config configs/examples/fbx_locomotion_showcase.json \
   --run-gate4 --strict-gate4 \
   --eval-dir ./mixamo_eval \
@@ -345,7 +345,7 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # Add --strict-gate4 in CI to abort before overwriting .glb/.blend if any clip fails Gate-4.
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in path/to/your_rigged_character.blend \
-  --rig-profile configs/rig_profiles/biped_arp_staff.json \
+  --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
   --config configs/examples/thrust_leap_slam.json \
   --action-filter staff_light_thrust \
   --npz-override my_thrust_fullbody.npz \
@@ -362,7 +362,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 # and --foot-ik none|ground|plant-lock directly via CLI flags:
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
-  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
   --fbx path/to/walking_forward.fbx \
   --action-name walk_fwd \
   --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \
@@ -372,7 +372,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 # from configs/examples/fbx_locomotion_combat.example.json; pass --strict-gate4 to gate export):
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
-  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
   --config path/to/your_fbx_recipe.json \
   --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_pack.glb

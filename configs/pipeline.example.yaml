@@ -87,7 +87,7 @@ wilor_hands:
   roi_direct_vit_fallback: false
 
 retarget:
-  rig_profile: "configs/rig_profiles/biped_arp_staff.json"
+  rig_profile: "configs/examples/rig_profiles/testrig54_staff.example.json"
   fps: 60
   gltf_export:
     export_def_bones_only: true

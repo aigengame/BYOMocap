@@ -1032,7 +1032,7 @@ def main():
     ap = argparse.ArgumentParser(description="BYOMocap Coupled-IK Retargeter")
     ap.add_argument("--config", required=True, help="ActionRecipe JSON config (single dict or list of dicts)")
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
-    ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json)")
+    ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom strategies/modifiers/contracts")
     ap.add_argument("--npz-override", default="", help="Optional fullbody .npz path overriding `npz` in every matched ActionRecipe")
     ap.add_argument("--action-filter", default="", help="Optional comma-separated action names or tags to process from --config")

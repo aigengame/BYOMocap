@@ -32,7 +32,7 @@ without `bpy` for headless CI unit tests.
 Usage (single FBX):
     blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
         --blend-in hero_rigged.blend \\
-        --rig-profile configs/rig_profiles/biped_byorig_staff.json \\
+        --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \\
         --fbx walk.fbx --action-name walk_fwd \\
         --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \\
         --anims-out outputs/anim_locomotion.glb
@@ -40,7 +40,7 @@ Usage (single FBX):
 Usage (batch JSON recipe):
     blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
         --blend-in hero_rigged.blend \\
-        --rig-profile configs/rig_profiles/biped_byorig_staff.json \\
+        --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \\
         --config configs/examples/fbx_locomotion_combat.example.json \\
         --strict-gate4 \\
         --anims-out outputs/anim_pack.glb
@@ -2202,7 +2202,7 @@ def retarget_fbx_action(
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="BYOMocap Generic FBX / Mixamo Humanoid Retargeter")
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
-    ap.add_argument("--rig-profile", required=True, help="Required target RigProfile JSON (configs/rig_profiles/*.json)")
+    ap.add_argument("--rig-profile", required=True, help="Required target RigProfile JSON (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
     ap.add_argument("--source-profile", default="", help="Optional SourceProfile JSON (default: mixamo_humanoid.json)")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom strategies/contracts")
     ap.add_argument("--config", default="", help="Batch ActionRecipe JSON (single dict or list of dicts); mutually exclusive with --fbx")

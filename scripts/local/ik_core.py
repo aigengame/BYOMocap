@@ -1,7 +1,7 @@
 """BYOMocap Core Math, Rest Alignment, Closed-Loop 2-Bone Arm/Leg IK & Decoupled glTF Export.
 
 Rig-agnostic Blender helper library consumed by `retarget_coupled_ik.py`, `retarget_fbx.py`, and `validate_motion.py`.
-Bone names and weapon specs are read from a JSON rig profile (`configs/rig_profiles/*.json`).
+Bone names and weapon specs are read from a JSON rig profile (`configs/rig_profiles/*.json` or `configs/examples/rig_profiles/*.example.json`).
 """
 from __future__ import annotations
 

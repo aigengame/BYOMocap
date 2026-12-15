@@ -42,7 +42,7 @@
         "110",
         0
       ],
-      "rig_profile": "configs/rig_profiles/biped_arp_staff.json",
+      "rig_profile": "configs/examples/rig_profiles/testrig54_staff.example.json",
       "action_config": "configs/examples/thrust_leap_slam_gem_soma.json",
       "action_filter": "staff_light_thrust_gemsoma",
       "tag": "clip_thrust_gemsoma",

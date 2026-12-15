@@ -2,7 +2,7 @@
   "hardware": {
     "gem_soma_gpu": "Google Colab NVIDIA L4 (23 GB VRAM)",
     "gem_soma_stack": "NVlabs/GEM-X + SOMA-X 0.3.3 (IEEE FP32 FK, --camera-mode static --postprocess)",
-    "domain3_blender": "Headless Blender 5.2.1 LTS (Coupled Weapon-Hand IK + Gate-4 QA on external showcase rig matching biped_byorig_staff.json)",
+    "domain3_blender": "Headless Blender 5.2.1 LTS (Coupled Weapon-Hand IK + Gate-4 QA on external showcase rig matching biped_byorig_staff.example.json)",
     "telemetry_notes": "Preserves the Issue #32 baseline Colab L4 capture (129.82s infer / 136.05s total; planted_skate_p95 26.33 cm/s). Bundled showcase/data/*_gem_soma_canonical_v3.npz were refreshed in Issue #42 Slice 4 on Colab L4 as strict 22-bone CanonicalMotion v3 fixtures (thrust: 146.03s infer / 3.9 GB peak VRAM / 1.65 cm drift / 10.44 cm/s skate; leap_slam: 107.93s infer / 114.36s total / 3.9 GB peak VRAM / 7.64 cm drift / 26.33 cm/s skate) retaining real cam_* and foot_contact_prob arrays (see docs/EXTRACTION_BACKENDS.md §6). Pre-bundled flowhmr_wilor showcase NPZs do not include matched-L4 runtime or peak_vram_gb logs."
   },
   "postprocess_ablation_gem_soma": {

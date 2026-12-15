@@ -1,0 +1,85 @@
+{
+  "name": "biped_byorig_staff",
+  "archetype": "biped_weapon",
+  "description": "Concrete example instance for a BYORig 64-bone Pure-LBS humanoid rig equipped with a 2.14 m two-handed staff (`DEF-*` deformation tree + `CTRL-*`/`MCH-*` controls, bilateral `clavicle_auto_bones`, and symmetric weapon IK rail). Matches BYORig auto-emitted `rig_profile.json` 1:1; for unarmed BYORig rigs, use `configs/rig_profiles/biped_byorig.json`.",
+  "armature_name": "Character_Rig",
+  "weapon_mesh_name": "Weapon_Staff",
+  "character_mesh_prefix": "Character_",
+  "root_ctrl": "CTRL-root",
+  "footwear_meshes": {
+    "L": "",
+    "R": ""
+  },
+  "ctrl_prefixes": {
+    "body_ctrl": "CTRL-",
+    "finger_ctrl": "CTRL-",
+    "finger_def": "DEF-"
+  },
+  "weapon_spec": {
+    "enabled": true,
+    "weapon_socket": "DEF-weapon_root",
+    "parent_bone": "DEF-spine.001",
+    "length_m": 2.14,
+    "grip_radius_m": 0.019,
+    "grip_l_rest_offset_y": 0.28,
+    "rail_bounds_y": [-0.963, 0.963],
+    "ctrl_weapon_bone": "CTRL-weapon",
+    "mch_grip_r_bone": "MCH-grip.R",
+    "mch_grip_l_bone": "MCH-grip.L"
+  },
+  "ctrl_bones": {
+    "hips": "CTRL-hips",
+    "spine.001": "CTRL-spine.001",
+    "spine.002": "CTRL-spine.002",
+    "spine.003": "CTRL-spine.003",
+    "neck": "CTRL-neck",
+    "head": "CTRL-head",
+    "clavicle.L": "CTRL-clavicle.L",
+    "upper_arm.L": "CTRL-upper_arm.L",
+    "forearm.L": "CTRL-forearm.L",
+    "hand.L": "CTRL-hand.L",
+    "clavicle.R": "CTRL-clavicle.R",
+    "upper_arm.R": "CTRL-upper_arm.R",
+    "forearm.R": "CTRL-forearm.R",
+    "hand.R": "CTRL-hand.R",
+    "thigh.L": "CTRL-thigh.L",
+    "shin.L": "CTRL-shin.L",
+    "foot.L": "CTRL-foot.L",
+    "toe.L": "CTRL-toe.L",
+    "thigh.R": "CTRL-thigh.R",
+    "shin.R": "CTRL-shin.R",
+    "foot.R": "CTRL-foot.R",
+    "toe.R": "CTRL-toe.R"
+  },
+  "def_bones": {
+    "root": "DEF-root",
+    "hips": "DEF-hips",
+    "chest": "DEF-spine.002",
+    "clavicle.L": "DEF-clavicle.L",
+    "upper_arm.L": "DEF-upper_arm.L",
+    "forearm.L": "DEF-forearm.L",
+    "hand.L": "DEF-hand.L",
+    "clavicle.R": "DEF-clavicle.R",
+    "upper_arm.R": "DEF-upper_arm.R",
+    "forearm.R": "DEF-forearm.R",
+    "hand.R": "DEF-hand.R",
+    "thigh.L": "DEF-thigh.L",
+    "shin.L": "DEF-shin.L",
+    "foot.L": "DEF-foot.L",
+    "thigh.R": "DEF-thigh.R",
+    "shin.R": "DEF-shin.R",
+    "foot.R": "DEF-foot.R"
+  },
+  "clavicle_auto_bones": {
+    "L": "MCH-clavicle_auto.L",
+    "R": "MCH-clavicle_auto.R"
+  },
+  "engine_contract": {
+    "def_prefix": "DEF-",
+    "pure_lbs_preserve_volume": false,
+    "pure_lbs_max_weights": 4,
+    "weapon_socket": "DEF-weapon_root",
+    "animations_importer": "animation_library",
+    "godot_humanoid_retarget": false
+  }
+}
