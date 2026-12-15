@@ -1916,6 +1916,32 @@ for seg, exp_z in expected_z_axes.items():
             dot_z = z_w.dot(exp_orth)
             assert dot_z > 0.999, f"{{bn}} local +Z {{tuple(round(v, 3) for v in z_w)}} != {{tuple(round(v, 3) for v in exp_orth)}} (dot={{dot_z:.4f}})"
 
+# 3b. 45-deg A-pose arm geometry + non-identity T-pose -> A-pose compute_rest_alignment contract (#63)
+M_align = base.compute_rest_alignment(arm, profile=profile)
+for side, sx in (("L", +1.0), ("R", -1.0)):
+    clav_b = arm.data.bones[f"DEF-clavicle.{{side}}"]
+    u_b = arm.data.bones[f"DEF-upper_arm.{{side}}"]
+    f_b = arm.data.bones[f"DEF-forearm.{{side}}"]
+    h_b = arm.data.bones[f"DEF-hand.{{side}}"]
+    u_dir = (R_mw @ (u_b.tail_local - u_b.head_local)).normalized()
+    f_dir = (R_mw @ (f_b.tail_local - f_b.head_local)).normalized()
+    h_dir = (R_mw @ (h_b.tail_local - h_b.head_local)).normalized()
+    for seg_nm, d_vec in (("upper_arm", u_dir), ("forearm", f_dir), ("hand", h_dir)):
+        drop_deg = math.degrees(math.atan2(-d_vec.z, sx * d_vec.x))
+        assert abs(drop_deg - 45.0) < 0.5, f"{{seg_nm}}.{{side}} A-pose drop={{drop_deg:.2f}} deg != 45.0"
+    elbow_bend_deg = math.degrees(u_dir.angle(f_dir))
+    assert 5.0 <= elbow_bend_deg <= 10.0, f"elbow.{{side}} micro-bend={{elbow_bend_deg:.2f}} deg outside [5, 10]"
+    assert u_b.tail_local.y > u_b.head_local.y + 0.01, f"elbow.{{side}} not bent posteriorly (+Y)"
+    for seg_nm, b_obj in (("upper_arm", u_b), ("forearm", f_b), ("hand", h_b)):
+        R_rest = (mw @ b_obj.matrix_local).to_3x3()
+        R_delta = M_align[f"CTRL-{{seg_nm}}.{{side}}"] @ R_rest.transposed()
+        cal_deg = math.degrees(R_delta.to_quaternion().angle)
+        assert 40.0 <= cal_deg <= 50.0, f"CTRL-{{seg_nm}}.{{side}} T->A calibration={{cal_deg:.2f}} deg != ~45"
+    R_clav_rest = (mw @ clav_b.matrix_local).to_3x3()
+    R_clav_delta = M_align[f"CTRL-clavicle.{{side}}"] @ R_clav_rest.transposed()
+    clav_cal_deg = math.degrees(R_clav_delta.to_quaternion().angle)
+    assert clav_cal_deg < 1e-3, f"CTRL-clavicle.{{side}} calibration must stay neutral, got {{clav_cal_deg:.4f}} deg"
+
 # 4. Pure-LBS Armature modifier invariant (D-5)
 skinned_meshes = [o for o in bpy.data.objects if o.type == "MESH" and o.parent == arm]
 assert len(skinned_meshes) >= 2
