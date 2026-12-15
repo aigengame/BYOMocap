@@ -245,11 +245,19 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
     sample_npz = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
     assert sample_npz.is_file(), f"Missing bundled showcase sample NPZ: {sample_npz}"
 
-    # 1. Generate MIT procedural test rig inside real Blender 5.2+
+    # 1. Generate MIT procedural test rig inside real Blender 5.2+ (explicit --rig-profile required)
     test_rig = tmp_path / "test_rig.blend"
     _run_blender(
         blender_bin,
-        ["--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--", "--out", str(test_rig)],
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--rig-profile",
+            str(rig_profile),
+            "--out",
+            str(test_rig),
+        ],
     )
     assert test_rig.is_file() and test_rig.stat().st_size > 0
 
@@ -632,7 +640,15 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     test_rig = tmp_path / "test_rig_v3.blend"
     _run_blender(
         blender_bin,
-        ["--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--", "--out", str(test_rig)],
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--rig-profile",
+            str(base_profile_path),
+            "--out",
+            str(test_rig),
+        ],
     )
 
     ik_cfg = tmp_path / "v3_smoke.json"
@@ -1701,9 +1717,40 @@ def test_headless_blender_testrig54_byorig64_superset_contract(tmp_path: Path) -
     test_rig = tmp_path / "test_rig_superset.blend"
     rig_profile = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
 
+    # Issue #61: generate_test_rig.py must fail closed when --rig-profile is omitted (zero examples/ default)
+    missing_prof_proc = subprocess.run(
+        [
+            blender_bin,
+            "-b",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--out",
+            str(tmp_path / "should_not_exist.blend"),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert missing_prof_proc.returncode != 0
+    assert "--rig-profile" in (missing_prof_proc.stdout + missing_prof_proc.stderr)
+
     _run_blender(
         blender_bin,
-        ["--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--", "--out", str(test_rig)],
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--rig-profile",
+            str(rig_profile),
+            "--out",
+            str(test_rig),
+        ],
     )
     assert test_rig.is_file()
 
@@ -1852,14 +1899,14 @@ for mo in skinned_meshes:
     max_w = max((len(v.groups) for v in mo.data.vertices), default=0)
     assert max_w <= 4, f"{{mo.name}} exceeds Pure-LBS 4 weights/vert: {{max_w}}"
 
-# 5. Grip curl compatibility (matches palm-down BYORig64 hand-local frame: palm_n ~= -X_L / +X_R, staff_ax ~= -Z)
+# 5. Grip curl compatibility (matches palm-down BYORig64 hand-local frame: palm_n ~= -X_L / +X_R, weapon_ax ~= -Z)
 for side, exp_palm_x in (("R", +1.0), ("L", -1.0)):
     gd = base.measure_curled_grip_data(arm, side, grip_radius_m=ws.grip_radius_m)
     assert gd["grip_ctr_loc"].length > 0.01
     palm_dot = gd["true_palm_n_loc"].normalized().dot(Vector((exp_palm_x, 0.0, 0.0)))
-    staff_dot = gd["staff_ax_loc"].normalized().dot(Vector((0.0, 0.0, -1.0)))
+    weapon_dot = gd["weapon_ax_loc"].normalized().dot(Vector((0.0, 0.0, -1.0)))
     assert palm_dot > 0.90, f"{{side}} curled palm not aligned with palm-down BYORig64 hand local {{exp_palm_x:+.0f}}X: {{gd['true_palm_n_loc']}}"
-    assert staff_dot > 0.85, f"{{side}} staff grip axis not aligned with palm-down BYORig64 hand local -Z: {{gd['staff_ax_loc']}}"
+    assert weapon_dot > 0.85, f"{{side}} weapon grip axis not aligned with palm-down BYORig64 hand local -Z: {{gd['weapon_ax_loc']}}"
 
 # 6. Leg IK grounding + axial twist polarity check (w=0.5 partial slerp & w=1.0 full) on BOTH BYORig64 rolls and +pi flipped thigh/shin/foot
 sole_offsets = base.measure_rest_sole_offsets(arm, profile.footwear_meshes, def_bones=profile.def_bones)
@@ -2169,7 +2216,15 @@ def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:
     rig54_blend = tmp_path / "rig54.blend"
     _run_blender(
         blender_bin,
-        ["--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--", "--out", str(rig54_blend)],
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--rig-profile",
+            str(base_profile_path),
+            "--out",
+            str(rig54_blend),
+        ],
     )
 
     rig_auto_blend = tmp_path / "rig_auto_clav.blend"
@@ -2930,7 +2985,15 @@ def test_headless_blender_pre_weapon_solve_and_polearm_combat_plugin(tmp_path: P
     test_rig = tmp_path / "rig54_plugin.blend"
     _run_blender(
         blender_bin,
-        ["--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--", "--out", str(test_rig)],
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--rig-profile",
+            str(rig_profile),
+            "--out",
+            str(test_rig),
+        ],
     )
 
     # 1. Running showcase_leap_slam WITHOUT --plugin must fail closed (polearm:overhead_torso_align unknown)

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Generate a minimal, MIT-licensed articulated biped + data-driven weapon test rig (.blend).
 
-Produces `TestRig54`, a contract-compatible subset of canonical 64-DEF-bone BYORig Pure-LBS
-humanoid rigs (`BYORig64 ⊇ TestRig54`), driven by `--rig-profile` (defaulting to
-`configs/examples/rig_profiles/testrig54_staff.example.json`):
+Produces `TestRig54`, a fixed 1.78 m T-pose smoke-test mannequin prototype that is a
+contract-compatible subset of canonical 64-DEF-bone BYORig Pure-LBS humanoid rigs
+(`BYORig64 ⊇ TestRig54`), driven by a required `--rig-profile` JSON (custom production
+character proportions belong in BYORig):
   - `DEF-*` deformation tree: 54 Pure-`DEF-*` bones whose names and `(bone, parent)` edges
     match `BYORig64` 1:1 (including `DEF-weapon_root` under `DEF-spine.001`), omitting only
     `BYORig64`'s 10 production skinning twist/helper `DEF-*` bones (`shoulder_helper`,
@@ -22,7 +23,7 @@ humanoid rigs (`BYORig64 ⊇ TestRig54`), driven by `--rig-profile` (defaulting 
 
 Usage:
     blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- \
-        --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
+        --rig-profile path/to/rig_profile.json \
         --out /tmp/byomocap_test_rig.blend
 """
 from __future__ import annotations
@@ -42,10 +43,9 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 import contract_schemas as cs  # noqa: E402
 
-DEFAULT_TEST_RIG_PROFILE = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
 DEFAULT_ARMATURE_NAME = "Character_Rig"
 DEFAULT_CHARACTER_MESH_PREFIX = "Character_"
-DEFAULT_WEAPON_MESH_NAME = "Weapon_Staff"
+DEFAULT_WEAPON_MESH_NAME = "Weapon_Prop"
 
 # Limb local +Z axis conventions matching BYORig `rig_biped_core.py` (`+X` left, `-Y` forward, `+Z` up).
 _BYORIG_LIMB_Z_AXES: dict[str, tuple[float, float, float]] = {
@@ -370,7 +370,7 @@ def build_rig_and_meshes(rig_profile: cs.RigProfile) -> bpy.types.Object:
         bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
         vg_w = weapon_obj.vertex_groups.new(name=ws.weapon_socket)
         vg_w.add(list(range(len(weapon_obj.data.vertices))), 1.0, "REPLACE")
-        mat_weapon = bpy.data.materials.new("WeaponWoodMat")
+        mat_weapon = bpy.data.materials.new("WeaponProxyMat")
         mat_weapon.use_nodes = True
         bsdf_s = mat_weapon.node_tree.nodes.get("Principled BSDF")
         if bsdf_s:
@@ -391,8 +391,8 @@ def main() -> None:
     ap.add_argument("--out", required=True, help="Output .blend path")
     ap.add_argument(
         "--rig-profile",
-        default=str(DEFAULT_TEST_RIG_PROFILE),
-        help="Target RigProfile JSON supplying data-driven weapon_spec geometry & rail_bounds_y",
+        required=True,
+        help="Required target RigProfile JSON supplying data-driven weapon_spec geometry & rail_bounds_y",
     )
     args = ap.parse_args(argv)
 

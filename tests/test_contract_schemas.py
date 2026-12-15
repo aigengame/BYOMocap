@@ -1125,7 +1125,7 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
     assert "strategy_params" in cs.COUPLED_IK_RECIPE_KEYS
     assert "strategy_params" in cs.FBX_RECIPE_KEYS
 
-    # P1-4: substring/case-insensitive scan catches snake_case, camelCase, compound names, and removed combat keys
+    # P1-4 + Issue #61: substring/case-insensitive scan catches combat moves, removed keys, and retired staff defaults
     forbidden_pattern = re.compile(
         r"(?:"
         r"linear_thrust|linearthrust|torso_whip|torsowhip|body_radial_sweep|bodyradialsweep|"
@@ -1133,7 +1133,9 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
         r"hand_faithful|handfaithful|overhead_torso_align|overheadtorsoalign|"
         r"horizontal_sweep|horizontalsweep|vertical_cleave|verticalcleave|guard_stance|guardstance|"
         r"polearm|thrust_pitch_deg|whip_gain|whip_max_deg|weapon_chest_angle_deg|"
-        r"weapon_elev_deg|weapon_arc|sep_scale"
+        r"weapon_elev_deg|weapon_arc|sep_scale|"
+        r"weapon_staff|weaponwoodmat|solve_arm_on_staff_closed_loop|staff_ax_loc|"
+        r"staff_up_ref_z_thresh|default_test_rig_profile"
         r")",
         re.IGNORECASE,
     )
@@ -1151,7 +1153,41 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
             m = forbidden_pattern.search(line)
             if m:
                 offenders.append((rel, lineno, m.group(0)))
-    assert offenders == [], f"Concrete combat-move / polearm identifiers leaked into core: {offenders}"
+    assert offenders == [], f"Concrete combat-move / polearm / staff identifiers leaked into core: {offenders}"
+
+    # Issue #61 AST guard: executable code under scripts/local/ must NEVER reference configs/examples,
+    # scripts/examples, or showcase/ (zero core -> example runtime reverse dependencies).
+    example_ref_pattern = re.compile(r"(?:configs/examples|scripts/examples|showcase/)", re.IGNORECASE)
+    exec_example_offenders: list[tuple[str, int, str]] = []
+    for py_path in sorted(p for p in (REPO_ROOT / "scripts" / "local").rglob("*.py") if "__pycache__" not in p.parts):
+        rel = py_path.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+        ignored_const_ids: set[int] = set()
+        for node in ast.walk(tree):
+            # Ignore module/class/function docstrings
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+                first = node.body[0]
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                    ignored_const_ids.add(id(first.value))
+            # Ignore argparse help/description/epilog prose strings
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg in {"help", "description", "epilog"}:
+                        for sub in ast.walk(kw.value):
+                            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                                ignored_const_ids.add(id(sub))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in ignored_const_ids:
+                if example_ref_pattern.search(node.value):
+                    exec_example_offenders.append((rel, node.lineno, node.value))
+            # Also catch Path joins such as `... / "configs" / "examples"` or `... / "scripts" / "examples"`
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+                rhs = node.right
+                if isinstance(rhs, ast.Constant) and rhs.value == "examples":
+                    exec_example_offenders.append((rel, node.lineno, '/ "examples"'))
+    assert exec_example_offenders == [], (
+        f"Executable core code under scripts/local/ references example/showcase paths: {exec_example_offenders}"
+    )
 
     # Reference polearm preset JSON carries all 7 extracted combat strategies
     presets_path = REPO_ROOT / "configs" / "examples" / "action_presets" / "polearm_weapon_strategies.example.json"

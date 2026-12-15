@@ -75,7 +75,7 @@ AIRBORNE_RAMP_HEIGHT_M = 0.10
 CONF_GATE_PALM_MIN_CONF = 0.10
 CONF_GATE_PALM_CONF_SPAN = 0.35
 
-STAFF_UP_REF_Z_THRESH = 0.92
+WEAPON_UP_REF_Z_THRESH = 0.92
 FALLBACK_POLE_X = 0.6
 FALLBACK_POLE_Y = 0.3
 FALLBACK_POLE_Z = -0.7
@@ -864,7 +864,7 @@ def retarget_decoupled_action(
 
                 hm_live = mw @ arm.pose.bones[f"DEF-hand.{carry_hand}"].matrix
                 grip_ctr_w = hm_live @ gd_c["grip_ctr_loc"]
-                s_ax = (hm_live.to_3x3() @ gd_c["staff_ax_loc"]).normalized()
+                s_ax = (hm_live.to_3x3() @ gd_c["weapon_ax_loc"]).normalized()
                 if "weapon_floor_clamp" in posture_set:
                     s_ax_np = strat.clamp_weapon_axis_floor_np(
                         np.array([grip_ctr_w.x, grip_ctr_w.y, grip_ctr_w.z]),
@@ -874,12 +874,12 @@ def retarget_decoupled_action(
                         recipe.weapon_floor_z,
                     )
                     s_ax = Vector((float(s_ax_np[0]), float(s_ax_np[1]), float(s_ax_np[2]))).normalized()
-                up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < STAFF_UP_REF_Z_THRESH else Vector((1.0, 0.0, 0.0))
+                up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < WEAPON_UP_REF_Z_THRESH else Vector((1.0, 0.0, 0.0))
                 x_st = s_ax.cross(up_ref).normalized()
                 z_st = x_st.cross(s_ax).normalized()
-                R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
-                C_staff = grip_ctr_w - s_ax * carry_rail_pos
-                base.set_pose_bone_world_transform(arm, arm.pose.bones[weapon_spec.ctrl_weapon_bone], C_staff, R_staff_w)
+                R_weapon_w = Matrix((x_st, s_ax, z_st)).transposed()
+                C_weapon = grip_ctr_w - s_ax * carry_rail_pos
+                base.set_pose_bone_world_transform(arm, arm.pose.bones[weapon_spec.ctrl_weapon_bone], C_weapon, R_weapon_w)
                 if carry_hand == "R":
                     if weapon_spec.mch_grip_r_bone in arm.pose.bones:
                         arm.pose.bones[weapon_spec.mch_grip_r_bone].location = Vector((0.0, carry_rail_pos, 0.0))

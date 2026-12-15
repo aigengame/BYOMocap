@@ -337,7 +337,7 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 #### Step 7 — Headless Blender Retargeting with Coupled Weapon-Hand IK, QA & Decoupled glTF 2.0 Export
 ```bash
 # Don't have a rigged .blend yet? Generate an MIT-licensed procedural test rig first:
-# blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --out test_rig.blend
+# blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json --out test_rig.blend
 
 # Recommended SSOT export: animation-only .glb (0 meshes, pure DEF-* 60fps NLA clips).
 # Character geometry/materials stay owned by BYORig; pass --export-glb-dir instead if you need both files.

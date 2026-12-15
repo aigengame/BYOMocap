@@ -1980,7 +1980,7 @@ def retarget_fbx_action(
                             )
                         else:
                             carry_horiz_np = heading_fwd_np.copy()
-                            s_raw = (hm_live.to_3x3() @ gd_c["staff_ax_loc"]).normalized()
+                            s_raw = (hm_live.to_3x3() @ gd_c["weapon_ax_loc"]).normalized()
                             s_ax_np = np.array([s_raw.x, s_raw.y, s_raw.z], dtype=np.float64)
                             x_st_np, s_ax_np, z_st_np = strat.build_weapon_basis_with_roll(
                                 s_ax_np, roll_deg=roll_val, fallback_fwd=carry_horiz_np
@@ -2048,7 +2048,7 @@ def retarget_fbx_action(
                         ik_palm_w = CARRY_IK_PALM_WEIGHT_ROLL_LOCK if explicit_roll else CARRY_IK_PALM_WEIGHT_FREE
 
                         def _solve_carry(tgt_w: Vector, sax_v: Vector, pref_p: Vector):
-                            return base.solve_arm_on_staff_closed_loop(
+                            return base.solve_arm_on_weapon_closed_loop(
                                 arm,
                                 carry_hand,
                                 tgt_w,
@@ -2127,7 +2127,7 @@ def retarget_fbx_action(
 
                         # Keep weapon roll rigidly coupled to live gripping hand (zero weapon-in-fist slip):
                         # when carry_roll_deg is explicit, lock_palm=True aligns live_palm_w with pref_palm_w
-                        # and R_staff_w matches exact roll_val; when roll is free, derive roll from live palm.
+                        # and R_weapon_w matches exact roll_val; when roll is free, derive roll from live palm.
                         if not explicit_roll:
                             live_palm_w = (dmw @ arm.pose.bones[h_def].matrix).to_3x3() @ gd_c.get(
                                 "true_palm_n_loc", gd_c["palm_n_loc"]
@@ -2137,7 +2137,7 @@ def retarget_fbx_action(
                                 p_perp.normalize()
                                 x_st = (-p_perp if carry_hand == "R" else p_perp).normalized()
                                 z_st = x_st.cross(s_ax).normalized()
-                        R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
+                        R_weapon_w = Matrix((x_st, s_ax, z_st)).transposed()
                     else:
                         # Default hand-follow carry: clamp carry wrist bend cleanly relative to forearm
                         R_f_cur = (dmw @ arm.pose.bones[f_def].matrix).to_3x3()
@@ -2153,7 +2153,7 @@ def retarget_fbx_action(
                         # Drive CTRL-weapon directly from live hand grip cavity (0.00mm grip error!)
                         hm_live = dmw @ arm.pose.bones[h_def].matrix
                         grip_ctr_w = hm_live @ gd_c["grip_ctr_loc"]
-                        s_ax = (hm_live.to_3x3() @ gd_c["staff_ax_loc"]).normalized()
+                        s_ax = (hm_live.to_3x3() @ gd_c["weapon_ax_loc"]).normalized()
                         if recipe.carry_flip_axis:
                             s_ax = -s_ax
                         s_ax_np = np.array([s_ax.x, s_ax.y, s_ax.z], dtype=np.float64)
@@ -2172,10 +2172,10 @@ def retarget_fbx_action(
                         s_ax = Vector((float(s_ax_np[0]), float(s_ax_np[1]), float(s_ax_np[2]))).normalized()
                         x_st = Vector((float(x_st_np[0]), float(x_st_np[1]), float(x_st_np[2]))).normalized()
                         z_st = Vector((float(z_st_np[0]), float(z_st_np[1]), float(z_st_np[2]))).normalized()
-                        R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
+                        R_weapon_w = Matrix((x_st, s_ax, z_st)).transposed()
 
-                    C_staff = grip_ctr_w - s_ax * carry_rail_pos
-                    base.set_pose_bone_world_transform(arm, arm.pose.bones[ctrl_weapon_bn], C_staff, R_staff_w)
+                    C_weapon = grip_ctr_w - s_ax * carry_rail_pos
+                    base.set_pose_bone_world_transform(arm, arm.pose.bones[ctrl_weapon_bn], C_weapon, R_weapon_w)
                     if carry_hand == "R":
                         if mch_grip_r_bn in arm.pose.bones:
                             arm.pose.bones[mch_grip_r_bn].location = Vector((0.0, carry_rail_pos, 0.0))
