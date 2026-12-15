@@ -1312,8 +1312,10 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
     # Unconditional comparison-sheet verification (native Blender VSE decode requires zero external ffmpeg)
     assert "side_by_side" in rt_man["sheets"] and "overlay" in rt_man["sheets"]
     tw, th = rt_man["resolution"]
+    assert tw == 128, f"Expected --tile-res 128 on SourceCam sheet, got {tw}"
     sbs_path = Path(rt_man["sheets"]["side_by_side"])
     ov_path = Path(rt_man["sheets"]["overlay"])
+    first_4v_tile = eval_sc / rt_4v["tiles"][0]["file"]
     assert sbs_path.is_file() and sbs_path.stat().st_size > 0
     assert ov_path.is_file() and ov_path.stat().st_size > 0
 
@@ -1324,6 +1326,8 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
 import bpy
 assert "G4_SourceCam" not in bpy.data.objects, "G4_SourceCam object leaked into saved .blend"
 assert not any(c.name.startswith("G4_SourceCam") for c in bpy.data.cameras), "G4_SourceCam camera datablock leaked"
+im_4v = bpy.data.images.load({str(first_4v_tile)!r}, check_existing=False)
+assert list(im_4v.size) == [128, 128], f"Unexpected 4-view tile size {{list(im_4v.size)}}"
 im_sbs = bpy.data.images.load({str(sbs_path)!r}, check_existing=False)
 im_ov = bpy.data.images.load({str(ov_path)!r}, check_existing=False)
 assert list(im_sbs.size) == [{4 * tw}, {2 * th}], f"Unexpected side_by_side size {{list(im_sbs.size)}}"
@@ -1374,6 +1378,7 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
     assert sc_manifest_path.is_file(), "Expected SourceCam manifest JSON when camera metadata is present"
     sc_man = json.loads(sc_manifest_path.read_text(encoding="utf-8"))
     assert len(sc_man["render_tiles"]) == 4
+    assert sc_man["resolution"][0] == 128, f"Expected --tile-res 128 on standalone SourceCam sheet, got {sc_man['resolution']}"
     assert sc_man["camera_pose"]["yaw_deg"] == pytest.approx(rt_man["camera_pose"]["yaw_deg"], abs=1e-4)
     assert sc_man["video_frame_indices"] == rt_man["video_frame_indices"]
     assert "side_by_side" in sc_man["sheets"] and "overlay" in sc_man["sheets"]
@@ -3369,10 +3374,5 @@ def register(registry: strat.StrategyRegistry) -> None:
     )
     assert bad_hook_proc.returncode != 0
     assert "test:bad_sep" in (bad_hook_proc.stdout + bad_hook_proc.stderr)
-
-
-
-
-
 
 

@@ -1121,8 +1121,8 @@ def main():
     ap.add_argument("--render", action="store_true")
     ap.add_argument(
         "--render-mode",
-        default="all",
-        choices=("all", "4view", "sourcecam"),
+        default=None,
+        choices=g4.QA_ACTIVE_RENDER_MODES,
         help="QA render scope when --render is enabled (default: all)",
     )
     ap.add_argument(
@@ -1144,11 +1144,15 @@ def main():
         help="Abort with exit code 1 before writing .glb/.blend outputs if any clip fails Gate-4 OVERALL_HARD_PASS",
     )
     args = ap.parse_args(argv)
+    render_mode = args.render_mode or "all"
     render_tile_res: int | None = None
     render_samples: int | None = None
-    if args.render:
+    if not args.render:
+        if args.render_mode is not None or args.tile_res is not None or args.render_samples is not None:
+            ap.error("--render-mode, --tile-res, and --render-samples require --render.")
+    else:
         try:
-            render_tile_res, render_samples = g4._resolve_qa_render_quality(
+            render_tile_res, render_samples = g4.resolve_qa_render_quality(
                 g4.STUDIO_TILE_RES_PX if args.tile_res is None else args.tile_res,
                 g4.STUDIO_EEVEE_TAA_SAMPLES if args.render_samples is None else args.render_samples,
             )
@@ -1280,7 +1284,7 @@ def main():
         print(f"\n=== SCORECARD [{args.tag} / {recipe.action}] ===", flush=True)
         print(json.dumps(rep, indent=2), flush=True)
         if args.render:
-            if args.render_mode in ("all", "4view"):
+            if render_mode in ("all", "4view"):
                 mp = g4.render_4view_contact_sheet(
                     arm,
                     recipe.action,
@@ -1292,7 +1296,7 @@ def main():
                     samples=render_samples,
                 )
                 print(f"GATE4_RENDER_MANIFEST={mp}", flush=True)
-            if args.render_mode in ("all", "sourcecam"):
+            if render_mode in ("all", "sourcecam"):
                 npz_for_cam = str(_resolve_npz_path(recipe.npz, config_dir=cfg_dir))
                 resolved_yaw = float(act.get("byomocap_yaw_deg", recipe.yaw_deg or 0.0))
                 src_idx_raw = act.get("byomocap_src_frame_indices")

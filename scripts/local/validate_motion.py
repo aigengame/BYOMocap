@@ -56,7 +56,8 @@ ACTIVE_WINDOW_MIN_ANGVEL_DPS = 30.0
 FOLLOW_THROUGH_FRACTION = 0.88
 
 QA_RENDER_ENGINE = "BLENDER_EEVEE"
-QA_RENDER_MODES: tuple[str, ...] = ("all", "4view", "sourcecam", "none")
+QA_ACTIVE_RENDER_MODES: tuple[str, ...] = ("all", "4view", "sourcecam")
+QA_RENDER_MODES: tuple[str, ...] = (*QA_ACTIVE_RENDER_MODES, "none")
 STUDIO_EEVEE_TAA_SAMPLES = 12
 STUDIO_MIN_EEVEE_TAA_SAMPLES = 1
 STUDIO_EXPOSURE_EV = 0.25
@@ -367,19 +368,21 @@ def evaluate_action(
     return report
 
 
-def _resolve_qa_render_quality(tile_res: int, samples: int) -> tuple[int, int]:
+def resolve_qa_render_quality(tile_res: int, samples: int) -> tuple[int, int]:
     """Validate explicit QA tile resolution and EEVEE TAA sample count."""
-    res = int(tile_res)
-    taa = int(samples)
-    if res < STUDIO_MIN_TILE_RES_PX:
+    if isinstance(tile_res, bool) or not isinstance(tile_res, int):
+        raise ValueError(f"QA tile resolution must be an int >= {STUDIO_MIN_TILE_RES_PX} px, got {tile_res!r}.")
+    if isinstance(samples, bool) or not isinstance(samples, int):
+        raise ValueError(f"QA render samples must be an int >= {STUDIO_MIN_EEVEE_TAA_SAMPLES}, got {samples!r}.")
+    if tile_res < STUDIO_MIN_TILE_RES_PX:
         raise ValueError(
-            f"QA tile_res must be >= {STUDIO_MIN_TILE_RES_PX} px, got {res}."
+            f"QA tile resolution must be >= {STUDIO_MIN_TILE_RES_PX} px, got {tile_res}."
         )
-    if taa < STUDIO_MIN_EEVEE_TAA_SAMPLES:
+    if samples < STUDIO_MIN_EEVEE_TAA_SAMPLES:
         raise ValueError(
-            f"QA render samples must be >= {STUDIO_MIN_EEVEE_TAA_SAMPLES}, got {taa}."
+            f"QA render samples must be >= {STUDIO_MIN_EEVEE_TAA_SAMPLES}, got {samples}."
         )
-    return res, taa
+    return tile_res, samples
 
 
 def render_4view_contact_sheet(
@@ -394,7 +397,7 @@ def render_4view_contact_sheet(
     samples: int = STUDIO_EEVEE_TAA_SAMPLES,
 ):
     """Render 4x4 grid: rows = [Front, Right-Side, Top-Down, Godot-3rd-Person-Behind], cols = 4 key frames."""
-    res, taa = _resolve_qa_render_quality(tile_res, samples)
+    res, taa = resolve_qa_render_quality(tile_res, samples)
     scene = bpy.context.scene
     scene.render.engine = QA_RENDER_ENGINE
     scene.eevee.taa_render_samples = taa
@@ -664,7 +667,7 @@ def render_sourcecam_comparison_sheet(
     """
     if mode not in ("both", "side_by_side", "overlay"):
         raise ValueError(f"source_cam_mode must be 'both', 'side_by_side', or 'overlay', got {mode!r}.")
-    tw, taa = _resolve_qa_render_quality(tile_width, samples)
+    tw, taa = resolve_qa_render_quality(tile_width, samples)
     motion = mc.load_canonical_motion(motion_npz)
     if not motion.has_camera:
         print(f"[SOURCE-CAM] No virtual camera metadata in {motion_npz}; skipping SourceCam QA.", flush=True)
@@ -966,7 +969,7 @@ def main():
     ap.add_argument("--source-cam-mode", default="both", choices=("both", "side_by_side", "overlay"), help="SourceCam comparison sheet mode")
     ap.add_argument(
         "--render-mode",
-        default="all",
+        default=None,
         choices=QA_RENDER_MODES,
         help="QA render scope: all (4-view + SourceCam), 4view, sourcecam, or none (default: all)",
     )
@@ -989,14 +992,15 @@ def main():
         help="Exit 0 even if Gate-4 OVERALL_HARD_PASS is False (default: fail closed with exit code 1)",
     )
     args = ap.parse_args(argv)
-    if args.no_render and args.render_mode != "all":
+    if args.no_render and args.render_mode is not None:
         ap.error("--no-render cannot be combined with --render-mode.")
-    render_mode = "none" if args.no_render else args.render_mode
-    if render_mode != "none":
-        try:
-            _resolve_qa_render_quality(args.tile_res, args.render_samples)
-        except ValueError as exc:
-            ap.error(str(exc))
+    render_mode = "none" if args.no_render else (args.render_mode or "all")
+    if render_mode == "sourcecam" and not args.motion_npz:
+        ap.error("--render-mode sourcecam requires --motion-npz.")
+    try:
+        resolve_qa_render_quality(args.tile_res, args.render_samples)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     registry = strat.create_default_registry(plugins=args.plugin, contract_packs=args.contract_pack)
     profile = base.load_rig_profile(args.rig_profile)
