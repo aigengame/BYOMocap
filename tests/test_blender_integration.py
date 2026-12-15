@@ -1739,6 +1739,34 @@ def test_headless_blender_testrig54_byorig64_superset_contract(tmp_path: Path) -
     )
     assert missing_prof_proc.returncode != 0
     assert "--rig-profile" in (missing_prof_proc.stdout + missing_prof_proc.stderr)
+    assert not (tmp_path / "should_not_exist.blend").exists()
+
+    # Issue #61 P2-1: whitespace-only --rig-profile fails closed with ValueError and creates no output .blend
+    blank_prof_out = tmp_path / "should_not_exist_blank.blend"
+    blank_prof_proc = subprocess.run(
+        [
+            blender_bin,
+            "-b",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--rig-profile",
+            "   ",
+            "--out",
+            str(blank_prof_out),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert blank_prof_proc.returncode != 0
+    assert "ValueError" in (blank_prof_proc.stdout + blank_prof_proc.stderr)
+    assert not blank_prof_out.exists()
 
     _run_blender(
         blender_bin,
@@ -1968,6 +1996,7 @@ print("SUPERSET_CONTRACT_OK=1")
     custom_prof_data = json.loads(json.dumps(base_prof_raw))
     custom_prof_data["name"] = "ci_asymmetric_polearm"
     custom_prof_data["character_mesh_prefix"] = "PolearmHero_"
+    custom_prof_data["weapon_mesh_name"] = ""  # Exercises neutral fallback DEFAULT_WEAPON_MESH_NAME="Weapon_Prop"
     custom_prof_data["weapon_spec"] = {
         **base_prof_raw["weapon_spec"],
         "weapon_socket": "Weapon_Root",  # Non-DEF- custom socket verifies REV-1 COPY_TRANSFORMS wiring
@@ -2086,8 +2115,11 @@ for mch_bn, off_y in ((ws.mch_grip_r_bone, 0.0), (ws.mch_grip_l_bone, ws.grip_l_
         assert abs(wy - exp_wy) < 1e-4, f"{{mch_bn}} custom clamp got {{wy}} != {{exp_wy}}"
     pb.location = Vector((0.0, 0.0, 0.0))
 
-# REV-1: weapon cylinder is centered at rail_mid_y = (-0.35 + 1.45)/2 = +0.55 m so rail lies strictly inside cylinder
-w_obj = bpy.data.objects[prof.weapon_mesh_name]
+# REV-1 / Issue #61 P2-2: empty weapon_mesh_name falls back to Weapon_Prop + WeaponProxyMat,
+# and weapon cylinder is centered at rail_mid_y = (-0.35 + 1.45)/2 = +0.55 m so rail lies strictly inside cylinder
+assert "Weapon_Prop" in bpy.data.objects, f"Expected fallback Weapon_Prop mesh, got {{sorted(bpy.data.objects.keys())}}"
+assert "WeaponProxyMat" in bpy.data.materials, f"Expected WeaponProxyMat material, got {{sorted(bpy.data.materials.keys())}}"
+w_obj = bpy.data.objects["Weapon_Prop"]
 y_coords = [v.co.y for v in w_obj.data.vertices]
 z_coords = [v.co.z for v in w_obj.data.vertices]
 y_min, y_max = min(y_coords), max(y_coords)
@@ -2107,7 +2139,7 @@ for absent_bn in ("DEF-weapon_root", "CTRL-weapon", "MCH-grip.R", "MCH-grip.L"):
     assert absent_bn not in u_arm.data.bones, f"Unarmed rig unexpectedly has {{absent_bn}}"
 mesh_names = sorted(o.name for o in bpy.data.objects if o.type == "MESH")
 assert mesh_names == ["Character_ProxyBody"], f"Unexpected meshes on unarmed rig: {{mesh_names}}"
-assert "Weapon_Staff" not in bpy.data.objects
+assert "Weapon_Prop" not in bpy.data.objects
 print("CUSTOM_AND_UNARMED_OK=1")
 """,
         encoding="utf-8",

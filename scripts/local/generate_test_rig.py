@@ -150,7 +150,10 @@ def _add_bone(
 
 
 def _resolve_profile_path(raw_path: str) -> Path:
-    p = Path(raw_path)
+    cleaned = str(raw_path or "").strip()
+    if not cleaned:
+        raise ValueError("RigProfile path is required; pass --rig-profile <path.json>.")
+    p = Path(cleaned)
     if p.is_file():
         return p.resolve()
     alt = REPO_ROOT / p
@@ -372,10 +375,10 @@ def build_rig_and_meshes(rig_profile: cs.RigProfile) -> bpy.types.Object:
         vg_w.add(list(range(len(weapon_obj.data.vertices))), 1.0, "REPLACE")
         mat_weapon = bpy.data.materials.new("WeaponProxyMat")
         mat_weapon.use_nodes = True
-        bsdf_s = mat_weapon.node_tree.nodes.get("Principled BSDF")
-        if bsdf_s:
-            bsdf_s.inputs["Base Color"].default_value = PROXY_WEAPON_COLOR_RGBA
-            bsdf_s.inputs["Roughness"].default_value = PROXY_WEAPON_ROUGHNESS
+        bsdf_w = mat_weapon.node_tree.nodes.get("Principled BSDF")
+        if bsdf_w:
+            bsdf_w.inputs["Base Color"].default_value = PROXY_WEAPON_COLOR_RGBA
+            bsdf_w.inputs["Roughness"].default_value = PROXY_WEAPON_ROUGHNESS
         weapon_obj.data.materials.append(mat_weapon)
         weapon_obj.parent = arm
         mod_w = weapon_obj.modifiers.new("Armature", "ARMATURE")
