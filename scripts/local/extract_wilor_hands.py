@@ -1,8 +1,8 @@
 """Pluggable Body+Hand 3D Motion Fusion Extractor (`extract_wilor_hands.py`).
 
 Implements the two-pass (`1280 + 3D Wrist ROI`) WiLoR-mini hand-pose observation extractor
-behind the unified `motion_fullbody_v2.npz` contract (so alternative hand backends can
-drop in with zero Blender changes).
+producing a hands/camera observation `.npz` fused into native `CanonicalMotion v3` by
+`fuse_body_hands.py` (so alternative hand backends can drop in with zero Blender changes).
 
 Upgrades (Adaptive High-Res & Wrist-ROI):
   - Zero-hardcode detector resolution: `--det-imgsz` accepts `"auto"` (stride-32 aligned
@@ -17,7 +17,7 @@ Upgrades (Adaptive High-Res & Wrist-ROI):
 Inputs:
   - `--video`: Studio video (e.g., `minimax_h3_leap_slam_35deg_1080p.mp4`)
   - `--gvhmr-npz`: GVHMR world-grounded 3D body NPZ (`*_gvhmr.npz`)
-  - `--out-npz`: Unified full-body + hand NPZ (`*_fullbody.npz`)
+  - `--out-npz`: Hands & camera observation NPZ (`*_wilor.npz`, fused into `CanonicalMotion v3` by `fuse_body_hands.py`)
   - `--out-qc`: 12-frame visual verification overlay strip PNG
 
 Outputs added to `--out-npz` (in GVHMR gravity-aligned Y-up world coordinates):
@@ -114,41 +114,116 @@ from scipy.ndimage import gaussian_filter1d
 from PIL import Image, ImageDraw
 from wilor_mini.pipelines.wilor_hand_pose3d_estimation_pipeline import WiLorHandPose3dEstimationPipeline
 
-HAND_EDGES = [
-    (0,1),(1,2),(2,3),(3,4),
-    (0,5),(5,6),(6,7),(7,8),
-    (0,9),(9,10),(10,11),(11,12),
-    (0,13),(13,14),(14,15),(15,16),
-    (0,17),(17,18),(18,19),(19,20),
-    (5,9),(9,13),(13,17),
-]
+_WILOR_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _WILOR_SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _WILOR_SCRIPT_DIR)
 
-DEFAULTS = {
-    "det_imgsz": "auto",
-    "det_imgsz_min": 640,
-    "det_imgsz_max": 1280,
-    "det_imgsz_scale": 1.0,
-    "det_conf": 0.22,
-    "valid_conf": 0.20,
-    "pnp_conf_min": 0.35,
-    "pnp_err_ratio": 0.020,
-    "wrist_roi": "fallback",
-    "roi_trigger_conf": 0.35,
-    "roi_size_ratio": 0.24,
-    "roi_min_px": 256,
-    "roi_max_px": 480,
-    "roi_det_conf": 0.15,
-    "roi_allow_handedness_override": True,
-    "roi_direct_vit_fallback": False,
-}
+import contract_schemas as cs
+
+# ---------------------------------------------------------------------------
+# MANO / SMPL-H Topology & WiLoR Extraction Constants (Category 3)
+# ---------------------------------------------------------------------------
+
+HAND_EDGES = [
+    (0, 1), (1, 2), (2, 3), (3, 4),
+    (0, 5), (5, 6), (6, 7), (7, 8),
+    (0, 9), (9, 10), (10, 11), (11, 12),
+    (0, 13), (13, 14), (14, 15), (15, 16),
+    (0, 17), (17, 18), (18, 19), (19, 20),
+    (5, 9), (9, 13), (13, 17),
+]
+FINGER_KP_CHAINS: tuple[tuple[int, int, int, int], ...] = (
+    (1, 2, 3, 4),
+    (5, 6, 7, 8),
+    (9, 10, 11, 12),
+    (13, 14, 15, 16),
+    (17, 18, 19, 20),
+)
+MANO_KP_WRIST = 0
+MANO_KP_INDEX_MCP = 5
+MANO_KP_MIDDLE_MCP = 9
+MANO_KP_PINKY_MCP = 17
+MANO_NUM_KEYPOINTS = 21
+MANO_NUM_HAND_POSE_JOINTS = 15
+NUM_FINGERS = cs.NUM_FINGERS
+
+SMPL_LEFT_ELBOW_IDX = 18
+SMPL_RIGHT_ELBOW_IDX = 19
+SMPL_LEFT_WRIST_IDX = 20
+SMPL_RIGHT_WRIST_IDX = 21
+
+VEC_NORM_EPS = 1e-6  # Unit-vector normalization floor
+AA_NORM_EPS = 1e-8  # Axis-angle norm floor during temporal unwrapping
+AA_JUMP_THRESH_RAD = 2.5  # Discontinuity threshold (rad) triggering 2*pi unwrap candidates
+YOLO_DET_STRIDE = 32  # YOLO network input stride multiple
+FINGER_CURL_OFFSET_DEG = cs.FINGER_CURL_OFFSET_DEG
+FINGER_CURL_SPAN_DEG = cs.FINGER_CURL_SPAN_DEG
+
+PNP_MIN_REPROJ_THRESH_PX = 12.0  # Lower floor (px) on resolution-normalized PnP reprojection gate
+PNP_FOCAL_MULT_CANDIDATES: tuple[float, ...] = (0.75, 0.90, 1.05, 1.20, 1.40, 1.70, 2.10)
+PNP_RANSAC_ITERS = 400  # RANSAC iterations per focal-length hypothesis
+PNP_MIN_INLIERS = 8  # Minimum PnP RANSAC inliers required for iterative refinement
+PNP_MIN_UPRIGHT_DOT = 0.70  # Gravity consistency gate: cam -Y projected onto world +Y
+PNP_MIN_HIGH_CONF_ANCHORS = 12  # Min high-confidence anchors before falling back to loose set
+
+DEFAULT_DIR_SMOOTH_SIGMA = 1.5  # Default Gaussian smoothing sigma for interpolated hand axes
+WORLD_DIR_SMOOTH_SIGMA = 1.6  # World-space hand direction temporal smoothing sigma
+CURL_SMOOTH_SIGMA = 1.5  # Per-finger curl temporal smoothing sigma
+MIN_SMOOTH_FRAMES = 5  # Minimum clip length required for Gaussian smoothing
+FALLBACK_VIDEO_FPS = 24.0  # Fallback FPS if OpenCV container reports 0
+ROI_VALID_CONF_MARGIN = 1e-4  # Margin below roi_det_conf so Pass-2 ROI detections count as valid
+PROGRESS_LOG_INTERVAL = 20  # Frame logging cadence during Pass-1 full-frame detection
+
+PASS2_MIN_HAND_SPAN_PX = 8.0  # Minimum Pass-1 2D keypoint span (px) counted in median hand size
+PASS2_FALLBACK_HAND_HEIGHT_RATIO = 0.08  # Fallback hand size as fraction of frame height
+PASS2_MAX_CENTER_ROI_RATIO = 0.36  # Max candidate bbox offset as fraction of ROI window size
+PASS2_MAX_CENTER_HAND_MULT = 1.35  # Max candidate bbox offset as multiple of median hand size
+PASS2_FOREARM_TO_PALM_RATIO = 0.30  # Forearm-vector extrapolation ratio from wrist to palm center
+PASS2_FRAME_MARGIN_MIN = -0.1  # Normalized off-screen margin lower bound for ROI skip
+PASS2_FRAME_MARGIN_MAX = 1.1  # Normalized off-screen margin upper bound for ROI skip
+PASS2_OVERRIDE_DIST_RATIO = 0.90  # Opposite-hand class override distance margin vs other wrist
+PASS2_OVERRIDE_CONF_SCALE = 0.90  # Confidence discount applied to opposite-hand override detections
+PASS2_DIRECT_VIT_MIN_HALF_PX = 32.0  # Minimum synthesized half-box size (px) for direct ViT fallback
+PASS2_DIRECT_VIT_HAND_HALF_SCALE = 0.72  # Synthesized half-box scale relative to median hand size
+PASS2_DIRECT_VIT_CONF_BOOST = 0.05  # Confidence offset above valid_conf for direct ViT fallback
+PASS2_DIRECT_VIT_CONF_FLOOR = 0.28  # Minimum confidence assigned to direct ViT fallback predictions
+
+DIAG_CHECK_FRAMES: tuple[int, ...] = (0, 10, 20, 30, 45, 60)  # Sample frame indices for grip diagnostics
+PALM_UP_DOWN_Y_THRESH = 0.15  # World-Y palm-normal threshold for Yin/Yang diagnostic label
+RATIO_TO_PERCENT = 100.0  # Ratio to percentage conversion factor
+BYTES_PER_KB = 1024  # Bytes per kilobyte for log output
+
+# 12-frame visual QC strip layout & drawing constants
+QC_STRIP_NUM_FRAMES = 12
+QC_STRIP_LAST_INDEX = QC_STRIP_NUM_FRAMES - 1
+QC_STRIP_TILE_W = 480
+QC_STRIP_HEADER_H = 26
+QC_STRIP_REF_HEIGHT = 544.0
+QC_STRIP_WRIST_RAD_MIN = 6
+QC_STRIP_WRIST_RAD_BASE = 8.0
+QC_STRIP_PALM_ARROW_BASE = 55.0
+QC_STRIP_THUMB_ARROW_BASE = 45.0
+QC_STRIP_ARROW_TIP_RATIO = 0.3
+QC_STRIP_TEXT_PAD_X = 6
+QC_STRIP_TEXT_PAD_Y = 5
+QC_STRIP_BG_RGB: tuple[int, int, int] = (18, 20, 24)
+QC_STRIP_TEXT_RGB: tuple[int, int, int] = (235, 245, 255)
+QC_COLOR_WRIST_L_BGR: tuple[int, int, int] = (255, 160, 0)
+QC_COLOR_WRIST_R_BGR: tuple[int, int, int] = (255, 80, 0)
+QC_COLOR_SKEL_L_BGR: tuple[int, int, int] = (220, 80, 255)
+QC_COLOR_SKEL_R_BGR: tuple[int, int, int] = (0, 230, 255)
+QC_COLOR_PALM_ARROW_BGR: tuple[int, int, int] = (40, 255, 60)
+QC_COLOR_THUMB_ARROW_BGR: tuple[int, int, int] = (255, 255, 0)
+
+_DEFAULT_WILOR_CFG = cs.WiLoRHandsConfig()
 
 
 def unit(v: np.ndarray, fallback: np.ndarray) -> np.ndarray:
     n = float(np.linalg.norm(v))
-    return v / n if n > 1e-6 else fallback.copy()
+    return v / n if n > VEC_NORM_EPS else fallback.copy()
 
 
-def ceil_stride(val: int, stride: int = 32) -> int:
+def ceil_stride(val: int, stride: int = YOLO_DET_STRIDE) -> int:
     return max(stride, int(math.ceil(val / float(stride))) * stride)
 
 
@@ -156,14 +231,14 @@ def resolve_det_imgsz(
     img_w: int,
     img_h: int,
     spec: str | int,
-    min_sz: int = 640,
-    max_sz: int = 1920,
-    scale: float = 1.0,
-    stride: int = 32,
+    min_sz: int = _DEFAULT_WILOR_CFG.det_imgsz_min,
+    max_sz: int = _DEFAULT_WILOR_CFG.det_imgsz_max,
+    scale: float = _DEFAULT_WILOR_CFG.det_imgsz_scale,
+    stride: int = YOLO_DET_STRIDE,
 ) -> int:
     """Resolve YOLO detector imgsz adaptively from frame dimensions or explicit config value."""
     s = str(spec).strip().lower()
-    if s in ("auto", "adaptive", "native"):
+    if s in cs.VALID_DET_IMGSZ_AUTO_SPECS:
         raw = int(round(max(img_w, img_h) * float(scale)))
         clamped = max(int(min_sz), min(int(max_sz), raw))
         return ceil_stride(clamped, stride)
@@ -171,9 +246,9 @@ def resolve_det_imgsz(
 
 
 def load_wilor_config(config_path: str | None) -> dict:
-    cfg = dict(DEFAULTS)
+    """Load and validate `wilor_hands` settings through `contract_schemas.WiLoRHandsConfig`."""
     if not config_path:
-        return cfg
+        return cs.WiLoRHandsConfig().to_dict()
     p = Path(config_path)
     if not p.exists():
         raise FileNotFoundError(f"Config not found: {config_path}")
@@ -183,18 +258,22 @@ def load_wilor_config(config_path: str | None) -> dict:
     else:
         try:
             import yaml
-            raw = yaml.safe_load(text) or {}
+
+            parsed = yaml.safe_load(text)
+            raw = {} if parsed is None else parsed
         except ImportError:
             # Minimal fallback parser for simple key: value YAML under `wilor_hands:`
-            raw = {}
             in_sec = False
-            sec = {}
+            found_wilor = False
+            sec: dict[str, object] = {}
             for line in text.splitlines():
                 stripped = line.split("#", 1)[0].rstrip()
                 if not stripped:
                     continue
                 if not line.startswith(" ") and stripped.endswith(":"):
                     in_sec = (stripped[:-1].strip() == "wilor_hands")
+                    if in_sec:
+                        found_wilor = True
                     continue
                 if in_sec and ":" in stripped:
                     k, v = [x.strip() for x in stripped.split(":", 1)]
@@ -206,20 +285,18 @@ def load_wilor_config(config_path: str | None) -> dict:
                             sec[k] = int(v_unq) if v_unq.isdigit() else float(v_unq)
                         except ValueError:
                             sec[k] = v_unq
-            raw = {"wilor_hands": sec}
-    section = raw.get("wilor_hands", raw) if isinstance(raw, dict) else {}
-    if isinstance(section, dict):
-        for k, v in section.items():
-            if k in cfg and v is not None:
-                cfg[k] = v
-    return cfg
+            raw = {"wilor_hands": sec} if found_wilor else {}
+    return cs.WiLoRHandsConfig.from_pipeline_dict(raw, source=str(p)).to_dict()
 
 
 def compute_hand_frame_cam(kp3d: np.ndarray, is_right: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Extract exact anatomical hand vectors from 21 OpenPose/MANO 3D keypoints in OpenCV cam space."""
-    w = kp3d[0]
-    hand_fwd = unit(kp3d[9] - w, np.array([0.0, -1.0, 0.0]))
-    thumb_side = unit(kp3d[5] - kp3d[17], np.array([1.0 if is_right else -1.0, 0.0, 0.0]))
+    w = kp3d[MANO_KP_WRIST]
+    hand_fwd = unit(kp3d[MANO_KP_MIDDLE_MCP] - w, np.array([0.0, -1.0, 0.0]))
+    thumb_side = unit(
+        kp3d[MANO_KP_INDEX_MCP] - kp3d[MANO_KP_PINKY_MCP],
+        np.array([1.0 if is_right else -1.0, 0.0, 0.0]),
+    )
     # OpenCV cam (+X right, +Y down, +Z into scene):
     # Right hand fingers UP (0,-1,0), palm facing cam (0,0,-1) => thumb_side=(+1,0,0) => cross(thumb_side, hand_fwd) = (0,0,-1)!
     # Left  hand fingers UP (0,-1,0), palm facing cam (0,0,-1) => thumb_side=(-1,0,0) => cross(hand_fwd, thumb_side) = (0,0,-1)!
@@ -229,16 +306,15 @@ def compute_hand_frame_cam(kp3d: np.ndarray, is_right: bool) -> tuple[np.ndarray
         palm_n = unit(np.cross(hand_fwd, thumb_side), np.array([0.0, 0.0, -1.0]))
 
     # Measure normalized finger curl [0=straight, 1=tight fist] from 3D bone bend angles
-    chains = [(1,2,3,4), (5,6,7,8), (9,10,11,12), (13,14,15,16), (17,18,19,20)]
-    curls = np.zeros(5, dtype=np.float32)
-    for fi, (a, b, c, d) in enumerate(chains):
+    curls = np.zeros(NUM_FINGERS, dtype=np.float32)
+    for fi, (a, b, c, d) in enumerate(FINGER_KP_CHAINS):
         v1 = unit(kp3d[b] - kp3d[a], hand_fwd)
         v2 = unit(kp3d[c] - kp3d[b], hand_fwd)
         v3 = unit(kp3d[d] - kp3d[c], hand_fwd)
         ang1 = np.degrees(np.arccos(np.clip(np.dot(v1, v2), -1.0, 1.0)))
         ang2 = np.degrees(np.arccos(np.clip(np.dot(v2, v3), -1.0, 1.0)))
         # Straight ~ 10 deg total bend, tight staff grip ~ 150 deg total bend
-        curls[fi] = float(np.clip((ang1 + ang2 - 15.0) / 145.0, 0.0, 1.0))
+        curls[fi] = float(np.clip((ang1 + ang2 - FINGER_CURL_OFFSET_DEG) / FINGER_CURL_SPAN_DEG, 0.0, 1.0))
     return palm_n, thumb_side, hand_fwd, curls
 
 
@@ -247,19 +323,19 @@ def solve_static_cam2world(
     pts_2d_img: np.ndarray,
     img_w: int,
     img_h: int,
-    pnp_err_ratio: float = 0.020,
+    pnp_err_ratio: float = _DEFAULT_WILOR_CFG.pnp_err_ratio,
 ):
     """Solve static tripod camera extrinsics R_cam2world via multi-focal solvePnPRansac."""
-    reproj_thresh = max(12.0, float(pnp_err_ratio) * float(img_h))
+    reproj_thresh = max(PNP_MIN_REPROJ_THRESH_PX, float(pnp_err_ratio) * float(img_h))
     best = None
-    for f_mult in (0.75, 0.90, 1.05, 1.20, 1.40, 1.70, 2.10):
+    for f_mult in PNP_FOCAL_MULT_CANDIDATES:
         f = max(img_w, img_h) * f_mult
         K = np.array([[f, 0.0, img_w * 0.5], [0.0, f, img_h * 0.5], [0.0, 0.0, 1.0]], dtype=np.float64)
         ok, rvec, tvec, inliers = cv2.solvePnPRansac(
             pts_3d_world.astype(np.float64), pts_2d_img.astype(np.float64), K, None,
-            iterationsCount=400, reprojectionError=reproj_thresh, flags=cv2.SOLVEPNP_EPNP,
+            iterationsCount=PNP_RANSAC_ITERS, reprojectionError=reproj_thresh, flags=cv2.SOLVEPNP_EPNP,
         )
-        if not ok or inliers is None or len(inliers) < 8:
+        if not ok or inliers is None or len(inliers) < PNP_MIN_INLIERS:
             continue
         ok2, rvec, tvec = cv2.solvePnP(
             pts_3d_world[inliers[:, 0]].astype(np.float64),
@@ -272,7 +348,7 @@ def solve_static_cam2world(
         R_c2w = R_w2c.T
         up_world = R_c2w @ np.array([0.0, -1.0, 0.0])
         # Enforce gravity-consistent upright camera (cam -Y must map to world +Y!)
-        if up_world[1] < 0.70:
+        if up_world[1] < PNP_MIN_UPRIGHT_DOT:
             continue
         if best is None or err < best[0]:
             best = (err, R_c2w, R_w2c, rvec, tvec, K, len(inliers))
@@ -281,14 +357,19 @@ def solve_static_cam2world(
     up_w = R_c2w @ np.array([0.0, -1.0, 0.0])
     fwd_w = R_c2w @ np.array([0.0, 0.0, 1.0])
     print(
-        f"[CAM-SOLVE] PnP median_err={err:.2f}px ({err/img_h*100.0:.2f}%H, thresh={reproj_thresh:.1f}px, "
+        f"[CAM-SOLVE] PnP median_err={err:.2f}px ({err / img_h * RATIO_TO_PERCENT:.2f}%H, thresh={reproj_thresh:.1f}px, "
         f"{n_in}/{len(pts_3d_world)} inliers), cam_up->world={np.round(up_w, 3)}, cam_fwd->world={np.round(fwd_w, 3)}",
         flush=True,
     )
     return R_c2w, rvec, tvec, K, err
 
 
-def interpolate_and_smooth_dirs(dirs: np.ndarray, conf: np.ndarray, valid_thresh: float = 0.20, sigma: float = 1.5) -> np.ndarray:
+def interpolate_and_smooth_dirs(
+    dirs: np.ndarray,
+    conf: np.ndarray,
+    valid_thresh: float = _DEFAULT_WILOR_CFG.valid_conf,
+    sigma: float = DEFAULT_DIR_SMOOTH_SIGMA,
+) -> np.ndarray:
     """Fill low-confidence/occluded frames cleanly via linear interpolation + Gaussian smooth."""
     T = len(dirs)
     out = dirs.copy()
@@ -306,10 +387,10 @@ def interpolate_and_smooth_dirs(dirs: np.ndarray, conf: np.ndarray, valid_thresh
                 t0, t1 = valid[idx - 1], valid[idx]
                 a = (t - t0) / max(1, t1 - t0)
                 out[t] = unit((1.0 - a) * dirs[t0] + a * dirs[t1], dirs[t0])
-    if sigma > 0.0 and T >= 5:
+    if sigma > 0.0 and T >= MIN_SMOOTH_FRAMES:
         out = gaussian_filter1d(out, sigma=sigma, axis=0, mode="nearest")
         norms = np.linalg.norm(out, axis=1, keepdims=True)
-        out = np.divide(out, np.maximum(norms, 1e-6))
+        out = np.divide(out, np.maximum(norms, VEC_NORM_EPS))
     return out
 
 
@@ -334,7 +415,7 @@ def main() -> None:
     ap.add_argument("--valid-conf", type=float, default=None)
     ap.add_argument("--pnp-conf-min", type=float, default=None)
     ap.add_argument("--pnp-err-ratio", type=float, default=None)
-    ap.add_argument("--wrist-roi", choices=("off", "fallback", "always"), default=None)
+    ap.add_argument("--wrist-roi", choices=tuple(sorted(cs.VALID_WRIST_ROI_MODES)), default=None)
     ap.add_argument("--roi-trigger-conf", type=float, default=None)
     ap.add_argument("--roi-size-ratio", type=float, default=None)
     ap.add_argument("--roi-min-px", type=int, default=None)
@@ -354,12 +435,14 @@ def main() -> None:
         v = getattr(args, k)
         if v is not None:
             cfg[k] = v
+    wilor_cfg = cs.WiLoRHandsConfig.from_dict(cfg)
 
-    gv = dict(np.load(args.gvhmr_npz))
+    with np.load(args.gvhmr_npz, allow_pickle=False) as gv_npz:
+        gv = {k: gv_npz[k] for k in gv_npz.files}
     joints_3d = np.asarray(gv["joints_3d"], dtype=np.float32)  # (T_gv, 24+, 3)
 
     cap = cv2.VideoCapture(args.video)
-    vid_fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+    vid_fps = float(cap.get(cv2.CAP_PROP_FPS) or FALLBACK_VIDEO_FPS)
     frames_bgr = []
     while True:
         ok, fr = cap.read()
@@ -386,9 +469,9 @@ def main() -> None:
             for ti in range(1, len(out)):
                 v0, v1 = out[ti - 1], out[ti]
                 n1 = float(np.linalg.norm(v1))
-                if n1 < 1e-8:
+                if n1 < AA_NORM_EPS:
                     continue
-                if np.linalg.norm(v1 - v0) > 2.5:
+                if np.linalg.norm(v1 - v0) > AA_JUMP_THRESH_RAD:
                     axis = v1 / n1
                     cands = [v1, (n1 - 2.0 * np.pi) * axis, (n1 + 2.0 * np.pi) * axis]
                     out[ti] = min(cands, key=lambda c: float(np.linalg.norm(c - v0)))
@@ -417,22 +500,22 @@ def main() -> None:
 
     det_imgsz = resolve_det_imgsz(
         W, H,
-        spec=cfg["det_imgsz"],
-        min_sz=int(cfg["det_imgsz_min"]),
-        max_sz=int(cfg["det_imgsz_max"]),
-        scale=float(cfg["det_imgsz_scale"]),
+        spec=wilor_cfg.det_imgsz,
+        min_sz=wilor_cfg.det_imgsz_min,
+        max_sz=wilor_cfg.det_imgsz_max,
+        scale=wilor_cfg.det_imgsz_scale,
     )
-    det_conf = float(cfg["det_conf"])
-    roi_det_conf = float(cfg["roi_det_conf"])
-    wrist_roi_mode = str(cfg["wrist_roi"])
-    valid_conf = float(cfg["valid_conf"])
+    det_conf = wilor_cfg.det_conf
+    roi_det_conf = wilor_cfg.roi_det_conf
+    wrist_roi_mode = wilor_cfg.wrist_roi
+    valid_conf = wilor_cfg.valid_conf
     if wrist_roi_mode != "off":
-        valid_conf = min(valid_conf, roi_det_conf - 1e-4)
+        valid_conf = min(valid_conf, roi_det_conf - ROI_VALID_CONF_MARGIN)
 
     print(
         f"[VIDEO] Loaded {T} frames ({W}x{H}) matching GVHMR T={len(joints_3d)} | "
-        f"det_imgsz={det_imgsz} (spec={cfg['det_imgsz']}), det_conf={det_conf:.2f}, "
-        f"wrist_roi={wrist_roi_mode}, roi_det_conf={roi_det_conf:.2f}, direct_vit={cfg['roi_direct_vit_fallback']}",
+        f"det_imgsz={det_imgsz} (spec={wilor_cfg.det_imgsz}), det_conf={det_conf:.2f}, "
+        f"wrist_roi={wrist_roi_mode}, roi_det_conf={roi_det_conf:.2f}, direct_vit={wilor_cfg.roi_direct_vit_fallback}",
         flush=True,
     )
 
@@ -448,10 +531,10 @@ def main() -> None:
     palm_cam = np.zeros((T, 2, 3), dtype=np.float32)
     thumb_cam = np.zeros((T, 2, 3), dtype=np.float32)
     fwd_cam = np.zeros((T, 2, 3), dtype=np.float32)
-    kp3d_cam = np.zeros((T, 2, 21, 3), dtype=np.float32)
-    kp2d_img = np.zeros((T, 2, 21, 2), dtype=np.float32)
-    hand_pose_mano = np.zeros((T, 2, 15, 3), dtype=np.float32)
-    finger_curl = np.zeros((T, 2, 5), dtype=np.float32)
+    kp3d_cam = np.zeros((T, 2, MANO_NUM_KEYPOINTS, 3), dtype=np.float32)
+    kp2d_img = np.zeros((T, 2, MANO_NUM_KEYPOINTS, 2), dtype=np.float32)
+    hand_pose_mano = np.zeros((T, 2, MANO_NUM_HAND_POSE_JOINTS, 3), dtype=np.float32)
+    finger_curl = np.zeros((T, 2, NUM_FINGERS), dtype=np.float32)
 
     pts_3d_pnp = []
     pts_2d_pnp = []
@@ -498,17 +581,17 @@ def main() -> None:
             hand_pose_mano[t, side_i] = hp
             finger_curl[t, side_i] = fc
 
-            gv_j = 20 if side_i == 0 else 21
-            if cf >= float(cfg["pnp_conf_min"]):
+            gv_j = SMPL_LEFT_WRIST_IDX if side_i == 0 else SMPL_RIGHT_WRIST_IDX
+            if cf >= wilor_cfg.pnp_conf_min:
                 pts_3d_pnp.append(joints_3d[t, gv_j])
                 pts_2d_pnp.append(k2[0])
             pts_3d_pnp_loose.append(joints_3d[t, gv_j])
             pts_2d_pnp_loose.append(k2[0])
 
-        if (t + 1) % 20 == 0 or t == T - 1:
+        if (t + 1) % PROGRESS_LOG_INTERVAL == 0 or t == T - 1:
             print(
-                f"  [PASS1 imgsz={det_imgsz}] frame {t+1}/{T} "
-                f"(det L={int((hand_conf[:t+1,0]>valid_conf).sum())}, R={int((hand_conf[:t+1,1]>valid_conf).sum())})",
+                f"  [PASS1 imgsz={det_imgsz}] frame {t + 1}/{T} "
+                f"(det L={int((hand_conf[:t + 1, 0] > valid_conf).sum())}, R={int((hand_conf[:t + 1, 1] > valid_conf).sum())})",
                 flush=True,
             )
 
@@ -517,21 +600,23 @@ def main() -> None:
     print(f"[PASS1] Summary: Left={p1_l}/{T}, Right={p1_r}/{T} (PnP anchors={len(pts_3d_pnp)})", flush=True)
 
     # Solve exact static camera extrinsics R_cam2world
-    use_3d = np.array(pts_3d_pnp) if len(pts_3d_pnp) >= 12 else np.array(pts_3d_pnp_loose)
-    use_2d = np.array(pts_2d_pnp) if len(pts_2d_pnp) >= 12 else np.array(pts_2d_pnp_loose)
+    use_3d = np.array(pts_3d_pnp) if len(pts_3d_pnp) >= PNP_MIN_HIGH_CONF_ANCHORS else np.array(pts_3d_pnp_loose)
+    use_2d = np.array(pts_2d_pnp) if len(pts_2d_pnp) >= PNP_MIN_HIGH_CONF_ANCHORS else np.array(pts_2d_pnp_loose)
     R_c2w, rvec, tvec, K, pnp_err_px = solve_static_cam2world(
-        use_3d, use_2d, W, H, pnp_err_ratio=float(cfg["pnp_err_ratio"]),
+        use_3d, use_2d, W, H, pnp_err_ratio=wilor_cfg.pnp_err_ratio,
     )
 
     # ---------------- PASS 2: GVHMR 3D Wrist-Projected Native-Res ROI ----------------
     roi_yolo_added = [0, 0]
     roi_vit_added = [0, 0]
     if wrist_roi_mode != "off":
-        roi_px = int(round(max(int(cfg["roi_min_px"]), min(int(cfg["roi_max_px"]), H * float(cfg["roi_size_ratio"])))))
-        roi_imgsz = ceil_stride(roi_px, 32)
-        roi_trigger = float(cfg["roi_trigger_conf"])
-        allow_override = bool(cfg["roi_allow_handedness_override"])
-        direct_vit = bool(cfg["roi_direct_vit_fallback"])
+        roi_px = int(
+            round(max(wilor_cfg.roi_min_px, min(wilor_cfg.roi_max_px, H * wilor_cfg.roi_size_ratio)))
+        )
+        roi_imgsz = ceil_stride(roi_px, YOLO_DET_STRIDE)
+        roi_trigger = wilor_cfg.roi_trigger_conf
+        allow_override = wilor_cfg.roi_allow_handedness_override
+        direct_vit = wilor_cfg.roi_direct_vit_fallback
         print(
             f"[PASS2 WRIST-ROI] mode={wrist_roi_mode}, roi_px={roi_px}, roi_imgsz={roi_imgsz}, "
             f"trigger_conf<{roi_trigger:.2f}, roi_det_conf={roi_det_conf:.2f}, override={allow_override}, direct_vit={direct_vit}",
@@ -545,20 +630,23 @@ def main() -> None:
                 if hand_det_source[t, s] == 1:
                     k2 = kp2d_img[t, s]
                     span = max(float(k2[:, 0].max() - k2[:, 0].min()), float(k2[:, 1].max() - k2[:, 1].min()))
-                    if span > 8.0:
+                    if span > PASS2_MIN_HAND_SPAN_PX:
                         p1_diag.append(span)
-        med_hand_px = float(np.median(p1_diag)) if p1_diag else float(0.08 * H)
-        max_center_dist = max(0.36 * roi_px, 1.35 * med_hand_px)
+        med_hand_px = float(np.median(p1_diag)) if p1_diag else float(PASS2_FALLBACK_HAND_HEIGHT_RATIO * H)
+        max_center_dist = max(PASS2_MAX_CENTER_ROI_RATIO * roi_px, PASS2_MAX_CENTER_HAND_MULT * med_hand_px)
 
         for t in range(T):
             img_rgb = frames_rgb[t]
             # Project both wrists and estimated palm centers once per frame
             w_2d = {}
             hc_2d = {}
-            for s_i, (j_w, j_e) in ((0, (20, 18)), (1, (21, 19))):
+            for s_i, (j_w, j_e) in (
+                (0, (SMPL_LEFT_WRIST_IDX, SMPL_LEFT_ELBOW_IDX)),
+                (1, (SMPL_RIGHT_WRIST_IDX, SMPL_RIGHT_ELBOW_IDX)),
+            ):
                 pw = joints_3d[t, j_w]
                 pe = joints_3d[t, j_e]
-                ph = pw + 0.30 * (pw - pe)
+                ph = pw + PASS2_FOREARM_TO_PALM_RATIO * (pw - pe)
                 w_2d[s_i] = project_point_2d(pw, rvec, tvec, K)
                 hc_2d[s_i] = project_point_2d(ph, rvec, tvec, K)
 
@@ -567,7 +655,10 @@ def main() -> None:
                     continue
                 other_i = 1 - s_i
                 cx, cy = float(hc_2d[s_i][0]), float(hc_2d[s_i][1])
-                if not (-0.1 * W <= cx <= 1.1 * W and -0.1 * H <= cy <= 1.1 * H):
+                if not (
+                    PASS2_FRAME_MARGIN_MIN * W <= cx <= PASS2_FRAME_MARGIN_MAX * W
+                    and PASS2_FRAME_MARGIN_MIN * H <= cy <= PASS2_FRAME_MARGIN_MAX * H
+                ):
                     continue
                 half = roi_px // 2
                 x0 = max(0, min(W - roi_px, int(round(cx - half))))
@@ -598,9 +689,9 @@ def main() -> None:
                             continue
                         if cls_r == s_i:
                             same_cands.append((cf, -d_self, fb))
-                        elif allow_override and d_self <= d_other * 0.90:
+                        elif allow_override and d_self <= d_other * PASS2_OVERRIDE_DIST_RATIO:
                             # Inverted overhead fists can trigger YOLO's opposite-hand class; accept if clearly closer to target wrist
-                            any_cands.append((cf * 0.90, -d_self, fb))
+                            any_cands.append((cf * PASS2_OVERRIDE_CONF_SCALE, -d_self, fb))
                     if same_cands:
                         same_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
                         chosen_cf, _, chosen_box = same_cands[0]
@@ -613,12 +704,12 @@ def main() -> None:
                     src_code = 2
                 elif direct_vit and hand_conf[t, s_i] <= valid_conf:
                     # Synthesize tight bbox directly around projected GVHMR palm center for WiLoR ViT inference
-                    box_half = max(32.0, 0.72 * med_hand_px)
+                    box_half = max(PASS2_DIRECT_VIT_MIN_HALF_PX, PASS2_DIRECT_VIT_HAND_HALF_SCALE * med_hand_px)
                     chosen_box = np.array([
                         max(0.0, cx - box_half), max(0.0, cy - box_half),
                         min(float(W - 1), cx + box_half), min(float(H - 1), cy + box_half),
                     ], dtype=np.float32)
-                    chosen_cf = max(valid_conf + 0.05, 0.28)
+                    chosen_cf = max(valid_conf + PASS2_DIRECT_VIT_CONF_BOOST, PASS2_DIRECT_VIT_CONF_FLOOR)
                     src_code = 3
 
                 if src_code > 0 and chosen_box is not None:
@@ -664,26 +755,40 @@ def main() -> None:
                 palm_world[t, s] = unit(R_c2w @ palm_cam[t, s], np.array([0.0, 1.0, 0.0]))
                 thumb_world[t, s] = unit(R_c2w @ thumb_cam[t, s], np.array([1.0, 0.0, 0.0]))
                 fwd_world[t, s] = unit(R_c2w @ fwd_cam[t, s], np.array([0.0, 0.0, 1.0]))
-        palm_world[:, s] = interpolate_and_smooth_dirs(palm_world[:, s], hand_conf[:, s], valid_thresh=valid_conf, sigma=1.6)
-        thumb_world[:, s] = interpolate_and_smooth_dirs(thumb_world[:, s], hand_conf[:, s], valid_thresh=valid_conf, sigma=1.6)
-        fwd_world[:, s] = interpolate_and_smooth_dirs(fwd_world[:, s], hand_conf[:, s], valid_thresh=valid_conf, sigma=1.6)
-        for fi in range(5):
-            finger_curl[:, s, fi] = gaussian_filter1d(finger_curl[:, s, fi], sigma=1.5, mode="nearest")
+        palm_world[:, s] = interpolate_and_smooth_dirs(
+            palm_world[:, s], hand_conf[:, s], valid_thresh=valid_conf, sigma=WORLD_DIR_SMOOTH_SIGMA
+        )
+        thumb_world[:, s] = interpolate_and_smooth_dirs(
+            thumb_world[:, s], hand_conf[:, s], valid_thresh=valid_conf, sigma=WORLD_DIR_SMOOTH_SIGMA
+        )
+        fwd_world[:, s] = interpolate_and_smooth_dirs(
+            fwd_world[:, s], hand_conf[:, s], valid_thresh=valid_conf, sigma=WORLD_DIR_SMOOTH_SIGMA
+        )
+        for fi in range(NUM_FINGERS):
+            finger_curl[:, s, fi] = gaussian_filter1d(finger_curl[:, s, fi], sigma=CURL_SMOOTH_SIGMA, mode="nearest")
 
     # Diagnostic summary: check Yin-Yang grip on early/mid/late frames!
-    chk_frames = sorted(set(min(T - 1, f) for f in (0, 10, 20, 30, 45, 60, T - 1)))
+    chk_frames = sorted(set(min(T - 1, f) for f in (*DIAG_CHECK_FRAMES, T - 1)))
     for f_chk in chk_frames:
         py_l = palm_world[f_chk, 0, 1]
         py_r = palm_world[f_chk, 1, 1]
-        tag_r = "阳手(PALM_UP)" if py_r > 0.15 else ("阴手(PALM_DOWN)" if py_r < -0.15 else "侧掌")
-        tag_l = "阳手(PALM_UP)" if py_l > 0.15 else ("阴手(PALM_DOWN)" if py_l < -0.15 else "侧掌")
+        tag_r = (
+            "阳手(PALM_UP)"
+            if py_r > PALM_UP_DOWN_Y_THRESH
+            else ("阴手(PALM_DOWN)" if py_r < -PALM_UP_DOWN_Y_THRESH else "侧掌")
+        )
+        tag_l = (
+            "阳手(PALM_UP)"
+            if py_l > PALM_UP_DOWN_Y_THRESH
+            else ("阴手(PALM_DOWN)" if py_l < -PALM_UP_DOWN_Y_THRESH else "侧掌")
+        )
         print(
-            f"  [GRIP f{f_chk:02d}] R(conf={hand_conf[f_chk,1]:.2f},s={hand_det_source[f_chk,1]}): palm_Y={py_r:+.2f} {tag_r} | "
-            f"L(conf={hand_conf[f_chk,0]:.2f},s={hand_det_source[f_chk,0]}): palm_Y={py_l:+.2f} {tag_l}",
+            f"  [GRIP f{f_chk:02d}] R(conf={hand_conf[f_chk, 1]:.2f},s={hand_det_source[f_chk, 1]}): palm_Y={py_r:+.2f} {tag_r} | "
+            f"L(conf={hand_conf[f_chk, 0]:.2f},s={hand_det_source[f_chk, 0]}): palm_Y={py_l:+.2f} {tag_l}",
             flush=True,
         )
 
-    # Save unified fullbody NPZ
+    # Save hands + camera observation NPZ
     gv["hand_conf"] = hand_conf
     gv["hand_det_source"] = hand_det_source
     gv["palm_normal_world"] = palm_world
@@ -701,48 +806,62 @@ def main() -> None:
     gv["det_imgsz_used"] = np.array([det_imgsz], dtype=np.int32)
     Path(args.out_npz).parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(args.out_npz, **gv)
-    print(f"[EXPORT] Saved unified fullbody NPZ: {args.out_npz} ({os.path.getsize(args.out_npz)//1024} KB)", flush=True)
+    print(f"[EXPORT] Saved hands observation NPZ: {args.out_npz} ({os.path.getsize(args.out_npz) // BYTES_PER_KB} KB)", flush=True)
 
     # Render 12-frame visual QC strip (resolution-scaled strokes!)
-    idxs = [int(round(i * (T - 1) / 11)) for i in range(12)]
-    tw, th = 480, int(round(480 * H / W))
-    scale_vis = H / 544.0
+    idxs = [int(round(i * (T - 1) / QC_STRIP_LAST_INDEX)) for i in range(QC_STRIP_NUM_FRAMES)]
+    tw, th = QC_STRIP_TILE_W, int(round(QC_STRIP_TILE_W * H / W))
+    scale_vis = H / QC_STRIP_REF_HEIGHT
     lw_sk = max(2, int(round(2.0 * scale_vis)))
     lw_ar = max(2, int(round(3.0 * scale_vis)))
-    rad_w = max(6, int(round(8.0 * scale_vis)))
-    len_p = 55.0 * scale_vis
-    len_t = 45.0 * scale_vis
+    rad_w = max(QC_STRIP_WRIST_RAD_MIN, int(round(QC_STRIP_WRIST_RAD_BASE * scale_vis)))
+    len_p = QC_STRIP_PALM_ARROW_BASE * scale_vis
+    len_t = QC_STRIP_THUMB_ARROW_BASE * scale_vis
 
-    canvas = Image.new("RGB", (4 * tw, 3 * (th + 26)), (18, 20, 24))
+    canvas = Image.new("RGB", (4 * tw, 3 * (th + QC_STRIP_HEADER_H)), QC_STRIP_BG_RGB)
     dr_c = ImageDraw.Draw(canvas)
     for k, fi in enumerate(idxs):
         vis = frames_bgr[fi].copy()
-        for j_i, col in ((20, (255, 160, 0)), (21, (255, 80, 0))):
+        for j_i, col in ((SMPL_LEFT_WRIST_IDX, QC_COLOR_WRIST_L_BGR), (SMPL_RIGHT_WRIST_IDX, QC_COLOR_WRIST_R_BGR)):
             pj, _ = cv2.projectPoints(joints_3d[fi, j_i : j_i + 1].astype(np.float64), rvec, tvec, K, None)
             u, v = int(pj[0, 0, 0]), int(pj[0, 0, 1])
             cv2.circle(vis, (u, v), rad_w, col, lw_sk)
-        for s_i, sk_col in ((0, (220, 80, 255)), (1, (0, 230, 255))):
+        for s_i, sk_col in ((0, QC_COLOR_SKEL_L_BGR), (1, QC_COLOR_SKEL_R_BGR)):
             if hand_conf[fi, s_i] > valid_conf:
                 k2 = kp2d_img[fi, s_i]
                 for a, b in HAND_EDGES:
-                    cv2.line(vis, (int(k2[a,0]), int(k2[a,1])), (int(k2[b,0]), int(k2[b,1])), sk_col, lw_sk)
+                    cv2.line(vis, (int(k2[a, 0]), int(k2[a, 1])), (int(k2[b, 0]), int(k2[b, 1])), sk_col, lw_sk)
                 w_pt = (int(k2[0, 0]), int(k2[0, 1]))
                 pn = palm_cam[fi, s_i]
                 ts = thumb_cam[fi, s_i]
-                cv2.arrowedLine(vis, w_pt, (int(w_pt[0] + pn[0]*len_p), int(w_pt[1] + pn[1]*len_p)), (40, 255, 60), lw_ar, tipLength=0.3)
-                cv2.arrowedLine(vis, w_pt, (int(w_pt[0] + ts[0]*len_t), int(w_pt[1] + ts[1]*len_t)), (255, 255, 0), lw_sk, tipLength=0.3)
+                cv2.arrowedLine(
+                    vis,
+                    w_pt,
+                    (int(w_pt[0] + pn[0] * len_p), int(w_pt[1] + pn[1] * len_p)),
+                    QC_COLOR_PALM_ARROW_BGR,
+                    lw_ar,
+                    tipLength=QC_STRIP_ARROW_TIP_RATIO,
+                )
+                cv2.arrowedLine(
+                    vis,
+                    w_pt,
+                    (int(w_pt[0] + ts[0] * len_t), int(w_pt[1] + ts[1] * len_t)),
+                    QC_COLOR_THUMB_ARROW_BGR,
+                    lw_sk,
+                    tipLength=QC_STRIP_ARROW_TIP_RATIO,
+                )
         im_pil = Image.fromarray(cv2.cvtColor(vis, cv2.COLOR_BGR2RGB)).resize((tw, th), Image.LANCZOS)
-        x0, y0 = (k % 4) * tw, (k // 4) * (th + 26)
-        canvas.paste(im_pil, (x0, y0 + 26))
+        x0, y0 = (k % 4) * tw, (k // 4) * (th + QC_STRIP_HEADER_H)
+        canvas.paste(im_pil, (x0, y0 + QC_STRIP_HEADER_H))
         py_r = palm_world[fi, 1, 1]
         py_l = palm_world[fi, 0, 1]
         sr_ch = ["-", "F", "R", "V"][int(hand_det_source[fi, 1])]
         sl_ch = ["-", "F", "R", "V"][int(hand_det_source[fi, 0])]
-        lbl = f"f{fi:02d} | R({sr_ch},{hand_conf[fi,1]:.2f})pY={py_r:+.2f} L({sl_ch},{hand_conf[fi,0]:.2f})pY={py_l:+.2f}"
-        dr_c.text((x0 + 6, y0 + 5), lbl, fill=(235, 245, 255))
+        lbl = f"f{fi:02d} | R({sr_ch},{hand_conf[fi, 1]:.2f})pY={py_r:+.2f} L({sl_ch},{hand_conf[fi, 0]:.2f})pY={py_l:+.2f}"
+        dr_c.text((x0 + QC_STRIP_TEXT_PAD_X, y0 + QC_STRIP_TEXT_PAD_Y), lbl, fill=QC_STRIP_TEXT_RGB)
     Path(args.out_qc).parent.mkdir(parents=True, exist_ok=True)
     canvas.save(args.out_qc, optimize=True)
-    print(f"[QC] Saved WiLoR overlay strip: {args.out_qc} ({os.path.getsize(args.out_qc)//1024} KB)", flush=True)
+    print(f"[QC] Saved WiLoR overlay strip: {args.out_qc} ({os.path.getsize(args.out_qc) // BYTES_PER_KB} KB)", flush=True)
     print("WILOR_HANDS_EXTRACT_DONE=OK", flush=True)
 
 

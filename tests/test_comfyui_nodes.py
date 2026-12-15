@@ -141,6 +141,10 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 out_npz, log = node.run_fuse("/tmp/fh.npz", "/tmp/wl.npz", "demo", td)
                 cmd = m_cli.call_args[0][0]
                 self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/local/fuse_body_hands.py"))
+                self.assertIn("--body-npz", cmd)
+                self.assertIn("--hands-npz", cmd)
+                self.assertNotIn("--flowhmr-fk", cmd)
+                self.assertNotIn("--wilor-fullbody", cmd)
                 self.assertTrue(out_npz.endswith("demo_fullbody.npz"))
                 self.assertEqual(log, "FUSED OK")
 

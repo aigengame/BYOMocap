@@ -132,7 +132,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 - **双模式编排架构（Full ComfyUI E2E 全管线 + 独立模块化 CLI）**：
   - **模式 A — Full ComfyUI E2E 全管线（第 2–7 步）**：将本仓库直接克隆/软链至 `ComfyUI/custom_nodes/BYOMocap`，即可启用 8 个内置子进程隔离自定义节点（`BYOMocapSaveVideo`、`BYOMocapSpliceVideos`、`BYOMocapSpanSR`、`BYOMocapExtract3D`、`BYOMocapFlowHMR`、`BYOMocapWiLoRHands`、`BYOMocapFuseBodyHands`、`BYOMocapBlenderCoupledIK`），**零额外第三方 ComfyUI 插件依赖**。其中**方案 A 单段 I2V（`13m55s`）**与**方案 B 两段式 FLF2V + 无缝拼接（`26m01s`）**已在 Colab L4（`--fast-disk --cache-none`）实测跑通；[`workflows/comfyui/byomocap_gem_soma_extract.json`](workflows/comfyui/byomocap_gem_soma_extract.json) 提供面向商用友好 3D HMR 提取的 schema 与 CLI 校验工作流（底层 `run_gem_soma_extract.py` + Blender Coupled IK 已在 Colab L4 实测验证；详见 [`workflows/comfyui/`](workflows/comfyui/README.md)）。
   - **模式 B — 独立模块化 CLI（单一事实源）**：所有 ComfyUI 自定义节点均为轻量封装，底层直接调用独立的 CLI 脚本（`scripts/colab/*.py`、`scripts/local/*.py`），通过标准 `.mp4` / `.npz` / `.glb` 契约衔接，脱离 ComfyUI 亦可按需单独调用或灵活组合。
-- **可插拔 3D HMR 后端（商用友好 vs. 研究默认）**：Domain 2 经 `scripts/local/run_extract.py`（`ExtractionBackendRegistry` + `CanonicalMotion` v3 / v2-lifted 契约，支持 `--plugin` 扩展）统一分发：
+- **可插拔 3D HMR 后端（商用友好 vs. 研究默认）**：Domain 2 经 `scripts/local/run_extract.py`（`ExtractionBackendRegistry` + 原生 `CanonicalMotion v3` 契约，支持 `--plugin` 扩展）统一分发：
   - **商用友好（`--backend gem_soma --commercial-only`）**：NVIDIA `GEM-X` + `SOMA-X 0.3.3` 77 关节全身+手部单阶段恢复（零 SMPL-H、零 MANO、零 AGPL；商业使用须遵循 NVIDIA Open Model License、Apache-2.0 及 Meta SAM / DINOv3 条款；Colab L4 实测跨帧率归一化脚底滑步较 `FlowHMR` 降 `-16.8% / -30.7%` 且手部覆盖率 `100%`，完整授权审计、未调参 Gate-4 说明与 A/B 对比见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md)）。
   - **研究默认（`--backend flowhmr_wilor`）**：`flowhmr_base` + `--static_camera` + `WiLoR-mini`（直刺端到端漂移 `1.33 cm` / 极差 `1.91 cm`，腾空下劈漂移 `0.13 cm`；未调参腾空稳定性与手腕自然度最佳；上游依赖非商用 SMPL-H / MANO / WiLoR / Ultralytics AGPL）。
 - **平地稳态平滑招式（附加 `--also-latest`）**：格挡、起手/收势、待机转换等平地招式可在执行 `scripts/colab/run_flowhmr_extract.py` 时附加 `--also-latest`（复用 FlowHMR 缓存的前序检测与 SAM 特征，仅多花约 `+1.3 s`，全身抖动再降约 `26%`），按动作幅度与顺滑度择优使用。
@@ -332,7 +332,6 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
   --body-npz my_thrust_flowhmr_base_static_fk.npz \
   --hands-npz my_thrust_wilor.npz \
   --out-npz my_thrust_fullbody.npz
-# （兼容别名 --flowhmr-fk / --wilor-fullbody 继续可用）
 ```
 
 #### 7. headless Blender 手械耦合 IK 重定向、自动门禁与网格/动画解耦 glTF 2.0（GLB）导出

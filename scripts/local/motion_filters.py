@@ -29,15 +29,26 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+import contract_schemas as cs
 import motion_contract as mc
 
 DEFAULT_DENOISE_MODE = "adaptive"
+DEFAULT_SMOOTH_SIGMA = mc.DEFAULT_SMOOTH_SIGMA  # Default fixed-sigma Gaussian width (frames)
 DEFAULT_TAU_STILL_S = 0.08
 DEFAULT_TAU_FAST_S = 0.015
 DEFAULT_V_REF_MPS = 0.5
 DEFAULT_VEL_SMOOTH_S = 0.03
-MAX_TAU_S = 2.0
+MAX_TAU_S = cs.MAX_SMOOTH_TAU_S
 _ROT_LEVER_ARM_M = 0.4
+
+MIN_SMOOTH_SIGMA = mc.MIN_SMOOTH_SIGMA  # Below this sigma, fixed Gaussian smoothing is a no-op
+MIN_SMOOTH_FRAMES = mc.MIN_SMOOTH_FRAMES  # Minimum clip length required for fixed Gaussian smoothing
+GAUSSIAN_RADIUS_SIGMAS = mc.GAUSSIAN_RADIUS_SIGMAS  # Gaussian kernel truncation radius in sigma units
+TAU_ORDER_TOL = 1e-12  # Floating-point tolerance when comparing tau_fast_s <= tau_still_s
+QUAT_NORM_EPS = 1e-8  # Antipodal cancellation fallback threshold for smoothed quaternions
+DENOM_EPS = 1e-12  # Numerical floor for division denominators
+ACTIVE_SIGMA_EPS = 1e-4  # Minimum per-frame adaptive sigma considered active
+SO3_VALIDATION_TOL = mc.SO3_ORTH_TOL  # Maximum allowed SO(3) / unit-quaternion consistency error
 
 
 @dataclass(frozen=True)
@@ -45,7 +56,7 @@ class DenoiseConfig:
     """Declarative temporal denoise configuration parsed from an `ActionRecipe`."""
 
     mode: str = DEFAULT_DENOISE_MODE
-    smooth_sigma: float = 1.2
+    smooth_sigma: float = DEFAULT_SMOOTH_SIGMA
     tau_still_s: float = DEFAULT_TAU_STILL_S
     tau_fast_s: float = DEFAULT_TAU_FAST_S
     v_ref_mps: float = DEFAULT_V_REF_MPS
@@ -55,13 +66,13 @@ class DenoiseConfig:
     def from_recipe(cls, cfg: dict[str, Any] | None) -> DenoiseConfig:
         raw = cfg or {}
         mode = str(raw.get("denoise_mode", DEFAULT_DENOISE_MODE)).strip() or DEFAULT_DENOISE_MODE
-        smooth_sigma = _parse_nonneg_float(raw.get("smooth_sigma", 1.2), "smooth_sigma")
+        smooth_sigma = _parse_nonneg_float(raw.get("smooth_sigma", DEFAULT_SMOOTH_SIGMA), "smooth_sigma")
         tau_still_s = _parse_nonneg_float(raw.get("denoise_tau_still_s", DEFAULT_TAU_STILL_S), "denoise_tau_still_s")
         tau_fast_s = _parse_nonneg_float(raw.get("denoise_tau_fast_s", DEFAULT_TAU_FAST_S), "denoise_tau_fast_s")
         v_ref_mps = _parse_pos_float(raw.get("denoise_v_ref_mps", DEFAULT_V_REF_MPS), "denoise_v_ref_mps")
         if tau_still_s > MAX_TAU_S:
             raise ValueError(f"denoise_tau_still_s ({tau_still_s}) must be <= {MAX_TAU_S} s.")
-        if tau_fast_s > tau_still_s + 1e-12:
+        if tau_fast_s > tau_still_s + TAU_ORDER_TOL:
             raise ValueError(
                 f"denoise_tau_fast_s ({tau_fast_s}) must be <= denoise_tau_still_s ({tau_still_s})."
             )
@@ -114,15 +125,15 @@ def _parse_pos_float(value: Any, key: str) -> float:
 def _normalize_quats_with_fallback(q_sm: np.ndarray, q_fallback: np.ndarray) -> np.ndarray:
     """Normalize smoothed quaternions, falling back to `q_fallback` on antipodal cancellation."""
     norms = np.linalg.norm(q_sm, axis=-1, keepdims=True)
-    return np.where(norms > 1e-8, q_sm / np.maximum(norms, 1e-12), q_fallback)
+    return np.where(norms > QUAT_NORM_EPS, q_sm / np.maximum(norms, DENOM_EPS), q_fallback)
 
 
-def fixed_gaussian_smooth_1d(arr: np.ndarray, sigma: float = 1.2) -> np.ndarray:
+def fixed_gaussian_smooth_1d(arr: np.ndarray, sigma: float = DEFAULT_SMOOTH_SIGMA) -> np.ndarray:
     """Zero-phase fixed-sigma 1D Gaussian smoothing along axis 0 (edge-padded)."""
     arr_f = np.asarray(arr, dtype=np.float64)
-    if sigma <= 0.05 or len(arr_f) < 5:
+    if sigma <= MIN_SMOOTH_SIGMA or len(arr_f) < MIN_SMOOTH_FRAMES:
         return arr_f.copy()
-    rad = max(2, int(math.ceil(3.0 * sigma)))
+    rad = max(2, int(math.ceil(GAUSSIAN_RADIUS_SIGMAS * sigma)))
     x = np.arange(-rad, rad + 1, dtype=np.float64)
     k = np.exp(-0.5 * (x / sigma) ** 2)
     k /= k.sum()
@@ -157,7 +168,11 @@ def compute_speed_envelope(
     dt = 1.0 / float(fps)
     vel = np.gradient(pos_f, dt, axis=0)
     sigma_v = max(0.0, float(vel_smooth_s) * float(fps))
-    vel_sm = fixed_gaussian_smooth_1d(vel, sigma=sigma_v) if (sigma_v > 0.05 and vel.shape[0] >= 5) else vel
+    vel_sm = (
+        fixed_gaussian_smooth_1d(vel, sigma=sigma_v)
+        if (sigma_v > MIN_SMOOTH_SIGMA and vel.shape[0] >= MIN_SMOOTH_FRAMES)
+        else vel
+    )
     speed = np.linalg.norm(vel_sm, axis=-1)
     if acc_tau_s > 0.0 and vel_sm.shape[0] >= 3:
         acc_sm = np.gradient(vel_sm, dt, axis=0)
@@ -189,7 +204,7 @@ def compute_angular_speed_envelope(
     if T > 2:
         omega[1:-1] = 0.5 * (step_ang[:-1] + step_ang[1:])
     sigma_v = max(0.0, float(vel_smooth_s) * float(fps))
-    if sigma_v > 0.05 and T >= 5:
+    if sigma_v > MIN_SMOOTH_SIGMA and T >= MIN_SMOOTH_FRAMES:
         omega = fixed_gaussian_smooth_1d(omega, sigma=sigma_v)
     return np.maximum(omega, 0.0)
 
@@ -208,7 +223,7 @@ def compute_adaptive_sigma_frames(
     tau_still = _parse_nonneg_float(tau_still_s, "tau_still_s")
     tau_fast = _parse_nonneg_float(tau_fast_s, "tau_fast_s")
     v_ref = _parse_pos_float(v_ref_mps, "v_ref_mps")
-    if tau_fast > tau_still + 1e-12:
+    if tau_fast > tau_still + TAU_ORDER_TOL:
         raise ValueError(f"tau_fast_s ({tau_fast}) must be <= tau_still_s ({tau_still}).")
     spd = np.asarray(speed_mps, dtype=np.float64)
     if not np.all(np.isfinite(spd)):
@@ -246,13 +261,13 @@ def adaptive_gaussian_smooth_1d(
     if T < 3:
         return arr_f.copy()
     max_sig = float(np.max(sig))
-    if max_sig <= 1e-4:
+    if max_sig <= ACTIVE_SIGMA_EPS:
         return arr_f.copy()
 
-    rad = max(2, int(math.ceil(3.0 * max_sig)))
+    rad = max(2, int(math.ceil(GAUSSIAN_RADIUS_SIGMAS * max_sig)))
     padded = np.pad(arr_f, [(rad, rad)] + [(0, 0)] * (arr_f.ndim - 1), mode="edge")
 
-    active = sig > 1e-4
+    active = sig > ACTIVE_SIGMA_EPS
     safe_sig = np.where(active, sig, 1.0)
     inv_2sig2 = -0.5 / (safe_sig * safe_sig)
     extra_dims = arr_f.ndim - sig.ndim
@@ -268,17 +283,17 @@ def adaptive_gaussian_smooth_1d(
         w_exp = w.reshape(w_shape)
         num += w_exp * padded[k_idx : k_idx + T]
         den += w_exp
-    return num / np.maximum(den, 1e-12)
+    return num / np.maximum(den, DENOM_EPS)
 
 
 def smooth_rotations_so3(
     rot_mats: np.ndarray,
     *,
-    sigma: float = 1.2,
+    sigma: float = DEFAULT_SMOOTH_SIGMA,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Fixed-sigma zero-phase SO(3) smoothing returning `(rot_mats_sm, quats_sm)`."""
     q_cont = mc.enforce_quat_continuity(mc.mat3_to_quat_wxyz(rot_mats))
-    if sigma > 0.05 and len(q_cont) >= 5:
+    if sigma > MIN_SMOOTH_SIGMA and len(q_cont) >= MIN_SMOOTH_FRAMES:
         q_sm = _normalize_quats_with_fallback(fixed_gaussian_smooth_1d(q_cont, sigma=sigma), q_cont)
     else:
         q_sm = q_cont
@@ -411,7 +426,7 @@ def validate_denoised_motion(
         raise ValueError(f"denoise_strategy {strategy_name!r} returned NaN/Inf values.")
     eye = np.broadcast_to(np.eye(3, dtype=np.float64), rot.shape)
     orth_err = float(np.max(np.abs(np.matmul(np.swapaxes(rot, -1, -2), rot) - eye)))
-    if orth_err > 1e-2 or float(np.min(np.linalg.det(rot))) < 0.5:
+    if orth_err > SO3_VALIDATION_TOL or float(np.min(np.linalg.det(rot))) < 0.5:
         raise ValueError(
             f"denoise_strategy {strategy_name!r} returned non-SO(3) joint_rot_world (orth_err={orth_err:.4f})."
         )
@@ -430,14 +445,14 @@ def validate_denoised_motion(
             )
         q_norms = np.linalg.norm(q_arr, axis=-1)
         norm_err = float(np.max(np.abs(q_norms - 1.0)))
-        if norm_err > 1e-2:
+        if norm_err > SO3_VALIDATION_TOL:
             raise ValueError(
                 f"denoise_strategy {strategy_name!r} returned non-unit joint_quat_world (max |norm-1|={norm_err:.4f})."
             )
         q_norm = mc.enforce_quat_continuity(q_arr / q_norms[..., None])
         rot_from_q = mc.quat_wxyz_to_mat3(q_norm)
         cons_err = float(np.max(np.abs(rot_from_q - rot)))
-        if cons_err > 1e-2:
+        if cons_err > SO3_VALIDATION_TOL:
             raise ValueError(
                 f"denoise_strategy {strategy_name!r} returned joint_quat_world inconsistent with joint_rot_world "
                 f"(max |R_q - R|={cons_err:.4f})."

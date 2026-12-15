@@ -132,7 +132,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 - **Dual-Mode Orchestration (Full ComfyUI E2E Pipeline + Standalone Modular CLI)**:
   - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 8 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapExtract3D`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`). Pattern A single-stage I2V (`13m55s` graph) and Pattern B two-stage FLF2V + seam-deduplicated splice (`26m01s` graph) are live-verified on Colab L4 (`--fast-disk --cache-none`); `workflows/comfyui/byomocap_gem_soma_extract.json` provides a schema- and CLI-verified commercial-friendly graph over the L4-verified `run_gem_soma_extract.py` + Blender Coupled IK pipeline — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
   - **Mode B — Standalone Modular CLI (Single Source of Truth)**: Every Custom Node is a thin wrapper over the decoupled atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, so you can invoke, script, or re-run any individual step without ComfyUI.
-- **Pluggable 3D HMR Backends (Commercial-Friendly vs. Research Default)**: Domain 2 dispatches through `scripts/local/run_extract.py` (`ExtractionBackendRegistry` + `CanonicalMotion` v3 / v2-lifted contract, extensible via `--plugin`):
+- **Pluggable 3D HMR Backends (Commercial-Friendly vs. Research Default)**: Domain 2 dispatches through `scripts/local/run_extract.py` (`ExtractionBackendRegistry` + native `CanonicalMotion v3` contract, extensible via `--plugin`):
   - **Commercial-Friendly (`--backend gem_soma --commercial-only`)**: NVIDIA `GEM-X` + `SOMA-X 0.3.3` 77-joint whole-body extraction (zero SMPL-H, zero MANO, zero AGPL; commercial use is conditional on NVIDIA Open Model License, Apache-2.0, and Meta SAM / DINOv3 terms; live-verified on Colab L4 with `-16.8% / -30.7%` FPS-normalized foot skating vs. `FlowHMR` and `100%` hand validity; see [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) for full license audit, untuned Gate-4 caveats, and FPS-normalized A/B benchmark).
   - **Research Default (`--backend flowhmr_wilor`)**: `flowhmr_base` + `--static_camera` + `WiLoR-mini` (`1.33 cm` end-to-end drift / `1.91 cm` ankle-Y span on Thrust; `0.13 cm` drift on Leap Slam; best untuned airborne stability & wrist biomechanics; upstream uses non-commercial SMPL-H / MANO / WiLoR / Ultralytics AGPL).
 - **Smooth flat-ground moves (`--also-latest`)**: For blocks, idles, or grounded transitions, append `--also-latest` to `scripts/colab/run_flowhmr_extract.py` (reusing FlowHMR's cached detection & SAM features in only `~+1.3 s` for `~26%` less full-body jitter) and choose the better fit per move.
@@ -332,7 +332,6 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
   --body-npz my_thrust_flowhmr_base_static_fk.npz \
   --hands-npz my_thrust_wilor.npz \
   --out-npz my_thrust_fullbody.npz
-# (Legacy aliases --flowhmr-fk / --wilor-fullbody remain supported)
 ```
 
 #### Step 7 — Headless Blender Retargeting with Coupled Weapon-Hand IK, QA & Decoupled glTF 2.0 Export

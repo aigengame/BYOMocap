@@ -93,62 +93,96 @@ def _make_synthetic_soma77_clip(num_frames: int = 16, *, straight_fingers: bool 
     return R, P
 
 
-def test_load_legacy_v2_showcase_npz_lifts_to_canonical() -> None:
-    sample = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
-    assert sample.is_file(), f"Missing bundled showcase sample: {sample}"
+def test_load_bundled_showcase_v3_npz() -> None:
+    for fname in ("thrust_flowhmr_wilor_fullbody.npz", "leap_slam_flowhmr_wilor_fullbody.npz"):
+        sample = REPO_ROOT / "showcase" / "data" / fname
+        assert sample.is_file(), f"Missing bundled showcase sample: {sample}"
 
-    motion = mc.load_canonical_motion(sample)
-    assert motion.schema_version == "2.0-lifted"
-    assert motion.source_skeleton == "smplh"
-    assert motion.license_tier == "research_noncommercial"
-    assert motion.joint_names == mc.CANONICAL_JOINT_NAMES
-    assert motion.num_joints == 22
-    assert "clavicle.L" in motion.joint_names and "clavicle.R" in motion.joint_names
-    assert motion.joint_names.index("clavicle.L") < motion.joint_names.index("upper_arm.L")
-    assert motion.joint_names.index("clavicle.R") < motion.joint_names.index("upper_arm.R")
-    assert motion.num_frames > 10
-    assert motion.palm_normal_world is not None and motion.palm_normal_world.shape == (motion.num_frames, 2, 3)
-    assert motion.thumb_axis_world is not None and motion.thumb_axis_world.shape == (motion.num_frames, 2, 3)
-    assert motion.hand_conf is not None and motion.hand_conf.shape == (motion.num_frames, 2)
+        motion = mc.load_canonical_motion(sample)
+        assert motion.schema_version == mc.SCHEMA_VERSION
+        assert motion.source_skeleton == "smplh"
+        assert motion.license_tier == "research_noncommercial"
+        assert motion.joint_names == mc.CANONICAL_JOINT_NAMES
+        assert motion.num_joints == 22
+        assert "clavicle.L" in motion.joint_names and "clavicle.R" in motion.joint_names
+        assert motion.joint_names.index("clavicle.L") < motion.joint_names.index("upper_arm.L")
+        assert motion.joint_names.index("clavicle.R") < motion.joint_names.index("upper_arm.R")
+        assert motion.num_frames > 10
+        assert motion.palm_normal_world is not None and motion.palm_normal_world.shape == (motion.num_frames, 2, 3)
+        assert motion.thumb_axis_world is not None and motion.thumb_axis_world.shape == (motion.num_frames, 2, 3)
+        assert motion.hand_conf is not None and motion.hand_conf.shape == (motion.num_frames, 2)
 
 
-def test_legacy_v2_flattened_body_pose_and_missing_transl(tmp_path: Path) -> None:
+def test_fuse_body_hands_smpl22_fk_to_v3_and_v2_loader_fail_closed(tmp_path: Path) -> None:
+    import fuse_body_hands as fbh
+
     T = 5
-    p_flat = tmp_path / "v2_flat63.npz"
-    np.savez(
-        p_flat,
-        global_orient=np.zeros((T, 3), dtype=np.float32),
-        body_pose=np.zeros((T, 63), dtype=np.float32),
-        trans=np.zeros((T, 3), dtype=np.float32),
-        joints_3d=np.zeros((T, 24, 3), dtype=np.float32),
-        mocap_framerate=np.array([30.0], dtype=np.float32),
-    )
-    m = mc.load_canonical_motion(p_flat)
+    # 1. Flattened (T, 63) body_pose + neutral T-pose guarantees R_sp3.T @ R_clav == I
+    body_flat = {
+        "global_orient": np.zeros((T, 3), dtype=np.float32),
+        "body_pose": np.zeros((T, 63), dtype=np.float32),
+        "trans": np.zeros((T, 3), dtype=np.float32),
+        "joints_3d": np.zeros((T, 24, 3), dtype=np.float32),
+        "mocap_framerate": np.array([30.0], dtype=np.float32),
+    }
+    m, yaw_diag = fbh.fuse_smpl_body_and_hands_to_v3(body_flat)
+    assert yaw_diag is None
+    assert m.schema_version == mc.SCHEMA_VERSION
+    assert m.backend == "flowhmr"
     assert m.num_frames == T and m.num_joints == 22
-    # SMPL-22 neutral T-pose guarantees R_sp3.T @ R_clav == I for both clavicles
     idx_sp3 = m.joint_index("spine.003")
     for cj in ("clavicle.L", "clavicle.R"):
         idx_c = m.joint_index(cj)
         rel = np.matmul(np.swapaxes(m.joint_rot_world[:, idx_sp3], -1, -2), m.joint_rot_world[:, idx_c])
         assert np.allclose(rel, np.eye(3)[None, :, :], atol=1e-6)
 
-    # Non-zero asymmetric SMPL-22 L/R collar rotations verify exact index 13/14 mapping & chirality
+    # 2. Non-zero asymmetric SMPL-22 L/R collar rotations verify exact index 13/14 mapping & chirality
     aa_l = np.array([0.12, -0.25, 0.30], dtype=np.float64)
     aa_r = np.array([-0.18, 0.22, -0.35], dtype=np.float64)
     bp_asym = np.zeros((T, 21, 3), dtype=np.float64)
     bp_asym[:, 8] = np.array([0.10, 0.05, -0.04])  # spine.003 (SMPL idx 9 -> body_pose[8])
     bp_asym[:, 12] = aa_l  # clavicle.L (SMPL idx 13 -> body_pose[12])
     bp_asym[:, 13] = aa_r  # clavicle.R (SMPL idx 14 -> body_pose[13])
-    p_asym = tmp_path / "v2_asym_collar.npz"
+    p_body = tmp_path / "raw_flowhmr_asym.npz"
+    p_hands = tmp_path / "raw_wilor_hands.npz"
+    p_out = tmp_path / "fused_v3.npz"
     np.savez(
-        p_asym,
+        p_body,
         global_orient=np.zeros((T, 3), dtype=np.float32),
         body_pose=bp_asym.astype(np.float32),
         transl=np.zeros((T, 3), dtype=np.float32),
         joints_3d=np.zeros((T, 24, 3), dtype=np.float32),
         fps=np.array([30.0], dtype=np.float32),
     )
-    m_asym = mc.load_canonical_motion(p_asym)
+    np.savez(
+        p_hands,
+        global_orient=np.tile(np.array([[0.0, 0.5, 0.0]], dtype=np.float32), (T, 1)),
+        palm_normal_world=np.tile(np.array([[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]]], dtype=np.float32), (T, 1, 1)),
+        thumb_axis_world=np.tile(np.array([[[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]], dtype=np.float32), (T, 1, 1)),
+        hand_fwd_world=np.tile(np.array([[[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]], dtype=np.float32), (T, 1, 1)),
+        hand_conf=np.ones((T, 2), dtype=np.float32),
+        finger_curl=np.full((T, 2, 5), 0.7, dtype=np.float32),
+        jump_z_m=np.linspace(0.0, 0.4, T, dtype=np.float32),
+        weapon_pitch_deg=np.linspace(-10.0, 40.0, T, dtype=np.float32),
+        fps=np.array([24.0], dtype=np.float32),
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "fuse_body_hands.py"),
+            "--body-npz", str(p_body),
+            "--hands-npz", str(p_hands),
+            "--out-npz", str(p_out),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    m_asym = mc.load_canonical_motion(p_out)
+    assert m_asym.schema_version == mc.SCHEMA_VERSION
+    assert m_asym.backend == "flowhmr_wilor"
+    assert m_asym.fps == pytest.approx(24.0)
+    assert m_asym.jump_z_m is not None and m_asym.weapon_pitch_deg is not None
     idx_sp3 = m_asym.joint_index("spine.003")
     R_sp3_T = np.swapaxes(m_asym.joint_rot_world[:, idx_sp3], -1, -2)
     rel_l = np.matmul(R_sp3_T, m_asym.joint_rot_world[:, m_asym.joint_index("clavicle.L")])
@@ -157,15 +191,67 @@ def test_legacy_v2_flattened_body_pose_and_missing_transl(tmp_path: Path) -> Non
     assert np.allclose(rel_r, mc.rodrigues_batch(aa_r)[None, :, :], atol=1e-5)
     assert not np.allclose(rel_l, rel_r, atol=1e-2)
 
-    p_no_tr = tmp_path / "v2_missing_tr.npz"
-    np.savez(
-        p_no_tr,
-        global_orient=np.zeros((T, 3), dtype=np.float32),
-        body_pose=np.zeros((T, 21, 3), dtype=np.float32),
-        joints_3d=np.zeros((T, 24, 3), dtype=np.float32),
-    )
+    # 3. Missing transl/trans fails closed in fuse_body_hands
     with pytest.raises(ValueError, match="missing both `transl` and `trans`"):
-        mc.load_canonical_motion(p_no_tr)
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            {
+                "global_orient": np.zeros((T, 3), dtype=np.float32),
+                "body_pose": np.zeros((T, 21, 3), dtype=np.float32),
+                "joints_3d": np.zeros((T, 24, 3), dtype=np.float32),
+                "fps": np.array([30.0], dtype=np.float32),
+            }
+        )
+
+    # 4. REV-5: fuse_body_hands fails closed on legacy prior keys, partial cam_* metadata, and bool foot_contact_prob
+    with pytest.raises(ValueError, match="legacy prior key"):
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            body_flat,
+            {"global_orient": np.zeros((T, 3), dtype=np.float32), "video_staff_pitch_deg": np.zeros(T)},
+        )
+    with pytest.raises(ValueError, match="Incomplete virtual camera metadata"):
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            body_flat,
+            {"global_orient": np.zeros((T, 3), dtype=np.float32), "cam_K": np.eye(3, dtype=np.float32)},
+        )
+    with pytest.raises(ValueError, match="non-boolean"):
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            body_flat,
+            {"global_orient": np.zeros((T, 3), dtype=np.float32), "foot_contact_prob": np.ones((T, 2), dtype=np.bool_)},
+        )
+
+    # 5. REV-2: motion_contract.load_canonical_motion() strictly rejects legacy v2, pickled arrays,
+    #    missing/float schema_version, and bool foot_contact_prob in .npz
+    with pytest.raises(ValueError, match="Only native CanonicalMotion v3 is supported"):
+        mc.load_canonical_motion(p_body)
+
+    p_pickle = tmp_path / "pickled_obj.npz"
+    np.savez(p_pickle, bad_obj=np.array([{"x": 1}], dtype=object))
+    with pytest.raises(ValueError, match="Object arrays cannot be loaded"):
+        mc.load_canonical_motion(p_pickle)
+
+    with np.load(p_out, allow_pickle=False) as z_ok:
+        ok_payload = {k: z_ok[k] for k in z_ok.files}
+
+    p_bad_ver = tmp_path / "bad_schema_version.npz"
+    np.savez_compressed(p_bad_ver, **{**ok_payload, "schema_version": np.asarray("2.0-lifted")})
+    with pytest.raises(ValueError, match="schema_version"):
+        mc.load_canonical_motion(p_bad_ver)
+
+    p_missing_ver = tmp_path / "missing_schema_version.npz"
+    no_sv_payload = {k: v for k, v in ok_payload.items() if k != "schema_version"}
+    np.savez_compressed(p_missing_ver, **no_sv_payload)
+    with pytest.raises(ValueError, match="schema_version"):
+        mc.load_canonical_motion(p_missing_ver)
+
+    p_float_ver = tmp_path / "float_schema_version.npz"
+    np.savez_compressed(p_float_ver, **{**ok_payload, "schema_version": np.asarray(3.0, dtype=np.float32)})
+    with pytest.raises(ValueError, match="scalar string"):
+        mc.load_canonical_motion(p_float_ver)
+
+    p_bool_fc = tmp_path / "bool_foot_contact.npz"
+    np.savez_compressed(p_bool_fc, **{**ok_payload, "foot_contact_prob": np.ones((T, 2), dtype=np.bool_)})
+    with pytest.raises(ValueError, match="non-boolean"):
+        mc.load_canonical_motion(p_bool_fc)
 
 
 def test_soma77_hand_contract_orthogonality_and_curl(tmp_path: Path) -> None:
@@ -200,7 +286,7 @@ def test_soma77_hand_contract_orthogonality_and_curl(tmp_path: Path) -> None:
     out_npz = tmp_path / "gem_soma_v3.npz"
     mc.save_canonical_motion_v3(m_curled, out_npz)
     reloaded = mc.load_canonical_motion(out_npz)
-    assert reloaded.schema_version == mc.SCHEMA_VERSION_V3
+    assert reloaded.schema_version == mc.SCHEMA_VERSION
     assert reloaded.backend == "gem_soma"
     assert reloaded.source_skeleton == "somaskel77"
     assert reloaded.license_tier == "commercial_clean"
@@ -362,14 +448,39 @@ def test_extraction_backend_registry_and_flowhmr_config_preservation(tmp_path: P
     assert "--wrist-roi" not in cmds_cfg[1]
     assert cmds_cfg[1][cmds_cfg[1].index("--gvhmr-npz") + 1].endswith("thrust_flowhmr_latest_static_fk.npz")
 
-    # GemSomaBackend must reject non-bool string "false" for postprocess
+    # REV-4: FlowHMRWiLoRBackend validates extra_options through FlowHMRWiLoROptions
+    for bad_fh_opts in (
+        {"det_imgsz_max": True},
+        {"wrist_roi": "INVALID"},
+        {"bogus_opt": 123},
+    ):
+        with pytest.raises(ValueError):
+            fh.build_commands(
+                eb.ExtractionRequest(
+                    video_path=tmp_path / "v.mp4",
+                    out_dir=tmp_path / "out",
+                    extra_options=bad_fh_opts,
+                )
+            )
+
+    # GemSomaBackend validates extra_options through GemSomaOptions & emits --device consistently
     gem = reg.get("gem_soma", commercial_only=True)
+    cmds_gem = gem.build_commands(eb.ExtractionRequest(video_path=tmp_path / "v.mp4", out_dir=tmp_path / "out"))
+    assert "--device" in cmds_gem[0] and cmds_gem[0][cmds_gem[0].index("--device") + 1] == "cuda"
     with pytest.raises(ValueError, match="Expected boolean"):
         gem.build_commands(
             eb.ExtractionRequest(
                 video_path=tmp_path / "v.mp4",
                 out_dir=tmp_path / "out",
                 extra_options={"postprocess": "false"},
+            )
+        )
+    with pytest.raises(ValueError, match="Unknown"):
+        gem.build_commands(
+            eb.ExtractionRequest(
+                video_path=tmp_path / "v.mp4",
+                out_dir=tmp_path / "out",
+                extra_options={"bogus_gem": 1},
             )
         )
 
@@ -469,6 +580,15 @@ def register(registry):
     )
     assert p_bad.returncode != 0
     assert "Expected YAML mapping under `extraction.backends:`" in (p_bad.stderr + p_bad.stdout)
+
+    # REV-3: Falsy non-mapping YAML roots (`[]`, `false`, `0`) fail closed in load_extraction_config()
+    import run_extract as re_cli
+
+    for bad_root in ("[]\n", "false\n", "0\n"):
+        falsy_yaml = tmp_path / "falsy.yaml"
+        falsy_yaml.write_text(bad_root, encoding="utf-8")
+        with pytest.raises(ValueError, match="Expected YAML mapping"):
+            re_cli.load_extraction_config(str(falsy_yaml))
 
     # CLI --commercial-only blocks default flowhmr_wilor
     p_blocked = subprocess.run(
@@ -628,7 +748,7 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
 
     for p, expected_t in ((thrust_gem, 91), (leap_gem, 116)):
         m = mc.load_canonical_motion(p)
-        assert m.schema_version == mc.SCHEMA_VERSION_V3
+        assert m.schema_version == mc.SCHEMA_VERSION
         assert m.backend == "gem_soma"
         assert m.source_skeleton == "somaskel77"
         assert m.license_tier == "commercial_clean"

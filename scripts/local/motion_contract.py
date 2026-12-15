@@ -8,85 +8,65 @@ Coordinate Convention (Canonical Y-up World Frame):
   - Units: meters for positions & root translation; 3x3 proper rotation matrices (det=+1)
     representing each canonical joint's world orientation relative to a neutral T-pose.
 
-Backward Compatibility:
-  - `load_canonical_motion()` transparently reads both `v3` canonical `.npz` files and
-    legacy `v2` SMPL-H `.npz` files (`global_orient`, `body_pose`, `transl`, `joints_3d`),
-    lifting legacy `v2` clips in-memory via exact SMPL-22 FK without modifying files on disk.
+Clean-Cut v3 Contract:
+  - `load_canonical_motion()` strictly reads native `CanonicalMotion v3` `.npz` files
+    with `allow_pickle=False` and fails closed on legacy or unrecognized schemas.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import os
 from pathlib import Path
+import sys
 from typing import Any
 
 import numpy as np
 
-SCHEMA_VERSION_V3 = "3.0"
-VALID_LICENSE_TIERS = frozenset({"commercial_clean", "research_noncommercial"})
+_MOTION_CONTRACT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _MOTION_CONTRACT_DIR not in sys.path:
+    sys.path.insert(0, _MOTION_CONTRACT_DIR)
 
-# Fixed 22-joint canonical humanoid topology (strict parent-before-child order,
-# matching BYORig `DEFAULT_BIPED_CTRL_BONES` and FBX `CANONICAL_BODY_KEYS`).
-CANONICAL_JOINT_NAMES: tuple[str, ...] = (
-    "hips",
-    "spine.001",
-    "spine.002",
-    "spine.003",
-    "neck",
-    "head",
-    "clavicle.L",
-    "upper_arm.L",
-    "forearm.L",
-    "hand.L",
-    "clavicle.R",
-    "upper_arm.R",
-    "forearm.R",
-    "hand.R",
-    "thigh.L",
-    "shin.L",
-    "foot.L",
-    "toe.L",
-    "thigh.R",
-    "shin.R",
-    "foot.R",
-    "toe.R",
+from contract_schemas import (
+    CANONICAL_JOINT_NAMES as CANONICAL_JOINT_NAMES,
+    CANONICAL_MOTION_SCHEMA_VERSION as SCHEMA_VERSION,
+    FINGER_CURL_OFFSET_DEG as FINGER_CURL_OFFSET_DEG,
+    FINGER_CURL_SPAN_DEG as FINGER_CURL_SPAN_DEG,
+    NUM_FINGERS as NUM_FINGERS,
+    VALID_LICENSE_TIERS as VALID_LICENSE_TIERS,
 )
+
+# ---------------------------------------------------------------------------
+# Numeric Constants & Policy Defaults (Category 3)
+# ---------------------------------------------------------------------------
+
+RODRIGUES_NORM_EPS = 1e-8  # Axis-angle norm floor to avoid 0/0 near identity
+QUAT_NORM_EPS = 1e-12  # Quaternion norm / sqrt floor for numerical stability
+QUAT_TRACE_SCALE = 0.25  # Shepperd's method 1/4 factor from 4*q_major
+VEC_NORM_EPS = 1e-6  # Unit-vector normalization floor
+
+DEFAULT_SMOOTH_SIGMA = 1.2  # Default Gaussian kernel sigma (frames) for SO(3) smoothing
+MIN_SMOOTH_SIGMA = 0.05  # Minimum active sigma below which smoothing is a no-op
+MIN_SMOOTH_FRAMES = 5  # Minimum sequence length required to apply Gaussian smoothing
+GAUSSIAN_RADIUS_SIGMAS = 3.0  # Gaussian kernel truncation half-width in sigma units
+SMOOTHSTEP_CUBIC_COEFF = 3.0  # C1 Hermite smoothstep coefficient in u^2 * (3 - 2u)
+
+SO3_ORTH_TOL = 1e-2  # Maximum allowed |R^T R - I| error for stored float32 SO(3) matrices
+CAM_INTRINSICS_TOL = 1e-3  # Tolerance for zero-skew & homogeneous bottom row of pinhole cam_K
+
+MAX_MISSING_JOINTS_PREVIEW = 8  # Maximum missing SOMA hand joint names shown in error message
+HAND_SEGMENT_MIN_M = 1e-3  # Minimum 3D palm/metacarpal segment length (m) for valid hand frame
+DEFAULT_SOMA_FPS = 30.0  # Default frame rate for SOMA-77 sequences
+
+DEFAULT_FOOT_CONTACT_LOW = 0.25  # Foot-contact probability lower smoothstep ramp threshold
+DEFAULT_FOOT_CONTACT_HIGH = 0.65  # Foot-contact probability upper smoothstep ramp threshold
+DEFAULT_FLOOR_Z_M = 0.002  # Default Blender floor plane height (m) for contact height gating
+DEFAULT_MIN_LEG_SPAN_M = 0.35  # Lower clamp on median vertical hip-to-ankle leg span (m)
+DEFAULT_CAMERA_SENSOR_WIDTH_MM = 36.0  # Full-frame 35 mm Blender camera sensor width (mm)
 
 REQUIRED_CORE_JOINTS: frozenset[str] = frozenset(CANONICAL_JOINT_NAMES)
 
 CANONICAL_JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(CANONICAL_JOINT_NAMES)}
-
-# Legacy SMPL-22 parent indices (0=Pelvis, 1..21=body_pose[0..20]) and canonical mapping.
-SMPL22_PARENTS: tuple[int, ...] = (
-    -1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 12, 13, 14, 16, 17, 18, 19,
-)
-
-SMPL_INDEX_TO_CANONICAL: dict[int, str] = {
-    0: "hips",
-    3: "spine.001",
-    6: "spine.002",
-    9: "spine.003",
-    12: "neck",
-    15: "head",
-    13: "clavicle.L",
-    16: "upper_arm.L",
-    18: "forearm.L",
-    20: "hand.L",
-    14: "clavicle.R",
-    17: "upper_arm.R",
-    19: "forearm.R",
-    21: "hand.R",
-    1: "thigh.L",
-    4: "shin.L",
-    7: "foot.L",
-    10: "toe.L",
-    2: "thigh.R",
-    5: "shin.R",
-    8: "foot.R",
-    11: "toe.R",
-}
-
-CANONICAL_TO_SMPL_INDEX: dict[str, int] = {v: k for k, v in SMPL_INDEX_TO_CANONICAL.items()}
 
 
 def _soma_hand_names(side: str) -> tuple[str, ...]:
@@ -195,7 +175,7 @@ class CanonicalMotion:
     joint_pos_world: np.ndarray  # (T, J, 3) world positions in meters
     root_transl: np.ndarray  # (T, 3) root translation in meters
     fps: float
-    schema_version: str = SCHEMA_VERSION_V3
+    schema_version: str = SCHEMA_VERSION
     backend: str = "unknown"
     source_skeleton: str = "canonical22"
     license_tier: str = "unknown"
@@ -250,7 +230,7 @@ def rodrigues_batch(aa: np.ndarray) -> np.ndarray:
     """Convert axis-angle vectors `(..., 3)` to proper rotation matrices `(..., 3, 3)`."""
     aa_f = np.asarray(aa, dtype=np.float64)
     ang = np.linalg.norm(aa_f, axis=-1, keepdims=True)
-    axis = np.divide(aa_f, np.maximum(ang, 1e-8))
+    axis = np.divide(aa_f, np.maximum(ang, RODRIGUES_NORM_EPS))
     x, y, z = axis[..., 0], axis[..., 1], axis[..., 2]
     c = np.cos(ang[..., 0])
     s = np.sin(ang[..., 0])
@@ -278,31 +258,31 @@ def mat3_to_quat_wxyz(R: np.ndarray) -> np.ndarray:
         tr = m[0, 0] + m[1, 1] + m[2, 2]
         if tr > 0.0:
             s = math.sqrt(tr + 1.0) * 2.0
-            w = 0.25 * s
+            w = QUAT_TRACE_SCALE * s
             x = (m[2, 1] - m[1, 2]) / s
             y = (m[0, 2] - m[2, 0]) / s
             z = (m[1, 0] - m[0, 1]) / s
         elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
-            s = math.sqrt(max(1e-12, 1.0 + m[0, 0] - m[1, 1] - m[2, 2])) * 2.0
+            s = math.sqrt(max(QUAT_NORM_EPS, 1.0 + m[0, 0] - m[1, 1] - m[2, 2])) * 2.0
             w = (m[2, 1] - m[1, 2]) / s
-            x = 0.25 * s
+            x = QUAT_TRACE_SCALE * s
             y = (m[0, 1] + m[1, 0]) / s
             z = (m[0, 2] + m[2, 0]) / s
         elif m[1, 1] > m[2, 2]:
-            s = math.sqrt(max(1e-12, 1.0 + m[1, 1] - m[0, 0] - m[2, 2])) * 2.0
+            s = math.sqrt(max(QUAT_NORM_EPS, 1.0 + m[1, 1] - m[0, 0] - m[2, 2])) * 2.0
             w = (m[0, 2] - m[2, 0]) / s
             x = (m[0, 1] + m[1, 0]) / s
-            y = 0.25 * s
+            y = QUAT_TRACE_SCALE * s
             z = (m[1, 2] + m[2, 1]) / s
         else:
-            s = math.sqrt(max(1e-12, 1.0 + m[2, 2] - m[0, 0] - m[1, 1])) * 2.0
+            s = math.sqrt(max(QUAT_NORM_EPS, 1.0 + m[2, 2] - m[0, 0] - m[1, 1])) * 2.0
             w = (m[1, 0] - m[0, 1]) / s
             x = (m[0, 2] + m[2, 0]) / s
             y = (m[1, 2] + m[2, 1]) / s
-            z = 0.25 * s
+            z = QUAT_TRACE_SCALE * s
         q = np.array([w, x, y, z], dtype=np.float64)
         n = np.linalg.norm(q)
-        out[i] = q / n if n > 1e-12 else np.array([1.0, 0.0, 0.0, 0.0])
+        out[i] = q / n if n > QUAT_NORM_EPS else np.array([1.0, 0.0, 0.0, 0.0])
     return out.reshape(R_f.shape[:-2] + (4,))
 
 
@@ -310,7 +290,7 @@ def quat_wxyz_to_mat3(q: np.ndarray) -> np.ndarray:
     """Convert unit quaternions `(..., 4)` `(w, x, y, z)` to rotation matrices `(..., 3, 3)`."""
     q_f = np.asarray(q, dtype=np.float64)
     n = np.linalg.norm(q_f, axis=-1, keepdims=True)
-    q_u = np.divide(q_f, np.maximum(n, 1e-12))
+    q_u = np.divide(q_f, np.maximum(n, QUAT_NORM_EPS))
     w, x, y, z = q_u[..., 0], q_u[..., 1], q_u[..., 2], q_u[..., 3]
     R = np.empty(q_f.shape[:-1] + (3, 3), dtype=np.float64)
     R[..., 0, 0] = 1.0 - 2.0 * (y * y + z * z)
@@ -348,7 +328,7 @@ def resample_quats_to_mat3(q_cont: np.ndarray, grid: np.ndarray) -> np.ndarray:
     for c in range(flat.shape[1]):
         q_rs[:, c] = np.interp(grid, src_idx, flat[:, c])
     q_rs = q_rs.reshape((len(grid),) + q.shape[1:])
-    q_rs /= np.maximum(np.linalg.norm(q_rs, axis=-1, keepdims=True), 1e-12)
+    q_rs /= np.maximum(np.linalg.norm(q_rs, axis=-1, keepdims=True), QUAT_NORM_EPS)
     return quat_wxyz_to_mat3(q_rs)
 
 
@@ -362,12 +342,12 @@ def smooth_and_resample_rotations(
     rot_mats: np.ndarray,
     grid: np.ndarray,
     *,
-    sigma: float = 1.2,
+    sigma: float = DEFAULT_SMOOTH_SIGMA,
 ) -> np.ndarray:
     """Gaussian-smooth and resample rotation matrix sequences `(T, J, 3, 3)` on SO(3)."""
     q = enforce_quat_continuity(mat3_to_quat_wxyz(rot_mats))  # (T, J, 4)
-    if sigma > 0.05 and len(q) >= 5:
-        rad = max(2, int(math.ceil(3.0 * sigma)))
+    if sigma > MIN_SMOOTH_SIGMA and len(q) >= MIN_SMOOTH_FRAMES:
+        rad = max(2, int(math.ceil(GAUSSIAN_RADIUS_SIGMAS * sigma)))
         x = np.arange(-rad, rad + 1, dtype=np.float64)
         k = np.exp(-0.5 * (x / sigma) ** 2)
         k /= k.sum()
@@ -375,7 +355,7 @@ def smooth_and_resample_rotations(
         sm = np.zeros_like(q, dtype=np.float64)
         for i, w in enumerate(k):
             sm += w * padded[i : i + len(q)]
-        q = sm / np.maximum(np.linalg.norm(sm, axis=-1, keepdims=True), 1e-12)
+        q = sm / np.maximum(np.linalg.norm(sm, axis=-1, keepdims=True), QUAT_NORM_EPS)
 
     return resample_quats_to_mat3(q, grid)
 
@@ -383,90 +363,15 @@ def smooth_and_resample_rotations(
 def _normalize_vec(v: np.ndarray, fallback: tuple[float, float, float]) -> np.ndarray:
     n = np.linalg.norm(v, axis=-1, keepdims=True)
     fb = np.broadcast_to(np.asarray(fallback, dtype=np.float64), v.shape)
-    return np.where(n > 1e-6, v / np.maximum(n, 1e-6), fb)
-
-
-def _smpl_v2_to_canonical(data: Any, *, source_path: str = "") -> CanonicalMotion:
-    """Lift a legacy v2 SMPL-H `.npz` into `CanonicalMotion` via exact SMPL-22 FK."""
-    fps = float(np.asarray(data["fps"]).ravel()[0]) if "fps" in data else (
-        float(np.asarray(data["mocap_framerate"]).ravel()[0]) if "mocap_framerate" in data else 30.0
-    )
-    go = np.asarray(data["global_orient"], dtype=np.float64)
-    bp = np.asarray(data["body_pose"], dtype=np.float64)
-    if bp.ndim == 2 and bp.shape[1] == 63:
-        bp = bp.reshape(bp.shape[0], 21, 3)
-    elif bp.ndim != 3 or bp.shape[1:] != (21, 3):
-        raise ValueError(f"Expected legacy v2 body_pose shape (T, 21, 3) or (T, 63), got {bp.shape}.")
-
-    if "transl" in data:
-        tr = np.asarray(data["transl"], dtype=np.float64)
-    elif "trans" in data:
-        tr = np.asarray(data["trans"], dtype=np.float64)
-    else:
-        raise ValueError("Legacy v2 SMPL-H NPZ is missing both `transl` and `trans`.")
-
-    j3 = np.asarray(data["joints_3d"], dtype=np.float64)
-    if j3.ndim != 3 or j3.shape[1] < 22 or j3.shape[2] != 3:
-        raise ValueError(f"Expected legacy v2 joints_3d shape (T, >=22, 3), got {j3.shape}.")
-
-    T = int(go.shape[0])
-    if bp.shape[0] != T or tr.shape != (T, 3) or j3.shape[0] != T:
-        raise ValueError(
-            f"Legacy v2 frame count mismatch: global_orient={go.shape}, body_pose={bp.shape}, "
-            f"transl={tr.shape}, joints_3d={j3.shape}."
-        )
-
-    R_smpl = np.empty((T, 22, 3, 3), dtype=np.float64)
-    R_smpl[:, 0] = rodrigues_batch(go)
-    R_local = rodrigues_batch(bp)
-    for j in range(1, 22):
-        p = SMPL22_PARENTS[j]
-        R_smpl[:, j] = np.matmul(R_smpl[:, p], R_local[:, j - 1])
-
-    idx = [CANONICAL_TO_SMPL_INDEX[name] for name in CANONICAL_JOINT_NAMES]
-    joint_rot_world = R_smpl[:, idx, :, :]
-    joint_pos_world = j3[:, idx, :]
-
-    def _opt(key: str) -> np.ndarray | None:
-        return np.asarray(data[key], dtype=np.float64) if key in data else None
-
-    jump_z = _opt("jump_z_m")
-    if jump_z is None:
-        jump_z = _opt("video_jump_z_m")
-    weapon_pitch = _opt("weapon_pitch_deg")
-    if weapon_pitch is None:
-        weapon_pitch = _opt("video_staff_pitch_deg")
-
-    cam_wh = _parse_cam_wh(data["cam_wh"], context=source_path) if "cam_wh" in data else None
-
-    return CanonicalMotion(
-        joint_names=CANONICAL_JOINT_NAMES,
-        joint_rot_world=joint_rot_world,
-        joint_pos_world=joint_pos_world,
-        root_transl=tr,
-        fps=fps,
-        schema_version="2.0-lifted",
-        backend="flowhmr_wilor" if "palm_normal_world" in data else "flowhmr",
-        source_skeleton="smplh",
-        license_tier="research_noncommercial",
-        palm_normal_world=_opt("palm_normal_world"),
-        thumb_axis_world=_opt("thumb_axis_world"),
-        hand_fwd_world=_opt("hand_fwd_world"),
-        hand_conf=_opt("hand_conf"),
-        finger_curl=_opt("finger_curl"),
-        jump_z_m=jump_z,
-        weapon_pitch_deg=weapon_pitch,
-        foot_contact_prob=_opt("foot_contact_prob"),
-        cam_K=_opt("cam_K"),
-        cam_R_w2c=_opt("cam_R_w2c"),
-        cam_t_w2c=_opt("cam_t_w2c"),
-        cam_wh=cam_wh,
-        native_sidecar_path=source_path,
-    )
+    return np.where(n > VEC_NORM_EPS, v / np.maximum(n, VEC_NORM_EPS), fb)
 
 
 def validate_canonical_motion(motion: CanonicalMotion) -> None:
-    """Validate shapes, required joints, finiteness, and full-sequence SO(3) orthonormality."""
+    """Validate shapes, required joints, schema version, finiteness, and full-sequence SO(3) orthonormality."""
+    if not isinstance(motion.schema_version, str) or motion.schema_version != SCHEMA_VERSION:
+        raise ValueError(
+            f"CanonicalMotion requires schema_version={SCHEMA_VERSION!r}, got {motion.schema_version!r}."
+        )
     T = motion.num_frames
     J = motion.num_joints
     if T < 1:
@@ -503,7 +408,7 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
         ("thumb_axis_world", (T, 2, 3)),
         ("hand_fwd_world", (T, 2, 3)),
         ("hand_conf", (T, 2)),
-        ("finger_curl", (T, 2, 5)),
+        ("finger_curl", (T, 2, NUM_FINGERS)),
         ("jump_z_m", (T,)),
         ("weapon_pitch_deg", (T,)),
         ("foot_contact_prob", (T, 2)),
@@ -536,7 +441,7 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
     R_all = np.asarray(motion.joint_rot_world, dtype=np.float64)
     eye = np.broadcast_to(np.eye(3, dtype=np.float64), R_all.shape)
     orth_err = float(np.max(np.abs(np.matmul(np.swapaxes(R_all, -1, -2), R_all) - eye)))
-    if orth_err > 1e-2:
+    if orth_err > SO3_ORTH_TOL:
         raise ValueError(f"joint_rot_world is not orthonormal (max |R^T R - I| = {orth_err:.4f}).")
     dets = np.linalg.det(R_all)
     if float(np.min(dets)) < 0.5:
@@ -557,16 +462,16 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
             raise ValueError(f"Expected finite cam_K shape (3, 3), got {K.shape}.")
         if K[0, 0] <= 0.0 or K[1, 1] <= 0.0:
             raise ValueError(f"cam_K focal lengths must be positive, got fx={K[0, 0]}, fy={K[1, 1]}.")
-        if abs(float(K[0, 1])) > 1e-3 or abs(float(K[1, 0])) > 1e-3:
+        if abs(float(K[0, 1])) > CAM_INTRINSICS_TOL or abs(float(K[1, 0])) > CAM_INTRINSICS_TOL:
             raise ValueError(
                 f"Expected zero-skew pinhole cam_K (K[0,1]=K[1,0]=0), got K[0,1]={K[0, 1]}, K[1,0]={K[1, 0]}."
             )
-        if float(np.max(np.abs(K[2] - np.array([0.0, 0.0, 1.0])))) > 1e-3:
+        if float(np.max(np.abs(K[2] - np.array([0.0, 0.0, 1.0])))) > CAM_INTRINSICS_TOL:
             raise ValueError(f"Expected pinhole cam_K bottom row [0, 0, 1], got {K[2].tolist()}.")
         if R_cam.shape != (3, 3) or not np.all(np.isfinite(R_cam)):
             raise ValueError(f"Expected finite cam_R_w2c shape (3, 3), got {R_cam.shape}.")
         cam_orth = float(np.max(np.abs(R_cam.T @ R_cam - np.eye(3))))
-        if cam_orth > 1e-2 or float(np.linalg.det(R_cam)) < 0.5:
+        if cam_orth > SO3_ORTH_TOL or float(np.linalg.det(R_cam)) < 0.5:
             raise ValueError(f"cam_R_w2c is not a proper SO(3) rotation (orth_err={cam_orth:.4f}).")
         if t_cam.shape != (3,) or not np.all(np.isfinite(t_cam)):
             raise ValueError(f"Expected finite cam_t_w2c shape (3,), got {t_cam.shape}.")
@@ -585,7 +490,7 @@ def save_canonical_motion_v3(motion: CanonicalMotion, out_npz: str | Path) -> Pa
     out_p = Path(out_npz)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
-        "schema_version": np.asarray(SCHEMA_VERSION_V3),
+        "schema_version": np.asarray(SCHEMA_VERSION),
         "backend": np.asarray(motion.backend),
         "source_skeleton": np.asarray(motion.source_skeleton),
         "license_tier": np.asarray(motion.license_tier),
@@ -619,78 +524,71 @@ def save_canonical_motion_v3(motion: CanonicalMotion, out_npz: str | Path) -> Pa
     return out_p
 
 
-def _load_npz_safe(path: Path) -> Any:
-    """Prefer `allow_pickle=False`; only fall back to `allow_pickle=True` for legacy v2 object arrays."""
-    try:
-        with np.load(path, allow_pickle=False) as data:
-            return {k: data[k] for k in data.files}
-    except ValueError as exc:
-        if "Object arrays cannot be loaded" not in str(exc):
-            raise
-        with np.load(path, allow_pickle=True) as data:
-            return {k: data[k] for k in data.files}
-
-
 def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
-    """Load either a `v3` CanonicalMotion `.npz` or a legacy `v2` SMPL-H `.npz`."""
+    """Load a validated `CanonicalMotion v3` `.npz` strictly with `allow_pickle=False`."""
     p = Path(npz_path)
     if not p.is_file():
         raise FileNotFoundError(f"Motion NPZ not found: {p}")
 
-    data = _load_npz_safe(p)
-    if "joint_rot_world" in data and "joint_pos_world" in data:
-        if "joint_names" not in data or "root_transl" not in data or "fps" not in data:
-            raise ValueError(
-                f"Incomplete CanonicalMotion v3 NPZ in {p}: requires `joint_names`, `joint_rot_world`, "
-                f"`joint_pos_world`, `root_transl`, and `fps`; got keys={sorted(data.keys())}."
-            )
-        joint_names = tuple(str(x) for x in np.asarray(data["joint_names"]).tolist())
+    with np.load(p, allow_pickle=False) as raw_npz:
+        data = {k: raw_npz[k] for k in raw_npz.files}
 
-        def _opt_str(key: str, default: str) -> str:
-            return str(np.asarray(data[key]).item()) if key in data else default
-
-        def _opt_arr(key: str) -> np.ndarray | None:
-            return np.asarray(data[key], dtype=np.float64) if key in data else None
-
-        cam_wh_val = _parse_cam_wh(data["cam_wh"], context=str(p)) if "cam_wh" in data else None
-
-        motion = CanonicalMotion(
-            joint_names=joint_names,
-            joint_rot_world=np.asarray(data["joint_rot_world"], dtype=np.float64),
-            joint_pos_world=np.asarray(data["joint_pos_world"], dtype=np.float64),
-            root_transl=np.asarray(data["root_transl"], dtype=np.float64),
-            fps=float(np.asarray(data["fps"]).ravel()[0]),
-            schema_version=_opt_str("schema_version", SCHEMA_VERSION_V3),
-            backend=_opt_str("backend", "unknown"),
-            source_skeleton=_opt_str("source_skeleton", "canonical22"),
-            license_tier=_opt_str("license_tier", "unknown"),
-            palm_normal_world=_opt_arr("palm_normal_world"),
-            thumb_axis_world=_opt_arr("thumb_axis_world"),
-            hand_fwd_world=_opt_arr("hand_fwd_world"),
-            hand_conf=_opt_arr("hand_conf"),
-            finger_curl=_opt_arr("finger_curl"),
-            jump_z_m=_opt_arr("jump_z_m"),
-            weapon_pitch_deg=_opt_arr("weapon_pitch_deg"),
-            foot_contact_prob=_opt_arr("foot_contact_prob"),
-            cam_K=_opt_arr("cam_K"),
-            cam_R_w2c=_opt_arr("cam_R_w2c"),
-            cam_t_w2c=_opt_arr("cam_t_w2c"),
-            cam_wh=cam_wh_val,
-            native_sidecar_path=_opt_str("native_sidecar_path", ""),
+    required_keys = ("schema_version", "joint_rot_world", "joint_pos_world", "joint_names", "root_transl", "fps")
+    missing_keys = [k for k in required_keys if k not in data]
+    if missing_keys:
+        raise ValueError(
+            f"Unsupported or incomplete motion NPZ in {p}: missing required CanonicalMotion v3 key(s) "
+            f"{missing_keys} (got keys={sorted(data.keys())}). Only native CanonicalMotion v3 is supported."
         )
-        validate_canonical_motion(motion)
-        return motion
 
-    if "global_orient" in data and "body_pose" in data and "joints_3d" in data:
-        motion = _smpl_v2_to_canonical(data, source_path=str(p))
-        validate_canonical_motion(motion)
-        return motion
+    raw_sv = np.asarray(data["schema_version"])
+    if raw_sv.dtype.kind not in ("U", "S") or raw_sv.size != 1:
+        raise ValueError(
+            f"CanonicalMotion `schema_version` in {p} must be a scalar string equal to {SCHEMA_VERSION!r}, "
+            f"got dtype={raw_sv.dtype}, shape={raw_sv.shape}."
+        )
+    sv_item = raw_sv.item()
+    schema_version = sv_item.decode("utf-8") if isinstance(sv_item, bytes) else str(sv_item)
 
-    raise ValueError(
-        f"Unrecognized motion NPZ schema in {p}: keys={sorted(data.keys())}. "
-        "Expected either CanonicalMotion v3 (`joint_rot_world`, `joint_pos_world`) "
-        "or legacy v2 SMPL-H (`global_orient`, `body_pose`, `joints_3d`)."
+    joint_names = tuple(str(x) for x in np.asarray(data["joint_names"]).tolist())
+
+    def _opt_str(key: str, default: str) -> str:
+        return str(np.asarray(data[key]).item()) if key in data else default
+
+    def _opt_arr(key: str) -> np.ndarray | None:
+        return np.asarray(data[key], dtype=np.float64) if key in data else None
+
+    cam_wh_val = parse_cam_wh(data["cam_wh"], context=str(p)) if "cam_wh" in data else None
+    raw_fc = np.asarray(data["foot_contact_prob"]) if "foot_contact_prob" in data else None
+
+    motion = CanonicalMotion(
+        joint_names=joint_names,
+        joint_rot_world=np.asarray(data["joint_rot_world"], dtype=np.float64),
+        joint_pos_world=np.asarray(data["joint_pos_world"], dtype=np.float64),
+        root_transl=np.asarray(data["root_transl"], dtype=np.float64),
+        fps=float(np.asarray(data["fps"]).ravel()[0]),
+        schema_version=schema_version,
+        backend=_opt_str("backend", "unknown"),
+        source_skeleton=_opt_str("source_skeleton", "canonical22"),
+        license_tier=_opt_str("license_tier", "unknown"),
+        palm_normal_world=_opt_arr("palm_normal_world"),
+        thumb_axis_world=_opt_arr("thumb_axis_world"),
+        hand_fwd_world=_opt_arr("hand_fwd_world"),
+        hand_conf=_opt_arr("hand_conf"),
+        finger_curl=_opt_arr("finger_curl"),
+        jump_z_m=_opt_arr("jump_z_m"),
+        weapon_pitch_deg=_opt_arr("weapon_pitch_deg"),
+        foot_contact_prob=raw_fc,
+        cam_K=_opt_arr("cam_K"),
+        cam_R_w2c=_opt_arr("cam_R_w2c"),
+        cam_t_w2c=_opt_arr("cam_t_w2c"),
+        cam_wh=cam_wh_val,
+        native_sidecar_path=_opt_str("native_sidecar_path", ""),
     )
+    validate_canonical_motion(motion)
+    if motion.foot_contact_prob is not None:
+        motion.foot_contact_prob = np.asarray(motion.foot_contact_prob, dtype=np.float64)
+    return motion
 
 
 def derive_soma77_hand_observations(
@@ -721,12 +619,15 @@ def derive_soma77_hand_observations(
     name_to_idx = {n: i for i, n in enumerate(joint_names)}
     missing_h = REQUIRED_SOMA_HAND_JOINTS - set(name_to_idx)
     if missing_h:
-        raise ValueError(f"Missing required SOMA hand joint(s) for hand derivation: {sorted(missing_h)[:8]}")
+        raise ValueError(
+            f"Missing required SOMA hand joint(s) for hand derivation: "
+            f"{sorted(missing_h)[:MAX_MISSING_JOINTS_PREVIEW]}"
+        )
 
     palm_n = np.zeros((T, 2, 3), dtype=np.float64)
     thumb_ax = np.zeros((T, 2, 3), dtype=np.float64)
     hand_fwd = np.zeros((T, 2, 3), dtype=np.float64)
-    curl = np.zeros((T, 2, 5), dtype=np.float64)
+    curl = np.zeros((T, 2, NUM_FINGERS), dtype=np.float64)
     conf = np.ones((T, 2), dtype=np.float64)
 
     for s_i, side in enumerate(("Left", "Right")):
@@ -752,9 +653,9 @@ def derive_soma77_hand_observations(
         palm_n[:, s_i] = u_palm
 
         valid_frame = (
-            (np.linalg.norm(v_fwd, axis=-1) > 1e-3)
-            & (np.linalg.norm(v_thb, axis=-1) > 1e-3)
-            & (np.linalg.norm(raw_cross, axis=-1) > 1e-3)
+            (np.linalg.norm(v_fwd, axis=-1) > HAND_SEGMENT_MIN_M)
+            & (np.linalg.norm(v_thb, axis=-1) > HAND_SEGMENT_MIN_M)
+            & (np.linalg.norm(raw_cross, axis=-1) > HAND_SEGMENT_MIN_M)
         )
         conf[:, s_i] = np.where(valid_frame, 1.0, 0.0)
 
@@ -768,7 +669,7 @@ def derive_soma77_hand_observations(
             s3 = _normalize_vec(p3 - p2, (1.0 if side == "Left" else -1.0, 0.0, 0.0))
             ang1 = np.degrees(np.arccos(np.clip(np.sum(s1 * s2, axis=-1), -1.0, 1.0)))
             ang2 = np.degrees(np.arccos(np.clip(np.sum(s2 * s3, axis=-1), -1.0, 1.0)))
-            curl[:, s_i, f_i] = np.clip((ang1 + ang2 - 15.0) / 145.0, 0.0, 1.0)
+            curl[:, s_i, f_i] = np.clip((ang1 + ang2 - FINGER_CURL_OFFSET_DEG) / FINGER_CURL_SPAN_DEG, 0.0, 1.0)
 
     if hand_conf_override is not None:
         hco = np.asarray(hand_conf_override, dtype=np.float64)
@@ -789,7 +690,7 @@ def soma77_to_canonical_v3(
     soma_rot_world: np.ndarray,
     soma_pos_world: np.ndarray,
     *,
-    fps: float = 30.0,
+    fps: float = DEFAULT_SOMA_FPS,
     soma_rest_rot_world: np.ndarray | None = None,
     joint_names: tuple[str, ...] = SOMA77_JOINT_NAMES,
     backend: str = "gem_soma",
@@ -850,7 +751,7 @@ def soma77_to_canonical_v3(
         joint_pos_world=P_sel,
         root_transl=root_transl,
         fps=float(fps),
-        schema_version=SCHEMA_VERSION_V3,
+        schema_version=SCHEMA_VERSION,
         backend=backend,
         source_skeleton="somaskel77",
         license_tier=license_tier,
@@ -900,7 +801,7 @@ class BlenderCameraPose:
     height: int
 
 
-def _parse_cam_wh(raw: Any, *, context: str = "") -> tuple[int, int]:
+def parse_cam_wh(raw: Any, *, context: str = "") -> tuple[int, int]:
     """Validate and parse `cam_wh` as a `(width, height)` pair of positive integers (rejecting bools/floats)."""
     arr = np.asarray(raw)
     if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):
@@ -920,8 +821,8 @@ def _parse_cam_wh(raw: Any, *, context: str = "") -> tuple[int, int]:
 def compute_foot_contact_weights(
     foot_contact_prob: np.ndarray,
     *,
-    low: float = 0.25,
-    high: float = 0.65,
+    low: float = DEFAULT_FOOT_CONTACT_LOW,
+    high: float = DEFAULT_FOOT_CONTACT_HIGH,
 ) -> np.ndarray:
     """Map `[L, R]` foot-contact probabilities `(T, 2)` in `[0.0, 1.0]` to C1 Hermite smoothstep weights `(T, 2)`."""
     raw_p = np.asarray(foot_contact_prob)
@@ -947,7 +848,7 @@ def compute_foot_contact_weights(
     if not (math.isfinite(lo) and math.isfinite(hi)) or lo < 0.0 or hi > 1.0 or lo >= hi:
         raise ValueError(f"Expected 0.0 <= low < high <= 1.0, got low={low!r}, high={high!r}.")
     u = np.clip((p - lo) / (hi - lo), 0.0, 1.0)
-    return u * u * (3.0 - 2.0 * u)
+    return u * u * (SMOOTHSTEP_CUBIC_COEFF - 2.0 * u)
 
 
 DEFAULT_FOOT_CONTACT_HEIGHT_LOW_M = 0.05
@@ -970,7 +871,7 @@ def gate_foot_contact_by_height(
     sole_z_left: float,
     sole_z_right: float,
     *,
-    floor_z: float = 0.002,
+    floor_z: float = DEFAULT_FLOOR_Z_M,
     height_low_m: float = DEFAULT_FOOT_CONTACT_HEIGHT_LOW_M,
     height_high_m: float = DEFAULT_FOOT_CONTACT_HEIGHT_HIGH_M,
     penetration_ramp_m: float = DEFAULT_FOOT_PENETRATION_RAMP_M,
@@ -1003,17 +904,17 @@ def gate_foot_contact_by_height(
     for w_val, sole_z in ((wl, sz_l), (wr, sz_r)):
         h_above = sole_z - fz
         u = max(0.0, min(1.0, (h_above - h_lo) / span))
-        prox = 1.0 - u * u * (3.0 - 2.0 * u)
+        prox = 1.0 - u * u * (SMOOTHSTEP_CUBIC_COEFF - 2.0 * u)
         w_eff = max(0.0, min(1.0, w_val)) * prox
         if h_above < 0.0:
             u_pen = max(0.0, min(1.0, (-h_above) / pen_ramp))
-            w_pen = u_pen * u_pen * (3.0 - 2.0 * u_pen)
+            w_pen = u_pen * u_pen * (SMOOTHSTEP_CUBIC_COEFF - 2.0 * u_pen)
             w_eff = max(w_eff, w_pen)
         gated.append(w_eff)
     return (gated[0], gated[1])
 
 
-def compute_motion_leg_span_m(motion: CanonicalMotion, *, min_span_m: float = 0.35) -> float:
+def compute_motion_leg_span_m(motion: CanonicalMotion, *, min_span_m: float = DEFAULT_MIN_LEG_SPAN_M) -> float:
     """Compute canonical median vertical hip-to-ankle span (meters) shared by retargeting and SourceCam QA."""
     idx_h = motion.joint_index("hips")
     idx_fl = motion.joint_index("foot.L")
@@ -1033,7 +934,7 @@ def canonical_camera_to_blender_pose(
     anchor_yup: np.ndarray | None = None,
     anchor_bl: np.ndarray | None = None,
     scale: float = 1.0,
-    sensor_width_mm: float = 36.0,
+    sensor_width_mm: float = DEFAULT_CAMERA_SENSOR_WIDTH_MM,
 ) -> BlenderCameraPose:
     """Convert canonical Y-up OpenCV camera `(K, R_w2c, t_w2c, wh)` to a Blender Z-up camera.
 
@@ -1058,12 +959,12 @@ def canonical_camera_to_blender_pose(
         raise ValueError(f"cam_wh dimensions must be positive, got {(W, H)}.")
     if K.shape != (3, 3) or not np.all(np.isfinite(K)) or K[0, 0] <= 0.0 or K[1, 1] <= 0.0:
         raise ValueError(f"Invalid finite cam_K for Blender camera conversion: shape={K.shape}.")
-    if abs(float(K[0, 1])) > 1e-3 or abs(float(K[1, 0])) > 1e-3:
+    if abs(float(K[0, 1])) > CAM_INTRINSICS_TOL or abs(float(K[1, 0])) > CAM_INTRINSICS_TOL:
         raise ValueError(f"Expected zero-skew cam_K, got K[0,1]={K[0, 1]}, K[1,0]={K[1, 0]}.")
     if R_w2c.shape != (3, 3) or not np.all(np.isfinite(R_w2c)):
         raise ValueError(f"Invalid finite cam_R_w2c for Blender camera conversion: shape={R_w2c.shape}.")
     cam_orth = float(np.max(np.abs(R_w2c.T @ R_w2c - np.eye(3))))
-    if cam_orth > 1e-2 or float(np.linalg.det(R_w2c)) < 0.5:
+    if cam_orth > SO3_ORTH_TOL or float(np.linalg.det(R_w2c)) < 0.5:
         raise ValueError(f"cam_R_w2c is not a proper SO(3) rotation (orth_err={cam_orth:.4f}).")
     if t_arr.shape != (3,) or not np.all(np.isfinite(t_arr)):
         raise ValueError(f"Invalid finite cam_t_w2c shape {t_arr.shape}; expected (3,).")

@@ -77,18 +77,16 @@ def test_canonical_motion_v3_foot_contact_roundtrip_and_validation(tmp_path: Pat
     with pytest.raises(ValueError, match="non-boolean"):
         mc.validate_canonical_motion(src)
 
-    # Legacy v2 NPZ lifted with optional foot_contact_prob preserves it cleanly
-    v2_src = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
-    v2_with_fc = tmp_path / "v2_with_fc.npz"
-    with np.load(v2_src, allow_pickle=False) as z:
-        payload = {k: z[k] for k in z.files}
-    T_v2 = int(payload["global_orient"].shape[0])
-    fc_v2 = np.full((T_v2, 2), 0.75, dtype=np.float32)
-    payload["foot_contact_prob"] = fc_v2
-    np.savez_compressed(v2_with_fc, **payload)
-    lifted = mc.load_canonical_motion(v2_with_fc)
-    assert lifted.has_foot_contact is True
-    assert lifted.foot_contact_prob is not None and np.allclose(lifted.foot_contact_prob, fc_v2, atol=1e-5)
+    # Native v3 FlowHMR+WiLoR showcase NPZ with optional foot_contact_prob preserves it cleanly
+    fh_src = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    fh_with_fc = tmp_path / "fh_with_fc.npz"
+    fh_motion = mc.load_canonical_motion(fh_src)
+    fc_fh = np.full((fh_motion.num_frames, 2), 0.75, dtype=np.float64)
+    fh_motion.foot_contact_prob = fc_fh
+    mc.save_canonical_motion_v3(fh_motion, fh_with_fc)
+    reloaded_fh = mc.load_canonical_motion(fh_with_fc)
+    assert reloaded_fh.has_foot_contact is True
+    assert reloaded_fh.foot_contact_prob is not None and np.allclose(reloaded_fh.foot_contact_prob, fc_fh, atol=1e-5)
 
     # extract_weapon_prior.inject_weapon_pitch_into_motion preserves foot_contact_prob across v3 save/load
     injected_npz = tmp_path / "with_fc_and_pitch_v3.npz"

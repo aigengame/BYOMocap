@@ -1,4 +1,4 @@
-"""Unit tests for pure-stdlib `scripts/local/contract_schemas.py` SSOT (BYOMocap #49 Slice 1)."""
+"""Unit tests for pure-stdlib `scripts/local/contract_schemas.py` SSOT (BYOMocap #49 Slices 1 & 2)."""
 from __future__ import annotations
 
 import ast
@@ -362,23 +362,216 @@ def test_shared_primitive_validators_and_def_bone_prefix_resolution() -> None:
     assert cs.coerce_rig_profile({"name": "coerced"}).name == "coerced"
 
 
-def test_slice1_refactored_modules_have_zero_bare_magic_numbers() -> None:
-    """AST guard: `contract_schemas.py` and `generate_test_rig.py` must contain zero bare inline magic numbers."""
-    trivial_nums = {0, 1, 2, 3, 0.0, 0.5, 1.0}
+def test_domain2_configs_match_pipeline_example_yaml_ssot() -> None:
+    """ExtractionConfig and WiLoRHandsConfig defaults must stay 1:1 locked to `configs/pipeline.example.yaml`."""
+    import yaml
 
-    for rel in ("scripts/local/contract_schemas.py", "scripts/local/generate_test_rig.py"):
+    pipeline_yaml = yaml.safe_load((REPO_ROOT / "configs" / "pipeline.example.yaml").read_text(encoding="utf-8"))
+    assert isinstance(pipeline_yaml, dict)
+
+    ext_yaml = pipeline_yaml["extraction"]
+    ext_parsed = cs.ExtractionConfig.from_dict(ext_yaml)
+    assert ext_parsed == cs.ExtractionConfig()
+    assert ext_parsed.to_yaml_dict() == ext_yaml
+    assert ext_parsed.options_for_backend("flowhmr_wilor") == {"also_latest": False, "use_latest": False}
+    assert ext_parsed.options_for_backend("gem_soma") == {"postprocess": True, "device": "cuda"}
+
+    wilor_yaml = pipeline_yaml["wilor_hands"]
+    wilor_parsed = cs.WiLoRHandsConfig.from_dict(wilor_yaml)
+    assert wilor_parsed == cs.WiLoRHandsConfig()
+    assert wilor_parsed.to_dict() == wilor_yaml
+
+
+def test_domain2_configs_fail_closed_validation() -> None:
+    # ExtractionConfig accepts custom third-party plugin backends cleanly
+    custom = cs.ExtractionConfig.from_dict(
+        {
+            "backend": "custom_mhr",
+            "camera_mode": "dynamic",
+            "backends": {
+                "flowhmr_wilor": {
+                    "use_latest": True,
+                    "det_imgsz": 1920,
+                    "det_imgsz_max": 1920,
+                    "wrist_roi": "always",
+                    "smplh_npz": "/models/smplh.npz",
+                },
+                "gem_soma": {"postprocess": False, "device": "cpu", "soma_assets": "/models/soma"},
+                "custom_mhr": {"checkpoint": "/models/mhr.pt"},
+            },
+        }
+    )
+    assert custom.backend == "custom_mhr"
+    assert custom.camera_mode == "dynamic"
+    assert custom.options_for_backend("flowhmr_wilor")["det_imgsz_max"] == 1920
+    assert custom.options_for_backend("gem_soma")["soma_assets"] == "/models/soma"
+    assert custom.options_for_backend("custom_mhr") == {"checkpoint": "/models/mhr.pt"}
+    assert custom.options_for_backend("unlisted") == {}
+
+    for bad_ext in (
+        "not_a_dict",
+        {"unknown_key": 1},
+        {"backend": 123},
+        {"backend": ""},
+        {"backend": None},
+        {"camera_mode": "orbit"},
+        {"camera_mode": ""},
+        {"camera_mode": None},
+        {"backends": "not_a_dict"},
+        {"backends": None},
+        {"backends": {"flowhmr_wilor": None}},
+        {"backends": {"flowhmr_wilor": {"also_latest": None}}},
+        {"backends": {"flowhmr_wilor": {"use_latest": "true"}}},
+        {"backends": {"flowhmr_wilor": {"det_imgsz_max": 0}}},
+        {"backends": {"flowhmr_wilor": {"wrist_roi": "never"}}},
+        {"backends": {"flowhmr_wilor": {"bogus": 1}}},
+        {"backends": {"gem_soma": None}},
+        {"backends": {"gem_soma": {"postprocess": "false"}}},
+        {"backends": {"gem_soma": {"postprocess": None}}},
+        {"backends": {"gem_soma": {"device": ""}}},
+        {"backends": {"gem_soma": {"device": None}}},
+        {"backends": {"gem_soma": {"bogus": 1}}},
+        {"backends": {"custom_mhr": "not_a_dict"}},
+        {"backends": {"custom_mhr": None}},
+    ):
+        with pytest.raises(ValueError):
+            cs.ExtractionConfig.from_dict(bad_ext)
+
+    # WiLoRHandsConfig accepts explicit int det_imgsz and fails closed on invalid fields / explicit nulls
+    w_explicit = cs.WiLoRHandsConfig.from_dict({"det_imgsz": 1920, "det_imgsz_max": 1920, "wrist_roi": "always"})
+    assert w_explicit.det_imgsz == 1920
+    assert w_explicit.wrist_roi == "always"
+
+    # REV-1: WiLoRHandsConfig.from_pipeline_dict() supports extraction-only YAML & flat JSON, fails closed on bad roots
+    assert cs.WiLoRHandsConfig.from_pipeline_dict({"extraction": {"backend": "flowhmr_wilor"}}) == cs.WiLoRHandsConfig()
+    assert cs.WiLoRHandsConfig.from_pipeline_dict({}) == cs.WiLoRHandsConfig()
+    assert cs.WiLoRHandsConfig.from_pipeline_dict({"det_imgsz_max": 1600}).det_imgsz_max == 1600
+    assert cs.WiLoRHandsConfig.from_pipeline_dict({"wilor_hands": {"wrist_roi": "off"}}).wrist_roi == "off"
+    for bad_pipe in (
+        ["not_a_dict"],
+        123,
+        False,
+        {"wilor_hands": None},
+        {"wilor_hands": "not_a_dict"},
+        {"typo_section": 1},
+    ):
+        with pytest.raises(ValueError):
+            cs.WiLoRHandsConfig.from_pipeline_dict(bad_pipe)
+
+    for bad_wilor in (
+        "not_a_dict",
+        {"unknown_key": 1},
+        {"det_imgsz": "bogus"},
+        {"det_imgsz": None},
+        {"det_imgsz": True},
+        {"det_imgsz": 0},
+        {"det_imgsz_min": 1600, "det_imgsz_max": 1280},
+        {"det_imgsz_scale": 0.0},
+        {"det_conf": 1.5},
+        {"det_conf": None},
+        {"valid_conf": -0.1},
+        {"pnp_conf_min": float("nan")},
+        {"pnp_err_ratio": 0.0},
+        {"wrist_roi": "never"},
+        {"roi_min_px": 512, "roi_max_px": 256},
+        {"roi_allow_handedness_override": "yes"},
+        {"roi_direct_vit_fallback": 1},
+    ):
+        with pytest.raises(ValueError):
+            cs.WiLoRHandsConfig.from_dict(bad_wilor)
+
+    # WeaponPriorConfig round-trip & fail-closed checks
+    wp = cs.WeaponPriorConfig.from_dict({"facing": "right", "init_sign": "backward", "seed": 7})
+    assert wp.facing == "right" and wp.init_sign == "backward" and wp.seed == 7
+    assert cs.WeaponPriorConfig.from_dict(wp.to_dict()) == wp
+
+    for bad_wp in (
+        "not_a_dict",
+        {"unknown_key": 1},
+        {"tracker": ""},
+        {"facing": "up"},
+        {"init_sign": "sideways"},
+        {"fps": 0.0},
+        {"fps": None},
+        {"smooth_tau_s": -0.1},
+        {"smooth_tau_s": 5.0},
+        {"pitch_offset_deg": float("inf")},
+        {"downsample": 0},
+        {"min_conf": 1.2},
+        {"min_detect_ratio": 0.0},
+        {"seed": True},
+        {"seed": 1.5},
+    ):
+        with pytest.raises(ValueError):
+            cs.WeaponPriorConfig.from_dict(bad_wp)
+
+
+def test_refactored_slice1_and_slice2_modules_have_zero_bare_magic_numbers() -> None:
+    """AST guard: all Slice 1 & Slice 2 production modules must contain zero bare inline magic numbers."""
+    # Explicit signed trivial set: {0,1,2,3,4,-1,0.0,0.5,1.0,2.0,-1.0} plus tensor-axis `-2` and Gaussian `-0.5`.
+    trivial_signed = {0, 1, 2, 3, 4, -1, -2, 0.0, 0.5, -0.5, 1.0, -1.0, 2.0}
+    checked_modules = (
+        "scripts/local/contract_schemas.py",
+        "scripts/local/generate_test_rig.py",
+        "scripts/local/motion_contract.py",
+        "scripts/local/motion_filters.py",
+        "scripts/local/fuse_body_hands.py",
+        "scripts/local/compare_extractions.py",
+        "scripts/local/extract_wilor_hands.py",
+        "scripts/local/extract_weapon_prior.py",
+        "scripts/local/run_extract.py",
+        "scripts/local/extraction_backends.py",
+    )
+
+    def _scan_expr(
+        expr: ast.AST,
+        scope_name: str,
+        seen: set[tuple[int, int]],
+        offenders: list[tuple[int, str, float | int]],
+    ) -> None:
+        negated_const_ids: set[int] = set()
+        for sub in ast.walk(expr):
+            if (
+                isinstance(sub, ast.UnaryOp)
+                and isinstance(sub.op, ast.USub)
+                and isinstance(sub.operand, ast.Constant)
+                and isinstance(sub.operand.value, (int, float))
+                and not isinstance(sub.operand.value, bool)
+            ):
+                negated_const_ids.add(id(sub.operand))
+                val = -sub.operand.value
+                pos = (sub.lineno, sub.col_offset)
+                if val not in trivial_signed and pos not in seen:
+                    seen.add(pos)
+                    offenders.append((sub.lineno, scope_name, val))
+        for sub in ast.walk(expr):
+            if id(sub) in negated_const_ids:
+                continue
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, (int, float)) and not isinstance(sub.value, bool):
+                pos = (sub.lineno, sub.col_offset)
+                if sub.value not in trivial_signed and pos not in seen:
+                    seen.add(pos)
+                    offenders.append((sub.lineno, scope_name, sub.value))
+
+    for rel in checked_modules:
         src_path = REPO_ROOT / rel
         tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
         seen: set[tuple[int, int]] = set()
         offenders: list[tuple[int, str, float | int]] = []
 
         for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for sub in ast.walk(node):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, (int, float)) and not isinstance(sub.value, bool):
-                    pos = (sub.lineno, sub.col_offset)
-                    if sub.value not in trivial_nums and pos not in seen:
-                        seen.add(pos)
-                        offenders.append((sub.lineno, node.name, sub.value))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _scan_expr(node, node.name, seen, offenders)
+            elif isinstance(node, ast.Lambda):
+                _scan_expr(node, "<lambda>", seen, offenders)
+            elif isinstance(node, ast.ClassDef):
+                for stmt in node.body:
+                    if isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                        tgt_name = stmt.target.id if isinstance(stmt.target, ast.Name) else ""
+                        if not tgt_name.isupper():
+                            _scan_expr(stmt.value, f"{node.name}.{tgt_name}", seen, offenders)
+                    elif isinstance(stmt, ast.Assign):
+                        if all(isinstance(t, ast.Name) and t.id.isupper() for t in stmt.targets):
+                            continue
+                        _scan_expr(stmt.value, node.name, seen, offenders)
         assert offenders == [], f"Bare inline numeric literals found in {rel}: {offenders}"
