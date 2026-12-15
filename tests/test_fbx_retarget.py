@@ -54,7 +54,7 @@ def test_source_profile_mixamo_resolves_prefixed_numbered_and_unprefixed_bones()
 
 def test_rig_profiles_resolve_byorig_and_arp_native_ctrl_bones() -> None:
     byorig_prof = json.loads(
-        (REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig_staff.json").read_text(encoding="utf-8")
+        (REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig.json").read_text(encoding="utf-8")
     )
     byorig_bones = [
         "CTRL-root",
@@ -90,7 +90,7 @@ def test_rig_profiles_resolve_byorig_and_arp_native_ctrl_bones() -> None:
 
     # Mixamo template has no separate Root bone -> resolve_target_ctrl_bone("root") returns None
     mixamo_prof = json.loads(
-        (REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo_template.json").read_text(encoding="utf-8")
+        (REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo.json").read_text(encoding="utf-8")
     )
     assert rfbx.resolve_target_ctrl_bone("root", mixamo_prof, ["mixamorig:Hips", "mixamorig:Spine"]) is None
     assert rfbx.resolve_target_ctrl_bone("hips", mixamo_prof, ["mixamorig:Hips"]) == "mixamorig:Hips"

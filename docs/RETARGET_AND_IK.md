@@ -13,9 +13,9 @@ In monocular 3D human recovery, even a small `2–3 cm` relative Z-depth error b
 
 ---
 
-## 2. Adapting to Your Own Character Rig (`configs/rig_profiles/*.json`)
+## 2. Adapting to Your Own Character Rig (`RigProfile` JSON)
 
-Create a JSON rig profile matching your Blender armature (no Python edits required):
+Generic unarmed skeleton templates live in `configs/rig_profiles/*.json` (strictly `weapon_spec.enabled: false`). For a concrete weapon-equipped character (such as the `my_hero_rig` snippet below or a `BYORig` auto-emitted `rig_profile.json`), save the per-asset profile in your own character/game directory (bundled weapon reference/smoke-test instances live in `configs/examples/rig_profiles/*.example.json`):
 
 ```json
 {
@@ -51,14 +51,16 @@ Create a JSON rig profile matching your Blender armature (no Python edits requir
 }
 ```
 
-- Starter templates provided:
-  - [`configs/rig_profiles/biped_byorig_staff.json`](../configs/rig_profiles/biped_byorig_staff.json) (canonical BYORig 64-bone Pure-LBS `CTRL+DEF` humanoid + two-handed weapon rail; also compatible with `generate_test_rig.py`'s 54-DEF-bone smoke-test rig)
-  - [`configs/rig_profiles/biped_arp_staff.json`](../configs/rig_profiles/biped_arp_staff.json) (reference 54-DEF-bone `CTRL+DEF` humanoid + two-handed staff rail matching `scripts/local/generate_test_rig.py`)
+- **Generic unarmed skeleton templates (`configs/rig_profiles/`)** — zero concrete weapon dimensions (`weapon_spec.enabled: false`):
+  - [`configs/rig_profiles/biped_byorig.json`](../configs/rig_profiles/biped_byorig.json) (generic unarmed BYORig 64-bone Pure-LBS `CTRL+DEF` humanoid template with bilateral `clavicle_auto_bones`)
+  - [`configs/rig_profiles/biped_mixamo.json`](../configs/rig_profiles/biped_mixamo.json) (*experimental bone-mapping template* for standard unarmed Adobe Mixamo `mixamorig:*` target rigs)
   - [`configs/rig_profiles/biped_arp_native.json`](../configs/rig_profiles/biped_arp_native.json) (*experimental bone-mapping template* for native Auto-Rig Pro unarmed armatures `c_traj` / `c_root_master.x` / `c_arm_fk.l/r` / `c_index1.l/r` in `retarget_fbx.py` `fk` / `ik-hand` / `root-motion` / `foot-ik` modes)
-  - [`configs/rig_profiles/biped_mixamo_template.json`](../configs/rig_profiles/biped_mixamo_template.json) (*experimental bone-mapping template* for Adobe Mixamo `mixamorig:*` target rigs)
+- **Concrete weapon-equipped example instances (`configs/examples/rig_profiles/`)** — reference/smoke-test instances carrying concrete weapon dimensions (`*.example.json`):
+  - [`configs/examples/rig_profiles/biped_byorig_staff.example.json`](../configs/examples/rig_profiles/biped_byorig_staff.example.json) (concrete BYORig 64-bone Pure-LBS humanoid + 2.14 m two-handed staff rail example; matches BYORig auto-emitted `rig_profile.json` 1:1)
+  - [`configs/examples/rig_profiles/testrig54_staff.example.json`](../configs/examples/rig_profiles/testrig54_staff.example.json) (concrete 54-DEF-bone procedural smoke-test rig `TestRig54` + 2.14 m two-handed staff rail matching `scripts/local/generate_test_rig.py`)
 - **Solver Scope & Optional External DCC Tool Positioning (Auto-Rig Pro / ARP Remap)**:
   - BYOMocap has **zero runtime dependency** on Auto-Rig Pro (`bpy.ops.arp.*` is never invoked). Weapon-coupled solvers (`retarget_coupled_ik.py`, `validate_motion.py`, and `retarget_fbx.py` `--arm-mode weapon-carry | weapon-2hand`) require `CTRL-*`/`DEF-*`/`MCH-*` rigs (such as BYORig 64-bone or `generate_test_rig.py`).
-  - `retarget_fbx.py` also reads `ctrl_bones`, `finger_bones`, and `def_bones` for unarmed modes (`fk`, `ik-hand`, `root-motion`, `foot-ik`) on experimental templates such as `biped_arp_native.json`. Optional upstream BYORig fields (`archetype`, `weapon_spec.parent_bone`, `engine_contract`) are carried as passthrough metadata for cross-pipeline consistency (while `weapon_spec.enabled: false` actively gates weapon modes in both `retarget_coupled_ik.py` and `retarget_fbx.py`). If you use ARP as an interactive GUI Blender tool for manual animation polish, keep headless batch retargeting and glTF export cleanly inside BYOMocap's SSOT CLI.
+  - `retarget_fbx.py` also reads `ctrl_bones`, `finger_bones`, and `def_bones` for unarmed modes (`fk`, `ik-hand`, `root-motion`, `foot-ik`) on experimental templates such as `biped_arp_native.json`. Upstream `BYORig` fields (`archetype`, `weapon_spec.parent_bone`, `engine_contract`) maintain cross-pipeline parity: `weapon_spec.enabled: false` actively gates weapon modes in both `retarget_coupled_ik.py` and `retarget_fbx.py`, `weapon_spec.parent_bone` parents the weapon socket in `generate_test_rig.py`, and `engine_contract.def_prefix` drives fallback deform-bone resolution in `RigProfile.resolve_def_bone()`. If you use ARP as an interactive GUI Blender tool for manual animation polish, keep headless batch retargeting and glTF export cleanly inside BYOMocap's SSOT CLI.
 - If `footwear_meshes` is left blank, `ik_core.measure_rest_sole_offsets()` automatically scans all armature-deformed meshes to detect the rest sole floor height.
 - **Optional `export_names` & Export Modes (`--anims-out` vs `--export-glb-dir`)**:
   - Pass `--anims-out <file.glb>` (recommended CLI SSOT mode) to export **only** the pure-skeleton, 0-mesh 60fps animation library `.glb` without touching character geometry owned by `BYORig`. `--anims-out` and `--export-glb-dir` are mutually exclusive.
@@ -111,7 +113,7 @@ Every retargeted action can be audited headlessly in Blender against a generic `
 blender -b --factory-startup --python-exit-code 1 animated.blend --python scripts/local/validate_motion.py -- \
   --action staff_light_thrust \
   --contract linear_thrust \
-  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
   --out-dir /tmp/gate4_eval --tag thrust
 ```
 
@@ -149,10 +151,10 @@ Alongside AI-video custom hero skills (`retarget_coupled_ik.py`), **BYOMocap** i
 
 ### Usage Examples
 ```bash
-# Single FBX clip (locomotion with 30-bone fingers, Root Motion on DEF-root, stance plant lock):
+# Single FBX clip (unarmed locomotion with 30-bone fingers, Root Motion on DEF-root, stance plant lock):
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/hero_rigged.blend \
-  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --rig-profile configs/rig_profiles/biped_byorig.json \
   --fbx path/to/walking_forward.fbx \
   --action-name walk_fwd \
   --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \
@@ -161,7 +163,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 # Batch JSON recipe (locomotion + weapon-carry + two-handed combat + unarmed IK in one .glb; pass --strict-gate4 to gate export):
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/hero_rigged.blend \
-  --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+  --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
   --config configs/examples/fbx_locomotion_combat.example.json \
   --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_pack.glb

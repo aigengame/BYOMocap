@@ -238,7 +238,7 @@ print(f"SYNTH_MIXAMO_FBX={out_fbx}", flush=True)
 
 def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> None:
     blender_bin = _resolve_blender()
-    rig_profile = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
+    rig_profile = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
     source_profile = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
     sample_npz = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
     assert sample_npz.is_file(), f"Missing bundled showcase sample NPZ: {sample_npz}"
@@ -596,7 +596,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     import motion_contract as mc
 
     blender_bin = _resolve_blender()
-    base_profile_path = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
+    base_profile_path = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
     sample_v2 = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
     assert sample_v2.is_file(), f"Missing bundled showcase sample: {sample_v2}"
 
@@ -1640,7 +1640,7 @@ def test_headless_blender_testrig54_byorig64_superset_contract(tmp_path: Path) -
     Enforces `#42` Slice 2 (`D-1`, `D-2`, `D-3`, `D-5`, `D-9`):
       - All 54 `DEF-*` bone names and `(bone, parent)` edges (incl. `DEF-weapon_root -> DEF-spine.001`)
         are an exact subset of BYORig64's 64-bone `DEF-*` hierarchy (zero non-DEF deform bones),
-        and match loaded `biped_arp_staff.json` (`ctrl_bones`, `def_bones`, `weapon_spec`, no auto-clavicle).
+        and match loaded `testrig54_staff.example.json` (`ctrl_bones`, `def_bones`, `weapon_spec`, no auto-clavicle).
       - `MCH-grip.L/R` carry `LOCAL` `LIMIT_LOCATION` rail constraints (`X=0, Z=0`), with `MCH-grip.L`
         rest-offset-compensated (`[min_m - grip_l_rest_offset_y, max_m - grip_l_rest_offset_y]`) so BOTH
         grips clamp symmetrically to `weapon_spec.rail_bounds_y` in `CTRL-weapon` space (including unclipped
@@ -1655,7 +1655,7 @@ def test_headless_blender_testrig54_byorig64_superset_contract(tmp_path: Path) -
     """
     blender_bin = _resolve_blender()
     test_rig = tmp_path / "test_rig_superset.blend"
-    rig_profile = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
+    rig_profile = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
 
     _run_blender(
         blender_bin,
@@ -1710,7 +1710,7 @@ actual_def_parents = {{b.name: (b.parent.name if b.parent else None) for b in de
 assert actual_def_parents == expected_def_parents, f"DEF tree drift: {{actual_def_parents}}"
 assert all(b.name.startswith("DEF-") for b in deform_bones), "Non-DEF deform bone leaked"
 
-# Cross-check live TestRig54 armature directly against loaded biped_arp_staff.json
+# Cross-check live TestRig54 armature directly against loaded testrig54_staff.example.json
 ws = profile.weapon_spec
 assert ws.enabled is True
 assert ws.rail_bounds_y is not None
@@ -1933,8 +1933,10 @@ print("SUPERSET_CONTRACT_OK=1")
 
     unarmed_prof_data = json.loads(json.dumps(base_prof_raw))
     unarmed_prof_data["name"] = "ci_unarmed"
+    unarmed_prof_data["archetype"] = "biped_unarmed"
     unarmed_prof_data["weapon_mesh_name"] = ""
     unarmed_prof_data["weapon_spec"] = {"enabled": False}
+    unarmed_prof_data["engine_contract"]["weapon_socket"] = ""
     unarmed_prof_path = tmp_path / "unarmed_profile.json"
     unarmed_prof_path.write_text(json.dumps(unarmed_prof_data, indent=2), encoding="utf-8")
     unarmed_rig = tmp_path / "unarmed_rig.blend"
@@ -2114,7 +2116,7 @@ def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:
     import motion_contract as mc
 
     blender_bin = _resolve_blender()
-    base_profile_path = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
+    base_profile_path = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
     source_profile = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
     sample_v2 = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
     assert sample_v2.is_file(), f"Missing bundled showcase sample: {sample_v2}"

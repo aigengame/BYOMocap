@@ -13,7 +13,7 @@ Enforces BOTH:
 Usage:
   blender -b --factory-startup --python-exit-code 1 character.blend --python scripts/local/validate_motion.py -- \
       --action staff_light_thrust --contract linear_thrust \
-      --rig-profile configs/rig_profiles/biped_byorig_staff.json \
+      --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
       --out-dir /tmp/gate4_eval --tag thrust
 """
 from __future__ import annotations
@@ -843,7 +843,7 @@ def main():
     ap.add_argument("--action", default="staff_light_thrust")
     ap.add_argument("--contract", default="linear_thrust", help="Gate-4 contract preset name (horizontal_sweep, linear_thrust, vertical_cleave, guard_stance, single_hand_carry, unarmed, or plugin preset; inline dict overrides are supported inside ActionRecipe JSON)")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom Gate-4 contracts")
-    ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json)")
+    ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
     ap.add_argument("--out-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
     ap.add_argument("--tag", default="eval")
     ap.add_argument("--motion-npz", default="", help="Optional CanonicalMotion v3/v2 .npz with virtual camera metadata for SourceCam QA")

@@ -3,7 +3,7 @@
 
 Produces `TestRig54`, a contract-compatible subset of canonical 64-DEF-bone BYORig Pure-LBS
 humanoid rigs (`BYORig64 ⊇ TestRig54`), driven by `--rig-profile` (defaulting to
-`configs/rig_profiles/biped_arp_staff.json`):
+`configs/examples/rig_profiles/testrig54_staff.example.json`):
   - `DEF-*` deformation tree: 54 Pure-`DEF-*` bones whose names and `(bone, parent)` edges
     match `BYORig64` 1:1 (including `DEF-weapon_root` under `DEF-spine.001`), omitting only
     `BYORig64`'s 10 production skinning twist/helper `DEF-*` bones (`shoulder_helper`,
@@ -22,7 +22,7 @@ humanoid rigs (`BYORig64 ⊇ TestRig54`), driven by `--rig-profile` (defaulting 
 
 Usage:
     blender -b --python-exit-code 1 --python scripts/local/generate_test_rig.py -- \
-        --rig-profile configs/rig_profiles/biped_arp_staff.json \
+        --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
         --out /tmp/byomocap_test_rig.blend
 """
 from __future__ import annotations
@@ -42,7 +42,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 import contract_schemas as cs  # noqa: E402
 
-DEFAULT_TEST_RIG_PROFILE = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
+DEFAULT_TEST_RIG_PROFILE = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
 DEFAULT_ARMATURE_NAME = "Character_Rig"
 DEFAULT_CHARACTER_MESH_PREFIX = "Character_"
 DEFAULT_WEAPON_MESH_NAME = "Weapon_Staff"

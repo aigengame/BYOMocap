@@ -163,7 +163,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 node = BYOMocapBlenderCoupledIK()
                 m_glb, a_glb, b_out, qa = node.run_retarget(
                     fullbody_npz="/tmp/demo_fullbody.npz",
-                    rig_profile="configs/rig_profiles/biped_arp_staff.json",
+                    rig_profile="configs/examples/rig_profiles/testrig54_staff.example.json",
                     action_config="configs/examples/thrust_leap_slam.json",
                     action_filter="staff_light_thrust",
                     tag="demo",
@@ -178,7 +178,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 self.assertTrue(any(x.endswith("generate_test_rig.py") for x in cmd_gen))
                 self.assertIn("--rig-profile", cmd_gen)
                 self.assertTrue(
-                    cmd_gen[cmd_gen.index("--rig-profile") + 1].endswith("biped_arp_staff.json")
+                    cmd_gen[cmd_gen.index("--rig-profile") + 1].endswith("testrig54_staff.example.json")
                 )
                 self.assertTrue(any(x.endswith("retarget_coupled_ik.py") for x in cmd_ret))
                 self.assertIn("--npz-override", cmd_ret)
@@ -245,6 +245,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
         for name in (
             "byomocap_full_e2e_minimax_h3_api.json",
             "byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json",
+            "byomocap_gem_soma_extract.json",
             "byomocap_steps3_to_7_api.json",
         ):
             wf = json.loads((wf_dir / name).read_text(encoding="utf-8"))

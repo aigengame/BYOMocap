@@ -36,34 +36,153 @@ def test_contract_schemas_imports_cleanly_under_stdlib_only_python() -> None:
 
 
 def test_bundled_rig_profiles_load_and_roundtrip_without_drift() -> None:
-    """Every bundled `configs/rig_profiles/*.json` must parse into `RigProfile` and round-trip 1:1."""
-    profiles_dir = REPO_ROOT / "configs" / "rig_profiles"
-    profile_paths = sorted(profiles_dir.glob("*.json"))
-    assert len(profile_paths) == 4
+    """Enforce generic-template vs concrete-example taxonomy and 1:1 round-trip parity (#51)."""
+    templates_dir = REPO_ROOT / "configs" / "rig_profiles"
+    examples_dir = REPO_ROOT / "configs" / "examples" / "rig_profiles"
+    template_paths = sorted(templates_dir.glob("*.json"))
+    example_paths = sorted(examples_dir.glob("*.json"))
 
-    for path in profile_paths:
+    assert [p.name for p in template_paths] == [
+        "biped_arp_native.json",
+        "biped_byorig.json",
+        "biped_mixamo.json",
+    ]
+    assert [p.name for p in example_paths] == [
+        "biped_byorig_staff.example.json",
+        "testrig54_staff.example.json",
+    ]
+
+    # Taxonomy invariant: generic templates under configs/rig_profiles/ MUST be strictly unarmed
+    for path in template_paths:
         raw = json.loads(path.read_text(encoding="utf-8"))
         prof = cs.RigProfile.from_json_file(path)
+        assert prof.to_json_dict() == raw, f"Round-trip drift in template {path.name}"
+        assert prof.name == path.stem, f"Template name {prof.name!r} != filename stem {path.stem!r}"
+        assert prof.archetype == "biped_unarmed", f"Generic template {path.name} must be unarmed"
+        assert raw["weapon_spec"] == {"enabled": False}, f"Generic template {path.name} must have minimal unarmed weapon_spec"
+        assert prof.weapon_spec.enabled is False, f"Generic template {path.name} must not embed weapon_spec instance data"
+        assert prof.weapon_mesh_name == "", f"Generic template {path.name} must not hardcode weapon_mesh_name"
+        assert prof.engine_contract.weapon_socket == "", f"Generic template {path.name} must leave engine_contract.weapon_socket empty"
+        assert prof.weapon_spec.length_m is None
+        assert prof.weapon_spec.grip_radius_m is None
+        assert prof.weapon_spec.grip_l_rest_offset_y is None
+        assert prof.weapon_spec.rail_bounds_y is None
 
-        # Round-trip wire parity directly against JSON SSOT (no duplicated asset constants in tests)
-        assert prof.to_json_dict() == raw, f"Round-trip drift in {path.name}"
+    # Concrete examples under configs/examples/rig_profiles/ use .example.json & validate armed bounds
+    for path in example_paths:
+        assert path.name.endswith(".example.json"), f"Example instance must use .example.json suffix: {path.name}"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        prof = cs.RigProfile.from_json_file(path)
+        assert prof.to_json_dict() == raw, f"Round-trip drift in example {path.name}"
+        expected_name = path.name.removesuffix(".example.json")
+        assert prof.name == expected_name, f"Example name {prof.name!r} != filename prefix {expected_name!r}"
+        assert prof.archetype == "biped_weapon", f"Weapon example {path.name} must declare archetype='biped_weapon'"
+        assert prof.weapon_mesh_name != "", f"Weapon example {path.name} must declare weapon_mesh_name"
+        assert prof.weapon_spec.enabled is True
+        assert prof.engine_contract.weapon_socket == prof.weapon_spec.weapon_socket
+        assert prof.weapon_spec.rail_bounds_y is not None
+        r_lo, r_hi = prof.weapon_spec.grip_local_y_bounds(0.0)
+        l_lo, l_hi = prof.weapon_spec.grip_local_y_bounds(prof.weapon_spec.grip_l_rest_offset_y)
+        assert math.isclose(r_lo, prof.weapon_spec.rail_bounds_y[0], abs_tol=1e-6)
+        assert math.isclose(r_hi, prof.weapon_spec.rail_bounds_y[1], abs_tol=1e-6)
+        assert math.isclose(l_lo + prof.weapon_spec.grip_l_rest_offset_y, prof.weapon_spec.rail_bounds_y[0], abs_tol=1e-6)
+        assert math.isclose(l_hi + prof.weapon_spec.grip_l_rest_offset_y, prof.weapon_spec.rail_bounds_y[1], abs_tol=1e-6)
 
-        # Immutability: frozen dataclass + MappingProxyType maps reject mutation
-        with pytest.raises(AttributeError):
-            prof.name = "mutated"  # type: ignore[misc]
-        assert prof.ctrl_bones is not None
-        with pytest.raises(TypeError):
-            prof.ctrl_bones["hips"] = "MUTATED"  # type: ignore[index]
+    # REV-1: generic biped_byorig.json must match biped_byorig_staff.example.json on all shared BYORig64 keys
+    byorig_tpl = json.loads((templates_dir / "biped_byorig.json").read_text(encoding="utf-8"))
+    byorig_staff = json.loads((examples_dir / "biped_byorig_staff.example.json").read_text(encoding="utf-8"))
+    for k in (
+        "armature_name",
+        "character_mesh_prefix",
+        "root_ctrl",
+        "footwear_meshes",
+        "ctrl_prefixes",
+        "ctrl_bones",
+        "def_bones",
+        "clavicle_auto_bones",
+    ):
+        assert byorig_tpl[k] == byorig_staff[k], f"biped_byorig.json vs biped_byorig_staff.example.json drift on {k!r}"
+    ec_tpl = {k: v for k, v in byorig_tpl["engine_contract"].items() if k != "weapon_socket"}
+    ec_staff = {k: v for k, v in byorig_staff["engine_contract"].items() if k != "weapon_socket"}
+    assert ec_tpl == ec_staff, "biped_byorig.json vs biped_byorig_staff.example.json engine_contract drift"
+    assert byorig_tpl["engine_contract"]["weapon_socket"] == ""
+    assert byorig_staff["engine_contract"]["weapon_socket"] == byorig_staff["weapon_spec"]["weapon_socket"]
 
-        # Armed profiles must resolve explicit rail_bounds_y and valid grip_local_y_bounds
-        if prof.weapon_spec.enabled:
-            assert prof.weapon_spec.rail_bounds_y is not None
-            r_lo, r_hi = prof.weapon_spec.grip_local_y_bounds(0.0)
-            l_lo, l_hi = prof.weapon_spec.grip_local_y_bounds(prof.weapon_spec.grip_l_rest_offset_y)
-            assert math.isclose(r_lo, prof.weapon_spec.rail_bounds_y[0], abs_tol=1e-6)
-            assert math.isclose(r_hi, prof.weapon_spec.rail_bounds_y[1], abs_tol=1e-6)
-            assert math.isclose(l_lo + prof.weapon_spec.grip_l_rest_offset_y, prof.weapon_spec.rail_bounds_y[0], abs_tol=1e-6)
-            assert math.isclose(l_hi + prof.weapon_spec.grip_l_rest_offset_y, prof.weapon_spec.rail_bounds_y[1], abs_tol=1e-6)
+    # Immutability: frozen dataclass + MappingProxyType maps reject mutation
+    sample_prof = cs.RigProfile.from_json_file(template_paths[0])
+    with pytest.raises(AttributeError):
+        sample_prof.name = "mutated"  # type: ignore[misc]
+    assert sample_prof.ctrl_bones is not None
+    with pytest.raises(TypeError):
+        sample_prof.ctrl_bones["hips"] = "MUTATED"  # type: ignore[index]
+
+
+def test_shipped_default_and_workflow_rig_profile_paths_resolve_and_load() -> None:
+    """REV-2: Every configured default/workflow `rig_profile` path must exist on disk and parse via `RigProfile`."""
+    import yaml
+
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from comfyui_nodes.nodes import BYOMocapBlenderCoupledIK
+
+    # 1. ComfyUI node INPUT_TYPES default
+    default_rp = BYOMocapBlenderCoupledIK.INPUT_TYPES()["required"]["rig_profile"][1]["default"]
+    cs.RigProfile.from_json_file(REPO_ROOT / default_rp)
+
+    # 2. All shipped ComfyUI workflow JSONs (including byomocap_gem_soma_extract.json)
+    wf_paths = sorted((REPO_ROOT / "workflows" / "comfyui").glob("*.json"))
+    assert len(wf_paths) >= 4
+    checked_wf = 0
+    for wf_p in wf_paths:
+        wf = json.loads(wf_p.read_text(encoding="utf-8"))
+        for spec in wf.values():
+            if isinstance(spec, dict) and spec.get("class_type") == "BYOMocapBlenderCoupledIK":
+                rp = spec["inputs"]["rig_profile"]
+                cs.RigProfile.from_json_file(REPO_ROOT / rp)
+                checked_wf += 1
+    assert checked_wf >= 4
+
+    # 3. Colab E2E verifier graph builder
+    from unittest import mock
+
+    from comfyui_nodes.nodes import NODE_CLASS_MAPPINGS
+
+    scripts_colab = str(REPO_ROOT / "scripts" / "colab")
+    if scripts_colab not in sys.path:
+        sys.path.insert(0, scripts_colab)
+    import run_comfyui_e2e_verify as e2e_mod
+
+    fake_info = {k: {} for k in NODE_CLASS_MAPPINGS}
+    with mock.patch.object(e2e_mod, "http_json", return_value=fake_info):
+        graph = e2e_mod.build_full_e2e_graph(
+            "http://localhost:8188",
+            mode="i2v",
+            models=None,
+            comfy_dir=Path("/tmp/comfy"),
+            span_model_name="span.pth",
+            start_img_name="start.png",
+            prompt_text="test",
+            width=640,
+            height=360,
+            length=41,
+            steps=4,
+            seed=42,
+            tag="ci",
+            out_root=Path("/tmp/out"),
+            work_dir=Path("/tmp/work"),
+            drive_root=Path("/tmp/drive"),
+            remote_root="",
+            smplh_npz="/tmp/smplh.npz",
+            blender_exe=Path("/usr/bin/blender"),
+            blend_in="AUTO_TEST_RIG",
+            action_filter="staff_light_thrust",
+            skip_h3_video="/tmp/in.mp4",
+        )
+    cs.RigProfile.from_json_file(REPO_ROOT / graph["24"]["inputs"]["rig_profile"])
+
+    # 4. configs/pipeline.example.yaml
+    pipe_cfg = yaml.safe_load((REPO_ROOT / "configs" / "pipeline.example.yaml").read_text(encoding="utf-8"))
+    cs.RigProfile.from_json_file(REPO_ROOT / pipe_cfg["retarget"]["rig_profile"])
 
 
 def test_weapon_spec_rail_bounds_derivation_asymmetry_and_fail_closed_validation() -> None:
@@ -234,7 +353,7 @@ def test_shared_primitive_validators_and_def_bone_prefix_resolution() -> None:
     p_empty = cs.RigProfile.from_json_file(REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_native.json")
     assert p_empty.resolve_def_bone("head") == "head"
     assert p_empty.resolve_def_bone("chest") == p_empty.def_bones["chest"]
-    p_mix = cs.RigProfile.from_json_file(REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo_template.json")
+    p_mix = cs.RigProfile.from_json_file(REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo.json")
     assert p_mix.resolve_def_bone("head") == "mixamorig:head"
 
     # coerce_rig_profile helper
