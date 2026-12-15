@@ -58,7 +58,7 @@ ARM_MIN_REACH_MARGIN_M = 0.055
 ARM_DEFAULT_MAX_SWIVEL_DEG = 32
 ARM_DEFAULT_ELBOW_CONT_WEIGHT = 0.14
 ARM_UP_REF_Z_THRESH = 0.9
-STAFF_UP_REF_Z_THRESH = 0.92
+WEAPON_UP_REF_Z_THRESH = 0.92
 ARM_FALLBACK_POLE_Y = 0.4
 ARM_FALLBACK_POLE_Z = -0.6
 ARM_PREV_PALM_PENALTY_WEIGHT = 0.08
@@ -592,15 +592,15 @@ def measure_curled_grip_data(arm, side: str = "R", *, grip_radius_m: float):
         + finger_centers["pinky"] * GRIP_FINGER_PINKY_WEIGHT
     )
     raw_ax = (finger_centers["index"] - finger_centers["pinky"]).normalized()
-    staff_ax_loc = (raw_ax + Vector((0.0, GRIP_AXIS_FORWARD_BIAS, 0.0))).normalized()
+    weapon_ax_loc = (raw_ax + Vector((0.0, GRIP_AXIS_FORWARD_BIAS, 0.0))).normalized()
 
     m_mcp = hm_inv @ (mw @ arm.pose.bones[f"DEF-middle.01.{side}"].head)
     m_pip = hm_inv @ (mw @ arm.pose.bones[f"DEF-middle.01.{side}"].tail)
     palm_raw = m_pip - m_mcp
-    palm_n_loc = (palm_raw - staff_ax_loc * palm_raw.dot(staff_ax_loc)).normalized()
+    palm_n_loc = (palm_raw - weapon_ax_loc * palm_raw.dot(weapon_ax_loc)).normalized()
 
     rel_mcp = grip_ctr_loc - m_mcp
-    rel_perp = rel_mcp - staff_ax_loc * rel_mcp.dot(staff_ax_loc)
+    rel_perp = rel_mcp - weapon_ax_loc * rel_mcp.dot(weapon_ax_loc)
     cur_r = rel_perp.length
     min_r = radius + GRIP_MIN_RADIUS_CLEARANCE_M
     if cur_r > EPS_NORM and cur_r < min_r:
@@ -615,7 +615,7 @@ def measure_curled_grip_data(arm, side: str = "R", *, grip_radius_m: float):
     reset_all_ctrl_bones(arm)
     return {
         "grip_ctr_loc": grip_ctr_loc,
-        "staff_ax_loc": staff_ax_loc,
+        "weapon_ax_loc": weapon_ax_loc,
         "palm_n_loc": palm_n_loc,
         "true_palm_n_loc": true_palm_n_loc,
         "R_hand_to_forearm_rest": R_hand_to_forearm_rest,
@@ -679,15 +679,15 @@ def decompose_forearm_hand_angles(R_forearm_w, R_hand_w, R_hand_to_forearm_rest)
     return sw_deg, tw_deg
 
 
-def build_explicit_grip_hand_rot(staff_dir_w, grip_sign, palm_dir_w, grip_data):
-    s_tgt = (staff_dir_w * grip_sign).normalized()
+def build_explicit_grip_hand_rot(weapon_dir_w, grip_sign, palm_dir_w, grip_data):
+    s_tgt = (weapon_dir_w * grip_sign).normalized()
     p_tgt = palm_dir_w - s_tgt * palm_dir_w.dot(s_tgt)
     if p_tgt.length < EPS_NORM:
         p_tgt = Vector((0.0, 1.0, 0.0)) - s_tgt * s_tgt.y
     p_tgt.normalize()
 
     pl = grip_data["palm_n_loc"]
-    sl = grip_data["staff_ax_loc"]
+    sl = grip_data["weapon_ax_loc"]
     xl = pl.cross(sl).normalized()
     pl = sl.cross(xl).normalized()
     R_local_ref = Matrix((xl, pl, sl)).transposed()
@@ -726,8 +726,8 @@ def build_v2_arm_frames(S, E, W, fallback_out):
     return R_u_w, R_f_w
 
 
-def solve_arm_on_staff_closed_loop(
-    arm, side, grip_target_w, staff_dir_w, grip_data, elbow_pole_hint,
+def solve_arm_on_weapon_closed_loop(
+    arm, side, grip_target_w, weapon_dir_w, grip_data, elbow_pole_hint,
     grip_sign=+1.0, pref_palm_w=None, prev_palm_w=None, prev_pole_w=None,
     max_swivel_deg=ARM_DEFAULT_MAX_SWIVEL_DEG, lock_palm=False, iters=3,
     palm_weight=cs.DEFAULT_PALM_WEIGHT_NO_OBS,
@@ -745,7 +745,7 @@ def solve_arm_on_staff_closed_loop(
     max_reach = (L1 + L2) * ARM_MAX_REACH_RATIO
     min_reach = abs(L1 - L2) + ARM_MIN_REACH_MARGIN_M
 
-    s_ax = staff_dir_w.normalized()
+    s_ax = weapon_dir_w.normalized()
     ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < ARM_UP_REF_Z_THRESH else Vector((1.0, 0.0, 0.0))
     u_perp = (ref - s_ax * ref.dot(s_ax)).normalized()
     v_perp = s_ax.cross(u_perp).normalized()
@@ -899,7 +899,7 @@ def solve_relaxed_free_arm_ik(arm, side, wrist_target_w, grip_data, elbow_pole_h
 
 
 def place_weapon_and_solve_hands(
-    arm, r_grip_world, staff_dir_w, s_R, s_L, grip_r, grip_l, pole_r, pole_l,
+    arm, r_grip_world, weapon_dir_w, s_R, s_L, grip_r, grip_l, pole_r, pole_l,
     two_handed=True, pref_r_palm=None, pref_l_palm=None, prev_palms=None,
     r_grip_sign=+1.0, l_grip_sign=+1.0, lock_r_palm=False, lock_l_palm=False,
     l_free_wrist=None, max_swivel_deg=ARM_DEFAULT_MAX_SWIVEL_DEG,
@@ -913,15 +913,15 @@ def place_weapon_and_solve_hands(
 ):
     grip_l_off = cs.validate_finite_float(grip_l_rest_offset_y, "grip_l_rest_offset_y")
     mw = arm.matrix_world
-    s_ax = staff_dir_w.normalized()
-    up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < STAFF_UP_REF_Z_THRESH else Vector((1.0, 0.0, 0.0))
+    s_ax = weapon_dir_w.normalized()
+    up_ref = Vector((0.0, 0.0, 1.0)) if abs(s_ax.z) < WEAPON_UP_REF_Z_THRESH else Vector((1.0, 0.0, 0.0))
     x_st = s_ax.cross(up_ref).normalized()
     z_st = x_st.cross(s_ax).normalized()
-    R_staff_w = Matrix((x_st, s_ax, z_st)).transposed()
+    R_weapon_w = Matrix((x_st, s_ax, z_st)).transposed()
 
-    C_staff = r_grip_world - s_ax * float(s_R)
+    C_weapon = r_grip_world - s_ax * float(s_R)
     pb_w = arm.pose.bones[ctrl_weapon_bone]
-    set_pose_bone_world_transform(arm, pb_w, C_staff, R_staff_w)
+    set_pose_bone_world_transform(arm, pb_w, C_weapon, R_weapon_w)
 
     pb_gr = arm.pose.bones[mch_grip_r_bone]
     pb_gl = arm.pose.bones[mch_grip_l_bone]
@@ -931,7 +931,7 @@ def place_weapon_and_solve_hands(
 
     prev_r = prev_palms.get("R") if prev_palms is not None else None
     prev_rp = prev_palms.get("R_pole") if prev_palms is not None else None
-    palm_r, pole_r_out, _, _ = solve_arm_on_staff_closed_loop(
+    palm_r, pole_r_out, _, _ = solve_arm_on_weapon_closed_loop(
         arm, "R", r_grip_world, s_ax, grip_r, pole_r,
         grip_sign=r_grip_sign, pref_palm_w=pref_r_palm, prev_palm_w=prev_r, prev_pole_w=prev_rp,
         lock_palm=lock_r_palm, max_swivel_deg=max_swivel_deg,
@@ -939,8 +939,8 @@ def place_weapon_and_solve_hands(
     )
 
     live_r_grip = (mw @ arm.pose.bones["DEF-hand.R"].matrix) @ grip_r["grip_ctr_loc"]
-    C_staff_live = live_r_grip - s_ax * float(s_R)
-    set_pose_bone_world_transform(arm, pb_w, C_staff_live, R_staff_w)
+    C_weapon_live = live_r_grip - s_ax * float(s_R)
+    set_pose_bone_world_transform(arm, pb_w, C_weapon_live, R_weapon_w)
     bpy.context.view_layer.update()
 
     if prev_palms is not None:
@@ -977,7 +977,7 @@ def place_weapon_and_solve_hands(
 
         prev_l = prev_palms.get("L") if prev_palms is not None else None
         prev_lp = prev_palms.get("L_pole") if prev_palms is not None else None
-        palm_l, pole_l_out, _, _ = solve_arm_on_staff_closed_loop(
+        palm_l, pole_l_out, _, _ = solve_arm_on_weapon_closed_loop(
             arm, "L", l_tgt, s_ax, grip_l, pole_l,
             grip_sign=l_grip_sign, pref_palm_w=pref_l_palm, prev_palm_w=prev_l, prev_pole_w=prev_lp,
             lock_palm=lock_l_palm, max_swivel_deg=max_swivel_deg,

@@ -1125,7 +1125,7 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
     assert "strategy_params" in cs.COUPLED_IK_RECIPE_KEYS
     assert "strategy_params" in cs.FBX_RECIPE_KEYS
 
-    # P1-4: substring/case-insensitive scan catches snake_case, camelCase, compound names, and removed combat keys
+    # P1-4 + Issue #61: substring/case-insensitive scan catches combat moves, removed keys, and retired staff defaults
     forbidden_pattern = re.compile(
         r"(?:"
         r"linear_thrust|linearthrust|torso_whip|torsowhip|body_radial_sweep|bodyradialsweep|"
@@ -1133,7 +1133,9 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
         r"hand_faithful|handfaithful|overhead_torso_align|overheadtorsoalign|"
         r"horizontal_sweep|horizontalsweep|vertical_cleave|verticalcleave|guard_stance|guardstance|"
         r"polearm|thrust_pitch_deg|whip_gain|whip_max_deg|weapon_chest_angle_deg|"
-        r"weapon_elev_deg|weapon_arc|sep_scale"
+        r"weapon_elev_deg|weapon_arc|sep_scale|"
+        r"weapon_staff|weaponwoodmat|solve_arm_on_staff_closed_loop|staff_ax_loc|"
+        r"staff_up_ref_z_thresh|staff_dir_w|r_staff_w|c_staff|default_test_rig_profile"
         r")",
         re.IGNORECASE,
     )
@@ -1151,7 +1153,7 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
             m = forbidden_pattern.search(line)
             if m:
                 offenders.append((rel, lineno, m.group(0)))
-    assert offenders == [], f"Concrete combat-move / polearm identifiers leaked into core: {offenders}"
+    assert offenders == [], f"Concrete combat-move / polearm / staff identifiers leaked into core: {offenders}"
 
     # Reference polearm preset JSON carries all 7 extracted combat strategies
     presets_path = REPO_ROOT / "configs" / "examples" / "action_presets" / "polearm_weapon_strategies.example.json"
@@ -1165,3 +1167,225 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
         "polearm:sagittal_cleave",
         "polearm:parametric_arc",
     }
+
+
+def _scan_ast_for_example_references(source: str, rel: str) -> list[tuple[str, int, str]]:
+    """Scan Python AST for executable core -> example/showcase imports or path references (Issue #61)."""
+    import re
+
+    forbidden_import_re = re.compile(
+        r"(?:^|\.)(?:scripts\.examples|configs\.examples|showcase)(?:\.|$)",
+        re.IGNORECASE,
+    )
+    forbidden_str_re = re.compile(
+        r"(?:configs/examples|scripts/examples|configs\.examples|scripts\.examples|showcase/|(?:^|\.)showcase\.)",
+        re.IGNORECASE,
+    )
+    argparse_targets = {
+        "ArgumentParser",
+        "add_argument",
+        "add_argument_group",
+        "add_subparsers",
+        "add_parser",
+    }
+    path_join_targets = {"join", "Path", "PurePath", "PurePosixPath", "PureWindowsPath"}
+
+    def _call_target_name(call: ast.Call) -> str | None:
+        if isinstance(call.func, ast.Name):
+            return call.func.id
+        if isinstance(call.func, ast.Attribute):
+            return call.func.attr
+        return None
+
+    def _is_pure_prose_expr(expr: ast.AST) -> bool:
+        for sub in ast.walk(expr):
+            if isinstance(sub, (ast.Call, ast.Subscript)):
+                return False
+            if isinstance(sub, ast.BinOp) and not isinstance(sub.op, ast.Add):
+                return False
+        return True
+
+    tree = ast.parse(source, filename=rel)
+
+    # Collect simple constant string bindings (e.g. `sub = "examples"`) to catch split f-strings / joins
+    str_vars: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                str_vars[node.targets[0].id] = node.value.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                str_vars[node.target.id] = node.value.value
+
+    def _resolve_str(expr: ast.AST) -> str | None:
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+            return expr.value
+        if isinstance(expr, ast.Name) and expr.id in str_vars:
+            return str_vars[expr.id]
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+            left = _resolve_str(expr.left)
+            right = _resolve_str(expr.right)
+            if left is not None and right is not None:
+                return left + right
+            if left is not None or right is not None:
+                return (left or "\x00") + (right or "\x00")
+            return None
+        if isinstance(expr, ast.JoinedStr):
+            parts: list[str] = []
+            for v in expr.values:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    parts.append(v.value)
+                elif isinstance(v, ast.FormattedValue):
+                    resolved = _resolve_str(v.value)
+                    parts.append(resolved if resolved is not None else "\x00")
+                else:
+                    parts.append("\x00")
+            return "".join(parts)
+        return None
+
+    def _extract_segments(raw_parts: list[str]) -> list[str]:
+        segs: list[str] = []
+        for raw in raw_parts:
+            for seg in raw.replace("\\", "/").split("/"):
+                cleaned = seg.strip().lower()
+                if cleaned:
+                    segs.append(cleaned)
+        return segs
+
+    def _check_path_segments(raw_parts: list[str]) -> str | None:
+        segs = _extract_segments(raw_parts)
+        for seg in segs:
+            if seg in {"examples", "showcase"}:
+                return "/".join(segs)
+        return None
+
+    # Strictly exempt only docstrings and pure-prose argparse help/description/epilog expressions
+    ignored_node_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                ignored_node_ids.add(id(first.value))
+        if isinstance(node, ast.Call) and _call_target_name(node) in argparse_targets:
+            for kw in node.keywords:
+                if kw.arg in {"help", "description", "epilog"} and _is_pure_prose_expr(kw.value):
+                    for sub in ast.walk(kw.value):
+                        ignored_node_ids.add(id(sub))
+
+    # Track parent Div nodes so each `a / b / c` chain is flattened once at its root
+    div_child_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            if isinstance(node.left, ast.BinOp) and isinstance(node.left.op, ast.Div):
+                div_child_ids.add(id(node.left))
+            if isinstance(node.right, ast.BinOp) and isinstance(node.right.op, ast.Div):
+                div_child_ids.add(id(node.right))
+
+    def _flatten_div_parts(expr: ast.AST) -> list[str]:
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
+            return _flatten_div_parts(expr.left) + _flatten_div_parts(expr.right)
+        resolved = _resolve_str(expr)
+        return [resolved] if resolved is not None else []
+
+    offenders: list[tuple[str, int, str]] = []
+    seen: set[tuple[str, int, str]] = set()
+
+    def _record(lineno: int, detail: str) -> None:
+        item = (rel, lineno, detail)
+        if item not in seen:
+            seen.add(item)
+            offenders.append(item)
+
+    for node in ast.walk(tree):
+        if id(node) in ignored_node_ids:
+            continue
+
+        # 1. Direct Python imports (`import scripts.examples...`, `from scripts.examples import ...`, `from scripts import examples`)
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if forbidden_import_re.search(alias.name):
+                    _record(node.lineno, f"import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if forbidden_import_re.search(mod):
+                _record(node.lineno, f"from {mod} import ...")
+            for alias in node.names:
+                qualified = f"{mod}.{alias.name}" if mod else alias.name
+                if forbidden_import_re.search(qualified):
+                    _record(node.lineno, f"from {mod} import {alias.name}")
+
+        # 2. Normalized string literals, folded `+` concatenations, and f-strings (catches `/` & `\` & dotted dynamic imports)
+        if isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr)):
+            if isinstance(node, ast.BinOp) and not isinstance(node.op, ast.Add):
+                pass
+            else:
+                folded = _resolve_str(node)
+                if folded is not None:
+                    normalized = folded.replace("\\", "/")
+                    if forbidden_str_re.search(normalized):
+                        _record(node.lineno, normalized)
+
+        # 3. Flattened Path `/` chains (catches case-variant, multi-segment, and `Path / "showcase"`)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and id(node) not in div_child_ids:
+            bad = _check_path_segments(_flatten_div_parts(node))
+            if bad is not None:
+                _record(node.lineno, f"path-div:{bad}")
+
+        # 4. Multi-arg path constructors (`os.path.join`, `Path`, `PurePath`, `PurePosixPath`, `PureWindowsPath`)
+        if isinstance(node, ast.Call) and _call_target_name(node) in path_join_targets:
+            arg_parts: list[str] = []
+            for arg in node.args:
+                resolved = _resolve_str(arg)
+                if resolved is not None:
+                    arg_parts.append(resolved)
+            bad = _check_path_segments(arg_parts)
+            if bad is not None:
+                _record(node.lineno, f"path-join:{bad}")
+
+    return offenders
+
+
+def test_core_executable_code_contains_zero_example_or_showcase_references() -> None:
+    """Issue #61 AST guard: executable code in scripts/local/ never imports or references examples/ or showcase/."""
+    # Negative self-tests: every known bypass and over-exemption probe must be caught
+    synthetic_bypasses = {
+        "import_from_examples": "from scripts.examples import custom_plugin\n",
+        "import_examples": "import scripts.examples.custom_plugin\n",
+        "from_scripts_import_examples": "from scripts import examples\n",
+        "dynamic_import_module": 'import importlib\nimportlib.import_module("scripts.examples.custom_plugin")\n',
+        "os_path_join_examples": 'import os\np = os.path.join("configs", "examples", "rig_profiles", "test.json")\n',
+        "path_multi_arg_examples": 'from pathlib import Path\np = Path("configs", "examples", "rig_profiles")\n',
+        "path_div_showcase": 'from pathlib import Path\np = Path(REPO_ROOT) / "showcase" / "data"\n',
+        "windows_backslash_literal": 'p = "configs\\\\examples\\\\rig_profiles\\\\foo.json"\n',
+        "case_variant_div": 'p = REPO_ROOT / "configs" / "EXAMPLES"\n',
+        "multi_segment_div": 'p = REPO_ROOT / "configs" / "examples/rig_profiles"\n',
+        "string_concat_split": 'p = "configs/" + "examples/foo.json"\n',
+        "fstring_var_split": 'sub = "examples"\np = f"configs/{sub}/foo.json"\n',
+        "non_argparse_help_kw": 'load_profile(help="configs/examples/rig_profiles/foo.json")\n',
+        "argparse_nested_exec_call": 'ap.add_argument("--x", help=open("configs/examples/x.json").read())\n',
+    }
+    for name, snippet in synthetic_bypasses.items():
+        hits = _scan_ast_for_example_references(snippet, f"<synthetic:{name}>")
+        assert hits, f"AST core-to-example guard failed to catch synthetic bypass {name!r}"
+
+    # Positive control: module docstrings and pure-prose argparse help remain allowed
+    allowed_prose = (
+        '"""Example CLI usage: --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json"""\n'
+        "import argparse\n"
+        "ap = argparse.ArgumentParser(description='e.g. configs/examples/rig_profiles/foo.json')\n"
+        "ap.add_argument('--p', help='Example: configs/examples/rig_profiles/foo.json')\n"
+    )
+    assert _scan_ast_for_example_references(allowed_prose, "<synthetic:allowed_prose>") == []
+
+    # Real scan across every core Python module under scripts/local/
+    exec_example_offenders: list[tuple[str, int, str]] = []
+    py_paths = sorted(p for p in (REPO_ROOT / "scripts" / "local").rglob("*.py") if "__pycache__" not in p.parts)
+    assert py_paths, "Expected scripts/local/*.py modules to scan"
+    for py_path in py_paths:
+        rel = py_path.relative_to(REPO_ROOT).as_posix()
+        exec_example_offenders.extend(
+            _scan_ast_for_example_references(py_path.read_text(encoding="utf-8"), rel)
+        )
+    assert exec_example_offenders == [], (
+        f"Executable core code under scripts/local/ references example/showcase paths or imports: {exec_example_offenders}"
+    )

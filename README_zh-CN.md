@@ -337,7 +337,7 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 #### 7. headless Blender 手械耦合 IK 重定向、自动门禁与网格/动画解耦 glTF 2.0（GLB）导出
 ```bash
 # 还没有绑定角色 .blend？可先用 MIT 协议程序化脚本生成测试骨架：
-# blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --out test_rig.blend
+# blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json --out test_rig.blend
 
 # 推荐 SSOT 导出模式：仅导出纯骨骼动画库 .glb（0 网格、纯 DEF-* 60fps NLA 轨道），
 # 不重复导出由 BYORig 维护的角色网格；如需同时导出模型与动画，改用 --export-glb-dir。
