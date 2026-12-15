@@ -39,6 +39,62 @@ import ik_core as base
 import motion_contract as mc
 import retarget_strategies as strat
 
+# ---------------------------------------------------------------------------
+# Gate-4 Biomechanics, Camera & EEVEE Studio Constants (Category 3)
+# ---------------------------------------------------------------------------
+
+HALF_TURN_DEG = 180.0
+FULL_TURN_DEG = 360.0
+METERS_TO_CM = 100.0
+SENTINEL_CLEARANCE_CM = 999.0
+CHEST_CLEARANCE_Z_MIN_M = 0.72
+CHEST_CLEARANCE_Z_MAX_M = 1.48
+
+ACTIVE_WINDOW_PEAK_RATIO = 0.35
+ACTIVE_WINDOW_MIN_ANGVEL_DPS = 30.0
+FOLLOW_THROUGH_FRACTION = 0.88
+
+STUDIO_EEVEE_TAA_SAMPLES = 12
+STUDIO_EXPOSURE_EV = 0.25
+STUDIO_TILE_RES_PX = 480
+STUDIO_MIN_TILE_RES_PX = 64
+STUDIO_RESOLUTION_PCT = 100
+STUDIO_BG_RGBA: tuple[float, float, float, float] = (0.11, 0.12, 0.14, 1.0)
+STUDIO_BG_STRENGTH = 0.72
+STUDIO_FLOOR_SIZE_M = 10.0
+STUDIO_FLOOR_ROUGHNESS = 0.85
+STUDIO_FLOOR_CHECKER_SCALE = 20.0
+STUDIO_FLOOR_COLOR1_RGBA: tuple[float, float, float, float] = (0.14, 0.15, 0.17, 1.0)
+STUDIO_FLOOR_COLOR2_RGBA: tuple[float, float, float, float] = (0.19, 0.20, 0.22, 1.0)
+
+STUDIO_LIGHT_DEFAULT_SIZE_M = 1.8
+STUDIO_KEY_LIGHT_LOC: tuple[float, float, float] = (2.2, -3.2, 3.0)
+STUDIO_KEY_LIGHT_ROT_DEG: tuple[float, float, float] = (54.0, 0.0, 34.0)
+STUDIO_KEY_LIGHT_ENERGY = 240.0
+STUDIO_KEY_LIGHT_COLOR: tuple[float, float, float] = (1.00, 0.96, 0.90)
+STUDIO_FILL_LIGHT_LOC: tuple[float, float, float] = (-2.6, -2.2, 1.8)
+STUDIO_FILL_LIGHT_ROT_DEG: tuple[float, float, float] = (68.0, 0.0, -48.0)
+STUDIO_FILL_LIGHT_ENERGY = 115.0
+STUDIO_FILL_LIGHT_COLOR: tuple[float, float, float] = (0.82, 0.90, 1.00)
+STUDIO_FILL_LIGHT_SIZE_M = 2.4
+STUDIO_RIM_LIGHT_LOC: tuple[float, float, float] = (-0.6, 3.2, 2.7)
+STUDIO_RIM_LIGHT_ROT_DEG: tuple[float, float, float] = (122.0, 0.0, -14.0)
+STUDIO_RIM_LIGHT_ENERGY = 220.0
+STUDIO_RIM_LIGHT_COLOR: tuple[float, float, float] = (1.00, 0.94, 0.85)
+STUDIO_RIM_LIGHT_SIZE_M = 1.6
+
+# 4-view contact-sheet camera offsets: (dx, dy, z_loc, tgt_dy, tgt_z, lens_mm)
+STUDIO_VIEW_SPECS: tuple[tuple[str, float, float, float, float, float, float], ...] = (
+    ("Front34", 1.35, -2.95, 1.48, -0.15, 0.98, 34.0),
+    ("Side", 3.20, -0.10, 1.28, -0.15, 0.98, 35.0),
+    ("TopDown", 0.0, -0.15, 4.25, -0.15, 0.95, 34.0),
+    ("GameCam", -0.55, 3.25, 2.05, -0.65, 1.00, 34.0),
+)
+
+SOURCECAM_FALLBACK_HIP_Z_M = 0.95
+SOURCECAM_FALLBACK_ANKLE_Z_M = 0.08
+MANIFEST_PIXEL_ASPECT_DIGITS = 6
+
 
 def unwrap_angles_deg(angles_deg):
     if not angles_deg:
@@ -46,7 +102,7 @@ def unwrap_angles_deg(angles_deg):
     out = [angles_deg[0]]
     for a in angles_deg[1:]:
         prev = out[-1]
-        d = (a - prev + 180.0) % 360.0 - 180.0
+        d = (a - prev + HALF_TURN_DEG) % FULL_TURN_DEG - HALF_TURN_DEG
         out.append(prev + d)
     return out
 
@@ -62,7 +118,7 @@ def evaluate_action(
     act = bpy.data.actions.get(action_name)
     assert act is not None, f"Action '{action_name}' not found!"
     reg = registry if registry is not None else strat.create_default_registry()
-    resolved_contract = reg.resolve_gate4_contract(contract, default_name="linear_thrust")
+    resolved_contract: cs.Gate4Contract = reg.resolve_gate4_contract(contract, default_name="linear_thrust")
     prof = cs.coerce_rig_profile(profile)
     weapon_spec = prof.weapon_spec
     chest_def = prof.resolve_def_bone("chest")
@@ -70,14 +126,15 @@ def evaluate_action(
     foot_r_def = prof.resolve_def_bone("foot.R")
     weapon_def = weapon_spec.weapon_socket
 
-    require_weapon = bool(resolved_contract.get("require_weapon", True))
+    require_weapon = resolved_contract.require_weapon
     has_weapon = require_weapon and weapon_spec.enabled and (weapon_def in arm.pose.bones)
     if require_weapon and not has_weapon:
         raise KeyError(
-            f"Gate-4 contract {resolved_contract['name']!r} requires armed weapon bone {weapon_def!r} "
+            f"Gate-4 contract {resolved_contract.name!r} requires armed weapon bone {weapon_def!r} "
             f"on armature {arm.name!r} (weapon_spec.enabled={weapon_spec.enabled}); "
             "use gate4_contract='unarmed' for unarmed clips."
         )
+    weapon_hands = resolved_contract.effective_weapon_hands(has_weapon)
 
     mw = arm.matrix_world
     fps = bpy.context.scene.render.fps / bpy.context.scene.render.fps_base
@@ -120,8 +177,8 @@ def evaluate_action(
     tip_fwd_list = []
     max_wb_r = max_wb_l = max_tw_r = max_tw_l = 0.0
     max_ge_r = max_ge_l = 0.0
-    min_ch = 999.0
-    min_sole_cm = 999.0
+    min_ch = SENTINEL_CLEARANCE_CM
+    min_sole_cm = SENTINEL_CLEARANCE_CM
     per_frame = []
     palm_z_r_list, palm_z_l_list = [], []
     palm_cos_r_list, palm_cos_l_list = [], []
@@ -151,12 +208,11 @@ def evaluate_action(
             elev_list.append(0.0)
             tip_fwd_list.append(0.0)
 
-        zl = ((mw @ arm.pose.bones[foot_l_def].head).z - sole_off["L"]) * 100.0
-        zr = ((mw @ arm.pose.bones[foot_r_def].head).z - sole_off["R"]) * 100.0
+        zl = ((mw @ arm.pose.bones[foot_l_def].head).z - sole_off["L"]) * METERS_TO_CM
+        zr = ((mw @ arm.pose.bones[foot_r_def].head).z - sole_off["R"]) * METERS_TO_CM
         min_sole_cm = min(min_sole_cm, zl, zr)
 
         fr_rec = {"frame": fr, "az_deg": round(az_deg, 1), "elev_deg": round(elev_deg, 1)}
-        weapon_hands = str(resolved_contract.get("weapon_hands", "both" if has_weapon else "none"))
         for side, gd in (("R", grip_r), ("L", grip_l)):
             f_def = prof.resolve_def_bone(f"forearm.{side}")
             h_def = prof.resolve_def_bone(f"hand.{side}")
@@ -169,12 +225,12 @@ def evaluate_action(
             check_side_ge = has_weapon and gd is not None and (weapon_hands == "both" or weapon_hands == side)
             if check_side_ge:
                 g_w = (mw @ arm.pose.bones[h_def].matrix) @ gd["grip_ctr_loc"]
-                ge = ((g_w - w0) - s_ax * (g_w - w0).dot(s_ax)).length * 100.0
+                ge = ((g_w - w0) - s_ax * (g_w - w0).dot(s_ax)).length * METERS_TO_CM
             else:
                 ge = 0.0
             mid_f = E.lerp(W, 0.5)
-            if 0.72 <= mid_f.z <= 1.48:
-                min_ch = min(min_ch, math.hypot(mid_f.x - C_chest.x, mid_f.y - C_chest.y) * 100.0)
+            if CHEST_CLEARANCE_Z_MIN_M <= mid_f.z <= CHEST_CLEARANCE_Z_MAX_M:
+                min_ch = min(min_ch, math.hypot(mid_f.x - C_chest.x, mid_f.y - C_chest.y) * METERS_TO_CM)
             fr_rec[f"wb_{side}"] = round(wb, 1)
             fr_rec[f"ge_{side}"] = round(ge, 2)
             live_palm = (Rh @ gd.get("true_palm_n_loc", gd["palm_n_loc"])).normalized() if gd is not None else Vector((0.0, 0.0, 1.0))
@@ -196,7 +252,7 @@ def evaluate_action(
         else:
             g_wr = mw @ arm.pose.bones[hand_r_def].head
             g_wl = mw @ arm.pose.bones[hand_l_def].head
-        hand_sep_cm_list.append((g_wl - g_wr).length * 100.0)
+        hand_sep_cm_list.append((g_wl - g_wr).length * METERS_TO_CM)
         per_frame.append(fr_rec)
 
     az_unw = unwrap_angles_deg(az_raw)
@@ -210,7 +266,9 @@ def evaluate_action(
     apex_idx = int(max(range(len(angvel)), key=lambda i: angvel[i]))
 
     # Active strike window = frames with angvel >= 35% of peak (or middle 50% if flat)
-    active_idxs = [i for i, v in enumerate(angvel) if v >= max(peak_angvel * 0.35, 30.0)]
+    active_idxs = [
+        i for i, v in enumerate(angvel) if v >= max(peak_angvel * ACTIVE_WINDOW_PEAK_RATIO, ACTIVE_WINDOW_MIN_ANGVEL_DPS)
+    ]
     if len(active_idxs) < 3:
         n = len(frames)
         active_idxs = list(range(n // 4, max(n // 4 + 1, (3 * n) // 4)))
@@ -222,7 +280,7 @@ def evaluate_action(
     f_windup = frames[max(0, min(n - 1, active_idxs[0] // 2))]
     f_pre = frames[max(0, min(n - 1, active_idxs[0]))]
     f_apex = frames[apex_idx]
-    f_follow = frames[min(n - 1, max(active_idxs[-1], int(n * 0.88)))]
+    f_follow = frames[min(n - 1, max(active_idxs[-1], int(n * FOLLOW_THROUGH_FRACTION)))]
     # Deduplicate / spread without infinite-looping on short (<4 frame) clips
     if n <= 4:
         key_frames = list(frames)
@@ -235,29 +293,28 @@ def evaluate_action(
                 key_frames.append(cand)
         key_frames = sorted(key_frames[:4])
 
-    weapon_hands = str(resolved_contract.get("weapon_hands", "both" if has_weapon else "none"))
     g1_pass = (not has_weapon) or (
-        sweep_az_span >= resolved_contract["min_sweep_az_deg"]
-        and max_active_elev <= resolved_contract["max_active_elev_deg"]
-        and peak_angvel >= resolved_contract["min_peak_angvel_dps"]
+        sweep_az_span >= resolved_contract.min_sweep_az_deg
+        and max_active_elev <= resolved_contract.max_active_elev_deg
+        and peak_angvel >= resolved_contract.min_peak_angvel_dps
     )
     g2_pass = (
-        max(max_wb_r, max_wb_l) <= resolved_contract["max_wb_deg"]
-        and min_ch >= resolved_contract["min_chest_cm"]
-        and min_sole_cm >= resolved_contract["min_sole_cm"]
+        max(max_wb_r, max_wb_l) <= resolved_contract.max_wb_deg
+        and min_ch >= resolved_contract.min_chest_cm
+        and min_sole_cm >= resolved_contract.min_sole_cm
     )
     if not has_weapon:
         g3_pass = True
     elif weapon_hands == "R":
-        g3_pass = max_ge_r <= resolved_contract["max_ge_cm"]
+        g3_pass = max_ge_r <= resolved_contract.max_ge_cm
     elif weapon_hands == "L":
-        g3_pass = max_ge_l <= resolved_contract["max_ge_cm"]
+        g3_pass = max_ge_l <= resolved_contract.max_ge_cm
     else:
-        g3_pass = max(max_ge_r, max_ge_l) <= resolved_contract["max_ge_cm"]
+        g3_pass = max(max_ge_r, max_ge_l) <= resolved_contract.max_ge_cm
 
     report = {
         "action": action_name,
-        "contract": resolved_contract["name"],
+        "contract": resolved_contract.name,
         "weapon_required": has_weapon,
         "weapon_hands": weapon_hands,
         "frames": [f0, f1],
@@ -266,12 +323,12 @@ def evaluate_action(
         "G1_gameplay_contract": {
             "pass": g1_pass,
             "sweep_az_span_deg": round(sweep_az_span, 1),
-            "min_req_az_deg": resolved_contract["min_sweep_az_deg"],
+            "min_req_az_deg": resolved_contract.min_sweep_az_deg,
             "max_active_elev_deg": round(max_active_elev, 1),
             "mean_active_elev_deg": round(mean_active_elev, 1),
-            "max_req_elev_deg": resolved_contract["max_active_elev_deg"],
+            "max_req_elev_deg": resolved_contract.max_active_elev_deg,
             "peak_angvel_dps": round(peak_angvel, 1),
-            "min_req_angvel_dps": resolved_contract["min_peak_angvel_dps"],
+            "min_req_angvel_dps": resolved_contract.min_peak_angvel_dps,
             "apex_frame": frames[apex_idx],
             "max_tip_forward_m": round(max(tip_fwd_list), 2),
         },
@@ -303,14 +360,14 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profi
     """Render 4x4 grid: rows = [Front, Right-Side, Top-Down, Godot-3rd-Person-Behind], cols = 4 key frames."""
     scene = bpy.context.scene
     scene.render.engine = 'BLENDER_EEVEE'
-    scene.eevee.taa_render_samples = 12
+    scene.eevee.taa_render_samples = STUDIO_EEVEE_TAA_SAMPLES
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.color_mode = 'RGB'
     scene.view_settings.view_transform = 'AgX'
     scene.view_settings.look = 'None'
-    scene.view_settings.exposure = 0.25
-    scene.render.resolution_x = 480
-    scene.render.resolution_y = 480
+    scene.view_settings.exposure = STUDIO_EXPOSURE_EV
+    scene.render.resolution_x = STUDIO_TILE_RES_PX
+    scene.render.resolution_y = STUDIO_TILE_RES_PX
     scene.render.pixel_aspect_x = 1.0
     scene.render.pixel_aspect_y = 1.0
 
@@ -322,23 +379,23 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profi
     scene.world = world
     bg = world.node_tree.nodes.get("Background")
     if bg:
-        bg.inputs[0].default_value = (0.11, 0.12, 0.14, 1.0)
-        bg.inputs[1].default_value = 0.72
+        bg.inputs[0].default_value = STUDIO_BG_RGBA
+        bg.inputs[1].default_value = STUDIO_BG_STRENGTH
 
-    bpy.ops.mesh.primitive_plane_add(size=10.0, location=(0.0, 0.0, 0.0))
+    bpy.ops.mesh.primitive_plane_add(size=STUDIO_FLOOR_SIZE_M, location=(0.0, 0.0, 0.0))
     fl = bpy.context.active_object; fl.name = "G4_Floor"
     fm = bpy.data.materials.new("G4_FloorMat")
     nt = fm.node_tree; nt.nodes.clear()
     out_n = nt.nodes.new("ShaderNodeOutputMaterial")
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.inputs["Roughness"].default_value = 0.85
-    chk = nt.nodes.new("ShaderNodeTexChecker"); chk.inputs["Scale"].default_value = 20.0
-    chk.inputs["Color1"].default_value = (0.14, 0.15, 0.17, 1.0)
-    chk.inputs["Color2"].default_value = (0.19, 0.20, 0.22, 1.0)
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.inputs["Roughness"].default_value = STUDIO_FLOOR_ROUGHNESS
+    chk = nt.nodes.new("ShaderNodeTexChecker"); chk.inputs["Scale"].default_value = STUDIO_FLOOR_CHECKER_SCALE
+    chk.inputs["Color1"].default_value = STUDIO_FLOOR_COLOR1_RGBA
+    chk.inputs["Color2"].default_value = STUDIO_FLOOR_COLOR2_RGBA
     nt.links.new(chk.outputs["Color"], bsdf.inputs["Base Color"])
     nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
     fl.data.materials.append(fm)
 
-    def add_light(name, loc, rot_deg, energy, color, size=1.8):
+    def add_light(name, loc, rot_deg, energy, color, size=STUDIO_LIGHT_DEFAULT_SIZE_M):
         ld = bpy.data.lights.new(name=name, type='AREA')
         ld.energy = energy; ld.color = color; ld.size = size
         lo = bpy.data.objects.new(name=name, object_data=ld)
@@ -346,9 +403,9 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profi
         lo.location = loc
         lo.rotation_euler = tuple(math.radians(a) for a in rot_deg)
 
-    add_light("G4_Key",  (2.2, -3.2, 3.0), (54, 0, 34), 240.0, (1.00, 0.96, 0.90), 1.8)
-    add_light("G4_Fill", (-2.6, -2.2, 1.8), (68, 0, -48), 115.0, (0.82, 0.90, 1.00), 2.4)
-    add_light("G4_Rim",  (-0.6, 3.2, 2.7), (122, 0, -14), 220.0, (1.00, 0.94, 0.85), 1.6)
+    add_light("G4_Key",  STUDIO_KEY_LIGHT_LOC, STUDIO_KEY_LIGHT_ROT_DEG, STUDIO_KEY_LIGHT_ENERGY, STUDIO_KEY_LIGHT_COLOR, STUDIO_LIGHT_DEFAULT_SIZE_M)
+    add_light("G4_Fill", STUDIO_FILL_LIGHT_LOC, STUDIO_FILL_LIGHT_ROT_DEG, STUDIO_FILL_LIGHT_ENERGY, STUDIO_FILL_LIGHT_COLOR, STUDIO_FILL_LIGHT_SIZE_M)
+    add_light("G4_Rim",  STUDIO_RIM_LIGHT_LOC, STUDIO_RIM_LIGHT_ROT_DEG, STUDIO_RIM_LIGHT_ENERGY, STUDIO_RIM_LIGHT_COLOR, STUDIO_RIM_LIGHT_SIZE_M)
 
     cam_d = bpy.data.cameras.new("G4_Cam")
     cam_o = bpy.data.objects.new("G4_Cam", cam_d)
@@ -363,13 +420,6 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profi
             o.hide_render = False
 
     os.makedirs(out_dir, exist_ok=True)
-    views = [
-        ("Front34",  lambda p: (Vector((p.x + 1.35, p.y - 2.95, 1.48)), Vector((p.x, p.y - 0.15, 0.98)), 34.0)),
-        ("Side",     lambda p: (Vector((p.x + 3.20, p.y - 0.10, 1.28)), Vector((p.x, p.y - 0.15, 0.98)), 35.0)),
-        ("TopDown",  lambda p: (Vector((p.x,        p.y - 0.15, 4.25)), Vector((p.x, p.y - 0.15, 0.95)), 34.0)),
-        ("GameCam",  lambda p: (Vector((p.x - 0.55, p.y + 3.25, 2.05)), Vector((p.x, p.y - 0.65, 1.00)), 34.0)),
-    ]
-
     prof_r = cs.coerce_rig_profile(profile)
     focus_bone = next(
         (
@@ -384,11 +434,12 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profi
         arm.pose.bones[0].name,
     )
     tiles = []
-    for vname, cam_fn in views:
+    for vname, dx, dy, loc_z, tgt_dy, tgt_z, lens in STUDIO_VIEW_SPECS:
         for fr in key_frames:
             scene.frame_set(fr); bpy.context.view_layer.update()
             p = arm.matrix_world @ arm.pose.bones[focus_bone].head
-            loc, tgt, lens = cam_fn(p)
+            loc = Vector((p.x + dx, p.y + dy, loc_z))
+            tgt = Vector((p.x, p.y + tgt_dy, tgt_z))
             cam_o.location = loc
             if vname == "TopDown":
                 cam_o.rotation_euler = (0.0, 0.0, 0.0)
@@ -514,7 +565,7 @@ def _extract_video_frames_blender_vse(
         tmp_scene.frame_end = vid_n
         tmp_scene.render.resolution_x = int(width)
         tmp_scene.render.resolution_y = int(height)
-        tmp_scene.render.resolution_percentage = 100
+        tmp_scene.render.resolution_percentage = STUDIO_RESOLUTION_PCT
         tmp_scene.render.pixel_aspect_x = 1.0
         tmp_scene.render.pixel_aspect_y = 1.0
         tmp_scene.render.use_compositing = False
@@ -566,7 +617,7 @@ def render_sourcecam_comparison_sheet(
     src_frame_indices: list[float] | None = None,
     profile: cs.RigProfile | None = None,
     mode: str = "both",
-    tile_width: int = 480,
+    tile_width: int = STUDIO_TILE_RES_PX,
 ) -> dict | None:
     """Render matched `SourceCam` Blender view and optional side-by-side / overlay sheets vs. source video.
 
@@ -601,7 +652,7 @@ def render_sourcecam_comparison_sheet(
     scene = bpy.context.scene
     saved_render = {
         "engine": scene.render.engine,
-        "taa_samples": getattr(scene.eevee, "taa_render_samples", 12),
+        "taa_samples": getattr(scene.eevee, "taa_render_samples", STUDIO_EEVEE_TAA_SAMPLES),
         "file_format": scene.render.image_settings.file_format,
         "color_mode": scene.render.image_settings.color_mode,
         "view_transform": scene.view_settings.view_transform,
@@ -622,27 +673,27 @@ def render_sourcecam_comparison_sheet(
 
     try:
         scene.render.engine = "BLENDER_EEVEE"
-        scene.eevee.taa_render_samples = 12
+        scene.eevee.taa_render_samples = STUDIO_EEVEE_TAA_SAMPLES
         scene.render.image_settings.file_format = "PNG"
         scene.render.image_settings.color_mode = "RGB"
         scene.view_settings.view_transform = "AgX"
         scene.view_settings.look = "None"
-        scene.view_settings.exposure = 0.25
+        scene.view_settings.exposure = STUDIO_EXPOSURE_EV
 
         W, H = motion.cam_wh
-        tw = max(64, int(tile_width))
-        th = max(64, int(round(tw * float(H) / float(W)) // 2 * 2))
+        tw = max(STUDIO_MIN_TILE_RES_PX, int(tile_width))
+        th = max(STUDIO_MIN_TILE_RES_PX, int(round(tw * float(H) / float(W)) // 2 * 2))
         scene.render.resolution_x = tw
         scene.render.resolution_y = th
 
         # Ensure lighting exists if called independently of render_4view_contact_sheet
         if not any(o.type == "LIGHT" for o in bpy.data.objects):
             created_light_data = bpy.data.lights.new(name="G4_SC_Key", type="AREA")
-            created_light_data.energy = 240.0
+            created_light_data.energy = STUDIO_KEY_LIGHT_ENERGY
             created_light_obj = bpy.data.objects.new(name="G4_SC_Key", object_data=created_light_data)
             scene.collection.objects.link(created_light_obj)
-            created_light_obj.location = (2.2, -3.2, 3.0)
-            created_light_obj.rotation_euler = tuple(math.radians(a) for a in (54, 0, 34))
+            created_light_obj.location = STUDIO_KEY_LIGHT_LOC
+            created_light_obj.rotation_euler = tuple(math.radians(a) for a in STUDIO_KEY_LIGHT_ROT_DEG)
 
         arm.animation_data.use_nla = False
         arm.animation_data.action = act
@@ -661,16 +712,26 @@ def render_sourcecam_comparison_sheet(
         scene.frame_set(f_start)
         bpy.context.view_layer.update()
         anchor_bl = np.array(
-            (mw @ arm.pose.bones[hips_def].head) if hips_def in arm.pose.bones else Vector((0.0, 0.0, 0.95)),
+            (mw @ arm.pose.bones[hips_def].head)
+            if hips_def in arm.pose.bones
+            else Vector((0.0, 0.0, SOURCECAM_FALLBACK_HIP_Z_M)),
             dtype=np.float64,
         )
-        ws_hip_z = float((mw @ arm.data.bones[hips_def].head_local).z) if hips_def in arm.data.bones else 0.95
-        ws_ank_z = float((mw @ arm.data.bones[foot_l_def].head_local).z) if foot_l_def in arm.data.bones else 0.08
+        ws_hip_z = (
+            float((mw @ arm.data.bones[hips_def].head_local).z)
+            if hips_def in arm.data.bones
+            else SOURCECAM_FALLBACK_HIP_Z_M
+        )
+        ws_ank_z = (
+            float((mw @ arm.data.bones[foot_l_def].head_local).z)
+            if foot_l_def in arm.data.bones
+            else SOURCECAM_FALLBACK_ANKLE_Z_M
+        )
         idx_h = motion.joint_index("hips")
         leg_ratio = (ws_hip_z - ws_ank_z) / mc.compute_motion_leg_span_m(motion)
 
         # Anchor on canonical pelvis joint_pos_world at the recipe's actual first source frame
-        # (avoids SMPL transl vs. pelvis J0_rest bias on v2-lifted flowhmr_wilor and honors f_start > 0).
+        # (avoids SMPL transl vs. pelvis J0_rest bias and honors f_start > 0).
         src_f0 = float(resolved_src_indices[0]) if resolved_src_indices else 0.0
         anchor_yup = _sample_pos_at_frame(motion.joint_pos_world[:, idx_h, :], src_f0)
 
@@ -798,7 +859,7 @@ def render_sourcecam_comparison_sheet(
                 "lens_mm": round(float(cam_pose.lens_mm), 2),
                 "shift_x": round(float(cam_pose.shift_x), 4),
                 "shift_y": round(float(cam_pose.shift_y), 4),
-                "pixel_aspect_y": round(float(tile_pa_y), 6),
+                "pixel_aspect_y": round(float(tile_pa_y), MANIFEST_PIXEL_ASPECT_DIGITS),
                 "yaw_deg": resolved_yaw,
             },
             "xy_motion_scale": float(xy_motion_scale) if xy_motion_scale is not None else None,
@@ -846,7 +907,7 @@ def main():
     ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
     ap.add_argument("--out-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
     ap.add_argument("--tag", default="eval")
-    ap.add_argument("--motion-npz", default="", help="Optional CanonicalMotion v3/v2 .npz with virtual camera metadata for SourceCam QA")
+    ap.add_argument("--motion-npz", default="", help="Optional CanonicalMotion v3 .npz with virtual camera metadata for SourceCam QA")
     ap.add_argument("--source-video", default="", help="Optional source video (.mp4) for matched SourceCam side-by-side / overlay QA sheets")
     ap.add_argument(
         "--yaw-deg",

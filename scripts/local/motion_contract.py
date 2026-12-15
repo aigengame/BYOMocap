@@ -30,6 +30,13 @@ if _MOTION_CONTRACT_DIR not in sys.path:
 from contract_schemas import (
     CANONICAL_JOINT_NAMES as CANONICAL_JOINT_NAMES,
     CANONICAL_MOTION_SCHEMA_VERSION as SCHEMA_VERSION,
+    DEFAULT_FLOOR_Z_M as DEFAULT_FLOOR_Z_M,
+    DEFAULT_FOOT_CONTACT_HEIGHT_HIGH_M as DEFAULT_FOOT_CONTACT_HEIGHT_HIGH_M,
+    DEFAULT_FOOT_CONTACT_HEIGHT_LOW_M as DEFAULT_FOOT_CONTACT_HEIGHT_LOW_M,
+    DEFAULT_FOOT_CONTACT_HIGH as DEFAULT_FOOT_CONTACT_HIGH,
+    DEFAULT_FOOT_CONTACT_LOW as DEFAULT_FOOT_CONTACT_LOW,
+    DEFAULT_FOOT_PENETRATION_RAMP_M as DEFAULT_FOOT_PENETRATION_RAMP_M,
+    DEFAULT_SMOOTH_SIGMA as DEFAULT_SMOOTH_SIGMA,
     FINGER_CURL_OFFSET_DEG as FINGER_CURL_OFFSET_DEG,
     FINGER_CURL_SPAN_DEG as FINGER_CURL_SPAN_DEG,
     NUM_FINGERS as NUM_FINGERS,
@@ -45,7 +52,6 @@ QUAT_NORM_EPS = 1e-12  # Quaternion norm / sqrt floor for numerical stability
 QUAT_TRACE_SCALE = 0.25  # Shepperd's method 1/4 factor from 4*q_major
 VEC_NORM_EPS = 1e-6  # Unit-vector normalization floor
 
-DEFAULT_SMOOTH_SIGMA = 1.2  # Default Gaussian kernel sigma (frames) for SO(3) smoothing
 MIN_SMOOTH_SIGMA = 0.05  # Minimum active sigma below which smoothing is a no-op
 MIN_SMOOTH_FRAMES = 5  # Minimum sequence length required to apply Gaussian smoothing
 GAUSSIAN_RADIUS_SIGMAS = 3.0  # Gaussian kernel truncation half-width in sigma units
@@ -58,9 +64,6 @@ MAX_MISSING_JOINTS_PREVIEW = 8  # Maximum missing SOMA hand joint names shown in
 HAND_SEGMENT_MIN_M = 1e-3  # Minimum 3D palm/metacarpal segment length (m) for valid hand frame
 DEFAULT_SOMA_FPS = 30.0  # Default frame rate for SOMA-77 sequences
 
-DEFAULT_FOOT_CONTACT_LOW = 0.25  # Foot-contact probability lower smoothstep ramp threshold
-DEFAULT_FOOT_CONTACT_HIGH = 0.65  # Foot-contact probability upper smoothstep ramp threshold
-DEFAULT_FLOOR_Z_M = 0.002  # Default Blender floor plane height (m) for contact height gating
 DEFAULT_MIN_LEG_SPAN_M = 0.35  # Lower clamp on median vertical hip-to-ankle leg span (m)
 DEFAULT_CAMERA_SENSOR_WIDTH_MM = 36.0  # Full-frame 35 mm Blender camera sensor width (mm)
 
@@ -849,11 +852,6 @@ def compute_foot_contact_weights(
         raise ValueError(f"Expected 0.0 <= low < high <= 1.0, got low={low!r}, high={high!r}.")
     u = np.clip((p - lo) / (hi - lo), 0.0, 1.0)
     return u * u * (SMOOTHSTEP_CUBIC_COEFF - 2.0 * u)
-
-
-DEFAULT_FOOT_CONTACT_HEIGHT_LOW_M = 0.05
-DEFAULT_FOOT_CONTACT_HEIGHT_HIGH_M = 0.11
-DEFAULT_FOOT_PENETRATION_RAMP_M = 0.015
 
 
 def _require_finite_float(val: Any, name: str) -> float:

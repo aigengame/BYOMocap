@@ -506,8 +506,223 @@ def test_domain2_configs_fail_closed_validation() -> None:
             cs.WeaponPriorConfig.from_dict(bad_wp)
 
 
-def test_refactored_slice1_and_slice2_modules_have_zero_bare_magic_numbers() -> None:
-    """AST guard: all Slice 1 & Slice 2 production modules must contain zero bare inline magic numbers."""
+def test_default_gate4_contracts_and_retarget_policies_json_templates_match_ssot() -> None:
+    """Transparent default reference JSON templates must stay locked 1:1 to `contract_schemas.py` SSOT."""
+    gate4_path = REPO_ROOT / "configs" / "defaults" / "gate4_contracts.default.json"
+    policies_path = REPO_ROOT / "configs" / "defaults" / "retarget_policies.default.json"
+    assert gate4_path.is_file(), f"Missing default reference template: {gate4_path}"
+    assert policies_path.is_file(), f"Missing default reference template: {policies_path}"
+
+    gate4_json = json.loads(gate4_path.read_text(encoding="utf-8"))
+    assert gate4_json == cs.default_gate4_contracts_json_dict()
+    for name, raw_entry in gate4_json.items():
+        parsed = cs.Gate4Contract.from_dict(raw_entry, source=str(gate4_path))
+        assert parsed == cs.DEFAULT_GATE4_CONTRACTS[name]
+
+    policies_json = json.loads(policies_path.read_text(encoding="utf-8"))
+    assert policies_json == cs.DEFAULT_RETARGET_POLICIES.to_json_dict()
+    assert cs.RetargetPolicies.from_dict(policies_json, source=str(policies_path)) == cs.DEFAULT_RETARGET_POLICIES
+
+
+def test_domain3_source_profile_gate4_and_policy_contracts() -> None:
+    """Validate frozen Domain 3 `SourceProfile`, `Gate4Contract`, and policy value objects."""
+    # SourceProfile round-trip against mixamo_humanoid.json + fail-closed checks
+    sp_path = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
+    sp = cs.SourceProfile.from_json_file(sp_path)
+    assert sp.name == "mixamo_humanoid"
+    assert len(sp.finger_map) == 30
+    assert cs.SourceProfile.from_dict(sp.to_json_dict()) == sp
+    assert cs.coerce_source_profile(sp) is sp
+    assert cs.coerce_source_profile(sp.to_json_dict()) == sp
+
+    for bad_sp in (
+        "not_a_dict",
+        {"name": "x"},
+        {"name": "", "body_map": {"hips": "Hips"}},
+        {"name": "x", "body_map": {}},
+        {"name": "x", "body_map": {"hips": "Hips"}, "prefix_regex": "[unclosed"},
+        {"name": "x", "body_map": {"hips": "Hips"}, "unknown_key": 1},
+    ):
+        with pytest.raises(ValueError):
+            cs.SourceProfile.from_dict(bad_sp)
+
+    # Gate4Contract presets, overrides, effective_weapon_hands, and fail-closed validation
+    sweep = cs.DEFAULT_GATE4_CONTRACTS["horizontal_sweep"]
+    assert sweep.min_sweep_az_deg == 140.0
+    assert sweep.effective_weapon_hands(True) == "both"
+    assert sweep.effective_weapon_hands(False) == "none"
+    overridden = sweep.with_overrides({"min_sweep_az_deg": 110.0, "max_wb_deg": 35.0})
+    assert overridden.min_sweep_az_deg == 110.0
+    assert overridden.max_wb_deg == 35.0
+    assert overridden.min_peak_angvel_dps == 220.0
+    assert cs.Gate4Contract.from_dict(overridden.to_json_dict()) == overridden
+
+    for bad_g4, err_pat in (
+        ("not_a_dict", "mapping"),
+        ({"name": ""}, "name"),
+        ({"name": "x", "require_weapon": "yes"}, "require_weapon"),
+        ({"name": "x", "weapon_hands": "invalid"}, "weapon_hands"),
+        ({"name": "x", "min_sweep_az_deg": -1.0}, "min_sweep_az_deg"),
+        ({"name": "x", "max_active_elev_deg": 120.0}, "max_active_elev_deg"),
+        ({"name": "x", "max_wb_deg": 0.0}, "max_wb_deg"),
+        ({"name": "x", "max_ge_cm": -0.5}, "max_ge_cm"),
+        ({"name": "x", "unknown_key": 1}, "unknown_key"),
+    ):
+        with pytest.raises(ValueError, match=err_pat):
+            cs.Gate4Contract.from_dict(bad_g4)
+    with pytest.raises(ValueError, match="max_active_elev_deg"):
+        cs.Gate4Contract(name="x", max_active_elev_deg=90.1)
+
+    # Reconciled Domain 3 policy defaults (arc_radius=0.41, min_sep=0.28) + aligned strategy defaults
+    ws_pol = cs.DEFAULT_RETARGET_POLICIES.weapon_strategy
+    assert ws_pol.arc_radius == 0.41
+    assert ws_pol.min_sep == 0.28
+    assert ws_pol.dir_smooth_torso_whip == 2.0
+    assert ws_pol.dir_smooth_body_radial_sweep == 1.8
+    assert ws_pol.dir_smooth_diagonal_guard == 2.0
+    assert ws_pol.dir_smooth_sagittal_cleave == 1.8
+    assert ws_pol.l_reach_ratio_hand_faithful == 0.96
+    assert ws_pol.l_reach_ratio_sagittal_cleave == 0.95
+    assert ws_pol.plane_z_blend_parametric_arc == 1.0
+    assert ws_pol.default_s_r_rail("L") == -0.52
+    assert ws_pol.default_s_r_rail("R") == 0.14
+    assert cs.DEFAULT_RETARGET_POLICIES.carry_pose.default_palm_weight(True) == 180.0
+    assert cs.DEFAULT_RETARGET_POLICIES.carry_pose.default_palm_weight(False) == 4.0
+    assert cs.DEFAULT_RETARGET_POLICIES.carry_pose.default_tw_free_deg(True) == 148.0
+    assert cs.DEFAULT_RETARGET_POLICIES.carry_pose.default_tw_free_deg(False) == 95.0
+
+    # Policy fail-closed checks
+    with pytest.raises(ValueError, match="clavicle"):
+        cs.ClaviclePolicy(mode="invalid_mode")
+    with pytest.raises(ValueError, match="elev_limits_deg"):
+        cs.ClaviclePolicy(elev_limits_deg=(20.0, -5.0))
+    with pytest.raises(ValueError, match="tau_fast_s"):
+        cs.DenoisePolicy(tau_still_s=0.02, tau_fast_s=0.05)
+    with pytest.raises(ValueError, match="foot_contact_high"):
+        cs.FootContactPolicy(foot_contact_low=0.7, foot_contact_high=0.3)
+
+
+def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin_abi() -> None:
+    """CoupledIKRecipe & FbxActionRecipe preserve context-dependent `None`, fail closed, and preserve plugin ABI."""
+    cik = cs.CoupledIKRecipe.from_dict(
+        {
+            "action": "staff_thrust",
+            "npz": "clip.npz",
+            "tag": "combat",
+            "plugin_params": {"custom_gain": 1.25},
+        }
+    )
+    # Context-dependent fields stay None rather than fabricating hidden values
+    assert cik.target_frames is None
+    assert cik.resolve_target_frames() == 47
+    assert cik.s_r_rail is None
+    assert cik.resolve_s_r_rail() == -0.52
+    assert cik.r_grip_sign is None
+    assert cik.l_grip_sign is None
+    assert cik.palm_weight is None
+    assert cik.resolve_palm_weight(True) == 180.0
+    assert cik.resolve_palm_weight(False) == 4.0
+    assert cik.tw_free_deg is None
+    assert cik.resolve_tw_free_deg(True) == 148.0
+    assert cik.resolve_tw_free_deg(False) == 95.0
+    assert cik.arc_radius is None
+    assert cik.resolve_arc_radius({}) == 0.41
+    assert cik.resolve_arc_radius({"arc_radius": 0.44}) == 0.44
+    assert cik.guard_z_m is None
+    assert cik.resolve_guard_z_m(1.21) == 1.21
+    assert cik.s_l_rail_fixed is None
+    assert cik.smooth_sigma_explicit is None
+
+    # Tier-2 --plugin dict ABI preserves metadata, plugin_params, and omits presence-gated keys
+    cik_dict = cik.to_dict()
+    assert cik_dict["tag"] == "combat"
+    assert cik_dict["plugin_params"] == {"custom_gain": 1.25}
+    assert "smooth_sigma" not in cik_dict
+    assert "clavicle_gain" not in cik_dict
+    assert "s_l_rail_fixed" not in cik_dict
+    assert "r_grip_sign" not in cik_dict
+
+    # FBX recipe reconciled min_sep=0.28 + context-dependent None preservation
+    fbx = cs.FbxActionRecipe.from_dict({"fbx": "walk.fbx", "arm_mode": "weapon-2hand"})
+    assert fbx.action == "walk"
+    assert fbx.min_sep == 0.28
+    assert fbx.r_preset == "Grip_Tight"
+    assert fbx.l_preset == "Grip_ThumbSupport"
+    assert fbx.s_r_rail is None
+    assert fbx.resolve_s_r_rail() == -0.52
+    assert fbx.to_dict()["min_sep"] == 0.28
+
+    # Deep immutability of nested dicts on frozen recipes + plain JSON-serializable to_dict() copies
+    cik_nested = cs.CoupledIKRecipe.from_dict(
+        {
+            "action": "staff_arc",
+            "npz": "clip.npz",
+            "weapon_arc": {"arc_radius": 0.42, "pelvis_share": 0.5},
+            "gate4_contract": {"preset": "horizontal_sweep", "max_wb_deg": 35.0},
+            "plugin_params": {"nested": {"k": 1}},
+        }
+    )
+    with pytest.raises(TypeError):
+        cik_nested.metadata["plugin_params"]["nested"]["k"] = 999  # type: ignore[index]
+    with pytest.raises(TypeError):
+        cik_nested.gate4_contract["max_wb_deg"] = 999.0  # type: ignore[index]
+    with pytest.raises(TypeError):
+        cik_nested.weapon_arc["arc_radius"] = 9.0  # type: ignore[index]
+    assert json.loads(json.dumps(cik_nested.to_dict()))["plugin_params"] == {"nested": {"k": 1}}
+
+    # Direct constructor fail-closed invariants (__post_init__)
+    with pytest.raises(ValueError, match="npz"):
+        cs.CoupledIKRecipe(action="a", npz="")
+    with pytest.raises(ValueError, match="arm_mode"):
+        cs.CoupledIKRecipe(action="a", npz="a.npz", arm_mode="INVALID")
+    with pytest.raises(ValueError, match="fbx"):
+        cs.FbxActionRecipe(action="a", fbx="")
+    with pytest.raises(ValueError, match="min_sep"):
+        cs.FbxActionRecipe(action="a", fbx="a.fbx", min_sep=0.9, max_sep=0.2)
+
+    # Fail-closed checks: explicit None, legacy keys, bounds, cross-field ordering, weapon_arc, gate4_contract
+    for bad_cik in (
+        {"action": "a", "npz": "a.npz", "arm_mode": None},
+        {"action": "a", "npz": "a.npz", "r_preset": None},
+        {"action": "a", "npz": "a.npz", "posture_modifiers": None},
+        {"action": "a", "npz": "a.npz", "weapon_mode": "planar_fit"},
+        {"action": "a", "npz": "a.npz", "min_sep": 0.6, "max_sep": 0.3},
+        {"action": "a", "npz": "a.npz", "min_sep": 0.80},
+        {"action": "a", "npz": "a.npz", "max_sep": 0.10},
+        {"action": "a", "npz": "a.npz", "f_start": 50, "f_end": 10},
+        {"action": "a", "npz": "a.npz", "t_start": 3.0, "t_end": 1.0},
+        {"action": "a", "npz": "a.npz", "plane_z_blend": 1.5},
+        {"action": "a", "npz": "a.npz", "weapon_arc": {"arc_radius": None}},
+        {"action": "a", "npz": "a.npz", "weapon_arc": {"pelvis_share": 1.5}},
+        {"action": "a", "npz": "a.npz", "weapon_arc": {"unknown_arc_key": 1.0}},
+        {"action": "a", "npz": "a.npz", "gate4_contract": ""},
+        {"action": "a", "npz": "a.npz", "gate4_contract": 12345},
+        {"action": "a", "npz": "a.npz", "timing_knots": "not_a_list"},
+        {"action": "a", "npz": "a.npz", "clavicle_mode": "rig_auto", "clavicle_gain": 0.5},
+        {"action": "a", "npz": "a.npz", "denoise_mode": "adaptive", "smooth_sigma": 1.2},
+    ):
+        with pytest.raises(ValueError):
+            cs.CoupledIKRecipe.from_dict(bad_cik)
+
+    for bad_fbx in (
+        {"fbx": "a.fbx", "action": None},
+        {"fbx": "a.fbx", "arm_mode": None},
+        {"fbx": "a.fbx", "finger_mode": None},
+        {"fbx": "a.fbx", "posture_modifiers": None},
+        {"fbx": "a.fbx", "min_sep": 0.6, "max_sep": 0.3},
+        {"fbx": "a.fbx", "f_start": 20, "f_end": 5},
+        {"fbx": "a.fbx", "t_start": 2.0, "t_end": 0.5},
+        {"fbx": "a.fbx", "plane_z_blend": 2.0},
+        {"fbx": "a.fbx", "weapon_arc": {"arc_radius": "bad"}},
+        {"fbx": "a.fbx", "gate4_contract": ""},
+        {"fbx": "a.fbx", "staff_elev_deg": 5.0},
+    ):
+        with pytest.raises(ValueError):
+            cs.FbxActionRecipe.from_dict(bad_fbx)
+
+
+def test_refactored_slice1_to_slice3_modules_have_zero_bare_magic_numbers() -> None:
+    """AST guard: all 15 Slice 1 + Slice 2 + Slice 3 production modules must contain zero bare inline magic numbers."""
     # Explicit signed trivial set: {0,1,2,3,4,-1,0.0,0.5,1.0,2.0,-1.0} plus tensor-axis `-2` and Gaussian `-0.5`.
     trivial_signed = {0, 1, 2, 3, 4, -1, -2, 0.0, 0.5, -0.5, 1.0, -1.0, 2.0}
     checked_modules = (
@@ -521,6 +736,11 @@ def test_refactored_slice1_and_slice2_modules_have_zero_bare_magic_numbers() -> 
         "scripts/local/extract_weapon_prior.py",
         "scripts/local/run_extract.py",
         "scripts/local/extraction_backends.py",
+        "scripts/local/retarget_strategies.py",
+        "scripts/local/ik_core.py",
+        "scripts/local/retarget_coupled_ik.py",
+        "scripts/local/retarget_fbx.py",
+        "scripts/local/validate_motion.py",
     )
 
     def _scan_expr(
