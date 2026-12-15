@@ -51,17 +51,11 @@ def _resolve_blender() -> str:
     pytest.fail("Blender 5.2+ not found. Set BLENDER_BIN or add blender to PATH.")
 
 
-def _run_blender(
-    blender_bin: str,
-    args: list[str],
-    *,
-    env: dict[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:
+def _run_blender(blender_bin: str, args: list[str]) -> subprocess.CompletedProcess[str]:
     cmd = [blender_bin, "-b", "--factory-startup", "--python-exit-code", "1", *args]
     proc = subprocess.run(
         cmd,
         cwd=str(REPO_ROOT),
-        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1284,6 +1278,12 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
             str(sc_blend),
             "--save",
             "--render",
+            "--render-mode",
+            "all",
+            "--tile-res",
+            "128",
+            "--render-samples",
+            "1",
             "--source-video",
             str(thrust_video),
             "--eval-dir",
@@ -1293,6 +1293,13 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
         ],
     )
     assert sc_blend.is_file()
+    rt_4v_manifest = eval_sc / "ci_sc_ci_sc_thrust_manifest.json"
+    assert rt_4v_manifest.is_file(), "retarget_coupled_ik.py --render --render-mode all must emit 4-view manifest"
+    rt_4v = json.loads(rt_4v_manifest.read_text(encoding="utf-8"))
+    assert len(rt_4v["tiles"]) == 16
+    for tile in rt_4v["tiles"]:
+        tile_path = eval_sc / tile["file"]
+        assert tile_path.is_file() and tile_path.stat().st_size > 0, f"Missing 4-view EEVEE tile: {tile_path}"
     rt_sc_manifest = eval_sc / "ci_sc_ci_sc_thrust_SourceCam_manifest.json"
     assert rt_sc_manifest.is_file(), "retarget_coupled_ik.py --render --source-video must emit SourceCam manifest"
     rt_man = json.loads(rt_sc_manifest.read_text(encoding="utf-8"))
@@ -1351,8 +1358,17 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
             str(val_out),
             "--tag",
             "sc_with_cam",
+            "--render-mode",
+            "sourcecam",
+            "--tile-res",
+            "128",
+            "--render-samples",
+            "1",
             "--no-strict",
         ],
+    )
+    assert not (val_out / "sc_with_cam_ci_sc_thrust_manifest.json").exists(), (
+        "--render-mode sourcecam must not render 4-view contact sheets"
     )
     sc_manifest_path = val_out / "sc_with_cam_ci_sc_thrust_SourceCam_manifest.json"
     assert sc_manifest_path.is_file(), "Expected SourceCam manifest JSON when camera metadata is present"
@@ -1387,9 +1403,12 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
             str(val_nocam),
             "--tag",
             "sc_no_cam",
+            "--render-mode",
+            "sourcecam",
             "--no-strict",
         ],
     )
+    assert not (val_nocam / "sc_no_cam_ci_sc_thrust_manifest.json").exists()
     assert not (val_nocam / "sc_no_cam_ci_sc_thrust_SourceCam_manifest.json").exists()
 
     # 10. Native Foot-Contact-Guided Grounding (Issue #36 Slice 4):
@@ -3350,41 +3369,6 @@ def register(registry: strat.StrategyRegistry) -> None:
     )
     assert bad_hook_proc.returncode != 0
     assert "test:bad_sep" in (bad_hook_proc.stdout + bad_hook_proc.stderr)
-
-
-def test_headless_eevee_default_render_smoke(tmp_path: Path) -> None:
-    """Verify default BLENDER_EEVEE + EGL offscreen rendering stays CI-tested even when full QA uses Workbench."""
-    blender_bin = _resolve_blender()
-    out_png = tmp_path / "eevee_smoke.png"
-    smoke_script = tmp_path / "eevee_smoke.py"
-    smoke_script.write_text(
-        "\n".join(
-            [
-                "import sys",
-                "import bpy",
-                f"sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})",
-                "import validate_motion as vm",
-                "scene = bpy.context.scene",
-                "engine = vm._configure_qa_render_engine(scene)",
-                "assert engine == 'BLENDER_EEVEE', engine",
-                "assert scene.eevee.taa_render_samples == vm.STUDIO_EEVEE_TAA_SAMPLES, scene.eevee.taa_render_samples",
-                "scene.eevee.taa_render_samples = 1",
-                "scene.render.resolution_x = vm.STUDIO_MIN_TILE_RES_PX",
-                "scene.render.resolution_y = vm.STUDIO_MIN_TILE_RES_PX",
-                "scene.render.image_settings.file_format = 'PNG'",
-                f"scene.render.filepath = {str(out_png)!r}",
-                "bpy.ops.render.render(write_still=True)",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    clean_env = os.environ.copy()
-    clean_env.pop("BYOMOCAP_RENDER_ENGINE", None)
-    _run_blender(blender_bin, ["--python", str(smoke_script)], env=clean_env)
-    assert out_png.is_file(), f"Expected EEVEE smoke PNG at {out_png}"
-    raw = out_png.read_bytes()
-    assert raw.startswith(b"\x89PNG\r\n\x1a\n") and len(raw) > 100
 
 
 

@@ -435,7 +435,7 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
             "key_frames": [1, 10],
             "OVERALL_HARD_PASS": False,
         }
-        vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, profile=None: (
+        vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, profile=None, **kw: (
             render_profiles.append(profile) or str(tmp_path / "manifest.json")
         )
 
@@ -469,57 +469,95 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
             vm_mod.main()
 
 
-def test_validate_motion_render_engine_resolution_and_configure(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_validate_motion_render_mode_and_quality_cli(tmp_path: Path) -> None:
     arm = _FakeArmature("Hero_Rig")
     fake_bpy = _make_fake_bpy([arm], [], [])
     fake_mathutils = _make_fake_mathutils()
+    expected_profile = cs.RigProfile(name="custom_hero", def_bones={"chest": "DEF-custom_chest"})
     fake_ik = types.ModuleType("ik_core")
+    fake_ik.load_rig_profile = lambda p: expected_profile
+    fake_ik.resolve_armature = lambda p: arm
 
     vm_path = REPO_ROOT / "scripts" / "local" / "validate_motion.py"
-    spec = importlib.util.spec_from_file_location("validate_motion_engine_test_mod", vm_path)
+    spec = importlib.util.spec_from_file_location("validate_motion_quality_test_mod", vm_path)
     assert spec and spec.loader
     vm_mod = importlib.util.module_from_spec(spec)
     with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik}):
         spec.loader.exec_module(vm_mod)
 
-        # Unset, empty, and whitespace default to BLENDER_EEVEE
-        monkeypatch.delenv("BYOMOCAP_RENDER_ENGINE", raising=False)
-        assert vm_mod._resolve_qa_render_engine() == "BLENDER_EEVEE"
+        # Quality validation helper bounds
+        assert vm_mod._resolve_qa_render_quality(480, 12) == (480, 12)
+        assert vm_mod._resolve_qa_render_quality(64, 1) == (64, 1)
+        with pytest.raises(ValueError, match="tile_res"):
+            vm_mod._resolve_qa_render_quality(63, 1)
+        with pytest.raises(ValueError, match="samples"):
+            vm_mod._resolve_qa_render_quality(64, 0)
 
-        monkeypatch.setenv("BYOMOCAP_RENDER_ENGINE", "")
-        assert vm_mod._resolve_qa_render_engine() == "BLENDER_EEVEE"
-
-        monkeypatch.setenv("BYOMOCAP_RENDER_ENGINE", "   ")
-        assert vm_mod._resolve_qa_render_engine() == "BLENDER_EEVEE"
-
-        # Case/whitespace normalization for allowed engines
-        monkeypatch.setenv("BYOMOCAP_RENDER_ENGINE", " blender_workbench ")
-        assert vm_mod._resolve_qa_render_engine() == "BLENDER_WORKBENCH"
-
-        # Unsupported or legacy/speculative engines fail closed with ValueError
-        for bad_val in ("EEVEE", "BLENDER_EEVEE_NEXT", "CYCLES"):
-            monkeypatch.setenv("BYOMOCAP_RENDER_ENGINE", bad_val)
-            with pytest.raises(ValueError, match="Unsupported BYOMOCAP_RENDER_ENGINE"):
-                vm_mod._resolve_qa_render_engine()
-
-        # _configure_qa_render_engine applies EEVEE TAA sample cap only for BLENDER_EEVEE
-        scene_eevee = types.SimpleNamespace(
-            render=types.SimpleNamespace(engine=""),
-            eevee=types.SimpleNamespace(taa_render_samples=999),
+        calls_4v: list[dict] = []
+        calls_sc: list[dict] = []
+        vm_mod.evaluate_action = lambda a, act, **kw: {
+            "action": act,
+            "key_frames": [1, 10],
+            "OVERALL_HARD_PASS": True,
+        }
+        vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, **kw: (
+            calls_4v.append(kw) or str(tmp_path / "m4.json")
         )
-        monkeypatch.delenv("BYOMOCAP_RENDER_ENGINE", raising=False)
-        assert vm_mod._configure_qa_render_engine(scene_eevee) == "BLENDER_EEVEE"
-        assert scene_eevee.render.engine == "BLENDER_EEVEE"
-        assert scene_eevee.eevee.taa_render_samples == vm_mod.STUDIO_EEVEE_TAA_SAMPLES
-
-        scene_wb = types.SimpleNamespace(
-            render=types.SimpleNamespace(engine=""),
-            eevee=types.SimpleNamespace(taa_render_samples=999),
+        vm_mod.render_sourcecam_comparison_sheet = lambda a, act, kf, od, tag, **kw: (
+            calls_sc.append(kw) or {"manifest_path": str(tmp_path / "sc.json"), "sheets": {}}
         )
-        monkeypatch.setenv("BYOMOCAP_RENDER_ENGINE", "BLENDER_WORKBENCH")
-        assert vm_mod._configure_qa_render_engine(scene_wb) == "BLENDER_WORKBENCH"
-        assert scene_wb.render.engine == "BLENDER_WORKBENCH"
-        assert scene_wb.eevee.taa_render_samples == 999
+
+        base_argv = [
+            "blender", "--",
+            "--action", "ok_clip",
+            "--contract", "weapon_2hand",
+            "--rig-profile", str(tmp_path / "hero_prof.json"),
+            "--motion-npz", str(tmp_path / "clip.npz"),
+            "--out-dir", str(tmp_path / "out_q"),
+            "--tag", "tq",
+        ]
+
+        # --render-mode sourcecam skips 4-view and forwards tile-res & render-samples
+        with mock.patch.object(
+            sys, "argv", base_argv + ["--render-mode", "sourcecam", "--tile-res", "128", "--render-samples", "2"]
+        ):
+            vm_mod.main()
+        assert calls_4v == []
+        assert len(calls_sc) == 1
+        assert calls_sc[0]["tile_width"] == 128
+        assert calls_sc[0]["samples"] == 2
+
+        # --render-mode 4view skips SourceCam and forwards tile-res & render-samples
+        calls_4v.clear()
+        calls_sc.clear()
+        with mock.patch.object(
+            sys, "argv", base_argv + ["--render-mode", "4view", "--tile-res", "160", "--render-samples", "3"]
+        ):
+            vm_mod.main()
+        assert len(calls_4v) == 1
+        assert calls_4v[0]["tile_res"] == 160
+        assert calls_4v[0]["samples"] == 3
+        assert calls_sc == []
+
+        # --render-mode none skips both
+        calls_4v.clear()
+        calls_sc.clear()
+        with mock.patch.object(sys, "argv", base_argv + ["--render-mode", "none"]):
+            vm_mod.main()
+        assert calls_4v == [] and calls_sc == []
+
+        # --no-render + explicit --render-mode fails closed with exit code 2
+        with mock.patch.object(
+            sys, "argv", base_argv + ["--no-render", "--render-mode", "sourcecam"]
+        ), pytest.raises(SystemExit) as exc:
+            vm_mod.main()
+        assert exc.value.code == 2
+
+        # Out-of-bounds --tile-res / --render-samples fail closed with exit code 2
+        for bad_flags in (["--tile-res", "32"], ["--render-samples", "0"]):
+            with mock.patch.object(sys, "argv", base_argv + bad_flags), pytest.raises(SystemExit) as exc:
+                vm_mod.main()
+            assert exc.value.code == 2
 
 
 def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:

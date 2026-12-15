@@ -8,8 +8,7 @@ Enforces BOTH:
     peak weapon-tip angular velocity, and forward (-Y) attack reach.
   - Soft Gate (4-View Auto Contact Sheet):
     Renders Front / Side / Top / 3rd-Person GameCam across 4 automatically
-    selected phase frames via headless Blender EEVEE (or BLENDER_WORKBENCH
-    when BYOMOCAP_RENDER_ENGINE=BLENDER_WORKBENCH is set).
+    selected phase frames via headless Blender EEVEE.
 
 Usage:
   blender -b --factory-startup --python-exit-code 1 character.blend --python scripts/local/validate_motion.py -- \
@@ -56,9 +55,10 @@ ACTIVE_WINDOW_PEAK_RATIO = 0.35
 ACTIVE_WINDOW_MIN_ANGVEL_DPS = 30.0
 FOLLOW_THROUGH_FRACTION = 0.88
 
-DEFAULT_QA_RENDER_ENGINE = "BLENDER_EEVEE"
-VALID_QA_RENDER_ENGINES: tuple[str, ...] = ("BLENDER_EEVEE", "BLENDER_WORKBENCH")
+QA_RENDER_ENGINE = "BLENDER_EEVEE"
+QA_RENDER_MODES: tuple[str, ...] = ("all", "4view", "sourcecam", "none")
 STUDIO_EEVEE_TAA_SAMPLES = 12
+STUDIO_MIN_EEVEE_TAA_SAMPLES = 1
 STUDIO_EXPOSURE_EV = 0.25
 STUDIO_TILE_RES_PX = 480
 STUDIO_MIN_TILE_RES_PX = 64
@@ -367,38 +367,44 @@ def evaluate_action(
     return report
 
 
-def _resolve_qa_render_engine() -> str:
-    """Resolve Blender render engine for QA sheets (default EEVEE; override via BYOMOCAP_RENDER_ENGINE for CPU CI)."""
-    raw = os.environ.get("BYOMOCAP_RENDER_ENGINE", "").strip().upper()
-    if not raw:
-        return DEFAULT_QA_RENDER_ENGINE
-    if raw not in VALID_QA_RENDER_ENGINES:
+def _resolve_qa_render_quality(tile_res: int, samples: int) -> tuple[int, int]:
+    """Validate explicit QA tile resolution and EEVEE TAA sample count."""
+    res = int(tile_res)
+    taa = int(samples)
+    if res < STUDIO_MIN_TILE_RES_PX:
         raise ValueError(
-            f"Unsupported BYOMOCAP_RENDER_ENGINE={raw!r}; expected one of {VALID_QA_RENDER_ENGINES}."
+            f"QA tile_res must be >= {STUDIO_MIN_TILE_RES_PX} px, got {res}."
         )
-    return raw
+    if taa < STUDIO_MIN_EEVEE_TAA_SAMPLES:
+        raise ValueError(
+            f"QA render samples must be >= {STUDIO_MIN_EEVEE_TAA_SAMPLES}, got {taa}."
+        )
+    return res, taa
 
 
-def _configure_qa_render_engine(scene) -> str:
-    """Apply the resolved QA render engine to `scene`, setting EEVEE TAA samples only for EEVEE."""
-    render_engine = _resolve_qa_render_engine()
-    scene.render.engine = render_engine
-    if render_engine == DEFAULT_QA_RENDER_ENGINE:
-        scene.eevee.taa_render_samples = STUDIO_EEVEE_TAA_SAMPLES
-    return render_engine
-
-
-def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profile=None):
+def render_4view_contact_sheet(
+    arm,
+    action_name,
+    key_frames,
+    out_dir,
+    tag,
+    profile=None,
+    *,
+    tile_res: int = STUDIO_TILE_RES_PX,
+    samples: int = STUDIO_EEVEE_TAA_SAMPLES,
+):
     """Render 4x4 grid: rows = [Front, Right-Side, Top-Down, Godot-3rd-Person-Behind], cols = 4 key frames."""
+    res, taa = _resolve_qa_render_quality(tile_res, samples)
     scene = bpy.context.scene
-    _configure_qa_render_engine(scene)
+    scene.render.engine = QA_RENDER_ENGINE
+    scene.eevee.taa_render_samples = taa
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.color_mode = 'RGB'
     scene.view_settings.view_transform = 'AgX'
     scene.view_settings.look = 'None'
     scene.view_settings.exposure = STUDIO_EXPOSURE_EV
-    scene.render.resolution_x = STUDIO_TILE_RES_PX
-    scene.render.resolution_y = STUDIO_TILE_RES_PX
+    scene.render.resolution_x = res
+    scene.render.resolution_y = res
     scene.render.pixel_aspect_x = 1.0
     scene.render.pixel_aspect_y = 1.0
 
@@ -649,6 +655,7 @@ def render_sourcecam_comparison_sheet(
     profile: cs.RigProfile | None = None,
     mode: str = "both",
     tile_width: int = STUDIO_TILE_RES_PX,
+    samples: int = STUDIO_EEVEE_TAA_SAMPLES,
 ) -> dict | None:
     """Render matched `SourceCam` Blender view and optional side-by-side / overlay sheets vs. source video.
 
@@ -657,6 +664,7 @@ def render_sourcecam_comparison_sheet(
     """
     if mode not in ("both", "side_by_side", "overlay"):
         raise ValueError(f"source_cam_mode must be 'both', 'side_by_side', or 'overlay', got {mode!r}.")
+    tw, taa = _resolve_qa_render_quality(tile_width, samples)
     motion = mc.load_canonical_motion(motion_npz)
     if not motion.has_camera:
         print(f"[SOURCE-CAM] No virtual camera metadata in {motion_npz}; skipping SourceCam QA.", flush=True)
@@ -703,7 +711,8 @@ def render_sourcecam_comparison_sheet(
     cam_d = None
 
     try:
-        _configure_qa_render_engine(scene)
+        scene.render.engine = QA_RENDER_ENGINE
+        scene.eevee.taa_render_samples = taa
         scene.render.image_settings.file_format = "PNG"
         scene.render.image_settings.color_mode = "RGB"
         scene.view_settings.view_transform = "AgX"
@@ -711,7 +720,6 @@ def render_sourcecam_comparison_sheet(
         scene.view_settings.exposure = STUDIO_EXPOSURE_EV
 
         W, H = motion.cam_wh
-        tw = max(STUDIO_MIN_TILE_RES_PX, int(tile_width))
         th = max(STUDIO_MIN_TILE_RES_PX, int(round(tw * float(H) / float(W)) // 2 * 2))
         scene.render.resolution_x = tw
         scene.render.resolution_y = th
@@ -956,13 +964,39 @@ def main():
         help="Optional yaw_deg override for SourceCam alignment (defaults to Action metadata or 0.0)",
     )
     ap.add_argument("--source-cam-mode", default="both", choices=("both", "side_by_side", "overlay"), help="SourceCam comparison sheet mode")
-    ap.add_argument("--no-render", action="store_true")
+    ap.add_argument(
+        "--render-mode",
+        default="all",
+        choices=QA_RENDER_MODES,
+        help="QA render scope: all (4-view + SourceCam), 4view, sourcecam, or none (default: all)",
+    )
+    ap.add_argument(
+        "--tile-res",
+        type=int,
+        default=STUDIO_TILE_RES_PX,
+        help=f"QA tile width/size in pixels (>= {STUDIO_MIN_TILE_RES_PX}; default: {STUDIO_TILE_RES_PX})",
+    )
+    ap.add_argument(
+        "--render-samples",
+        type=int,
+        default=STUDIO_EEVEE_TAA_SAMPLES,
+        help=f"EEVEE TAA sample count for QA renders (>= {STUDIO_MIN_EEVEE_TAA_SAMPLES}; default: {STUDIO_EEVEE_TAA_SAMPLES})",
+    )
+    ap.add_argument("--no-render", action="store_true", help="Shorthand for --render-mode none")
     ap.add_argument(
         "--no-strict",
         action="store_true",
         help="Exit 0 even if Gate-4 OVERALL_HARD_PASS is False (default: fail closed with exit code 1)",
     )
     args = ap.parse_args(argv)
+    if args.no_render and args.render_mode != "all":
+        ap.error("--no-render cannot be combined with --render-mode.")
+    render_mode = "none" if args.no_render else args.render_mode
+    if render_mode != "none":
+        try:
+            _resolve_qa_render_quality(args.tile_res, args.render_samples)
+        except ValueError as exc:
+            ap.error(str(exc))
 
     registry = strat.create_default_registry(plugins=args.plugin, contract_packs=args.contract_pack)
     profile = base.load_rig_profile(args.rig_profile)
@@ -976,28 +1010,37 @@ def main():
     print("\n=== GATE 4 DUAL-GATE SCORECARD ===", flush=True)
     print(json.dumps(rep, indent=2), flush=True)
 
-    if not args.no_render:
+    if render_mode in ("all", "4view"):
         man_path = render_4view_contact_sheet(
-            arm, args.action, rep["key_frames"], args.out_dir, args.tag, profile=profile
+            arm,
+            args.action,
+            rep["key_frames"],
+            args.out_dir,
+            args.tag,
+            profile=profile,
+            tile_res=args.tile_res,
+            samples=args.render_samples,
         )
         print(f"GATE4_RENDER_MANIFEST={man_path}", flush=True)
-        if args.motion_npz:
-            sc_man = render_sourcecam_comparison_sheet(
-                arm,
-                args.action,
-                rep["key_frames"],
-                args.out_dir,
-                args.tag,
-                motion_npz=args.motion_npz,
-                source_video=args.source_video,
-                yaw_deg=args.yaw_deg,
-                profile=profile,
-                mode=args.source_cam_mode,
-            )
-            if sc_man is not None:
-                print(f"GATE4_SOURCECAM_MANIFEST={sc_man['manifest_path']}", flush=True)
-                for skey, spath in sc_man.get("sheets", {}).items():
-                    print(f"GATE4_SOURCECAM_{skey.upper()}={spath}", flush=True)
+    if render_mode in ("all", "sourcecam") and args.motion_npz:
+        sc_man = render_sourcecam_comparison_sheet(
+            arm,
+            args.action,
+            rep["key_frames"],
+            args.out_dir,
+            args.tag,
+            motion_npz=args.motion_npz,
+            source_video=args.source_video,
+            yaw_deg=args.yaw_deg,
+            profile=profile,
+            mode=args.source_cam_mode,
+            tile_width=args.tile_res,
+            samples=args.render_samples,
+        )
+        if sc_man is not None:
+            print(f"GATE4_SOURCECAM_MANIFEST={sc_man['manifest_path']}", flush=True)
+            for skey, spath in sc_man.get("sheets", {}).items():
+                print(f"GATE4_SOURCECAM_{skey.upper()}={spath}", flush=True)
 
     print(f"GATE4_SCORECARD_JSON={rep_path}", flush=True)
     print(f"GATE4_OVERALL_PASS={rep['OVERALL_HARD_PASS']}", flush=True)

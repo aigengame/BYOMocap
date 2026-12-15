@@ -161,11 +161,7 @@ jobs:
         run: uv sync --locked --group dev
 
       - name: Run headless Blender dual-source integration smoke tests
-        # Use BLENDER_WORKBENCH for the full multi-frame QA suite on CPU-only runners (~466s -> ~53s);
-        # test_headless_eevee_default_render_smoke explicitly unsets BYOMOCAP_RENDER_ENGINE to verify
-        # the default BLENDER_EEVEE + EGL offscreen render path.
         env:
           BYOMOCAP_RUN_BLENDER_TESTS: "1"
-          BYOMOCAP_RENDER_ENGINE: "BLENDER_WORKBENCH"
           BLENDER_BIN: ${{ runner.temp }}/blender-${{ env.BLENDER_VERSION }}-cache/blender
         run: uv run --no-sync pytest -v tests/test_blender_integration.py
