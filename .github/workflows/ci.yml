@@ -163,5 +163,6 @@ jobs:
       - name: Run headless Blender dual-source integration smoke tests
         env:
           BYOMOCAP_RUN_BLENDER_TESTS: "1"
+          BYOMOCAP_RENDER_ENGINE: "BLENDER_WORKBENCH"
           BLENDER_BIN: ${{ runner.temp }}/blender-${{ env.BLENDER_VERSION }}-cache/blender
         run: uv run --no-sync pytest -v tests/test_blender_integration.py

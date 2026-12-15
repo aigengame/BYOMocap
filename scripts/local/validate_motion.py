@@ -55,6 +55,8 @@ ACTIVE_WINDOW_PEAK_RATIO = 0.35
 ACTIVE_WINDOW_MIN_ANGVEL_DPS = 30.0
 FOLLOW_THROUGH_FRACTION = 0.88
 
+DEFAULT_QA_RENDER_ENGINE = "BLENDER_EEVEE"
+VALID_QA_RENDER_ENGINES: tuple[str, ...] = ("BLENDER_EEVEE", "BLENDER_WORKBENCH", "CYCLES")
 STUDIO_EEVEE_TAA_SAMPLES = 12
 STUDIO_EXPOSURE_EV = 0.25
 STUDIO_TILE_RES_PX = 480
@@ -364,11 +366,25 @@ def evaluate_action(
     return report
 
 
+def _resolve_qa_render_engine() -> str:
+    """Resolve Blender render engine for QA sheets (default EEVEE; override via BYOMOCAP_RENDER_ENGINE for CPU CI)."""
+    raw = os.environ.get("BYOMOCAP_RENDER_ENGINE", "").strip().upper()
+    if not raw:
+        return DEFAULT_QA_RENDER_ENGINE
+    if raw not in VALID_QA_RENDER_ENGINES:
+        raise ValueError(
+            f"Unsupported BYOMOCAP_RENDER_ENGINE={raw!r}; expected one of {VALID_QA_RENDER_ENGINES}."
+        )
+    return raw
+
+
 def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profile=None):
     """Render 4x4 grid: rows = [Front, Right-Side, Top-Down, Godot-3rd-Person-Behind], cols = 4 key frames."""
     scene = bpy.context.scene
-    scene.render.engine = 'BLENDER_EEVEE'
-    scene.eevee.taa_render_samples = STUDIO_EEVEE_TAA_SAMPLES
+    render_engine = _resolve_qa_render_engine()
+    scene.render.engine = render_engine
+    if render_engine == "BLENDER_EEVEE":
+        scene.eevee.taa_render_samples = STUDIO_EEVEE_TAA_SAMPLES
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.color_mode = 'RGB'
     scene.view_settings.view_transform = 'AgX'
@@ -680,8 +696,10 @@ def render_sourcecam_comparison_sheet(
     cam_d = None
 
     try:
-        scene.render.engine = "BLENDER_EEVEE"
-        scene.eevee.taa_render_samples = STUDIO_EEVEE_TAA_SAMPLES
+        render_engine = _resolve_qa_render_engine()
+        scene.render.engine = render_engine
+        if render_engine == "BLENDER_EEVEE":
+            scene.eevee.taa_render_samples = STUDIO_EEVEE_TAA_SAMPLES
         scene.render.image_settings.file_format = "PNG"
         scene.render.image_settings.color_mode = "RGB"
         scene.view_settings.view_transform = "AgX"

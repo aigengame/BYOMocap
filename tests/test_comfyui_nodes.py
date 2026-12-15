@@ -242,6 +242,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
 
                 # P0-1: plugin_path forwards one or multiple --plugin flags resolved against REPO_ROOT
                 m_cli.reset_mock()
+                extra_plugin = (od / "extra_plugin.py").resolve()
                 node.run_retarget(
                     fullbody_npz="/tmp/demo_fullbody.npz",
                     rig_profile="configs/examples/rig_profiles/testrig54_staff.example.json",
@@ -251,7 +252,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                     out_dir=str(od),
                     blend_in="AUTO_TEST_RIG",
                     blender_exe="/usr/bin/blender",
-                    plugin_path="scripts/examples/polearm_combat_plugin.py, /tmp/extra_plugin.py",
+                    plugin_path=f"scripts/examples/polearm_combat_plugin.py, {extra_plugin}",
                 )
                 cmd_ret_plugin = m_cli.call_args_list[-1][0][0]
                 plugin_flags = [
@@ -261,7 +262,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 ]
                 self.assertEqual(len(plugin_flags), 2)
                 self.assertTrue(Path(plugin_flags[0]).as_posix().endswith("scripts/examples/polearm_combat_plugin.py"))
-                self.assertEqual(plugin_flags[1], str(Path("/tmp/extra_plugin.py").resolve()))
+                self.assertEqual(plugin_flags[1], str(extra_plugin))
 
     def test_span_sr_node_calls_cli(self):
         with tempfile.TemporaryDirectory() as td:
