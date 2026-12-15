@@ -1426,13 +1426,17 @@ DEFAULT_PLANT_BLEND_FRAMES = 2
 
 BUILTIN_POSTURE_MODIFIERS: tuple[str, ...] = (
     "head_forward_gaze",
-    "overhead_torso_align",
     "weapon_floor_clamp",
+)
+VALID_POSTURE_MODIFIER_PHASES: tuple[str, ...] = (
+    "pre_arm",
+    "pre_weapon_solve",
+    "post_arm",
 )
 SOLVER_SUPPORTED_BUILTIN_MODIFIERS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         "coupled_ik": BUILTIN_POSTURE_MODIFIERS,
-        "fbx": ("head_forward_gaze", "weapon_floor_clamp"),
+        "fbx": BUILTIN_POSTURE_MODIFIERS,
     }
 )
 
@@ -1526,7 +1530,7 @@ LEGACY_ACTION_RECIPE_KEYS: Mapping[str, str] = MappingProxyType(
         "staff_elev_deg": "weapon_elev_deg",
         "stabilize_clavicles": "clavicle_mode ('ik_elevate')",
         "retarget_clavicles": "clavicle_mode ('source_2dof')",
-        "overhead_cleave_align": "posture_modifiers (['overhead_torso_align'])",
+        "overhead_cleave_align": "posture_modifiers (['polearm:overhead_torso_align'] via --plugin scripts/examples/polearm_combat_plugin.py)",
         "head_forward_align": "posture_modifiers (['head_forward_gaze'])",
     }
 )

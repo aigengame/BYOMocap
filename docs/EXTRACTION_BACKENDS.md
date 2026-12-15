@@ -152,7 +152,7 @@ Both backends run on identical pure-3D settings (`use_video_jump=false`, `use_vi
 
 ### 4.3 Leap Slam (1080p, Pure 3D) — Domain 2 & Domain 3 A/B
 
-To keep the comparison strictly apples-to-apples, both backends were evaluated in **pure-3D mode** (`use_video_jump=false`, `use_video_pitch=false`, `plant_both_feet=false`, disabling the external 2D video jump/pitch priors bundled in the FlowHMR showcase `.npz`; `posture_modifiers` retains `overhead_torso_align` for recipe parity, where it is a no-op while `use_video_pitch=false`). Domain 2 raw ankle-Y lift (`floor_span_cm`) is `14.88 cm` (`flowhmr_wilor`) vs `15.16 cm` (`gem_soma`), yielding Domain 3 retargeted 60-frame foot Z peaks of **`0.317 m @ f13`** vs **`0.319 m @ f14`** and zero staff slip (**`0.00 / 0.00 cm`**):
+To keep the comparison strictly apples-to-apples, both backends were evaluated in **pure-3D mode** (`use_video_jump=false`, `use_video_pitch=false`, `plant_both_feet=false`, disabling the external 2D video jump/pitch priors bundled in the FlowHMR showcase `.npz`; `posture_modifiers` retains `polearm:overhead_torso_align` via `scripts/examples/polearm_combat_plugin.py` for recipe parity, where it is a no-op while `use_video_pitch=false`). Domain 2 raw ankle-Y lift (`floor_span_cm`) is `14.88 cm` (`flowhmr_wilor`) vs `15.16 cm` (`gem_soma`), yielding Domain 3 retargeted 60-frame foot Z peaks of **`0.317 m @ f13`** vs **`0.319 m @ f14`** and zero staff slip (**`0.00 / 0.00 cm`**):
 
 | Backend | License Tier | T @ FPS | Floor Drift (cm) | Foot Skate P95 (cm/s) | Body Accel RMS (m/s²) | Hand Valid (L / R) | Infer / Total (s) | Lock R / L (cm) | Max Wrist R / L (°) | Min Chest (cm) | Min Sole (cm) | Gate-4 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

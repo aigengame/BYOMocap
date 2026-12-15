@@ -820,7 +820,7 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
     assert leap_rows[1]["domain3_retargeted_foot_peak_z_m"] == 0.319
     gem_recipes = json.loads((REPO_ROOT / "configs" / "examples" / "thrust_leap_slam_gem_soma.json").read_text(encoding="utf-8"))
     assert len(gem_recipes) == 2
-    assert "overhead_torso_align" in gem_recipes[1]["posture_modifiers"]
+    assert "polearm:overhead_torso_align" in gem_recipes[1]["posture_modifiers"]
     for rec in gem_recipes:
         assert (REPO_ROOT / rec["npz"]).is_file()
 

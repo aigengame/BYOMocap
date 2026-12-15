@@ -860,6 +860,8 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
             str(REPO_ROOT / "configs" / "retarget_policies" / "humanoid_base.json"),
             "--contract-pack",
             str(REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_gate4_contracts.example.json"),
+            "--plugin",
+            str(REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"),
             "--recipe",
             str(REPO_ROOT / "configs" / "examples" / "thrust_leap_slam.json"),
             "--recipe",
@@ -945,7 +947,7 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
 
 
 def test_refactored_slice1_to_slice3_modules_have_zero_bare_magic_numbers() -> None:
-    """AST guard: all 16 refactored production modules must contain zero bare inline magic numbers."""
+    """AST guard: all 17 refactored production & reference plugin modules must contain zero bare inline magic numbers."""
     # Explicit signed trivial set: {0,1,2,3,4,-1,0.0,0.5,1.0,2.0,-1.0} plus tensor-axis `-2` and Gaussian `-0.5`.
     trivial_signed = {0, 1, 2, 3, 4, -1, -2, 0.0, 0.5, -0.5, 1.0, -1.0, 2.0}
     checked_modules = (
@@ -965,6 +967,7 @@ def test_refactored_slice1_to_slice3_modules_have_zero_bare_magic_numbers() -> N
         "scripts/local/retarget_fbx.py",
         "scripts/local/validate_motion.py",
         "scripts/local/validate_config.py",
+        "scripts/examples/polearm_combat_plugin.py",
     )
 
     def _scan_expr(

@@ -443,7 +443,7 @@ def test_carry_weapon_frame_yaw_pitch_roll_orthonormality_and_validation() -> No
 
 
 def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
-    reg = strat.create_default_registry()
+    reg = strat.create_default_registry(plugins=[REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"])
     for ex_ik in ("thrust_leap_slam.json", "thrust_leap_slam_gem_soma.json"):
         showcase = json.loads((REPO_ROOT / "configs" / "examples" / ex_ik).read_text(encoding="utf-8"))
         assert len(showcase) == 2
@@ -629,14 +629,14 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
             registry=reg,
         )
 
-    # Valid coupled_ik recipe with non-functional metadata annotations
+    # Valid coupled_ik recipe with non-functional metadata annotations (core built-ins only)
     ok_ik = strat.validate_action_recipe(
         {
             "action": "staff_thrust",
             "npz": "clip.npz",
             "weapon_strategy": "linear_thrust",
             "clavicle_mode": "ik_elevate",
-            "posture_modifiers": ["overhead_torso_align", "weapon_floor_clamp"],
+            "posture_modifiers": ["head_forward_gaze", "weapon_floor_clamp"],
             "timing_knots": [[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]],
             "notes": "tuning run",
             "status": "production",
@@ -682,13 +682,14 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
             solver="fbx",
             registry=reg,
         )
-    # FBX rejects built-in posture_modifiers unsupported by FBX solver, while accepting timing_knots & metadata
-    with pytest.raises(ValueError, match="not supported by solver='fbx'"):
-        strat.validate_action_recipe(
-            {"fbx": "a.fbx", "posture_modifiers": ["overhead_torso_align"]},
-            solver="fbx",
-            registry=reg,
-        )
+    # Issue #56: overhead_torso_align is no longer a core built-in; fails closed on BOTH solvers without plugin
+    for bad_solver, base_rec in (("coupled_ik", {"action": "a", "npz": "x.npz"}), ("fbx", {"fbx": "a.fbx"})):
+        with pytest.raises(ValueError, match="Unknown posture_modifier='overhead_torso_align'"):
+            strat.validate_action_recipe(
+                {**base_rec, "posture_modifiers": ["overhead_torso_align"]},
+                solver=bad_solver,
+                registry=reg,
+            )
     ok_fbx = strat.validate_action_recipe(
         {
             "fbx": "sweep.fbx",
@@ -881,9 +882,12 @@ def test_clavicle_mode_recipe_validation() -> None:
                 )
 
     # Bundled example recipes validate cleanly with declarative clavicle_mode="ik_elevate" on Leap Slam
+    reg_polearm = strat.create_default_registry(
+        plugins=[REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"]
+    )
     for ex_name in ("thrust_leap_slam.json", "thrust_leap_slam_gem_soma.json"):
         entries = json.loads((REPO_ROOT / "configs" / "examples" / ex_name).read_text(encoding="utf-8"))
-        validated = [strat.validate_action_recipe(e, solver="coupled_ik", registry=reg) for e in entries]
+        validated = [strat.validate_action_recipe(e, solver="coupled_ik", registry=reg_polearm) for e in entries]
         assert validated[0]["clavicle_mode"] == "rig_auto"
         assert validated[1]["clavicle_mode"] == "ik_elevate"
         assert "clavicle_shrug" not in validated[1]["posture_modifiers"]
@@ -1041,10 +1045,80 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
     with pytest.raises(ValueError, match="posture_modifiers"):
         strat.resolve_posture_modifiers({"posture_modifiers": None}, reg, solver="coupled_ik")
 
-    # REV-3: typed recipe instances still fail closed on solver-specific posture_modifiers allowlist
+    # REV-3 / Issue #56: core BUILTIN_POSTURE_MODIFIERS retains only head_forward_gaze & weapon_floor_clamp
+    assert strat.BUILTIN_POSTURE_MODIFIERS == ("head_forward_gaze", "weapon_floor_clamp")
+    assert strat.VALID_POSTURE_MODIFIER_PHASES == ("pre_arm", "pre_weapon_solve", "post_arm")
     fbx_bad_mod = strat.FbxActionRecipe.from_dict({"fbx": "walk.fbx", "posture_modifiers": ["overhead_torso_align"]})
     with pytest.raises(ValueError, match="overhead_torso_align"):
         strat.parse_action_recipe(fbx_bad_mod, solver="fbx", registry=reg)
     cik_bad_mod = strat.CoupledIKRecipe.from_dict({"action": "a", "npz": "a.npz", "posture_modifiers": ["clavicle_shrug"]})
     with pytest.raises(ValueError, match="clavicle_shrug"):
         strat.parse_action_recipe(cik_bad_mod, solver="coupled_ik", registry=reg)
+
+
+def test_pre_weapon_solve_validator_and_polearm_combat_plugin_registration() -> None:
+    """Issue #56: validate_pre_weapon_solve_inputs fails closed; polearm_combat_plugin registers modifier & Gate-4 pack."""
+    valid_solve = {
+        "r_tgt": (0.2, -0.4, 1.3),
+        "sep": 0.30,
+        "sdir": (0.0, -2.0, 0.0),
+        "front_hand": "R",
+        "pole_r": (-0.6, 0.3, -0.7),
+        "pole_l": (0.6, 0.3, -0.7),
+        "pref_r_p": (0.9, 0.0, -0.4),
+        "pref_l_p": None,
+        "s_r_rail": -0.52,
+        "s_l_rail": -0.82,
+    }
+    norm = strat.validate_pre_weapon_solve_inputs(valid_solve, modifier_name="test:mod")
+    assert norm["sep"] == pytest.approx(0.30)
+    assert norm["sdir"] == pytest.approx((0.0, -1.0, 0.0))
+    assert norm["pref_l_p"] is None
+    assert norm["pref_r_p"] is not None
+    assert np.isclose(np.linalg.norm(norm["pref_r_p"]), 1.0)
+
+    for bad_override in (
+        {"sep": 0.0},
+        {"sep": -0.2},
+        {"sep": float("nan")},
+        {"front_hand": "X"},
+        {"r_tgt": (0.0, float("inf"), 1.0)},
+        {"sdir": (0.0, 0.0, 0.0)},
+        {"pole_l": (0.0, 0.0, 0.0)},
+        {"pref_r_p": (0.0, 0.0, 0.0)},
+        {"s_r_rail": True},
+    ):
+        bad = {**valid_solve, **bad_override}
+        with pytest.raises(ValueError, match="test:mod"):
+            strat.validate_pre_weapon_solve_inputs(bad, modifier_name="test:mod")
+    with pytest.raises(ValueError, match="missing required solve key"):
+        strat.validate_pre_weapon_solve_inputs({"sep": 0.3}, modifier_name="test:mod")
+
+    # Standalone reference plugin loads cleanly in pure Python (zero bpy) and registers modifier + combat Gate-4 pack
+    plugin_path = REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"
+    reg = strat.create_default_registry(plugins=[plugin_path])
+    assert "polearm:overhead_torso_align" in reg.list_posture_modifiers()
+    for cname in ("horizontal_sweep", "linear_thrust", "vertical_cleave", "guard_stance"):
+        assert cname in reg.list_gate4_contracts()
+
+    # Bundled Leap Slam recipes validate cleanly against the standalone plugin (zero core privilege)
+    for rec_file in ("thrust_leap_slam.json", "thrust_leap_slam_gem_soma.json"):
+        raw_list = json.loads((REPO_ROOT / "configs" / "examples" / rec_file).read_text(encoding="utf-8"))
+        for rec in raw_list:
+            parsed = strat.parse_action_recipe(
+                rec,
+                solver="coupled_ik",
+                registry=reg,
+                recipe_dir=REPO_ROOT / "configs" / "examples",
+            )
+            assert parsed.action
+    # Plugin modifier is a clean no-op when video_weapon_pitch_deg is None or below threshold
+    mod_fn = reg.get_posture_modifier("polearm:overhead_torso_align")
+    mod_fn(None, {"phase": "pre_arm", "video_weapon_pitch_deg": None, "w_air": 0.0})
+    mod_fn(None, {"phase": "pre_weapon_solve", "video_weapon_pitch_deg": 10.0, "solve": dict(valid_solve)})
+    mod_fn(None, {"phase": "post_arm", "video_weapon_pitch_deg": 90.0})
+
+    # Core retarget_coupled_ik.py must contain zero hardcoded overhead_torso_align branches or OVERHEAD_ constants
+    cik_src = (REPO_ROOT / "scripts" / "local" / "retarget_coupled_ik.py").read_text(encoding="utf-8")
+    assert "overhead_torso_align" not in cik_src
+    assert "OVERHEAD_" not in cik_src

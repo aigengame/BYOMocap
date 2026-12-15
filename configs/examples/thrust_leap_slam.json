@@ -62,7 +62,7 @@
     "airborne_thresh_m": 0.018,
     "plant_both_feet": true,
     "clavicle_mode": "ik_elevate",
-    "posture_modifiers": ["overhead_torso_align", "weapon_floor_clamp"],
+    "posture_modifiers": ["polearm:overhead_torso_align", "weapon_floor_clamp"],
     "gate4_contract": "configs/examples/action_presets/combat_gate4_contracts.example.json#vertical_cleave"
   }
 ]

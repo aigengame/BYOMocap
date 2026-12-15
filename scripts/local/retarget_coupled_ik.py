@@ -49,16 +49,6 @@ SENTINEL_COST = 1e9
 SMOOTHSTEP_COEFF = 3.0
 GROUND_FULL_WEIGHT_EPS = 0.999
 
-OVERHEAD_TORSO_YAW_GAIN = 0.90
-OVERHEAD_HIP_YAW_SHARE = 0.45
-OVERHEAD_SPINE_EXT_DEG = 8.0
-OVERHEAD_SPINE1_YAW_SHARE = 0.25
-OVERHEAD_SPINE2_YAW_SHARE = 0.35
-OVERHEAD_SPINE2_EXT_SHARE = 0.45
-OVERHEAD_SPINE3_YAW_SHARE = 0.40
-OVERHEAD_SPINE3_EXT_SHARE = 0.55
-OVERHEAD_HEAD_YAW_GAIN = 0.92
-OVERHEAD_HEAD_PITCH_DEG = 10.0
 HEAD_NECK_YAW_SHARE = 0.35
 HEAD_SKULL_YAW_SHARE = 0.65
 
@@ -82,23 +72,8 @@ GRIP_VOTE_TWIST_LINEAR_WEIGHT = 0.15
 GRIP_VOTE_TWIST_EXCESS_WEIGHT = 6.0
 
 AIRBORNE_RAMP_HEIGHT_M = 0.10
-OVERHEAD_PITCH_START_DEG = 25.0
-OVERHEAD_PITCH_SPAN_DEG = 75.0
-OVERHEAD_TARGET_HAND_SEP_M = 0.26
-OVERHEAD_PALM_X = 0.92
-OVERHEAD_PALM_Z = -0.38
 CONF_GATE_PALM_MIN_CONF = 0.10
 CONF_GATE_PALM_CONF_SPAN = 0.35
-
-OVERHEAD_MID_MAX_ABOVE_SHOULDER_M = 0.435
-OVERHEAD_MID_MIN_ABOVE_HEAD_M = 0.10
-OVERHEAD_MID_MIN_ABOVE_SHOULDER_M = 0.38
-OVERHEAD_MID_FWD_OFFSET_M = 0.02
-OVERHEAD_REACH_CLAMP_RATIO = 0.88
-OVERHEAD_POLE_X = 0.90
-OVERHEAD_POLE_Y = -0.32
-OVERHEAD_POLE_Z = -0.15
-OVERHEAD_POLE_BLEND_GAIN = 0.65
 
 STAFF_UP_REF_Z_THRESH = 0.92
 FALLBACK_POLE_X = 0.6
@@ -141,43 +116,6 @@ def _bone_fwd_xy(arm, bn_name: str) -> float:
     R_rst = (mw @ db_x.matrix_local).to_3x3()
     f_v = R_cur @ (R_rst.transposed() @ Vector((0.0, -1.0, 0.0)))
     return math.atan2(f_v.x, -f_v.y)
-
-
-def _apply_overhead_torso_align(arm, ov_w: float, w_air: float) -> None:
-    """Square upper torso and gaze smoothly toward sagittal plane (-Y) during overhead arcs."""
-    mw = arm.matrix_world
-    az_ch = _bone_fwd_xy(arm, "DEF-spine.003")
-    dyaw_total = -az_ch * OVERHEAD_TORSO_YAW_GAIN * ov_w
-    h_share = OVERHEAD_HIP_YAW_SHARE * w_air
-    R_hy = Matrix.Rotation(dyaw_total * h_share, 3, "Z")
-    pb_h = arm.pose.bones["CTRL-hips"]
-    cur_hp = (mw @ pb_h.head).copy()
-    cur_hR = (mw @ pb_h.matrix).to_3x3()
-    base.set_pose_bone_world_transform(arm, pb_h, cur_hp, R_hy @ cur_hR)
-    bpy.context.view_layer.update()
-
-    rem_y = dyaw_total * (1.0 - h_share)
-    ext_rad = math.radians(OVERHEAD_SPINE_EXT_DEG * ov_w)
-    for bn_s, wy, wx in (
-        ("CTRL-spine.001", OVERHEAD_SPINE1_YAW_SHARE, 0.0),
-        ("CTRL-spine.002", OVERHEAD_SPINE2_YAW_SHARE, OVERHEAD_SPINE2_EXT_SHARE),
-        ("CTRL-spine.003", OVERHEAD_SPINE3_YAW_SHARE, OVERHEAD_SPINE3_EXT_SHARE),
-    ):
-        pb_s = arm.pose.bones[bn_s]
-        R_cur = (mw @ pb_s.matrix).to_3x3()
-        R_delta = Matrix.Rotation(rem_y * wy, 3, "Z") @ Matrix.Rotation(-ext_rad * wx, 3, "X")
-        base.set_pose_bone_world_rot(arm, pb_s, R_delta @ R_cur)
-        bpy.context.view_layer.update()
-
-    az_hd = _bone_fwd_xy(arm, "DEF-head")
-    dyaw_hd = -az_hd * OVERHEAD_HEAD_YAW_GAIN * ov_w
-    pitch_hd = math.radians(OVERHEAD_HEAD_PITCH_DEG * ov_w)
-    for bn_n, frac in (("CTRL-neck", HEAD_NECK_YAW_SHARE), ("CTRL-head", HEAD_SKULL_YAW_SHARE)):
-        pb_n = arm.pose.bones[bn_n]
-        R_cur = (mw @ pb_n.matrix).to_3x3()
-        R_nd = Matrix.Rotation(dyaw_hd * frac, 3, "Z") @ Matrix.Rotation(pitch_hd * frac, 3, "X")
-        base.set_pose_bone_world_rot(arm, pb_n, R_nd @ R_cur)
-        bpy.context.view_layer.update()
 
 
 def _apply_head_forward_gaze(arm, weight: float = cs.DEFAULT_HEAD_FORWARD_WEIGHT) -> None:
@@ -818,19 +756,25 @@ def retarget_decoupled_action(
         elif jump_lift > EPS_NORM:
             _offset_hips_z(jump_lift)
 
-        # Built-in posture modifiers: overhead_torso_align & head_forward_gaze
-        ov_w = 0.0
-        if "overhead_torso_align" in posture_set and vid_pitch_deg is not None:
-            ov_u = max(0.0, min(1.0, (float(vid_pitch_deg[t]) - OVERHEAD_PITCH_START_DEG) / OVERHEAD_PITCH_SPAN_DEG))
-            ov_w = ov_u * ov_u * (SMOOTHSTEP_COEFF - 2.0 * ov_u)
-            if ov_w > EPS_NORM:
-                _apply_overhead_torso_align(arm, ov_w, w_air)
+        vid_pitch_t = float(vid_pitch_deg[t]) if vid_pitch_deg is not None else None
+        # Built-in generic posture modifier: head_forward_gaze
         if "head_forward_gaze" in posture_set:
             _apply_head_forward_gaze(arm, recipe.head_forward_weight)
 
-        # Custom downstream --plugin posture modifiers (pre-arm)
-        for m_name, m_fn in custom_posture_mods:
-            m_fn(arm, {"frame": t, "total_frames": target_frames, "cfg": cfg_dict, "w_air": w_air, "phase": "pre_arm"})
+        # Custom downstream / reference --plugin posture modifiers (pre-arm)
+        for _m_name, m_fn in custom_posture_mods:
+            m_fn(
+                arm,
+                {
+                    "frame": t,
+                    "total_frames": target_frames,
+                    "cfg": cfg_dict,
+                    "w_air": w_air,
+                    "phase": "pre_arm",
+                    "video_weapon_pitch_deg": vid_pitch_t,
+                    "profile": profile,
+                },
+            )
 
         # Arm & Weapon Solve by arm_mode (with shared clavicle_mode + auto-clavicle protection)
         saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "rig_auto" else []
@@ -966,9 +910,6 @@ def retarget_decoupled_action(
                 sdir = Vector(plan.dirs[t]).normalized()
                 sep = float(plan.seps[t])
 
-                if ov_w > EPS_NORM and "overhead_torso_align" in posture_set:
-                    sep = sep * (1.0 - ov_w) + OVERHEAD_TARGET_HAND_SEP_M * ov_w
-
                 r_tgt = _compute_anchor_from_plan(
                     arm,
                     t,
@@ -994,11 +935,6 @@ def retarget_decoupled_action(
 
                 pref_r_p = Vector(palm_bl[t, 1]).normalized() if palm_bl is not None else None
                 pref_l_p = Vector(palm_bl[t, 0]).normalized() if palm_bl is not None else None
-                if ov_w > EPS_NORM and "overhead_torso_align" in posture_set:
-                    ov_pr = Vector((+OVERHEAD_PALM_X, 0.0, OVERHEAD_PALM_Z)).normalized()
-                    ov_pl = Vector((-OVERHEAD_PALM_X, 0.0, OVERHEAD_PALM_Z)).normalized()
-                    pref_r_p = pref_r_p.lerp(ov_pr, ov_w).normalized() if pref_r_p is not None else ov_pr
-                    pref_l_p = pref_l_p.lerp(ov_pl, ov_w).normalized() if pref_l_p is not None else ov_pl
 
                 p_weight = recipe.resolve_palm_weight(palm_bl is not None, policy=pol)
                 if recipe.conf_gate_palm and h_conf is not None:
@@ -1025,43 +961,69 @@ def retarget_decoupled_action(
                     )
                     base.apply_clavicle_world_targets(arm, clav_rots, clav_ctrl)
 
-                if ov_w > EPS_NORM and "overhead_torso_align" in posture_set:
-                    S_L_live = mw @ arm.pose.bones["DEF-upper_arm.L"].head
-                    S_R_live = mw @ arm.pose.bones["DEF-upper_arm.R"].head
-                    S_mid_live = 0.5 * (S_L_live + S_R_live)
-                    H_top_live = mw @ arm.pose.bones["DEF-head"].tail
-                    arm_len = arm.data.bones["DEF-upper_arm.L"].length + arm.data.bones["DEF-forearm.L"].length
-                    ideal_z = min(
-                        S_mid_live.z + OVERHEAD_MID_MAX_ABOVE_SHOULDER_M,
-                        max(
-                            H_top_live.z + OVERHEAD_MID_MIN_ABOVE_HEAD_M,
-                            S_mid_live.z + OVERHEAD_MID_MIN_ABOVE_SHOULDER_M,
-                        ),
-                    )
-                    ideal_mid = Vector((S_mid_live.x, S_mid_live.y - OVERHEAD_MID_FWD_OFFSET_M, ideal_z))
-                    cur_mid = (r_tgt - sdir * (sep * 0.5)) if front_hand == "R" else (r_tgt + sdir * (sep * 0.5))
-                    blended_mid = cur_mid.lerp(ideal_mid, ov_w)
-
-                    max_r = OVERHEAD_REACH_CLAMP_RATIO * arm_len
-                    for _ in range(3):
-                        rt_chk = blended_mid + sdir * (sep * 0.5) if front_hand == "R" else blended_mid - sdir * (sep * 0.5)
-                        lt_chk = blended_mid - sdir * (sep * 0.5) if front_hand == "R" else blended_mid + sdir * (sep * 0.5)
-                        d_r = (rt_chk - S_R_live).length
-                        d_l = (lt_chk - S_L_live).length
-                        if max(d_r, d_l) <= max_r:
-                            break
-                        scale_in = max_r / max(d_r, d_l)
-                        blended_mid = S_mid_live + (blended_mid - S_mid_live) * scale_in
-
-                    r_tgt = blended_mid + sdir * (sep * 0.5) if front_hand == "R" else blended_mid - sdir * (sep * 0.5)
-                    pole_r = pole_r.lerp(
-                        Vector((-OVERHEAD_POLE_X, OVERHEAD_POLE_Y, OVERHEAD_POLE_Z)).normalized(),
-                        ov_w * OVERHEAD_POLE_BLEND_GAIN,
-                    ).normalized()
-                    pole_l = pole_l.lerp(
-                        Vector((+OVERHEAD_POLE_X, OVERHEAD_POLE_Y, OVERHEAD_POLE_Z)).normalized(),
-                        ov_w * OVERHEAD_POLE_BLEND_GAIN,
-                    ).normalized()
+                if custom_posture_mods:
+                    solve_inputs = {
+                        "r_tgt": r_tgt.copy(),
+                        "sep": sep,
+                        "sdir": sdir.copy(),
+                        "front_hand": front_hand,
+                        "pole_r": pole_r.copy(),
+                        "pole_l": pole_l.copy(),
+                        "pref_r_p": pref_r_p.copy() if pref_r_p is not None else None,
+                        "pref_l_p": pref_l_p.copy() if pref_l_p is not None else None,
+                        "s_r_rail": s_r_rail_t,
+                        "s_l_rail": s_l_rail_t,
+                    }
+                    prev_sep, prev_sr, prev_sl = sep, s_r_rail_t, s_l_rail_t
+                    for m_name, m_fn in custom_posture_mods:
+                        m_fn(
+                            arm,
+                            {
+                                "frame": t,
+                                "total_frames": target_frames,
+                                "cfg": cfg_dict,
+                                "w_air": w_air,
+                                "phase": "pre_weapon_solve",
+                                "video_weapon_pitch_deg": vid_pitch_t,
+                                "profile": profile,
+                                "solve": solve_inputs,
+                            },
+                        )
+                        validated = strat.validate_pre_weapon_solve_inputs(solve_inputs, modifier_name=m_name)
+                        solve_inputs["r_tgt"] = Vector(validated["r_tgt"])
+                        solve_inputs["sep"] = validated["sep"]
+                        solve_inputs["sdir"] = Vector(validated["sdir"])
+                        solve_inputs["pole_r"] = Vector(validated["pole_r"])
+                        solve_inputs["pole_l"] = Vector(validated["pole_l"])
+                        solve_inputs["pref_r_p"] = (
+                            Vector(validated["pref_r_p"]) if validated["pref_r_p"] is not None else None
+                        )
+                        solve_inputs["pref_l_p"] = (
+                            Vector(validated["pref_l_p"]) if validated["pref_l_p"] is not None else None
+                        )
+                        solve_inputs["s_r_rail"] = validated["s_r_rail"]
+                        solve_inputs["s_l_rail"] = validated["s_l_rail"]
+                    r_tgt = solve_inputs["r_tgt"]
+                    sep = solve_inputs["sep"]
+                    sdir = solve_inputs["sdir"]
+                    pole_r = solve_inputs["pole_r"]
+                    pole_l = solve_inputs["pole_l"]
+                    pref_r_p = solve_inputs["pref_r_p"]
+                    pref_l_p = solve_inputs["pref_l_p"]
+                    if (
+                        sep != prev_sep
+                        and solve_inputs["s_r_rail"] == prev_sr
+                        and solve_inputs["s_l_rail"] == prev_sl
+                    ):
+                        if recipe.s_l_rail_fixed is not None:
+                            s_l_rail_t = recipe.s_l_rail_fixed
+                            s_r_rail_t = (s_l_rail_t - sep) if front_hand == "L" else (s_l_rail_t + sep)
+                        else:
+                            s_r_rail_t = s_r_rail
+                            s_l_rail_t = (s_r_rail + sep) if front_hand == "L" else (s_r_rail - sep)
+                    else:
+                        s_r_rail_t = solve_inputs["s_r_rail"]
+                        s_l_rail_t = solve_inputs["s_l_rail"]
 
                 if "weapon_floor_clamp" in posture_set:
                     sdir_np = strat.clamp_weapon_axis_floor_np(
@@ -1124,9 +1086,20 @@ def retarget_decoupled_action(
                     if pb_ix:
                         pb_ix.rotation_euler = (pb_ix.rotation_euler.x * ix_scale, pb_ix.rotation_euler.y, pb_ix.rotation_euler.z)
 
-        # Custom downstream --plugin posture modifiers (post-arm)
-        for m_name, m_fn in custom_posture_mods:
-            m_fn(arm, {"frame": t, "total_frames": target_frames, "cfg": cfg_dict, "w_air": w_air, "phase": "post_arm"})
+        # Custom downstream / reference --plugin posture modifiers (post-arm)
+        for _m_name, m_fn in custom_posture_mods:
+            m_fn(
+                arm,
+                {
+                    "frame": t,
+                    "total_frames": target_frames,
+                    "cfg": cfg_dict,
+                    "w_air": w_air,
+                    "phase": "post_arm",
+                    "video_weapon_pitch_deg": vid_pitch_t,
+                    "profile": profile,
+                },
+            )
 
         bpy.context.view_layer.update()
         base.keyframe_ctrl_bones(arm, ctrl_names, t + 1, solver_state.prev_eul)

@@ -1012,6 +1012,8 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             str(test_rig),
             "--rig-profile",
             str(canonical_profile),
+            "--plugin",
+            str(REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"),
             "--anims-out",
             str(leap_prior_glb),
             "--eval-dir",
@@ -2890,6 +2892,213 @@ print("FBX_CLAV_CHECK_OK=1", flush=True)
     )
     proc_fbx_chk = _run_blender(blender_bin, [str(fbx_out), "--python", str(fbx_check)])
     assert "FBX_CLAV_CHECK_OK=1" in proc_fbx_chk.stdout
+
+
+def test_headless_blender_pre_weapon_solve_and_polearm_combat_plugin(tmp_path: Path) -> None:
+    """Issue #56 E2E: Leap Slam via standalone `polearm_combat_plugin.py` parity + FBX `pre_weapon_solve` hook."""
+    blender_bin = _resolve_blender()
+    rig_profile = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
+    source_profile = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
+    plugin_path = REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"
+    leap_cfg = REPO_ROOT / "configs" / "examples" / "thrust_leap_slam.json"
+
+    test_rig = tmp_path / "rig54_plugin.blend"
+    _run_blender(
+        blender_bin,
+        ["--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--", "--out", str(test_rig)],
+    )
+
+    # 1. Running showcase_leap_slam WITHOUT --plugin must fail closed (polearm:overhead_torso_align unknown)
+    fail_proc = subprocess.run(
+        [
+            blender_bin,
+            "-b",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(leap_cfg),
+            "--action-filter",
+            "showcase_leap_slam",
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile),
+            "--eval-dir",
+            str(tmp_path / "eval_fail"),
+            "--tag",
+            "no_plugin",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert fail_proc.returncode != 0
+    assert "polearm:overhead_torso_align" in (fail_proc.stdout + fail_proc.stderr)
+
+    # 2. Running showcase_leap_slam WITH standalone --plugin matches pre-extraction G1/G3/sole parity
+    eval_leap = tmp_path / "eval_leap"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(leap_cfg),
+            "--action-filter",
+            "showcase_leap_slam",
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile),
+            "--plugin",
+            str(plugin_path),
+            "--eval-dir",
+            str(eval_leap),
+            "--tag",
+            "plugin_leap",
+        ],
+    )
+    sc_leap = json.loads((eval_leap / "plugin_leap_staff_skill_leap_slam_scorecard.json").read_text(encoding="utf-8"))
+    assert sc_leap["G1_gameplay_contract"]["pass"] is True
+    assert sc_leap["G1_gameplay_contract"]["max_active_elev_deg"] == pytest.approx(85.6, abs=0.5)
+    assert sc_leap["G1_gameplay_contract"]["max_tip_forward_m"] == pytest.approx(1.88, abs=0.03)
+    assert sc_leap["G3_weapon_lock"]["pass"] is True
+    assert sc_leap["G3_weapon_lock"]["max_ge_R_cm"] <= 0.1
+    assert sc_leap["G3_weapon_lock"]["max_ge_L_cm"] <= 1.0
+    assert sc_leap["G2_biomechanics"]["min_sole_cm"] >= 0.0
+
+    # 3. Verify generic `pre_weapon_solve` hook on retarget_fbx.py (both valid mutation & fail-closed rejection)
+    synth_script = tmp_path / "make_synth_hook_fbx.py"
+    synth_script.write_text(_SYNTH_MIXAMO_FBX_SCRIPT, encoding="utf-8")
+    synth_fbx = tmp_path / "synth_hook.fbx"
+    _run_blender(blender_bin, ["--python", str(synth_script), "--", str(synth_fbx)])
+    assert synth_fbx.is_file() and synth_fbx.stat().st_size > 0
+    hook_log = tmp_path / "fbx_hook_phases.json"
+    hook_plugin = tmp_path / "fbx_pre_weapon_plugin.py"
+    hook_plugin.write_text(
+        f"""import json
+from pathlib import Path
+import retarget_strategies as strat
+
+_LOG = Path({str(hook_log)!r})
+_PHASES = []
+
+def _nudge_modifier(arm, ctx):
+    phase = ctx["phase"]
+    _PHASES.append(phase)
+    if phase == "pre_weapon_solve":
+        solve = ctx["solve"]
+        solve["sep"] = float(solve["sep"]) + 0.02
+        _LOG.write_text(json.dumps(_PHASES), encoding="utf-8")
+
+def _bad_modifier(arm, ctx):
+    if ctx["phase"] == "pre_weapon_solve":
+        ctx["solve"]["sep"] = -1.0
+
+def register(registry: strat.StrategyRegistry) -> None:
+    registry.register_posture_modifier("test:nudge_sep", _nudge_modifier)
+    registry.register_posture_modifier("test:bad_sep", _bad_modifier)
+""",
+        encoding="utf-8",
+    )
+    fbx_ok_cfg = tmp_path / "fbx_hook_ok.json"
+    fbx_ok_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "action": "fbx_hook_ok",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "wrist_diff",
+                    "finger_mode": "preset",
+                    "target_frames": 8,
+                    "posture_modifiers": ["test:nudge_sep", "weapon_floor_clamp"],
+                    "gate4_contract": "weapon_2hand",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_fbx.py"),
+            "--",
+            "--config",
+            str(fbx_ok_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile),
+            "--source-profile",
+            str(source_profile),
+            "--plugin",
+            str(hook_plugin),
+            "--run-gate4",
+            "--eval-dir",
+            str(tmp_path / "eval_fbx_hook"),
+            "--tag",
+            "fbx_hook",
+        ],
+    )
+    seen_phases = set(json.loads(hook_log.read_text(encoding="utf-8")))
+    assert {"pre_arm", "pre_weapon_solve", "post_arm"} <= seen_phases
+
+    fbx_bad_cfg = tmp_path / "fbx_hook_bad.json"
+    fbx_bad_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "action": "fbx_hook_bad",
+                    "fbx": str(synth_fbx),
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "wrist_diff",
+                    "finger_mode": "preset",
+                    "target_frames": 8,
+                    "posture_modifiers": ["test:bad_sep"],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    bad_hook_proc = subprocess.run(
+        [
+            blender_bin,
+            "-b",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_fbx.py"),
+            "--",
+            "--config",
+            str(fbx_bad_cfg),
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile),
+            "--source-profile",
+            str(source_profile),
+            "--plugin",
+            str(hook_plugin),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert bad_hook_proc.returncode != 0
+    assert "test:bad_sep" in (bad_hook_proc.stdout + bad_hook_proc.stderr)
+
 
 
 

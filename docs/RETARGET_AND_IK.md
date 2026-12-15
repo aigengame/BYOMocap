@@ -207,8 +207,14 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
        )
 
    def my_lean_modifier(arm, ctx: dict) -> None:
-       # Invoked twice per frame with ctx keys:
-       #   {"frame": int, "total_frames": int, "cfg": dict, "w_air": float, "phase": "pre_arm" | "post_arm"}
+       # Invoked across three standard phases with ctx keys:
+       #   {
+       #     "frame": int, "total_frames": int, "cfg": dict, "w_air": float,
+       #     "phase": "pre_arm" | "pre_weapon_solve" | "post_arm",
+       #     "video_weapon_pitch_deg": float | None, "profile": RigProfile,
+       #     # On phase == "pre_weapon_solve" (weapon-2hand only, validated fail-closed):
+       #     "solve": {"r_tgt", "sep", "sdir", "front_hand", "pole_r", "pole_l", "pref_r_p", "pref_l_p", "s_r_rail", "s_l_rail"},
+       #   }
        if ctx["phase"] != "pre_arm":
            return
        # Adjust CTRL-* pose bones in place (e.g., upper-body anticipation lean)
@@ -243,14 +249,14 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | `HumanoidRetargetPolicy` | Generic weapon-agnostic humanoid retargeting & biomechanics baseline (`clavicle`, `denoise`, `foot_contact`, `solver`; locked 1:1 to `configs/retarget_policies/humanoid_base.json` and layered via `--policy`). |
 | `ActionRecipe` | Unified per-clip JSON recipe (`arm_mode`, `clavicle_mode`, `weapon_strategy`, `anchor_mode`, `denoise_mode`, `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`, `gate4_contract`). |
 | `arm_mode` | `fk` · `ik-hand` · `weapon-carry` · `weapon-2hand`. |
-| `clavicle_mode` | Declarative clavicle control across all `arm_mode`s using `<driver>_<mechanism>` grammar (`rig_auto` [default] · `ik_elevate` · `source_2dof`). `ik_elevate` applies 0°–20° 1-DOF elevation from pre-IK hand target height (evaluated prior to `overhead_torso_align` on `weapon-2hand`). Optional `clavicle_gain` (`0.5`), `clavicle_elev_limits_deg` (`[-6, 22]`), and `clavicle_protract_limits_deg` (`[-15, 20]`) are valid only under `source_2dof` (fail closed otherwise); `ik_elevate` and `source_2dof` automatically mute and post-IK counter-compensate `RigProfile["clavicle_auto_bones"]`. |
+| `clavicle_mode` | Declarative clavicle control across all `arm_mode`s using `<driver>_<mechanism>` grammar (`rig_auto` [default] · `ik_elevate` · `source_2dof`). `ik_elevate` applies 0°–20° 1-DOF elevation from pre-IK hand target height (evaluated prior to `pre_weapon_solve` modifiers such as `polearm:overhead_torso_align` on `weapon-2hand`). Optional `clavicle_gain` (`0.5`), `clavicle_elev_limits_deg` (`[-6, 22]`), and `clavicle_protract_limits_deg` (`[-15, 20]`) are valid only under `source_2dof` (fail closed otherwise); `ik_elevate` and `source_2dof` automatically mute and post-IK counter-compensate `RigProfile["clavicle_auto_bones"]`. |
 | `weapon_strategy` | `StrategyRegistry` key for `weapon-2hand` (`wrist_diff`, `planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, or plugin key). |
 | `anchor_mode` | Optional per-recipe JSON override for `arm_mode="weapon-2hand"` (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`; defaults to the selected `weapon_strategy`'s native anchor mode; fails closed if set outside `weapon-2hand`). Both `wrist_r` and `wrist_midpoint` honor optional `plane_z` / `plane_z_blend`. |
 | `denoise_mode` | `StrategyRegistry` temporal filter for canonical motion: `adaptive` (default, `denoise_tau_still_s`, `denoise_tau_fast_s`, `denoise_v_ref_mps`), `fixed` (`smooth_sigma`), or a `--plugin` key (`register_denoise_strategy`). Setting `smooth_sigma` under `adaptive` or `denoise_tau_*`/`denoise_v_ref_mps` under `fixed` fails closed. |
 | `finger_mode` | `retarget` (30-bone source retarget) · `preset` (`Grip_Tight`, `Grip_Slide`, `Grip_ThumbSupport`, `Grip_Open`). |
 | `root_motion` | `in-place` · `root-xy` · `root-xyz` · `hips`. |
 | `foot_ik` | `none` · `ground` · `plant-lock`. |
-| `posture_modifiers` | Composable ordered list (`head_forward_gaze`, `overhead_torso_align`, `weapon_floor_clamp`, or plugin key; legacy `clavicle_shrug` fails closed in favor of `clavicle_mode: "ik_elevate"`). |
+| `posture_modifiers` | Composable ordered list of generic core modifiers (`head_forward_gaze`, `weapon_floor_clamp`) or `--plugin` keys (`pre_arm` / `pre_weapon_solve` / `post_arm`, e.g., `polearm:overhead_torso_align` from [`scripts/examples/polearm_combat_plugin.py`](../scripts/examples/polearm_combat_plugin.py); legacy `clavicle_shrug` fails closed in favor of `clavicle_mode: "ik_elevate"`). |
 | `Gate4Contract` | Core physical contact-topology baselines (`unarmed`, `weapon_carry`, `weapon_2hand`) + external JSON contracts/packs (`--contract-pack`, `<pack.json>#<name>`) + optional per-field overrides. |
 | `StrategyPlugin` | External `.py` module exposing `register(registry)` loaded via `--plugin`. |
 | `FrameSolverState` | Explicit per-action transient continuity state (`prev_palms`, `prev_eul`). |
@@ -266,7 +272,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | `root_motion` | SMPL hips translation (`xy_motion_scale` + optional `use_video_jump`) | `in-place` (default), `root-xy`, `root-xyz`, `hips` |
 | `foot_ik` | Dual-foot grounding (`plant_both_feet` + airborne C1 blend) or opt-in contact-guided per-foot C1 grounding (`use_foot_contact_grounding`, default `false`; `foot_contact_low = 0.25`, `foot_contact_high = 0.65`, unilateral floor-proximity gated over `[0.05 m, 0.11 m]` with `0.015 m` anti-penetration ramp; takes precedence over `plant_both_feet` when `foot_contact_prob` is present and degrades to legacy grounding when absent) | `none`, `ground` (default, optional `plant_both_feet`), `plant-lock` (`use_foot_contact_grounding` / `foot_contact_*` fail closed with `ValueError`) |
 | `timing_knots` | Monotonic `[[u_out, u_src], ...]` piecewise-linear remap over `[f_start, f_end]` | Monotonic `[[u_out, u_src], ...]` piecewise-linear remap over `[src_f0, src_f1]` |
-| `posture_modifiers` | Mode-aware default (`["weapon_floor_clamp"]` on weapon modes, `[]` on unarmed `fk`/`ik-hand`), `head_forward_gaze`, `overhead_torso_align`, + `--plugin` (`pre_arm`/`post_arm`); legacy `clavicle_shrug` fails closed | Mode-aware default (`["weapon_floor_clamp"]` on weapon modes, `[]` on unarmed `fk`/`ik-hand`), `head_forward_gaze`, + `--plugin` (`pre_arm`/`post_arm`); built-in `overhead_torso_align` and legacy `clavicle_shrug` fail closed |
+| `posture_modifiers` | Mode-aware default (`["weapon_floor_clamp"]` on weapon modes, `[]` on unarmed `fk`/`ik-hand`), `head_forward_gaze`, + `--plugin` (`pre_arm` / `pre_weapon_solve` / `post_arm`, e.g. `polearm:overhead_torso_align` via `--plugin scripts/examples/polearm_combat_plugin.py`); legacy `clavicle_shrug` fails closed | Mode-aware default (`["weapon_floor_clamp"]` on weapon modes, `[]` on unarmed `fk`/`ik-hand`), `head_forward_gaze`, + `--plugin` (`pre_arm` / `pre_weapon_solve` / `post_arm`); legacy `clavicle_shrug` fails closed |
 | `gate4_contract` | Mode-aware physical topology baseline (`unarmed` / `weapon_carry` / `weapon_2hand`), external JSON path (`<pack.json>#<name>`), or preset/dict override (`--strict-gate4` aborts pre-export on failure) | Mode-aware physical topology baseline (`unarmed` / `weapon_carry` / `weapon_2hand`), external JSON path (`<pack.json>#<name>`), or preset/dict override when `--run-gate4` or `--strict-gate4` is passed |
 
 > **Pre-Blender Strict `ActionRecipe` Validation (`retarget_strategies.validate_action_recipe`)**: Both retargeters validate every recipe before solving (and downstream `doctor` checks can import `validate_action_recipe(cfg, solver="coupled_ik"|"fbx")` directly without `bpy`). Deprecated legacy keys (`weapon_mode`, `axis_source`, `staff_chest_angle_deg`, `staff_elev_deg`, `stabilize_clavicles`, `retarget_clavicles`, `overhead_cleave_align`, `head_forward_align`), legacy `posture_modifiers: ["clavicle_shrug"]`, unknown typo keys, invalid `timing_knots`, mismatched `clavicle_*` or `denoise_*` tuning keys, and solver-unsupported built-in `posture_modifiers` fail closed with `ValueError`. Non-functional annotation fields (`tag`, `notes`, `status`, `tuning_notes`, `description`, `_meta`, `plugin_params`) are explicitly allowed.

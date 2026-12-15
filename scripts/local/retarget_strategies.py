@@ -62,6 +62,7 @@ from contract_schemas import (
     VALID_FOOT_IK_MODES as VALID_FOOT_IK_MODES,
     VALID_HAND_PRESETS as VALID_HAND_PRESETS,
     VALID_PLAN_ANCHOR_MODES as VALID_PLAN_ANCHOR_MODES,
+    VALID_POSTURE_MODIFIER_PHASES as VALID_POSTURE_MODIFIER_PHASES,
     VALID_RECIPE_ANCHOR_MODES as VALID_RECIPE_ANCHOR_MODES,
     VALID_ROOT_MOTION_MODES as VALID_ROOT_MOTION_MODES,
     VALID_SOLVERS as VALID_SOLVERS,
@@ -810,6 +811,85 @@ def _strategy_parametric_arc(kin: BodyKinematicsInput, cfg: dict, weapon_spec: W
 
 WeaponStrategyFn = Callable[[BodyKinematicsInput, dict, WeaponSpec], WeaponTrajectoryPlan]
 PostureModifierFn = Callable[[Any, dict[str, Any]], Any]
+
+PRE_WEAPON_SOLVE_REQUIRED_KEYS: tuple[str, ...] = (
+    "r_tgt",
+    "sep",
+    "sdir",
+    "front_hand",
+    "pole_r",
+    "pole_l",
+    "pref_r_p",
+    "pref_l_p",
+    "s_r_rail",
+    "s_l_rail",
+)
+
+
+def _validate_vec3_any(val: Any, field_name: str, *, require_nonzero: bool = False, ctx: str = "") -> tuple[float, float, float]:
+    if isinstance(val, (str, bytes, Mapping)):
+        raise ValueError(f"pre_weapon_solve{ctx} field {field_name!r} must be a 3-vector, got {type(val).__name__}")
+    try:
+        items = list(val)
+    except TypeError as exc:
+        raise ValueError(f"pre_weapon_solve{ctx} field {field_name!r} must be a 3-vector, got {type(val).__name__}") from exc
+    if len(items) != 3:
+        raise ValueError(f"pre_weapon_solve{ctx} field {field_name!r} must have 3 components, got {len(items)}")
+    coords: list[float] = []
+    for i, c in enumerate(items):
+        if isinstance(c, bool):
+            raise ValueError(f"pre_weapon_solve{ctx} field {field_name}[{i}] must be numeric, got bool")
+        try:
+            f = float(c)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"pre_weapon_solve{ctx} field {field_name}[{i}] must be finite numeric, got {c!r}") from exc
+        if not math.isfinite(f):
+            raise ValueError(f"pre_weapon_solve{ctx} field {field_name}[{i}] must be finite, got {c!r}")
+        coords.append(f)
+    if require_nonzero:
+        nrm = math.sqrt(coords[0] * coords[0] + coords[1] * coords[1] + coords[2] * coords[2])
+        if nrm <= VEC_NORM_EPS:
+            raise ValueError(f"pre_weapon_solve{ctx} field {field_name!r} must be non-zero, got norm={nrm:.3e}")
+        return (coords[0] / nrm, coords[1] / nrm, coords[2] / nrm)
+    return (coords[0], coords[1], coords[2])
+
+
+def validate_pre_weapon_solve_inputs(
+    solve: Mapping[str, Any],
+    *,
+    modifier_name: str = "",
+) -> dict[str, Any]:
+    """Fail-closed validation of mutable `ctx['solve']` inputs after a `pre_weapon_solve` posture modifier."""
+    ctx = f" after modifier {modifier_name!r}" if modifier_name else ""
+    if not isinstance(solve, Mapping):
+        raise ValueError(f"pre_weapon_solve{ctx} requires a mapping 'solve' dict, got {type(solve).__name__}")
+    missing = [k for k in PRE_WEAPON_SOLVE_REQUIRED_KEYS if k not in solve]
+    if missing:
+        raise ValueError(f"pre_weapon_solve{ctx} missing required solve key(s): {missing}")
+    front_hand = solve["front_hand"]
+    if not isinstance(front_hand, str) or front_hand not in cs.VALID_HAND_SIDES:
+        raise ValueError(f"pre_weapon_solve{ctx} invalid front_hand={front_hand!r}; expected 'L' or 'R'")
+    sep = cs.validate_finite_float(solve["sep"], f"pre_weapon_solve{ctx}.sep", positive=True)
+    s_r_rail = cs.validate_finite_float(solve["s_r_rail"], f"pre_weapon_solve{ctx}.s_r_rail")
+    s_l_rail = cs.validate_finite_float(solve["s_l_rail"], f"pre_weapon_solve{ctx}.s_l_rail")
+    r_tgt = _validate_vec3_any(solve["r_tgt"], "r_tgt", require_nonzero=False, ctx=ctx)
+    sdir = _validate_vec3_any(solve["sdir"], "sdir", require_nonzero=True, ctx=ctx)
+    pole_r = _validate_vec3_any(solve["pole_r"], "pole_r", require_nonzero=True, ctx=ctx)
+    pole_l = _validate_vec3_any(solve["pole_l"], "pole_l", require_nonzero=True, ctx=ctx)
+    pref_r_p = None if solve["pref_r_p"] is None else _validate_vec3_any(solve["pref_r_p"], "pref_r_p", require_nonzero=True, ctx=ctx)
+    pref_l_p = None if solve["pref_l_p"] is None else _validate_vec3_any(solve["pref_l_p"], "pref_l_p", require_nonzero=True, ctx=ctx)
+    return {
+        "r_tgt": r_tgt,
+        "sep": sep,
+        "sdir": sdir,
+        "front_hand": front_hand,
+        "pole_r": pole_r,
+        "pole_l": pole_l,
+        "pref_r_p": pref_r_p,
+        "pref_l_p": pref_l_p,
+        "s_r_rail": s_r_rail,
+        "s_l_rail": s_l_rail,
+    }
 
 
 def validate_weapon_trajectory_plan(

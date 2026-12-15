@@ -1799,7 +1799,18 @@ def retarget_fbx_action(
                     arm, rig_profile, avail_dst, recipe.head_forward_weight, bpy, Vector, Matrix, base
                 )
             for _m_name, m_fn in custom_posture_mods:
-                m_fn(arm, {"frame": t, "total_frames": T, "cfg": cfg_dict, "w_air": 0.0, "phase": "pre_arm"})
+                m_fn(
+                    arm,
+                    {
+                        "frame": t,
+                        "total_frames": T,
+                        "cfg": cfg_dict,
+                        "w_air": 0.0,
+                        "phase": "pre_arm",
+                        "video_weapon_pitch_deg": None,
+                        "profile": rig_profile,
+                    },
+                )
 
             # Arm Mode Solver (with shared clavicle_mode + auto-clavicle protection)
             saved_auto_cons = base.mute_clavicle_auto_bones(arm, clav_auto) if clavicle_mode != "rig_auto" else []
@@ -2252,6 +2263,72 @@ def retarget_fbx_action(
                         )
                         base.apply_clavicle_world_targets(arm, clav_rots, clav_ctrl)
 
+                    pref_r_p = None
+                    pref_l_p = None
+                    if custom_posture_mods:
+                        solve_inputs = {
+                            "r_tgt": r_tgt.copy(),
+                            "sep": sep,
+                            "sdir": sdir.copy(),
+                            "front_hand": front_hand,
+                            "pole_r": pole_r.copy(),
+                            "pole_l": pole_l.copy(),
+                            "pref_r_p": None,
+                            "pref_l_p": None,
+                            "s_r_rail": s_r_t,
+                            "s_l_rail": s_l_t,
+                        }
+                        prev_sep, prev_sr, prev_sl = sep, s_r_t, s_l_t
+                        for m_name, m_fn in custom_posture_mods:
+                            m_fn(
+                                arm,
+                                {
+                                    "frame": t,
+                                    "total_frames": T,
+                                    "cfg": cfg_dict,
+                                    "w_air": 0.0,
+                                    "phase": "pre_weapon_solve",
+                                    "video_weapon_pitch_deg": None,
+                                    "profile": rig_profile,
+                                    "solve": solve_inputs,
+                                },
+                            )
+                            validated = strat.validate_pre_weapon_solve_inputs(solve_inputs, modifier_name=m_name)
+                            solve_inputs["r_tgt"] = Vector(validated["r_tgt"])
+                            solve_inputs["sep"] = validated["sep"]
+                            solve_inputs["sdir"] = Vector(validated["sdir"])
+                            solve_inputs["pole_r"] = Vector(validated["pole_r"])
+                            solve_inputs["pole_l"] = Vector(validated["pole_l"])
+                            solve_inputs["pref_r_p"] = (
+                                Vector(validated["pref_r_p"]) if validated["pref_r_p"] is not None else None
+                            )
+                            solve_inputs["pref_l_p"] = (
+                                Vector(validated["pref_l_p"]) if validated["pref_l_p"] is not None else None
+                            )
+                            solve_inputs["s_r_rail"] = validated["s_r_rail"]
+                            solve_inputs["s_l_rail"] = validated["s_l_rail"]
+                        r_tgt = solve_inputs["r_tgt"]
+                        sep = solve_inputs["sep"]
+                        sdir = solve_inputs["sdir"]
+                        pole_r = solve_inputs["pole_r"]
+                        pole_l = solve_inputs["pole_l"]
+                        pref_r_p = solve_inputs["pref_r_p"]
+                        pref_l_p = solve_inputs["pref_l_p"]
+                        if (
+                            sep != prev_sep
+                            and solve_inputs["s_r_rail"] == prev_sr
+                            and solve_inputs["s_l_rail"] == prev_sl
+                        ):
+                            if recipe.s_l_rail_fixed is not None:
+                                s_l_t = recipe.s_l_rail_fixed
+                                s_r_t = (s_l_t - sep) if front_hand == "L" else (s_l_t + sep)
+                            else:
+                                s_r_t = s_r_rail
+                                s_l_t = (s_r_rail + sep) if front_hand == "L" else (s_r_rail - sep)
+                        else:
+                            s_r_t = solve_inputs["s_r_rail"]
+                            s_l_t = solve_inputs["s_l_rail"]
+
                     if "weapon_floor_clamp" in posture_set:
                         sdir_np = strat.clamp_weapon_axis_floor_np(
                             np.array([r_tgt.x, r_tgt.y, r_tgt.z]),
@@ -2276,6 +2353,8 @@ def retarget_fbx_action(
                         r_grip_sign=r_gs,
                         l_grip_sign=l_gs,
                         prev_palms=solver_state.prev_palms,
+                        pref_r_palm=pref_r_p,
+                        pref_l_palm=pref_l_p,
                         palm_weight=pol.solver.palm_weight_no_obs,
                         tw_free_deg=pol.solver.tw_free_deg_no_obs,
                         max_swivel_deg=TWO_HAND_MAX_SWIVEL_DEG,
@@ -2309,7 +2388,18 @@ def retarget_fbx_action(
 
             # Custom downstream --plugin posture modifiers (post-arm)
             for _m_name, m_fn in custom_posture_mods:
-                m_fn(arm, {"frame": t, "total_frames": T, "cfg": cfg_dict, "w_air": 0.0, "phase": "post_arm"})
+                m_fn(
+                    arm,
+                    {
+                        "frame": t,
+                        "total_frames": T,
+                        "cfg": cfg_dict,
+                        "w_air": 0.0,
+                        "phase": "post_arm",
+                        "video_weapon_pitch_deg": None,
+                        "profile": rig_profile,
+                    },
+                )
 
             bpy.context.view_layer.update()
             base.keyframe_ctrl_bones(arm, ctrl_names, t + 1, solver_state.prev_eul)
