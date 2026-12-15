@@ -267,6 +267,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
     fake_ik.export_decoupled_gltf_files = lambda a, d, profile=None: decoupled_exported.append(d)
 
     fake_vm = types.ModuleType("validate_motion")
+    fake_vm.QA_ACTIVE_RENDER_MODES = ("all", "4view", "sourcecam")
     fake_vm.evaluate_action = lambda a, name, **kw: {"action": name, "key_frames": []}
 
     cfg_path = tmp_path / "cfg.json"
@@ -435,7 +436,7 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
             "key_frames": [1, 10],
             "OVERALL_HARD_PASS": False,
         }
-        vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, profile=None: (
+        vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, profile=None, **kw: (
             render_profiles.append(profile) or str(tmp_path / "manifest.json")
         )
 
@@ -467,6 +468,228 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
         argv_nostrict = argv_strict + ["--no-strict", "--no-render"]
         with mock.patch.object(sys, "argv", argv_nostrict):
             vm_mod.main()
+
+
+def test_validate_motion_render_mode_and_quality_cli(tmp_path: Path) -> None:
+    arm = _FakeArmature("Hero_Rig")
+    fake_bpy = _make_fake_bpy([arm], [], [])
+    fake_mathutils = _make_fake_mathutils()
+    expected_profile = cs.RigProfile(name="custom_hero", def_bones={"chest": "DEF-custom_chest"})
+    fake_ik = types.ModuleType("ik_core")
+    fake_ik.load_rig_profile = lambda p: expected_profile
+    fake_ik.resolve_armature = lambda p: arm
+
+    vm_path = REPO_ROOT / "scripts" / "local" / "validate_motion.py"
+    spec = importlib.util.spec_from_file_location("validate_motion_quality_test_mod", vm_path)
+    assert spec and spec.loader
+    vm_mod = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik}):
+        spec.loader.exec_module(vm_mod)
+
+        # Quality validation helper bounds (including bool rejection)
+        assert vm_mod.resolve_qa_render_quality(480, 12) == (480, 12)
+        assert vm_mod.resolve_qa_render_quality(64, 1) == (64, 1)
+        with pytest.raises(ValueError, match="tile resolution"):
+            vm_mod.resolve_qa_render_quality(63, 1)
+        with pytest.raises(ValueError, match="tile resolution"):
+            vm_mod.resolve_qa_render_quality(True, 1)
+        with pytest.raises(ValueError, match="samples"):
+            vm_mod.resolve_qa_render_quality(64, 0)
+        with pytest.raises(ValueError, match="samples"):
+            vm_mod.resolve_qa_render_quality(64, False)
+
+        calls_4v: list[dict] = []
+        calls_sc: list[dict] = []
+        vm_mod.evaluate_action = lambda a, act, **kw: {
+            "action": act,
+            "key_frames": [1, 10],
+            "OVERALL_HARD_PASS": True,
+        }
+        vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, **kw: (
+            calls_4v.append(kw) or str(tmp_path / "m4.json")
+        )
+        vm_mod.render_sourcecam_comparison_sheet = lambda a, act, kf, od, tag, **kw: (
+            calls_sc.append(kw) or {"manifest_path": str(tmp_path / "sc.json"), "sheets": {}}
+        )
+
+        base_argv = [
+            "blender", "--",
+            "--action", "ok_clip",
+            "--contract", "weapon_2hand",
+            "--rig-profile", str(tmp_path / "hero_prof.json"),
+            "--motion-npz", str(tmp_path / "clip.npz"),
+            "--out-dir", str(tmp_path / "out_q"),
+            "--tag", "tq",
+        ]
+
+        # --render-mode sourcecam skips 4-view and forwards tile-res & render-samples
+        with mock.patch.object(
+            sys, "argv", base_argv + ["--render-mode", "sourcecam", "--tile-res", "128", "--render-samples", "2"]
+        ):
+            vm_mod.main()
+        assert calls_4v == []
+        assert len(calls_sc) == 1
+        assert calls_sc[0]["tile_width"] == 128
+        assert calls_sc[0]["samples"] == 2
+
+        # --render-mode 4view skips SourceCam and forwards tile-res & render-samples
+        calls_4v.clear()
+        calls_sc.clear()
+        with mock.patch.object(
+            sys, "argv", base_argv + ["--render-mode", "4view", "--tile-res", "160", "--render-samples", "3"]
+        ):
+            vm_mod.main()
+        assert len(calls_4v) == 1
+        assert calls_4v[0]["tile_res"] == 160
+        assert calls_4v[0]["samples"] == 3
+        assert calls_sc == []
+
+        # --render-mode none skips both
+        calls_4v.clear()
+        calls_sc.clear()
+        with mock.patch.object(sys, "argv", base_argv + ["--render-mode", "none"]):
+            vm_mod.main()
+        assert calls_4v == [] and calls_sc == []
+
+        # --no-render + ANY explicit --render-mode (including "all") fails closed with exit code 2
+        for explicit_mode in ("all", "sourcecam"):
+            with mock.patch.object(
+                sys, "argv", base_argv + ["--no-render", "--render-mode", explicit_mode]
+            ), pytest.raises(SystemExit) as exc:
+                vm_mod.main()
+            assert exc.value.code == 2
+
+        # --render-mode sourcecam without --motion-npz fails closed with exit code 2
+        argv_no_npz = [
+            "blender", "--",
+            "--action", "ok_clip",
+            "--contract", "weapon_2hand",
+            "--rig-profile", str(tmp_path / "hero_prof.json"),
+            "--out-dir", str(tmp_path / "out_q"),
+            "--tag", "tq",
+            "--render-mode", "sourcecam",
+        ]
+        with mock.patch.object(sys, "argv", argv_no_npz), pytest.raises(SystemExit) as exc:
+            vm_mod.main()
+        assert exc.value.code == 2
+
+        # Out-of-bounds --tile-res / --render-samples fail closed even under --render-mode none
+        for bad_flags in (["--tile-res", "32"], ["--render-samples", "0"], ["--render-mode", "none", "--tile-res", "0"]):
+            with mock.patch.object(sys, "argv", base_argv + bad_flags), pytest.raises(SystemExit) as exc:
+                vm_mod.main()
+            assert exc.value.code == 2
+
+
+def test_retarget_cli_render_mode_and_quality_flags(tmp_path: Path) -> None:
+    arm = _FakeArmature("Hero_Rig")
+    body = _FakeMesh("Hero_Body")
+    fake_bpy = _make_fake_bpy([arm, body], [], [], [])
+
+    class _FakeAction:
+        def __init__(self, name: str):
+            self.name = name
+
+        def get(self, _k: str, default=None):
+            return default
+
+    class _FakeActions:
+        def __iter__(self):
+            return iter([_FakeAction("staff_light_thrust")])
+
+        def __getitem__(self, k: str):
+            return _FakeAction(k)
+
+    fake_bpy.data.actions = _FakeActions()
+    fake_mathutils = _make_fake_mathutils()
+
+    fake_ik = types.ModuleType("ik_core")
+    fake_ik.load_rig_profile = lambda p: cs.RigProfile(character_mesh_prefix="Hero_")
+    fake_ik.resolve_armature = lambda p: arm
+    fake_ik.measure_curled_grip_data = lambda a, s, **kw: {}
+    fake_ik.measure_rest_sole_offsets = lambda a, f, **kw: {}
+    fake_ik.compute_rest_alignment = lambda a, **kw: None
+    fake_ik.push_all_actions_to_nla = lambda a, acts: None
+
+    # Load real validate_motion quality helper and constants so SSOT is tested end-to-end
+    vm_path = REPO_ROOT / "scripts" / "local" / "validate_motion.py"
+    vm_spec = importlib.util.spec_from_file_location("vm_for_retarget_render_test", vm_path)
+    assert vm_spec and vm_spec.loader
+    real_vm = importlib.util.module_from_spec(vm_spec)
+
+    calls_4v: list[dict] = []
+    calls_sc: list[dict] = []
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps([{"action": "staff_light_thrust", "npz": "dummy.npz"}]), encoding="utf-8")
+    prof_arg = str(tmp_path / "hero_prof.json")
+
+    rt_spec = importlib.util.spec_from_file_location("retarget_render_cli_test_mod", RETARGET_PATH)
+    assert rt_spec and rt_spec.loader
+    mod = importlib.util.module_from_spec(rt_spec)
+
+    with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik}):
+        vm_spec.loader.exec_module(real_vm)
+        real_vm.evaluate_action = lambda a, name, **kw: {"action": name, "key_frames": [1, 10], "OVERALL_HARD_PASS": True}
+        real_vm.render_4view_contact_sheet = lambda a, act, kf, od, tag, **kw: (
+            calls_4v.append(kw) or str(tmp_path / "m4.json")
+        )
+        real_vm.render_sourcecam_comparison_sheet = lambda a, act, kf, od, tag, **kw: (
+            calls_sc.append(kw) or {"manifest_path": str(tmp_path / "sc.json"), "sheets": {}}
+        )
+        with mock.patch.dict(sys.modules, {"validate_motion": real_vm}):
+            rt_spec.loader.exec_module(mod)
+            mod.retarget_decoupled_action = lambda *a, **kw: _FakeAction("staff_light_thrust")
+
+            base_argv = [
+                "blender", "--",
+                "--config", str(cfg_path),
+                "--blend-in", str(tmp_path / "rig.blend"),
+                "--rig-profile", prof_arg,
+                "--eval-dir", str(tmp_path / "eval_rt"),
+            ]
+
+            # 1. Render flags without --render fail closed with exit code 2
+            for stray in (
+                ["--render-mode", "4view"],
+                ["--tile-res", "128"],
+                ["--tile-res", "0"],
+                ["--render-samples", "1"],
+                ["--render-samples", "-1"],
+            ):
+                with mock.patch.object(sys, "argv", base_argv + stray), pytest.raises(SystemExit) as exc:
+                    mod.main()
+                assert exc.value.code == 2
+
+            # 2. Invalid quality bounds with --render fail closed with exit code 2
+            for bad in (["--render", "--tile-res", "32"], ["--render", "--render-samples", "0"]):
+                with mock.patch.object(sys, "argv", base_argv + bad), pytest.raises(SystemExit) as exc:
+                    mod.main()
+                assert exc.value.code == 2
+
+            # 3. --render default dispatches both 4view and sourcecam at SSOT defaults (480, 12)
+            with mock.patch.object(sys, "argv", base_argv + ["--render"]):
+                mod.main()
+            assert len(calls_4v) == 1 and calls_4v[0]["tile_res"] == 480 and calls_4v[0]["samples"] == 12
+            assert len(calls_sc) == 1 and calls_sc[0]["tile_width"] == 480 and calls_sc[0]["samples"] == 12
+
+            # 4. --render --render-mode 4view dispatches only 4-view with forwarded quality
+            calls_4v.clear()
+            calls_sc.clear()
+            with mock.patch.object(
+                sys, "argv", base_argv + ["--render", "--render-mode", "4view", "--tile-res", "160", "--render-samples", "2"]
+            ):
+                mod.main()
+            assert len(calls_4v) == 1 and calls_4v[0]["tile_res"] == 160 and calls_4v[0]["samples"] == 2
+            assert calls_sc == []
+
+            # 5. --render --render-mode sourcecam dispatches only SourceCam with forwarded quality
+            calls_4v.clear()
+            calls_sc.clear()
+            with mock.patch.object(
+                sys, "argv", base_argv + ["--render", "--render-mode", "sourcecam", "--tile-res", "128", "--render-samples", "1"]
+            ):
+                mod.main()
+            assert calls_4v == []
+            assert len(calls_sc) == 1 and calls_sc[0]["tile_width"] == 128 and calls_sc[0]["samples"] == 1
 
 
 def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:

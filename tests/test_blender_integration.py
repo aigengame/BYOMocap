@@ -1278,6 +1278,12 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
             str(sc_blend),
             "--save",
             "--render",
+            "--render-mode",
+            "all",
+            "--tile-res",
+            "128",
+            "--render-samples",
+            "1",
             "--source-video",
             str(thrust_video),
             "--eval-dir",
@@ -1287,6 +1293,13 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
         ],
     )
     assert sc_blend.is_file()
+    rt_4v_manifest = eval_sc / "ci_sc_ci_sc_thrust_manifest.json"
+    assert rt_4v_manifest.is_file(), "retarget_coupled_ik.py --render --render-mode all must emit 4-view manifest"
+    rt_4v = json.loads(rt_4v_manifest.read_text(encoding="utf-8"))
+    assert len(rt_4v["tiles"]) == 16
+    for tile in rt_4v["tiles"]:
+        tile_path = eval_sc / tile["file"]
+        assert tile_path.is_file() and tile_path.stat().st_size > 0, f"Missing 4-view EEVEE tile: {tile_path}"
     rt_sc_manifest = eval_sc / "ci_sc_ci_sc_thrust_SourceCam_manifest.json"
     assert rt_sc_manifest.is_file(), "retarget_coupled_ik.py --render --source-video must emit SourceCam manifest"
     rt_man = json.loads(rt_sc_manifest.read_text(encoding="utf-8"))
@@ -1299,8 +1312,10 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
     # Unconditional comparison-sheet verification (native Blender VSE decode requires zero external ffmpeg)
     assert "side_by_side" in rt_man["sheets"] and "overlay" in rt_man["sheets"]
     tw, th = rt_man["resolution"]
+    assert tw == 128, f"Expected --tile-res 128 on SourceCam sheet, got {tw}"
     sbs_path = Path(rt_man["sheets"]["side_by_side"])
     ov_path = Path(rt_man["sheets"]["overlay"])
+    first_4v_tile = eval_sc / rt_4v["tiles"][0]["file"]
     assert sbs_path.is_file() and sbs_path.stat().st_size > 0
     assert ov_path.is_file() and ov_path.stat().st_size > 0
 
@@ -1311,6 +1326,8 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
 import bpy
 assert "G4_SourceCam" not in bpy.data.objects, "G4_SourceCam object leaked into saved .blend"
 assert not any(c.name.startswith("G4_SourceCam") for c in bpy.data.cameras), "G4_SourceCam camera datablock leaked"
+im_4v = bpy.data.images.load({str(first_4v_tile)!r}, check_existing=False)
+assert list(im_4v.size) == [128, 128], f"Unexpected 4-view tile size {{list(im_4v.size)}}"
 im_sbs = bpy.data.images.load({str(sbs_path)!r}, check_existing=False)
 im_ov = bpy.data.images.load({str(ov_path)!r}, check_existing=False)
 assert list(im_sbs.size) == [{4 * tw}, {2 * th}], f"Unexpected side_by_side size {{list(im_sbs.size)}}"
@@ -1345,13 +1362,23 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
             str(val_out),
             "--tag",
             "sc_with_cam",
+            "--render-mode",
+            "sourcecam",
+            "--tile-res",
+            "128",
+            "--render-samples",
+            "1",
             "--no-strict",
         ],
+    )
+    assert not (val_out / "sc_with_cam_ci_sc_thrust_manifest.json").exists(), (
+        "--render-mode sourcecam must not render 4-view contact sheets"
     )
     sc_manifest_path = val_out / "sc_with_cam_ci_sc_thrust_SourceCam_manifest.json"
     assert sc_manifest_path.is_file(), "Expected SourceCam manifest JSON when camera metadata is present"
     sc_man = json.loads(sc_manifest_path.read_text(encoding="utf-8"))
     assert len(sc_man["render_tiles"]) == 4
+    assert sc_man["resolution"][0] == 128, f"Expected --tile-res 128 on standalone SourceCam sheet, got {sc_man['resolution']}"
     assert sc_man["camera_pose"]["yaw_deg"] == pytest.approx(rt_man["camera_pose"]["yaw_deg"], abs=1e-4)
     assert sc_man["video_frame_indices"] == rt_man["video_frame_indices"]
     assert "side_by_side" in sc_man["sheets"] and "overlay" in sc_man["sheets"]
@@ -1381,9 +1408,12 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
             str(val_nocam),
             "--tag",
             "sc_no_cam",
+            "--render-mode",
+            "sourcecam",
             "--no-strict",
         ],
     )
+    assert not (val_nocam / "sc_no_cam_ci_sc_thrust_manifest.json").exists()
     assert not (val_nocam / "sc_no_cam_ci_sc_thrust_SourceCam_manifest.json").exists()
 
     # 10. Native Foot-Contact-Guided Grounding (Issue #36 Slice 4):
@@ -3344,9 +3374,5 @@ def register(registry: strat.StrategyRegistry) -> None:
     )
     assert bad_hook_proc.returncode != 0
     assert "test:bad_sep" in (bad_hook_proc.stdout + bad_hook_proc.stderr)
-
-
-
-
 
 
