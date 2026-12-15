@@ -152,10 +152,16 @@ def test_build_fbx_sample_times_resamples_30fps_to_60fps_cleanly() -> None:
         with pytest.raises(ValueError, match="timing_knots"):
             rfbx.build_fbx_sample_times(1.0, 31.0, src_fps=30.0, fps_out=60.0, target_frames=20, timing_knots=bad_knots)
 
-    # CLI parser exposes --strict-gate4
+    # CLI parser exposes --strict-gate4 and requires --rig-profile
     ap = rfbx.build_arg_parser()
-    parsed = ap.parse_args(["--blend-in", "a.blend", "--fbx", "clip.fbx", "--strict-gate4"])
+    with pytest.raises(SystemExit) as exc:
+        ap.parse_args(["--blend-in", "a.blend", "--fbx", "clip.fbx", "--strict-gate4"])
+    assert exc.value.code == 2
+    parsed = ap.parse_args(
+        ["--blend-in", "a.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--strict-gate4"]
+    )
     assert parsed.strict_gate4 is True
+    assert parsed.rig_profile == "prof.json"
 
 
 def test_compute_root_motion_split_invariants() -> None:
@@ -308,7 +314,13 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
 
     # Single-FBX CLI --arm-mode weapon-2hand preserves mode-aware l_preset=Grip_ThumbSupport
     args_w2h = ap.parse_args(
-        ["--blend-in", "rig.blend", "--fbx", "slash.fbx", "--arm-mode", "weapon-2hand", "--finger-mode", "preset"]
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "prof.json",
+            "--fbx", "slash.fbx",
+            "--arm-mode", "weapon-2hand",
+            "--finger-mode", "preset",
+        ]
     )
     cfgs_w2h = rfbx._load_clip_configs_from_args(args_w2h, ap)
     assert cfgs_w2h[0]["r_preset"] == "Grip_Tight"
@@ -318,6 +330,7 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
     args_wc = ap.parse_args(
         [
             "--blend-in", "rig.blend",
+            "--rig-profile", "prof.json",
             "--fbx", "run.fbx",
             "--arm-mode", "weapon-carry",
             "--carry-hand", "R",
@@ -348,7 +361,9 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
         ),
         encoding="utf-8",
     )
-    args_flt = ap.parse_args(["--blend-in", "rig.blend", "--config", str(cfg_file), "--action-filter", "loco"])
+    args_flt = ap.parse_args(
+        ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--config", str(cfg_file), "--action-filter", "loco"]
+    )
     cfgs_flt = rfbx._load_clip_configs_from_args(args_flt, ap)
     assert len(cfgs_flt) == 1
     assert cfgs_flt[0]["action"] == "walk_a"
@@ -356,7 +371,12 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
 
     # Mixed fps_out in a single batch GLB export is rejected cleanly
     args_mixed_fps = ap.parse_args(
-        ["--blend-in", "rig.blend", "--config", str(cfg_file), "--anims-out", str(tmp_path / "out.glb")]
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "prof.json",
+            "--config", str(cfg_file),
+            "--anims-out", str(tmp_path / "out.glb"),
+        ]
     )
     with pytest.raises(SystemExit) as exc:
         rfbx._load_clip_configs_from_args(args_mixed_fps, ap)
@@ -366,13 +386,15 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
 def test_cli_mutual_exclusivity_rejects_bad_combinations(tmp_path: Path) -> None:
     ap = rfbx.build_arg_parser()
     # Neither --config nor --fbx
-    args_none = ap.parse_args(["--blend-in", "rig.blend"])
+    args_none = ap.parse_args(["--blend-in", "rig.blend", "--rig-profile", "prof.json"])
     with pytest.raises(SystemExit) as exc:
         rfbx._load_clip_configs_from_args(args_none, ap)
     assert exc.value.code == 2
 
     # Both --config and --fbx
-    args_both = ap.parse_args(["--blend-in", "rig.blend", "--fbx", "a.fbx", "--config", "c.json"])
+    args_both = ap.parse_args(
+        ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--fbx", "a.fbx", "--config", "c.json"]
+    )
     with pytest.raises(SystemExit) as exc:
         rfbx._load_clip_configs_from_args(args_both, ap)
     assert exc.value.code == 2
@@ -382,6 +404,8 @@ def test_cli_mutual_exclusivity_rejects_bad_combinations(tmp_path: Path) -> None
         [
             "--blend-in",
             "rig.blend",
+            "--rig-profile",
+            "prof.json",
             "--fbx",
             "a.fbx",
             "--anims-out",
@@ -398,19 +422,25 @@ def test_cli_mutual_exclusivity_rejects_bad_combinations(tmp_path: Path) -> None
 def test_cli_clavicle_mode_replaces_legacy_retarget_clavicles() -> None:
     ap = rfbx.build_arg_parser()
     for mode in ("rig_auto", "ik_elevate", "source_2dof"):
-        args = ap.parse_args(["--blend-in", "rig.blend", "--fbx", "clip.fbx", "--clavicle-mode", mode])
+        args = ap.parse_args(
+            ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--clavicle-mode", mode]
+        )
         cfgs = rfbx._load_clip_configs_from_args(args, ap)
         assert cfgs[0]["clavicle_mode"] == mode
 
     # Removed pre-v1.0 enum names fail closed in CLI parser
     for old_mode in ("auto_rig", "shrug"):
         with pytest.raises(SystemExit) as exc:
-            ap.parse_args(["--blend-in", "rig.blend", "--fbx", "clip.fbx", "--clavicle-mode", old_mode])
+            ap.parse_args(
+                ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--clavicle-mode", old_mode]
+            )
         assert exc.value.code == 2
 
     # Legacy CLI flag --retarget-clavicles is removed pre-v1.0
     with pytest.raises(SystemExit) as exc:
-        ap.parse_args(["--blend-in", "rig.blend", "--fbx", "clip.fbx", "--retarget-clavicles"])
+        ap.parse_args(
+            ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--retarget-clavicles"]
+        )
     assert exc.value.code == 2
 
     # Legacy JSON keys fail closed in validate_clip_config

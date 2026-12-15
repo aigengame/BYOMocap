@@ -10,8 +10,13 @@ from unittest import mock
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-IK_CORE_PATH = REPO_ROOT / "scripts" / "local" / "ik_core.py"
-RETARGET_PATH = REPO_ROOT / "scripts" / "local" / "retarget_coupled_ik.py"
+SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
+if str(SCRIPTS_LOCAL) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_LOCAL))
+IK_CORE_PATH = SCRIPTS_LOCAL / "ik_core.py"
+RETARGET_PATH = SCRIPTS_LOCAL / "retarget_coupled_ik.py"
+
+import contract_schemas as cs  # noqa: E402
 
 
 class _FakeArmature:
@@ -182,7 +187,7 @@ def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: P
     m_default, a_default = ik_core.export_decoupled_gltf_files(
         arm,
         str(tmp_path / "default"),
-        profile={"character_mesh_prefix": "Hero_", "weapon_mesh_name": "Weapon_Staff"},
+        profile=cs.RigProfile(character_mesh_prefix="Hero_", weapon_mesh_name="Weapon_Staff"),
     )
     assert Path(m_default).is_absolute() and Path(a_default).is_absolute()
     assert Path(m_default).name == "character_model.glb"
@@ -197,17 +202,17 @@ def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: P
     m_custom, a_custom = ik_core.export_decoupled_gltf_files(
         arm,
         str(tmp_path / "custom"),
-        profile={
-            "character_mesh_prefix": "Hero_",
-            "weapon_mesh_name": "Weapon_Staff",
-            "export_names": {"model": "chr_hero_base", "anims": "anim_hero_combat.glb"},
-        },
+        profile=cs.RigProfile(
+            character_mesh_prefix="Hero_",
+            weapon_mesh_name="Weapon_Staff",
+            export_names={"model": "chr_hero_base", "anims": "anim_hero_combat.glb"},
+        ),
     )
     assert Path(m_custom).name == "chr_hero_base.glb"
     assert Path(a_custom).name == "anim_hero_combat.glb"
     assert Path(m_custom).is_file() and Path(a_custom).is_file()
 
-    # 3. Path traversal, absolute paths, and malformed types must be rejected
+    # 3. Path traversal, absolute paths, and malformed types must be rejected fail-closed at schema boundary
     for bad_export_names in (
         ["not", "a", "dict"],
         {"model": "../escape.glb"},
@@ -220,11 +225,15 @@ def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: P
         {"model": 123},
     ):
         with pytest.raises(ValueError):
-            ik_core.export_decoupled_gltf_files(
-                arm,
-                str(tmp_path / "bad"),
-                profile={"export_names": bad_export_names},
-            )
+            cs.RigProfile.from_dict({"export_names": bad_export_names})
+
+    # 4. Raw dict is rejected (typed RigProfile required)
+    with pytest.raises(TypeError, match="RigProfile"):
+        ik_core.export_decoupled_gltf_files(
+            arm,
+            str(tmp_path / "raw_dict"),
+            profile={"character_mesh_prefix": "Hero_"},
+        )
 
 
 def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, capsys) -> None:
@@ -245,11 +254,12 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
     fake_mathutils = _make_fake_mathutils()
 
     fake_ik = types.ModuleType("ik_core")
-    fake_ik.load_rig_profile = lambda p: {"character_mesh_prefix": "Hero_"}
+    fake_ik.load_rig_profile = lambda p: cs.RigProfile(character_mesh_prefix="Hero_")
     fake_ik.resolve_armature = lambda p: arm
-    fake_ik.measure_curled_grip_data = lambda a, s, **kw: {}
+    grip_measured: list[str] = []
+    fake_ik.measure_curled_grip_data = lambda a, s, **kw: (grip_measured.append(s) or {})
     fake_ik.measure_rest_sole_offsets = lambda a, f, **kw: {}
-    fake_ik.compute_rest_alignment = lambda a: None
+    fake_ik.compute_rest_alignment = lambda a, **kw: None
     fake_ik.push_all_actions_to_nla = lambda a, acts: None
     anims_exported: list[str] = []
     decoupled_exported: list[str] = []
@@ -261,6 +271,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
 
     cfg_path = tmp_path / "cfg.json"
     cfg_path.write_text(json.dumps([{"action": "staff_light_thrust", "npz": "dummy.npz"}]), encoding="utf-8")
+    prof_arg = str(tmp_path / "hero_prof.json")
 
     spec = importlib.util.spec_from_file_location("retarget_cli_test_mod", RETARGET_PATH)
     assert spec and spec.loader
@@ -272,12 +283,22 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
         spec.loader.exec_module(mod)
         mod.retarget_decoupled_action = lambda *a, **kw: None
 
-        # 1. --anims-out alone exports ONLY animations, skips .blend save, prints EXPORTED_ANIMS_GLB
+        # 0. Omitting --rig-profile fails closed with argparse exit code 2
+        with mock.patch.object(
+            sys,
+            "argv",
+            ["blender", "--", "--config", str(cfg_path), "--blend-in", str(tmp_path / "rig.blend")],
+        ), pytest.raises(SystemExit) as exc:
+            mod.main()
+        assert exc.value.code == 2
+
+        # 1. --anims-out alone exports ONLY animations, skips .blend save, skips grip measurement for unarmed profile
         out_glb = tmp_path / "anim_hero_combat.glb"
         argv = [
             "blender", "--",
             "--config", str(cfg_path),
             "--blend-in", str(tmp_path / "rig.blend"),
+            "--rig-profile", prof_arg,
             "--eval-dir", str(tmp_path / "eval"),
             "--anims-out", str(out_glb),
         ]
@@ -288,6 +309,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
         assert anims_exported == [str(out_glb)]
         assert decoupled_exported == []
         assert saved_blends == []
+        assert grip_measured == []
 
         # 2. Combining --anims-out and --export-glb-dir is rejected cleanly
         argv_both = argv + ["--export-glb-dir", str(tmp_path / "both")]
@@ -311,6 +333,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
             "blender", "--",
             "--config", str(cfg_path),
             "--blend-in", str(tmp_path / "rig.blend"),
+            "--rig-profile", prof_arg,
             "--blend-out", str(strict_blend),
             "--save",
             "--eval-dir", str(strict_eval),
@@ -335,10 +358,11 @@ def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(
     fake_mathutils = _make_fake_mathutils()
 
     fake_ik = types.ModuleType("ik_core")
-    fake_ik.load_rig_profile = lambda p: {"name": "hero", "character_mesh_prefix": "Hero_"}
+    fake_ik.load_rig_profile = lambda p: cs.RigProfile(name="hero", character_mesh_prefix="Hero_")
     fake_ik.resolve_armature = lambda p: arm
     fake_ik.measure_rest_sole_offsets = lambda a, f, **kw: {}
-    fake_ik.measure_curled_grip_data = lambda a, s, **kw: {}
+    grip_measured: list[str] = []
+    fake_ik.measure_curled_grip_data = lambda a, s, **kw: (grip_measured.append(s) or {})
     fake_ik.push_all_actions_to_nla = lambda a, acts: None
     anims_exported: list[str] = []
     fake_ik.export_anims_only_glb = lambda a, p: (anims_exported.append(p) or p)
@@ -353,17 +377,17 @@ def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(
 
     fake_vm.evaluate_action = _fail_eval
 
-    scripts_local = str(REPO_ROOT / "scripts" / "local")
-    if scripts_local not in sys.path:
-        sys.path.insert(0, scripts_local)
     import retarget_fbx as rfbx
 
     eval_dir = tmp_path / "fbx_eval"
     out_glb = tmp_path / "fbx_blocked.glb"
     out_blend = tmp_path / "fbx_blocked.blend"
+    hero_prof = tmp_path / "hero_prof.json"
+    hero_prof.write_text(json.dumps({"name": "hero"}), encoding="utf-8")
     argv = [
         "blender", "--",
         "--blend-in", str(tmp_path / "rig.blend"),
+        "--rig-profile", str(hero_prof),
         "--fbx", str(tmp_path / "clip.fbx"),
         "--action-name", "walk_bad",
         "--eval-dir", str(eval_dir),
@@ -386,6 +410,7 @@ def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(
     assert (eval_dir / "fbx_walk_bad_report.json").is_file()
     assert anims_exported == []
     assert saved_blends == []
+    assert grip_measured == []
 
 
 def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrough(tmp_path: Path) -> None:
@@ -393,7 +418,7 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
     fake_bpy = _make_fake_bpy([arm], [], [])
     fake_mathutils = _make_fake_mathutils()
 
-    expected_profile = {"name": "custom_hero", "def_bones": {"chest": "DEF-custom_chest"}}
+    expected_profile = cs.RigProfile(name="custom_hero", def_bones={"chest": "DEF-custom_chest"})
     fake_ik = types.ModuleType("ik_core")
     fake_ik.load_rig_profile = lambda p: expected_profile
     fake_ik.resolve_armature = lambda p: arm
@@ -404,7 +429,7 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
     vm_mod = importlib.util.module_from_spec(spec)
     with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik}):
         spec.loader.exec_module(vm_mod)
-        render_profiles: list[dict | None] = []
+        render_profiles: list[cs.RigProfile | None] = []
         vm_mod.evaluate_action = lambda a, act, **kw: {
             "action": act,
             "key_frames": [1, 10],
@@ -414,11 +439,21 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
             render_profiles.append(profile) or str(tmp_path / "manifest.json")
         )
 
-        # 1. Default fail-closed exits 1 AND passes loaded profile to render_4view_contact_sheet
+        # 0. Omitting --rig-profile fails closed with argparse exit code 2
+        with mock.patch.object(
+            sys,
+            "argv",
+            ["blender", "--", "--action", "bad_clip", "--contract", "linear_thrust", "--out-dir", str(tmp_path / "x")],
+        ), pytest.raises(SystemExit) as exc:
+            vm_mod.main()
+        assert exc.value.code == 2
+
+        # 1. Default fail-closed exits 1 AND passes loaded typed RigProfile to render_4view_contact_sheet
         argv_strict = [
             "blender", "--",
             "--action", "bad_clip",
             "--contract", "linear_thrust",
+            "--rig-profile", str(tmp_path / "hero_prof.json"),
             "--out-dir", str(tmp_path / "vm_strict"),
             "--tag", "t1",
         ]
@@ -456,7 +491,18 @@ def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:
 def test_ik_core_load_rig_profile_validates_fail_closed_and_strips_ctrl_bones(tmp_path: Path) -> None:
     ik_mod, _ = _load_ik_core_with_mock_bpy([], [])
 
-    # Valid profile strips bone names and preserves topological parent-before-child order
+    # Mutable global CANONICAL_BODY_MAP and hardcoded DEFAULT_GRIP_RADIUS_M are removed pre-v1.0
+    assert not hasattr(ik_mod, "CANONICAL_BODY_MAP")
+    assert not hasattr(ik_mod, "DEFAULT_GRIP_RADIUS_M")
+
+    # Missing / empty path fails closed (no fabricated 2.14 m staff profile)
+    for bad_path in (None, "", "   "):
+        with pytest.raises(ValueError, match="RigProfile path is required"):
+            ik_mod.load_rig_profile(bad_path)
+    with pytest.raises(FileNotFoundError):
+        ik_mod.load_rig_profile(tmp_path / "nonexistent_profile.json")
+
+    # Valid profile returns frozen RigProfile, strips bone names, and preserves topological parent-before-child order
     good_p = tmp_path / "good_prof.json"
     good_p.write_text(
         json.dumps(
@@ -467,12 +513,17 @@ def test_ik_core_load_rig_profile_validates_fail_closed_and_strips_ctrl_bones(tm
         ),
         encoding="utf-8",
     )
-    ik_mod.load_rig_profile(str(good_p))
-    assert ik_mod.CANONICAL_BODY_MAP == [
+    prof = ik_mod.load_rig_profile(str(good_p))
+    assert isinstance(prof, cs.RigProfile)
+    assert prof.resolve_body_map() == [
         ("hips", "CTRL-hips"),
         ("clavicle.L", "CTRL-clavicle.L"),
         ("upper_arm.L", "CTRL-upper_arm.L"),
     ]
+    # Mapping fields are immutable (MappingProxyType)
+    assert prof.ctrl_bones is not None
+    with pytest.raises(TypeError):
+        prof.ctrl_bones["hips"] = "MUTATED"  # type: ignore[index]
 
     # Fail-closed rejections: legacy smpl_to_ctrl, partial clavicle_auto_bones, non-string/empty ctrl_bones
     for idx, bad_payload in enumerate(
@@ -488,3 +539,21 @@ def test_ik_core_load_rig_profile_validates_fail_closed_and_strips_ctrl_bones(tm
         bad_p.write_text(json.dumps(bad_payload), encoding="utf-8")
         with pytest.raises(ValueError):
             ik_mod.load_rig_profile(str(bad_p))
+
+    # REV-7: required keyword-only grip_radius_m & grip_l_rest_offset_y guards fail closed
+    arm = _FakeArmature("Hero_Rig")
+    with pytest.raises(TypeError):
+        ik_mod.measure_curled_grip_data(arm, "R")  # type: ignore[call-arg]
+    for bad_rad in (None, True, 0.0, -0.02, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="grip_radius_m"):
+            ik_mod.measure_curled_grip_data(arm, "R", grip_radius_m=bad_rad)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        ik_mod.place_weapon_and_solve_hands(
+            arm, None, None, 0.3, None, None, None, None, None, None  # type: ignore[call-arg]
+        )
+    for bad_off in (None, False, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="grip_l_rest_offset_y"):
+            ik_mod.place_weapon_and_solve_hands(
+                arm, None, None, 0.3, None, None, None, None, None, None, grip_l_rest_offset_y=bad_off  # type: ignore[arg-type]
+            )

@@ -4,7 +4,7 @@ Decoupled, stateless AI-video / monocular SMPL-H retargeter implementing BYOMoca
 DDD Ubiquitous Language and 3-tier downstream extension contract:
   - Tier 1 (Declarative Config): `ActionRecipe` JSON selects `arm_mode`, `clavicle_mode`, `weapon_strategy`,
     `posture_modifiers`, `timing_knots`, `r_preset`/`l_preset`, and `gate4_contract`; weapon
-    geometry is sourced strictly from `RigProfile["weapon_spec"]` (zero hardcoded staff constants).
+    geometry is sourced strictly from `RigProfile.weapon_spec` (zero hardcoded staff constants).
   - Tier 2 (Strategy Plugin): Pass `--plugin path/to/my_strategies.py` (`register(registry)`)
     to inject custom `weapon_strategy`, `posture_modifier`, or `gate4_contract` entries.
   - Tier 3 (Solver Primitives): Composes `ik_core.py` and `retarget_strategies.py` primitives
@@ -29,6 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+import contract_schemas as cs
 import ik_core as base
 import motion_contract as mc
 import motion_filters as mflt
@@ -51,16 +52,10 @@ def resample_array_at_grid(arr: np.ndarray, grid: np.ndarray) -> np.ndarray:
     return out.reshape((len(grid),) + arr.shape[1:])
 
 
-def _resolve_body_map(profile: dict | None) -> list[tuple[str, str]]:
-    """Resolve canonical topological `(joint, ctrl_bone)` pairs from `profile` when present, else `base.CANONICAL_BODY_MAP`."""
-    raw_ctrl = (profile or {}).get("ctrl_bones")
-    if isinstance(raw_ctrl, dict) and raw_ctrl:
-        return [
-            (cj, raw_ctrl[cj].strip())
-            for cj in mc.CANONICAL_JOINT_NAMES
-            if cj in raw_ctrl and isinstance(raw_ctrl[cj], str) and raw_ctrl[cj].strip()
-        ]
-    return list(getattr(base, "CANONICAL_BODY_MAP", ()))
+def _resolve_body_map(profile: cs.RigProfile | None) -> list[tuple[str, str]]:
+    """Resolve canonical topological `(joint, ctrl_bone)` pairs from `profile`."""
+    prof = profile if profile is not None else cs.RigProfile()
+    return prof.resolve_body_map()
 
 
 def _bone_fwd_xy(arm, bn_name: str) -> float:
@@ -213,10 +208,10 @@ def _resolve_npz_path(raw_path: str, config_dir: Path | None = None) -> str:
     return str((config_dir / p).resolve()) if config_dir is not None else str(p.resolve())
 
 
-def _fallback_hand_to_forearm_rest(arm, side: str, profile: dict | None = None) -> dict:
-    def_bones = (profile or {}).get("def_bones") or {}
-    f_bn = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
-    h_bn = def_bones.get(f"hand.{side}", f"DEF-hand.{side}")
+def _fallback_hand_to_forearm_rest(arm, side: str, profile: cs.RigProfile | None = None) -> dict:
+    prof = cs.coerce_rig_profile(profile)
+    f_bn = prof.resolve_def_bone(f"forearm.{side}")
+    h_bn = prof.resolve_def_bone(f"hand.{side}")
     if f_bn not in arm.data.bones or h_bn not in arm.data.bones:
         raise RuntimeError(f"Missing rest bone {f_bn!r} or {h_bn!r} needed for arm_mode='ik-hand'.")
     mw = arm.matrix_world
@@ -234,14 +229,15 @@ def retarget_decoupled_action(
     grip_l,
     ctrl_names,
     *,
-    profile: dict | None = None,
+    profile: cs.RigProfile | None = None,
     registry: strat.StrategyRegistry | None = None,
     config_dir: Path | None = None,
 ):
     """Retarget a `CanonicalMotion v3` or legacy SMPL-H `v2` `.npz` clip via `StrategyRegistry` & `FrameSolverState`."""
     reg = registry if registry is not None else strat.create_default_registry()
     cfg = strat.validate_action_recipe(cfg, solver="coupled_ik", registry=reg)
-    weapon_spec = strat.resolve_weapon_spec(profile)
+    profile = cs.coerce_rig_profile(profile)
+    weapon_spec = profile.weapon_spec
     action_name = cfg["action"]
 
     arm_mode = cfg["arm_mode"]
@@ -378,11 +374,10 @@ def retarget_decoupled_action(
 
     src_leg_span = mc.compute_motion_leg_span_m(motion)
     mw = arm.matrix_world
-    def_bones = (profile or {}).get("def_bones") or {}
-    hips_def = def_bones.get("hips", "DEF-hips")
-    chest_def = def_bones.get("chest", "DEF-spine.002")
-    foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
-    foot_r_def = def_bones.get("foot.R", "DEF-foot.R")
+    hips_def = profile.resolve_def_bone("hips")
+    chest_def = profile.resolve_def_bone("chest")
+    foot_l_def = profile.resolve_def_bone("foot.L")
+    foot_r_def = profile.resolve_def_bone("foot.R")
 
     ws_hip_z = (mw @ arm.data.bones[hips_def].head_local).z
     ws_ank_z = (mw @ arm.data.bones[foot_l_def].head_local).z
@@ -417,8 +412,8 @@ def retarget_decoupled_action(
     body_map = _resolve_body_map(profile)
     ctrl_map = dict(body_map)
     hips_ctrl = ctrl_map.get("hips", "CTRL-hips")
-    clav_ctrl = strat.resolve_clavicle_ctrl_bones(profile)
-    clav_auto = strat.resolve_clavicle_auto_bones(profile)
+    clav_ctrl = profile.resolve_clavicle_ctrl_bones()
+    clav_auto = profile.resolve_clavicle_auto_bones()
     upper_arm_ctrls = {
         side: ctrl_map.get(f"upper_arm.{side}", f"CTRL-upper_arm.{side}")
         for side in ("L", "R")
@@ -1037,7 +1032,7 @@ def main():
     ap = argparse.ArgumentParser(description="BYOMocap Coupled-IK Retargeter")
     ap.add_argument("--config", required=True, help="ActionRecipe JSON config (single dict or list of dicts)")
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
-    ap.add_argument("--rig-profile", default="", help="Optional JSON RigProfile (configs/rig_profiles/*.json)")
+    ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json)")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom strategies/modifiers/contracts")
     ap.add_argument("--npz-override", default="", help="Optional fullbody .npz path overriding `npz` in every matched ActionRecipe")
     ap.add_argument("--action-filter", default="", help="Optional comma-separated action names or tags to process from --config")
@@ -1065,8 +1060,8 @@ def main():
         )
 
     registry = strat.create_default_registry(plugins=args.plugin)
-    profile = base.load_rig_profile(args.rig_profile or None)
-    weapon_spec = strat.resolve_weapon_spec(profile)
+    profile = base.load_rig_profile(args.rig_profile)
+    weapon_spec = profile.weapon_spec
     cfgs = json.loads(Path(args.config).read_text(encoding="utf-8"))
     if isinstance(cfgs, dict):
         cfgs = [cfgs]
@@ -1088,38 +1083,41 @@ def main():
 
     arm = base.resolve_armature(profile)
     grip_r = grip_l = None
-    try:
-        grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
-        grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
-    except KeyError:
-        # Target rig without standard DEF-index..pinky finger bones still supports fk / ik-hand modes
-        pass
+    if weapon_spec.enabled:
+        assert weapon_spec.grip_radius_m is not None
+        try:
+            grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
+            grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
+        except KeyError:
+            # Target rig without standard DEF-index..pinky finger bones still supports fk / ik-hand modes
+            pass
     sole_offsets = base.measure_rest_sole_offsets(
         arm,
-        profile.get("footwear_meshes"),
-        def_bones=profile.get("def_bones"),
+        profile.footwear_meshes,
+        def_bones=profile.def_bones,
     )
-    M_align = base.compute_rest_alignment(arm)
+    M_align = base.compute_rest_alignment(arm, profile=profile)
 
-    raw_root_ctrl = profile.get("root_ctrl")
-    root_ctrl = raw_root_ctrl.strip() if isinstance(raw_root_ctrl, str) and raw_root_ctrl.strip() else "CTRL-root"
-    raw_fpref = (profile.get("ctrl_prefixes") or {}).get("finger_ctrl")
-    finger_pref = raw_fpref if isinstance(raw_fpref, str) else "CTRL-"
-    clav_ctrls = strat.resolve_clavicle_ctrl_bones(profile)
+    root_ctrl = profile.root_ctrl.strip() if profile.root_ctrl.strip() else "CTRL-root"
+    finger_pref = (
+        profile.ctrl_prefixes["finger_ctrl"]
+        if profile.ctrl_prefixes and "finger_ctrl" in profile.ctrl_prefixes
+        else cs.DEFAULT_FINGER_CTRL_PREFIX
+    )
+    clav_ctrls = profile.resolve_clavicle_ctrl_bones()
     body_ctrl_bones = [bn for _, bn in _resolve_body_map(profile)]
-    explicit_fingers = [
-        v.strip()
-        for v in (profile.get("finger_bones") or {}).values()
-        if isinstance(v, str) and v.strip()
-    ]
+    explicit_fingers = list(profile.finger_bones.values()) if profile.finger_bones else []
+    weapon_ctrl_bones = (
+        [weapon_spec.ctrl_weapon_bone, weapon_spec.mch_grip_r_bone, weapon_spec.mch_grip_l_bone]
+        if weapon_spec.enabled
+        else []
+    )
     ctrl_candidates = [
         root_ctrl,
         *body_ctrl_bones,
         clav_ctrls["L"],
         clav_ctrls["R"],
-        weapon_spec.ctrl_weapon_bone,
-        weapon_spec.mch_grip_r_bone,
-        weapon_spec.mch_grip_l_bone,
+        *weapon_ctrl_bones,
         *explicit_fingers,
         *(
             b.name

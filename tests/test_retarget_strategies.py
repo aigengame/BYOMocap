@@ -82,35 +82,53 @@ def test_weapon_spec_resolution_and_validation() -> None:
     assert math.isclose(ws.length_m, 1.60)
     assert math.isclose(ws.half_length_m, 0.80)
     assert math.isclose(ws.grip_radius_m, 0.022)
+    assert math.isclose(ws.grip_l_rest_offset_y, 0.24)
+    assert ws.rail_bounds_y == (-0.72, 0.72)  # Derived via Decimal ROUND_DOWN (1.60 * 0.45)
     assert ws.weapon_socket == "DEF-spear_root"
     assert ws.ctrl_weapon_bone == "CTRL-spear"
+
+    # Omitted weapon_spec or omitted enabled defaults to unarmed (enabled=False, zero fabricated staff dimensions)
+    ws_unarmed = strat.resolve_weapon_spec({})
+    assert ws_unarmed.enabled is False
+    assert ws_unarmed.length_m is None
+    assert ws_unarmed.grip_radius_m is None
+    assert ws_unarmed.rail_bounds_y is None
 
     # Legacy weapon_bone must fail closed (direct contract switch)
     with pytest.raises(ValueError, match="weapon_socket"):
         strat.resolve_weapon_spec({"weapon_spec": {"weapon_bone": "DEF-weapon_root"}})
 
-    # Sole read path: engine_contract.weapon_socket is passthrough metadata and does not override weapon_spec
+    # Sole read path: engine_contract.weapon_socket is passthrough metadata and does not enable or override weapon_spec
     ws_ec_only = strat.resolve_weapon_spec({"engine_contract": {"weapon_socket": "DEF-ignored_ec"}})
+    assert ws_ec_only.enabled is False
     assert ws_ec_only.weapon_socket == "DEF-weapon_root"
 
-    # Defensive validation: non-dict weapon_spec, whitespace strip, bool/NaN dimensions
+    # Defensive validation: non-dict weapon_spec, whitespace strip, empty bone name fails closed on armed specs
     with pytest.raises(ValueError, match="dict"):
         strat.resolve_weapon_spec({"weapon_spec": "invalid"})
-    assert strat.resolve_weapon_spec({"weapon_spec": {"weapon_socket": "   "}}).weapon_socket == "DEF-weapon_root"
-    assert strat.resolve_weapon_spec({"weapon_spec": {"weapon_socket": " DEF-axe "}}).weapon_socket == "DEF-axe"
-    for bad_ws in (
+    armed_base = {"enabled": True, "length_m": 1.60, "grip_radius_m": 0.022, "grip_l_rest_offset_y": 0.24}
+    assert strat.resolve_weapon_spec({"weapon_spec": {**armed_base, "weapon_socket": " DEF-axe "}}).weapon_socket == "DEF-axe"
+    with pytest.raises(ValueError, match="weapon_socket"):
+        strat.resolve_weapon_spec({"weapon_spec": {**armed_base, "weapon_socket": "   "}})
+
+    # Missing required instance dimensions on armed spec fail closed (no 2.14 / 0.019 / 0.28 fallback)
+    for req_k in ("length_m", "grip_radius_m", "grip_l_rest_offset_y"):
+        missing = {k: v for k, v in armed_base.items() if k != req_k}
+        with pytest.raises(ValueError, match=req_k):
+            strat.resolve_weapon_spec({"weapon_spec": missing})
+
+    for bad_override in (
         {"length_m": True},
         {"length_m": float("nan")},
+        {"length_m": 0.0},
         {"grip_radius_m": True},
         {"grip_radius_m": float("inf")},
+        {"grip_radius_m": -0.01},
+        {"grip_l_rest_offset_y": float("nan")},
+        {"rail_bounds_y": [-0.5, 0.5], "rail_slide_ratio": 0.45},
     ):
         with pytest.raises(ValueError):
-            strat.resolve_weapon_spec({"weapon_spec": bad_ws})
-
-    with pytest.raises(ValueError, match="length_m"):
-        strat.resolve_weapon_spec({"weapon_spec": {"length_m": 0.0}})
-    with pytest.raises(ValueError, match="grip_radius_m"):
-        strat.resolve_weapon_spec({"weapon_spec": {"grip_radius_m": -0.01}})
+            strat.resolve_weapon_spec({"weapon_spec": {**armed_base, **bad_override}})
 
 
 def test_gate4_contract_presets_and_inline_overrides() -> None:

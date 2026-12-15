@@ -34,6 +34,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+import contract_schemas as cs
 import ik_core as base
 import motion_contract as mc
 import retarget_strategies as strat
@@ -62,37 +63,40 @@ def evaluate_action(
     assert act is not None, f"Action '{action_name}' not found!"
     reg = registry if registry is not None else strat.create_default_registry()
     resolved_contract = reg.resolve_gate4_contract(contract, default_name="linear_thrust")
-    weapon_spec = strat.resolve_weapon_spec(profile)
-    def_bones = (profile or {}).get("def_bones") or {}
-    chest_def = def_bones.get("chest", "DEF-spine.002")
-    foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
-    foot_r_def = def_bones.get("foot.R", "DEF-foot.R")
+    prof = cs.coerce_rig_profile(profile)
+    weapon_spec = prof.weapon_spec
+    chest_def = prof.resolve_def_bone("chest")
+    foot_l_def = prof.resolve_def_bone("foot.L")
+    foot_r_def = prof.resolve_def_bone("foot.R")
     weapon_def = weapon_spec.weapon_socket
 
     require_weapon = bool(resolved_contract.get("require_weapon", True))
-    has_weapon = require_weapon and (weapon_def in arm.pose.bones)
+    has_weapon = require_weapon and weapon_spec.enabled and (weapon_def in arm.pose.bones)
     if require_weapon and not has_weapon:
         raise KeyError(
-            f"Gate-4 contract {resolved_contract['name']!r} requires weapon bone {weapon_def!r} "
-            f"on armature {arm.name!r}; use gate4_contract='unarmed' for unarmed clips."
+            f"Gate-4 contract {resolved_contract['name']!r} requires armed weapon bone {weapon_def!r} "
+            f"on armature {arm.name!r} (weapon_spec.enabled={weapon_spec.enabled}); "
+            "use gate4_contract='unarmed' for unarmed clips."
         )
 
     mw = arm.matrix_world
     fps = bpy.context.scene.render.fps / bpy.context.scene.render.fps_base
     grip_r = grip_l = None
-    try:
-        grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
-        grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
-    except KeyError:
-        if has_weapon:
-            raise
+    if weapon_spec.enabled:
+        assert weapon_spec.grip_radius_m is not None
+        try:
+            grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=weapon_spec.grip_radius_m)
+            grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=weapon_spec.grip_radius_m)
+        except KeyError:
+            if has_weapon:
+                raise
     hand_rest = {}
     for side, gd in (("R", grip_r), ("L", grip_l)):
         if gd is not None:
             hand_rest[side] = gd["R_hand_to_forearm_rest"]
         else:
-            f_def = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
-            h_def = def_bones.get(f"hand.{side}", f"DEF-hand.{side}")
+            f_def = prof.resolve_def_bone(f"forearm.{side}")
+            h_def = prof.resolve_def_bone(f"hand.{side}")
             if f_def in arm.data.bones and h_def in arm.data.bones:
                 R_fa_r = (mw @ arm.data.bones[f_def].matrix_local).to_3x3()
                 R_h_r = (mw @ arm.data.bones[h_def].matrix_local).to_3x3()
@@ -101,8 +105,8 @@ def evaluate_action(
                 hand_rest[side] = None
     sole_off = base.measure_rest_sole_offsets(
         arm,
-        profile.get("footwear_meshes") if profile else None,
-        def_bones=def_bones,
+        prof.footwear_meshes,
+        def_bones=prof.def_bones,
     )
 
     arm.animation_data.use_nla = False
@@ -154,8 +158,8 @@ def evaluate_action(
         fr_rec = {"frame": fr, "az_deg": round(az_deg, 1), "elev_deg": round(elev_deg, 1)}
         weapon_hands = str(resolved_contract.get("weapon_hands", "both" if has_weapon else "none"))
         for side, gd in (("R", grip_r), ("L", grip_l)):
-            f_def = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
-            h_def = def_bones.get(f"hand.{side}", f"DEF-hand.{side}")
+            f_def = prof.resolve_def_bone(f"forearm.{side}")
+            h_def = prof.resolve_def_bone(f"hand.{side}")
             E = mw @ arm.pose.bones[f_def].head
             W = mw @ arm.pose.bones[h_def].head
             Rf = (mw @ arm.pose.bones[f_def].matrix).to_3x3()
@@ -184,12 +188,14 @@ def evaluate_action(
                 palm_z_l_list.append(live_palm.z)
                 if obs_palm_bl is not None and (fr - f0) < len(obs_palm_bl):
                     palm_cos_l_list.append(live_palm.dot(Vector(obs_palm_bl[fr - f0, 0]).normalized()))
+        hand_r_def = prof.resolve_def_bone("hand.R")
+        hand_l_def = prof.resolve_def_bone("hand.L")
         if grip_r is not None and grip_l is not None:
-            g_wr = (mw @ arm.pose.bones[def_bones.get("hand.R", "DEF-hand.R")].matrix) @ grip_r["grip_ctr_loc"]
-            g_wl = (mw @ arm.pose.bones[def_bones.get("hand.L", "DEF-hand.L")].matrix) @ grip_l["grip_ctr_loc"]
+            g_wr = (mw @ arm.pose.bones[hand_r_def].matrix) @ grip_r["grip_ctr_loc"]
+            g_wl = (mw @ arm.pose.bones[hand_l_def].matrix) @ grip_l["grip_ctr_loc"]
         else:
-            g_wr = mw @ arm.pose.bones[def_bones.get("hand.R", "DEF-hand.R")].head
-            g_wl = mw @ arm.pose.bones[def_bones.get("hand.L", "DEF-hand.L")].head
+            g_wr = mw @ arm.pose.bones[hand_r_def].head
+            g_wl = mw @ arm.pose.bones[hand_l_def].head
         hand_sep_cm_list.append((g_wl - g_wr).length * 100.0)
         per_frame.append(fr_rec)
 
@@ -364,9 +370,17 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profi
         ("GameCam",  lambda p: (Vector((p.x - 0.55, p.y + 3.25, 2.05)), Vector((p.x, p.y - 0.65, 1.00)), 34.0)),
     ]
 
-    def_bones = (profile or {}).get("def_bones") or {}
+    prof_r = cs.coerce_rig_profile(profile)
     focus_bone = next(
-        (bn for bn in ("DEF-spine.001", def_bones.get("chest", ""), def_bones.get("hips", "DEF-hips")) if bn and bn in arm.pose.bones),
+        (
+            bn
+            for bn in (
+                prof_r.resolve_def_bone("spine.001"),
+                prof_r.resolve_def_bone("chest"),
+                prof_r.resolve_def_bone("hips"),
+            )
+            if bn and bn in arm.pose.bones
+        ),
         arm.pose.bones[0].name,
     )
     tiles = []
@@ -550,7 +564,7 @@ def render_sourcecam_comparison_sheet(
     source_video: str = "",
     yaw_deg: float | None = None,
     src_frame_indices: list[float] | None = None,
-    profile: dict | None = None,
+    profile: cs.RigProfile | None = None,
     mode: str = "both",
     tile_width: int = 480,
 ) -> dict | None:
@@ -640,9 +654,9 @@ def render_sourcecam_comparison_sheet(
         f_start = int(round(act.frame_range[0]))
         f_end = max(f_start + 1, int(round(act.frame_range[1])))
 
-        def_bones = (profile or {}).get("def_bones") or {}
-        hips_def = def_bones.get("hips", "DEF-hips")
-        foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
+        prof_sc = cs.coerce_rig_profile(profile)
+        hips_def = prof_sc.resolve_def_bone("hips")
+        foot_l_def = prof_sc.resolve_def_bone("foot.L")
         mw = arm.matrix_world
         scene.frame_set(f_start)
         bpy.context.view_layer.update()
@@ -829,7 +843,7 @@ def main():
     ap.add_argument("--action", default="staff_light_thrust")
     ap.add_argument("--contract", default="linear_thrust", help="Gate-4 contract preset name (horizontal_sweep, linear_thrust, vertical_cleave, guard_stance, single_hand_carry, unarmed, or plugin preset; inline dict overrides are supported inside ActionRecipe JSON)")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom Gate-4 contracts")
-    ap.add_argument("--rig-profile", default="", help="Optional JSON rig profile")
+    ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json)")
     ap.add_argument("--out-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
     ap.add_argument("--tag", default="eval")
     ap.add_argument("--motion-npz", default="", help="Optional CanonicalMotion v3/v2 .npz with virtual camera metadata for SourceCam QA")
@@ -850,7 +864,7 @@ def main():
     args = ap.parse_args(argv)
 
     registry = strat.create_default_registry(plugins=args.plugin)
-    profile = base.load_rig_profile(args.rig_profile or None)
+    profile = base.load_rig_profile(args.rig_profile)
     arm = base.resolve_armature(profile)
     rep = evaluate_action(arm, args.action, contract=args.contract, profile=profile, registry=registry)
     os.makedirs(args.out_dir, exist_ok=True)

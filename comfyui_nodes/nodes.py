@@ -545,20 +545,32 @@ class BYOMocapBlenderCoupledIK:
         eval_dir = (od / "eval").resolve()
         blend_out = (od / f"{tag}_animated.blend").resolve()
 
+        resolved_rig_profile = resolve_repo_path(rig_profile)
         raw_blend_in = (blend_in or "").strip()
         if not raw_blend_in or raw_blend_in.upper() == "AUTO_TEST_RIG":
             auto_rig = (od / "byomocap_auto_test_rig.blend").resolve()
             if not auto_rig.exists():
                 gen_script = str(REPO_ROOT / "scripts/local/generate_test_rig.py")
                 run_cli(
-                    [blender, "-b", "--python-exit-code", "1", "--python", gen_script, "--", "--out", str(auto_rig)],
+                    [
+                        blender,
+                        "-b",
+                        "--python-exit-code",
+                        "1",
+                        "--python",
+                        gen_script,
+                        "--",
+                        "--rig-profile",
+                        resolved_rig_profile,
+                        "--out",
+                        str(auto_rig),
+                    ],
                     label="BYOMocapAutoRig",
                 )
             resolved_blend_in = str(auto_rig)
         else:
             resolved_blend_in = resolve_repo_path(raw_blend_in)
 
-        resolved_rig_profile = resolve_repo_path(rig_profile)
         retarget_script = str(REPO_ROOT / "scripts/local/retarget_coupled_ik.py")
         cmd = [
             blender, "-b", "--python-exit-code", "1",

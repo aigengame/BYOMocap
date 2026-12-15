@@ -176,6 +176,10 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 cmd_gen = m_cli.call_args_list[0][0][0]
                 cmd_ret = m_cli.call_args_list[1][0][0]
                 self.assertTrue(any(x.endswith("generate_test_rig.py") for x in cmd_gen))
+                self.assertIn("--rig-profile", cmd_gen)
+                self.assertTrue(
+                    cmd_gen[cmd_gen.index("--rig-profile") + 1].endswith("biped_arp_staff.json")
+                )
                 self.assertTrue(any(x.endswith("retarget_coupled_ik.py") for x in cmd_ret))
                 self.assertIn("--npz-override", cmd_ret)
                 self.assertIn("--action-filter", cmd_ret)
