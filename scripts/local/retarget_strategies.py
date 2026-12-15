@@ -123,9 +123,6 @@ SMOOTH_SIGMA_POLE_MED = 2.2  # Medium Gaussian sigma for whip elbow-pole smoothi
 SMOOTH_SIGMA_POLE_HIGH = 2.4  # Stronger Gaussian sigma for elbow-pole smoothing
 SMOOTH_SIGMA_CHEST_FWD = 1.8  # Gaussian sigma for chest-forward smoothing
 
-L_REACH_RATIO_HAND_FAITHFUL = 0.96  # Higher left-arm reach ratio for hand_faithful strategy
-L_REACH_RATIO_CLEAVE = 0.95  # Higher left-arm reach ratio for sagittal_cleave strategy
-
 # Parametric arc windup/sweep timing & body-yaw shaping constants
 ARC_PHASE_START_U = 0.14
 ARC_PHASE_SPAN_U = 0.64
@@ -592,7 +589,10 @@ def _strategy_hand_faithful(kin: BodyKinematicsInput, cfg: dict, weapon_spec: We
         poles_l=gaussian_smooth_1d(raw_pl, sigma=SMOOTH_SIGMA_POLE_STD),
         chest_fwds=gaussian_smooth_1d(ch_fwds, sigma=SMOOTH_SIGMA_CHEST_FWD),
         anchor_mode="wrist_r",
-        defaults={"l_reach_ratio": L_REACH_RATIO_HAND_FAITHFUL, "plane_z_blend": _WS_POL.plane_z_blend_guard},
+        defaults={
+            "l_reach_ratio": _WS_POL.l_reach_ratio_hand_faithful,
+            "plane_z_blend": _WS_POL.plane_z_blend_guard,
+        },
     )
 
 
@@ -643,7 +643,7 @@ def _strategy_torso_whip(kin: BodyKinematicsInput, cfg: dict, weapon_spec: Weapo
         raw_pl[t] = _rot_z_vec(az_ch, WHIP_POLE_L)
 
     sm_dirs = _normalize_rows(
-        gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", _WS_POL.dir_smooth_radial_sweep))
+        gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", _WS_POL.dir_smooth_torso_whip))
     )
     return WeaponTrajectoryPlan(
         dirs=sm_dirs,
@@ -675,7 +675,7 @@ def _strategy_body_radial_sweep(kin: BodyKinematicsInput, cfg: dict, weapon_spec
         nrm = float(np.linalg.norm(rad))
         raw_dirs[t] = (rad / nrm) if nrm > DIR_MIN_NORM_M else np.array([0.0, -1.0, 0.0], dtype=np.float64)
     sm_dirs = _normalize_rows(
-        gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", _WS_POL.dir_smooth_diagonal_guard))
+        gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", _WS_POL.dir_smooth_body_radial_sweep))
     )
     return WeaponTrajectoryPlan(
         dirs=sm_dirs,
@@ -708,7 +708,7 @@ def _strategy_diagonal_guard(kin: BodyKinematicsInput, cfg: dict, weapon_spec: W
         raw_seps[t] = max(min_sep, min(max_sep, d_len * sep_scale))
 
     sm_dirs = _normalize_rows(
-        gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", _WS_POL.dir_smooth_sagittal_cleave))
+        gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", _WS_POL.dir_smooth_diagonal_guard))
     )
     return WeaponTrajectoryPlan(
         dirs=sm_dirs,
@@ -732,7 +732,7 @@ def _strategy_sagittal_cleave(kin: BodyKinematicsInput, cfg: dict, weapon_spec: 
             sm_dirs[t] = [0.0, -math.cos(p_rad), math.sin(p_rad)]
     else:
         sm_dirs = _normalize_rows(
-            gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", _WS_POL.dir_smooth_video_pitch))
+            gaussian_smooth_1d(raw_dirs, sigma=_cfg_float(cfg, "dir_smooth_sigma", _WS_POL.dir_smooth_sagittal_cleave))
         )
     return WeaponTrajectoryPlan(
         dirs=sm_dirs,
@@ -741,7 +741,7 @@ def _strategy_sagittal_cleave(kin: BodyKinematicsInput, cfg: dict, weapon_spec: 
         poles_l=gaussian_smooth_1d(raw_pl, sigma=SMOOTH_SIGMA_POLE_HIGH),
         chest_fwds=gaussian_smooth_1d(ch_fwds, sigma=SMOOTH_SIGMA_CHEST_FWD),
         anchor_mode="wrist_midpoint",
-        defaults={"l_reach_ratio": L_REACH_RATIO_CLEAVE},
+        defaults={"l_reach_ratio": _WS_POL.l_reach_ratio_sagittal_cleave},
     )
 
 
@@ -787,7 +787,7 @@ def _strategy_parametric_arc(kin: BodyKinematicsInput, cfg: dict, weapon_spec: W
         defaults={
             "arc_radius": _cfg_float(arc_cfg, "arc_radius", _WS_POL.arc_radius),
             "pelvis_share": _cfg_float(arc_cfg, "pelvis_share", _WS_POL.pelvis_share),
-            "plane_z_blend": 1.0,
+            "plane_z_blend": _WS_POL.plane_z_blend_parametric_arc,
             "l_reach_ratio": _WS_POL.l_reach_ratio,
         },
     )
@@ -1066,13 +1066,14 @@ def resolve_posture_modifiers(
     solver: str | None = None,
 ) -> list[str]:
     """Validate and return the ordered list of `posture_modifiers` for an `ActionRecipe`."""
-    raw = cfg.get("posture_modifiers")
-    if raw is None:
+    if "posture_modifiers" not in cfg:
         mods = list(default_modifiers)
-    elif isinstance(raw, (list, tuple)):
-        mods = [str(m).strip() for m in raw if str(m).strip()]
     else:
-        raise ValueError(f"posture_modifiers must be a list of modifier names, got {type(raw).__name__}")
+        raw = cfg["posture_modifiers"]
+        if isinstance(raw, (list, tuple)) and all(isinstance(m, str) and m.strip() for m in raw):
+            mods = [m.strip() for m in raw]
+        else:
+            raise ValueError(f"posture_modifiers must be a list of non-empty modifier names, got {raw!r}")
     if "clavicle_shrug" in mods:
         raise ValueError(
             "Legacy posture_modifier 'clavicle_shrug' is no longer supported; "
@@ -1171,11 +1172,8 @@ def parse_action_recipe(
             raise ValueError(f"Expected CoupledIKRecipe for solver={solver!r}, got FbxActionRecipe.")
         recipe = cfg
     else:
-        if not isinstance(cfg, dict):
-            raise ValueError(f"ActionRecipe must be a dict, got {type(cfg).__name__}")
-        # Validate posture_modifiers through registry & solver allowlist before dataclass freeze
-        if "posture_modifiers" in cfg:
-            resolve_posture_modifiers(cfg, reg, solver=solver)
+        if not isinstance(cfg, Mapping):
+            raise ValueError(f"ActionRecipe must be a mapping, got {type(cfg).__name__}")
         if solver == "fbx":
             recipe = FbxActionRecipe.from_dict(cfg, allow_unknown_keys=allow_unknown_keys)
         else:

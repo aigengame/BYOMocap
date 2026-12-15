@@ -323,8 +323,8 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
         ]
     )
     cfgs_w2h = rfbx._load_clip_configs_from_args(args_w2h, ap)
-    assert cfgs_w2h[0]["r_preset"] == "Grip_Tight"
-    assert cfgs_w2h[0]["l_preset"] == "Grip_ThumbSupport"
+    assert cfgs_w2h[0].r_preset == "Grip_Tight"
+    assert cfgs_w2h[0].l_preset == "Grip_ThumbSupport"
 
     # Single-FBX CLI 3-DOF weapon-carry flags propagate into validated clip config
     args_wc = ap.parse_args(
@@ -341,10 +341,10 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
         ]
     )
     cfgs_wc = rfbx._load_clip_configs_from_args(args_wc, ap)
-    assert cfgs_wc[0]["carry_yaw_deg"] == 0.0
-    assert cfgs_wc[0]["carry_pitch_deg"] == 22.0
-    assert cfgs_wc[0]["carry_roll_deg"] == 15.0
-    assert cfgs_wc[0]["carry_min_lateral_m"] == 0.33
+    assert cfgs_wc[0].carry_yaw_deg == 0.0
+    assert cfgs_wc[0].carry_pitch_deg == 22.0
+    assert cfgs_wc[0].carry_roll_deg == 15.0
+    assert cfgs_wc[0].carry_min_lateral_m == 0.33
 
     # Relative fbx inside --config resolves relative to config directory + --action-filter works
     rec_dir = tmp_path / "recipes"
@@ -366,8 +366,8 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
     )
     cfgs_flt = rfbx._load_clip_configs_from_args(args_flt, ap)
     assert len(cfgs_flt) == 1
-    assert cfgs_flt[0]["action"] == "walk_a"
-    assert Path(cfgs_flt[0]["fbx"]) == rel_fbx.resolve()
+    assert cfgs_flt[0].action == "walk_a"
+    assert Path(cfgs_flt[0].fbx) == rel_fbx.resolve()
 
     # Mixed fps_out in a single batch GLB export is rejected cleanly
     args_mixed_fps = ap.parse_args(
@@ -426,7 +426,7 @@ def test_cli_clavicle_mode_replaces_legacy_retarget_clavicles() -> None:
             ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--clavicle-mode", mode]
         )
         cfgs = rfbx._load_clip_configs_from_args(args, ap)
-        assert cfgs[0]["clavicle_mode"] == mode
+        assert cfgs[0].clavicle.mode == mode
 
     # Removed pre-v1.0 enum names fail closed in CLI parser
     for old_mode in ("auto_rig", "shrug"):

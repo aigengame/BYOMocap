@@ -309,11 +309,7 @@ def retarget_decoupled_action(
 ):
     """Retarget a `CanonicalMotion v3` `.npz` clip via `StrategyRegistry`, typed `CoupledIKRecipe`, & `FrameSolverState`."""
     reg = registry if registry is not None else strat.create_default_registry()
-    recipe = (
-        cfg
-        if isinstance(cfg, cs.CoupledIKRecipe)
-        else strat.parse_action_recipe(cfg, solver="coupled_ik", registry=reg)
-    )
+    recipe = strat.parse_action_recipe(cfg, solver="coupled_ik", registry=reg)
     assert isinstance(recipe, cs.CoupledIKRecipe)
     cfg_dict = recipe.to_dict()
     profile = cs.coerce_rig_profile(profile)
@@ -1262,7 +1258,7 @@ def main():
             default_contract = {"preset": "single_hand_carry", "weapon_hands": recipe.carry_hand}
         else:
             default_contract = "linear_thrust"
-        contract_spec = recipe.gate4_contract if recipe.gate4_contract is not None else default_contract
+        contract_spec = recipe.gate4_contract if recipe.gate4_contract else default_contract
         rep = g4.evaluate_action(
             arm,
             recipe.action,

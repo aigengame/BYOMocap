@@ -1068,11 +1068,7 @@ def retarget_fbx_action(
     """Import an FBX clip and retarget it onto `arm` according to typed `FbxActionRecipe`, profiles, and `StrategyRegistry`."""
     bpy, Vector, Matrix, Euler, Quaternion, base = _import_blender_deps()
     reg = registry if registry is not None else strat.create_default_registry()
-    recipe = (
-        cfg
-        if isinstance(cfg, cs.FbxActionRecipe)
-        else strat.parse_action_recipe(cfg, solver="fbx", registry=reg)
-    )
+    recipe = strat.parse_action_recipe(cfg, solver="fbx", registry=reg)
     assert isinstance(recipe, cs.FbxActionRecipe)
     cfg_dict = recipe.to_dict()
     rig_profile = strat.validate_rig_profile_contract(rig_profile)
@@ -2356,7 +2352,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--foot-ik", default="ground", choices=VALID_FOOT_IK_MODES, help="Foot IK grounding / stance plant lock mode")
     ap.add_argument("--fps-out", type=float, default=cs.DEFAULT_FPS_OUT, help="Target output frame rate (default: 60)")
     ap.add_argument("--yaw-deg", type=float, default=None, help="Optional manual Z-yaw override (degrees); auto-detected if omitted")
-    ap.add_argument("--carry-hand", default="R", choices=("L", "R"), help="Hand carrying weapon in --arm-mode weapon-carry")
+    ap.add_argument("--carry-hand", default=cs.DEFAULT_CARRY_HAND, choices=("L", "R"), help="Hand carrying weapon in --arm-mode weapon-carry")
     ap.add_argument(
         "--carry-yaw-deg",
         type=float,
@@ -2381,7 +2377,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional minimum outward lateral clearance (meters) of carry grip from pelvis centerline",
     )
-    ap.add_argument("--front-hand", default="L", choices=("L", "R"), help="Front hand along weapon axis in --arm-mode weapon-2hand")
+    ap.add_argument("--front-hand", default=cs.DEFAULT_FRONT_HAND, choices=("L", "R"), help="Front hand along weapon axis in --arm-mode weapon-2hand")
     ap.add_argument(
         "--weapon-strategy",
         default="wrist_diff",
@@ -2426,7 +2422,7 @@ def _load_clip_configs_from_args(
     args: argparse.Namespace,
     ap: argparse.ArgumentParser,
     registry: strat.StrategyRegistry | None = None,
-) -> list[dict]:
+) -> list[cs.FbxActionRecipe]:
     has_cfg = bool(args.config.strip())
     has_fbx = bool(args.fbx.strip())
     if has_cfg == has_fbx:
@@ -2444,14 +2440,17 @@ def _load_clip_configs_from_args(
             cfgs = [c for c in cfgs if c.get("action") in allow or c.get("tag") in allow]
             if not cfgs:
                 ap.error(f"No clip config matched --action-filter={args.action_filter!r}")
-        normalized = []
+        normalized: list[cs.FbxActionRecipe] = []
         for c in cfgs:
-            item = validate_clip_config(c, registry=registry)
-            item["fbx"] = resolve_config_relative_path(str(item["fbx"]), cfg_dir)
-            if item.get("source_profile"):
-                item["source_profile"] = resolve_config_relative_path(str(item["source_profile"]), cfg_dir)
-            normalized.append(item)
-        if (args.anims_out.strip() or args.export_glb_dir.strip()) and len({int(round(c["fps_out"])) for c in normalized}) > 1:
+            item_raw = dict(c)
+            if isinstance(item_raw.get("fbx"), str) and item_raw["fbx"].strip():
+                item_raw["fbx"] = resolve_config_relative_path(item_raw["fbx"], cfg_dir)
+            if isinstance(item_raw.get("source_profile"), str) and item_raw["source_profile"].strip():
+                item_raw["source_profile"] = resolve_config_relative_path(item_raw["source_profile"], cfg_dir)
+            recipe = strat.parse_action_recipe(item_raw, solver="fbx", registry=registry)
+            assert isinstance(recipe, cs.FbxActionRecipe)
+            normalized.append(recipe)
+        if (args.anims_out.strip() or args.export_glb_dir.strip()) and len({int(round(r.fps_out)) for r in normalized}) > 1:
             ap.error("All clips in a single batch GLB export must share the same fps_out.")
         return normalized
 
@@ -2486,7 +2485,9 @@ def _load_clip_configs_from_args(
         single["carry_min_lateral_m"] = args.carry_min_lateral_m
     if args.source_profile.strip():
         single["source_profile"] = args.source_profile.strip()
-    return [validate_clip_config(single, registry=registry)]
+    recipe = strat.parse_action_recipe(single, solver="fbx", registry=registry)
+    assert isinstance(recipe, cs.FbxActionRecipe)
+    return [recipe]
 
 
 def main() -> None:
@@ -2494,7 +2495,7 @@ def main() -> None:
     ap = build_arg_parser()
     args = ap.parse_args(argv)
     registry = strat.create_default_registry(plugins=args.plugin)
-    cfgs = _load_clip_configs_from_args(args, ap, registry=registry)
+    recipes = _load_clip_configs_from_args(args, ap, registry=registry)
 
     bpy, _, _, _, _, base = _import_blender_deps()
     if bpy.app.version < MIN_BLENDER_VERSION:
@@ -2508,7 +2509,7 @@ def main() -> None:
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
-    scene.render.fps = int(round(cfgs[0]["fps_out"]))
+    scene.render.fps = int(round(recipes[0].fps_out))
     scene.render.fps_base = 1.0
 
     arm = base.resolve_armature(rig_profile)
@@ -2530,37 +2531,37 @@ def main() -> None:
     built_actions: list[str] = []
     failed_gate4: list[str] = []
     run_gate4 = bool(args.run_gate4 or args.strict_gate4)
-    for cfg in cfgs:
-        sp = load_source_profile(cfg["source_profile"]) if cfg.get("source_profile") else default_src_profile
-        _, rep = retarget_fbx_action(arm, cfg, rig_profile, sp, sole_offsets, grip_r, grip_l, registry=registry)
-        built_actions.append(cfg["action"])
+    for recipe in recipes:
+        sp = load_source_profile(recipe.source_profile) if recipe.source_profile else default_src_profile
+        _, rep = retarget_fbx_action(arm, recipe, rig_profile, sp, sole_offsets, grip_r, grip_l, registry=registry)
+        built_actions.append(recipe.action)
 
         if run_gate4:
             import validate_motion as g4
 
-            if cfg["arm_mode"] in ("fk", "ik-hand"):
+            if recipe.arm_mode in ("fk", "ik-hand"):
                 default_contract: str | dict = "unarmed"
-            elif cfg["arm_mode"] == "weapon-carry":
-                default_contract = {"preset": "single_hand_carry", "weapon_hands": cfg["carry_hand"]}
+            elif recipe.arm_mode == "weapon-carry":
+                default_contract = {"preset": "single_hand_carry", "weapon_hands": recipe.carry_hand}
             else:
                 default_contract = "linear_thrust"
-            contract_spec = cfg.get("gate4_contract") or default_contract
+            contract_spec = recipe.gate4_contract if recipe.gate4_contract else default_contract
             rep["gate4"] = g4.evaluate_action(
                 arm,
-                cfg["action"],
+                recipe.action,
                 contract=contract_spec,
                 profile=rig_profile,
                 registry=registry,
             )
             if not rep["gate4"].get("OVERALL_HARD_PASS", False):
-                failed_gate4.append(cfg["action"])
+                failed_gate4.append(recipe.action)
 
         if args.eval_dir.strip():
             os.makedirs(args.eval_dir, exist_ok=True)
-            rp = os.path.join(args.eval_dir, f"{args.tag}_{cfg['action']}_report.json")
+            rp = os.path.join(args.eval_dir, f"{args.tag}_{recipe.action}_report.json")
             with open(rp, "w", encoding="utf-8") as f:
                 json.dump(rep, f, indent=2)
-        print(f"\n=== FBX TELEMETRY [{args.tag} / {cfg['action']}] ===", flush=True)
+        print(f"\n=== FBX TELEMETRY [{args.tag} / {recipe.action}] ===", flush=True)
         print(json.dumps(rep, indent=2), flush=True)
 
     strat.enforce_gate4_strict(failed_gate4, strict=bool(args.strict_gate4))

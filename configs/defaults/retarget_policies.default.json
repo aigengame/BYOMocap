@@ -42,7 +42,10 @@
     "guard_x_offset_m": 0.0,
     "plane_z_blend_arc": 0.6,
     "plane_z_blend_guard": 0.35,
+    "plane_z_blend_parametric_arc": 1.0,
     "l_reach_ratio": 0.89,
+    "l_reach_ratio_hand_faithful": 0.96,
+    "l_reach_ratio_sagittal_cleave": 0.95,
     "s_r_rail_left_front": -0.52,
     "s_r_rail_right_front": 0.14,
     "max_pitch_deg": 14.0,
@@ -62,10 +65,10 @@
     "dir_smooth_planar_fit": 2.2,
     "dir_smooth_hand_faithful": 1.6,
     "dir_smooth_wrist_diff": 1.8,
-    "dir_smooth_radial_sweep": 2.0,
-    "dir_smooth_diagonal_guard": 1.8,
-    "dir_smooth_sagittal_cleave": 2.0,
-    "dir_smooth_video_pitch": 1.8
+    "dir_smooth_torso_whip": 2.0,
+    "dir_smooth_body_radial_sweep": 1.8,
+    "dir_smooth_diagonal_guard": 2.0,
+    "dir_smooth_sagittal_cleave": 1.8
   },
   "carry_pose": {
     "carry_hand": "R",

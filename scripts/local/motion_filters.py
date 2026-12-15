@@ -64,25 +64,24 @@ class DenoiseConfig:
 
     @classmethod
     def from_recipe(cls, cfg: dict[str, Any] | None) -> DenoiseConfig:
-        raw = cfg or {}
-        mode = str(raw.get("denoise_mode", DEFAULT_DENOISE_MODE)).strip() or DEFAULT_DENOISE_MODE
-        smooth_sigma = _parse_nonneg_float(raw.get("smooth_sigma", DEFAULT_SMOOTH_SIGMA), "smooth_sigma")
-        tau_still_s = _parse_nonneg_float(raw.get("denoise_tau_still_s", DEFAULT_TAU_STILL_S), "denoise_tau_still_s")
-        tau_fast_s = _parse_nonneg_float(raw.get("denoise_tau_fast_s", DEFAULT_TAU_FAST_S), "denoise_tau_fast_s")
-        v_ref_mps = _parse_pos_float(raw.get("denoise_v_ref_mps", DEFAULT_V_REF_MPS), "denoise_v_ref_mps")
-        if tau_still_s > MAX_TAU_S:
-            raise ValueError(f"denoise_tau_still_s ({tau_still_s}) must be <= {MAX_TAU_S} s.")
-        if tau_fast_s > tau_still_s + TAU_ORDER_TOL:
-            raise ValueError(
-                f"denoise_tau_fast_s ({tau_fast_s}) must be <= denoise_tau_still_s ({tau_still_s})."
-            )
-        return cls(
-            mode=mode,
-            smooth_sigma=smooth_sigma,
-            tau_still_s=tau_still_s,
-            tau_fast_s=tau_fast_s,
-            v_ref_mps=v_ref_mps,
+        raw = cfg if cfg is not None else {}
+        if not isinstance(raw, dict):
+            raise ValueError(f"DenoiseConfig recipe must be a dict, got {type(raw).__name__}")
+        policy = cs.DenoisePolicy(
+            mode=raw["denoise_mode"] if "denoise_mode" in raw else DEFAULT_DENOISE_MODE,
+            smooth_sigma=raw["smooth_sigma"] if "smooth_sigma" in raw else DEFAULT_SMOOTH_SIGMA,
+            tau_still_s=raw["denoise_tau_still_s"] if "denoise_tau_still_s" in raw else DEFAULT_TAU_STILL_S,
+            tau_fast_s=raw["denoise_tau_fast_s"] if "denoise_tau_fast_s" in raw else DEFAULT_TAU_FAST_S,
+            v_ref_mps=raw["denoise_v_ref_mps"] if "denoise_v_ref_mps" in raw else DEFAULT_V_REF_MPS,
             vel_smooth_s=DEFAULT_VEL_SMOOTH_S,
+        )
+        return cls(
+            mode=policy.mode,
+            smooth_sigma=policy.smooth_sigma,
+            tau_still_s=policy.tau_still_s,
+            tau_fast_s=policy.tau_fast_s,
+            v_ref_mps=policy.v_ref_mps,
+            vel_smooth_s=policy.vel_smooth_s,
         )
 
 
@@ -102,24 +101,6 @@ DenoiseStrategyFn = Callable[
     [np.ndarray, np.ndarray, np.ndarray, float, dict[str, Any]],
     DenoisedMotion,
 ]
-
-
-def _parse_nonneg_float(value: Any, key: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{key} must be a finite number >= 0, got {value!r}")
-    out = float(value)
-    if not math.isfinite(out) or out < 0.0:
-        raise ValueError(f"{key} must be a finite number >= 0, got {value!r}")
-    return out
-
-
-def _parse_pos_float(value: Any, key: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{key} must be a finite positive number, got {value!r}")
-    out = float(value)
-    if not math.isfinite(out) or out <= 0.0:
-        raise ValueError(f"{key} must be a finite positive number, got {value!r}")
-    return out
 
 
 def _normalize_quats_with_fallback(q_sm: np.ndarray, q_fallback: np.ndarray) -> np.ndarray:
@@ -220,9 +201,9 @@ def compute_adaptive_sigma_frames(
     """Map physical speed (m/s) to FPS-invariant per-frame Gaussian sigma (in frames)."""
     if not math.isfinite(fps) or fps <= 0.0:
         raise ValueError(f"fps must be finite and positive, got {fps!r}")
-    tau_still = _parse_nonneg_float(tau_still_s, "tau_still_s")
-    tau_fast = _parse_nonneg_float(tau_fast_s, "tau_fast_s")
-    v_ref = _parse_pos_float(v_ref_mps, "v_ref_mps")
+    tau_still = cs.validate_non_negative_float(tau_still_s, "tau_still_s")
+    tau_fast = cs.validate_non_negative_float(tau_fast_s, "tau_fast_s")
+    v_ref = cs.validate_finite_float(v_ref_mps, "v_ref_mps", positive=True)
     if tau_fast > tau_still + TAU_ORDER_TOL:
         raise ValueError(f"tau_fast_s ({tau_fast}) must be <= tau_still_s ({tau_still}).")
     spd = np.asarray(speed_mps, dtype=np.float64)

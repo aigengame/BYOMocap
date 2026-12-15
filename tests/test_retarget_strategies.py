@@ -921,3 +921,63 @@ def test_compute_clamped_clavicle_2dof_swing_np() -> None:
     for bad_lim in ([20.0, 10.0], [-95.0, 20.0], [float("nan"), 10.0], [True, 10.0]):
         with pytest.raises(ValueError, match="elev_limits_deg"):
             strat.compute_clamped_clavicle_2dof_swing_np(I3, I3, "L", elev_limits_deg=bad_lim)
+
+
+def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -> None:
+    """Regression locks for PR #54 REV-1, REV-3, REV-5, and REV-7."""
+    from types import MappingProxyType
+
+    reg = strat.create_default_registry()
+    ws_pol = strat.DEFAULT_RETARGET_POLICIES.weapon_strategy
+    kin = _make_sample_kinematics(24)
+    kin_no_pitch = strat.BodyKinematicsInput(
+        C_ch=kin.C_ch,
+        S_l=kin.S_l,
+        E_l=kin.E_l,
+        W_l=kin.W_l,
+        S_r=kin.S_r,
+        E_r=kin.E_r,
+        W_r=kin.W_r,
+        j3_wrist_l=kin.j3_wrist_l,
+        j3_wrist_r=kin.j3_wrist_r,
+        video_weapon_pitch_deg=None,
+    )
+    wspec = strat.WeaponSpec()
+
+    # REV-1: each strategy's default dir_smooth_sigma matches its namesake WeaponStrategyPolicyDefaults field
+    for s_name, pol_attr, kin_in in (
+        ("planar_fit", "dir_smooth_planar_fit", kin),
+        ("hand_faithful", "dir_smooth_hand_faithful", kin),
+        ("wrist_diff", "dir_smooth_wrist_diff", kin),
+        ("torso_whip", "dir_smooth_torso_whip", kin),
+        ("body_radial_sweep", "dir_smooth_body_radial_sweep", kin),
+        ("diagonal_guard", "dir_smooth_diagonal_guard", kin),
+        ("sagittal_cleave", "dir_smooth_sagittal_cleave", kin_no_pitch),
+    ):
+        fn = reg.get_weapon_strategy(s_name)
+        plan_default = fn(kin_in, {}, wspec)
+        plan_explicit = fn(kin_in, {"dir_smooth_sigma": getattr(ws_pol, pol_attr)}, wspec)
+        assert np.allclose(plan_default.dirs, plan_explicit.dirs, atol=1e-12), f"{s_name} drifted from {pol_attr}"
+
+    # REV-7: per-strategy l_reach_ratio and parametric_arc plane_z_blend match policy SSOT
+    assert reg.get_weapon_strategy("hand_faithful")(kin, {}, wspec).defaults["l_reach_ratio"] == ws_pol.l_reach_ratio_hand_faithful
+    assert reg.get_weapon_strategy("sagittal_cleave")(kin, {}, wspec).defaults["l_reach_ratio"] == ws_pol.l_reach_ratio_sagittal_cleave
+    assert reg.get_weapon_strategy("parametric_arc")(kin, {}, wspec).defaults["plane_z_blend"] == ws_pol.plane_z_blend_parametric_arc
+
+    # REV-5: parse_action_recipe accepts non-dict Mapping (MappingProxyType) & resolve_posture_modifiers rejects explicit None
+    mp_recipe = strat.parse_action_recipe(
+        MappingProxyType({"action": "a", "npz": "clip.npz"}),
+        solver="coupled_ik",
+        registry=reg,
+    )
+    assert mp_recipe.action == "a"
+    with pytest.raises(ValueError, match="posture_modifiers"):
+        strat.resolve_posture_modifiers({"posture_modifiers": None}, reg, solver="coupled_ik")
+
+    # REV-3: typed recipe instances still fail closed on solver-specific posture_modifiers allowlist
+    fbx_bad_mod = strat.FbxActionRecipe.from_dict({"fbx": "walk.fbx", "posture_modifiers": ["overhead_torso_align"]})
+    with pytest.raises(ValueError, match="overhead_torso_align"):
+        strat.parse_action_recipe(fbx_bad_mod, solver="fbx", registry=reg)
+    cik_bad_mod = strat.CoupledIKRecipe.from_dict({"action": "a", "npz": "a.npz", "posture_modifiers": ["clavicle_shrug"]})
+    with pytest.raises(ValueError, match="clavicle_shrug"):
+        strat.parse_action_recipe(cik_bad_mod, solver="coupled_ik", registry=reg)

@@ -19,6 +19,7 @@ if _IK_CORE_DIR not in sys.path:
     sys.path.insert(0, _IK_CORE_DIR)
 
 import contract_schemas as cs
+import motion_contract as mc
 import retarget_strategies as strat
 
 # ---------------------------------------------------------------------------
@@ -31,9 +32,9 @@ EPS_DIST = 1e-5
 EPS_NORM = 1e-4
 BYTES_PER_MB = 1e6
 
-GAUSSIAN_SIGMA_MIN = 0.05
-GAUSSIAN_MIN_FRAMES = 5
-GAUSSIAN_TRUNCATE_SIGMA = 3.0
+GAUSSIAN_SIGMA_MIN = mc.MIN_SMOOTH_SIGMA
+GAUSSIAN_MIN_FRAMES = mc.MIN_SMOOTH_FRAMES
+GAUSSIAN_TRUNCATE_SIGMA = mc.GAUSSIAN_RADIUS_SIGMAS
 
 CLAVICLE_IK_ELEV_Z_OFFSET_M = 0.04
 CLAVICLE_IK_ELEV_Z_SPAN_M = 0.48

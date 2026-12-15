@@ -731,7 +731,7 @@ def render_sourcecam_comparison_sheet(
         leg_ratio = (ws_hip_z - ws_ank_z) / mc.compute_motion_leg_span_m(motion)
 
         # Anchor on canonical pelvis joint_pos_world at the recipe's actual first source frame
-        # (avoids SMPL transl vs. pelvis J0_rest bias on v2-lifted flowhmr_wilor and honors f_start > 0).
+        # (avoids SMPL transl vs. pelvis J0_rest bias and honors f_start > 0).
         src_f0 = float(resolved_src_indices[0]) if resolved_src_indices else 0.0
         anchor_yup = _sample_pos_at_frame(motion.joint_pos_world[:, idx_h, :], src_f0)
 

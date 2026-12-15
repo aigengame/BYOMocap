@@ -557,24 +557,33 @@ def test_domain3_source_profile_gate4_and_policy_contracts() -> None:
     assert overridden.min_peak_angvel_dps == 220.0
     assert cs.Gate4Contract.from_dict(overridden.to_json_dict()) == overridden
 
-    for bad_g4 in (
-        "not_a_dict",
-        {"name": ""},
-        {"require_weapon": "yes"},
-        {"weapon_hands": "invalid"},
-        {"min_sweep_az_deg": -1.0},
-        {"max_active_elev_deg": 120.0},
-        {"max_wb_deg": 0.0},
-        {"max_ge_cm": -0.5},
-        {"unknown_key": 1},
+    for bad_g4, err_pat in (
+        ("not_a_dict", "mapping"),
+        ({"name": ""}, "name"),
+        ({"name": "x", "require_weapon": "yes"}, "require_weapon"),
+        ({"name": "x", "weapon_hands": "invalid"}, "weapon_hands"),
+        ({"name": "x", "min_sweep_az_deg": -1.0}, "min_sweep_az_deg"),
+        ({"name": "x", "max_active_elev_deg": 120.0}, "max_active_elev_deg"),
+        ({"name": "x", "max_wb_deg": 0.0}, "max_wb_deg"),
+        ({"name": "x", "max_ge_cm": -0.5}, "max_ge_cm"),
+        ({"name": "x", "unknown_key": 1}, "unknown_key"),
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=err_pat):
             cs.Gate4Contract.from_dict(bad_g4)
+    with pytest.raises(ValueError, match="max_active_elev_deg"):
+        cs.Gate4Contract(name="x", max_active_elev_deg=90.1)
 
-    # Reconciled Domain 3 policy defaults (arc_radius=0.41, min_sep=0.28)
+    # Reconciled Domain 3 policy defaults (arc_radius=0.41, min_sep=0.28) + aligned strategy defaults
     ws_pol = cs.DEFAULT_RETARGET_POLICIES.weapon_strategy
     assert ws_pol.arc_radius == 0.41
     assert ws_pol.min_sep == 0.28
+    assert ws_pol.dir_smooth_torso_whip == 2.0
+    assert ws_pol.dir_smooth_body_radial_sweep == 1.8
+    assert ws_pol.dir_smooth_diagonal_guard == 2.0
+    assert ws_pol.dir_smooth_sagittal_cleave == 1.8
+    assert ws_pol.l_reach_ratio_hand_faithful == 0.96
+    assert ws_pol.l_reach_ratio_sagittal_cleave == 0.95
+    assert ws_pol.plane_z_blend_parametric_arc == 1.0
     assert ws_pol.default_s_r_rail("L") == -0.52
     assert ws_pol.default_s_r_rail("R") == 0.14
     assert cs.DEFAULT_RETARGET_POLICIES.carry_pose.default_palm_weight(True) == 180.0
@@ -643,13 +652,51 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
     assert fbx.resolve_s_r_rail() == -0.52
     assert fbx.to_dict()["min_sep"] == 0.28
 
-    # Fail-closed checks: explicit None on non-nullable fields, legacy keys, min_sep > max_sep
+    # Deep immutability of nested dicts on frozen recipes + plain JSON-serializable to_dict() copies
+    cik_nested = cs.CoupledIKRecipe.from_dict(
+        {
+            "action": "staff_arc",
+            "npz": "clip.npz",
+            "weapon_arc": {"arc_radius": 0.42, "pelvis_share": 0.5},
+            "gate4_contract": {"preset": "horizontal_sweep", "max_wb_deg": 35.0},
+            "plugin_params": {"nested": {"k": 1}},
+        }
+    )
+    with pytest.raises(TypeError):
+        cik_nested.metadata["plugin_params"]["nested"]["k"] = 999  # type: ignore[index]
+    with pytest.raises(TypeError):
+        cik_nested.gate4_contract["max_wb_deg"] = 999.0  # type: ignore[index]
+    with pytest.raises(TypeError):
+        cik_nested.weapon_arc["arc_radius"] = 9.0  # type: ignore[index]
+    assert json.loads(json.dumps(cik_nested.to_dict()))["plugin_params"] == {"nested": {"k": 1}}
+
+    # Direct constructor fail-closed invariants (__post_init__)
+    with pytest.raises(ValueError, match="npz"):
+        cs.CoupledIKRecipe(action="a", npz="")
+    with pytest.raises(ValueError, match="arm_mode"):
+        cs.CoupledIKRecipe(action="a", npz="a.npz", arm_mode="INVALID")
+    with pytest.raises(ValueError, match="fbx"):
+        cs.FbxActionRecipe(action="a", fbx="")
+    with pytest.raises(ValueError, match="min_sep"):
+        cs.FbxActionRecipe(action="a", fbx="a.fbx", min_sep=0.9, max_sep=0.2)
+
+    # Fail-closed checks: explicit None, legacy keys, bounds, cross-field ordering, weapon_arc, gate4_contract
     for bad_cik in (
         {"action": "a", "npz": "a.npz", "arm_mode": None},
         {"action": "a", "npz": "a.npz", "r_preset": None},
         {"action": "a", "npz": "a.npz", "posture_modifiers": None},
         {"action": "a", "npz": "a.npz", "weapon_mode": "planar_fit"},
         {"action": "a", "npz": "a.npz", "min_sep": 0.6, "max_sep": 0.3},
+        {"action": "a", "npz": "a.npz", "min_sep": 0.80},
+        {"action": "a", "npz": "a.npz", "max_sep": 0.10},
+        {"action": "a", "npz": "a.npz", "f_start": 50, "f_end": 10},
+        {"action": "a", "npz": "a.npz", "t_start": 3.0, "t_end": 1.0},
+        {"action": "a", "npz": "a.npz", "plane_z_blend": 1.5},
+        {"action": "a", "npz": "a.npz", "weapon_arc": {"arc_radius": None}},
+        {"action": "a", "npz": "a.npz", "weapon_arc": {"pelvis_share": 1.5}},
+        {"action": "a", "npz": "a.npz", "weapon_arc": {"unknown_arc_key": 1.0}},
+        {"action": "a", "npz": "a.npz", "gate4_contract": ""},
+        {"action": "a", "npz": "a.npz", "gate4_contract": 12345},
         {"action": "a", "npz": "a.npz", "timing_knots": "not_a_list"},
         {"action": "a", "npz": "a.npz", "clavicle_mode": "rig_auto", "clavicle_gain": 0.5},
         {"action": "a", "npz": "a.npz", "denoise_mode": "adaptive", "smooth_sigma": 1.2},
@@ -658,10 +705,16 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
             cs.CoupledIKRecipe.from_dict(bad_cik)
 
     for bad_fbx in (
+        {"fbx": "a.fbx", "action": None},
         {"fbx": "a.fbx", "arm_mode": None},
         {"fbx": "a.fbx", "finger_mode": None},
         {"fbx": "a.fbx", "posture_modifiers": None},
         {"fbx": "a.fbx", "min_sep": 0.6, "max_sep": 0.3},
+        {"fbx": "a.fbx", "f_start": 20, "f_end": 5},
+        {"fbx": "a.fbx", "t_start": 2.0, "t_end": 0.5},
+        {"fbx": "a.fbx", "plane_z_blend": 2.0},
+        {"fbx": "a.fbx", "weapon_arc": {"arc_radius": "bad"}},
+        {"fbx": "a.fbx", "gate4_contract": ""},
         {"fbx": "a.fbx", "staff_elev_deg": 5.0},
     ):
         with pytest.raises(ValueError):
