@@ -384,6 +384,7 @@ def retarget_decoupled_action(
     rot_slice = rot_all[i0 : i1 + 1]
     tr_slice = tr_all[i0 : i1 + 1]
     denoise_cfg = dict(cfg_dict)
+    # `denoise.vel_smooth_s` is policy-level only (rejected as an ActionRecipe key per PR #38 REV-3).
     if recipe.denoise.vel_smooth_s != cs.DEFAULT_DENOISE_VEL_SMOOTH_S:
         denoise_cfg["denoise_vel_smooth_s"] = recipe.denoise.vel_smooth_s
     denoised = mflt.validate_denoised_motion(
@@ -704,7 +705,7 @@ def retarget_decoupled_action(
                             c = (
                                 wb * GRIP_VOTE_WRIST_BEND_WEIGHT
                                 + tw * GRIP_VOTE_TWIST_LINEAR_WEIGHT
-                                + max(0.0, tw - cs.DEFAULT_TW_FREE_DEG_NO_OBS) * GRIP_VOTE_TWIST_EXCESS_WEIGHT
+                                + max(0.0, tw - pol.solver.tw_free_deg_no_obs) * GRIP_VOTE_TWIST_EXCESS_WEIGHT
                             )
                             if c < best_c:
                                 best_c = c
@@ -1192,7 +1193,6 @@ def main():
     registry = strat.create_default_registry(
         plugins=args.plugin,
         contract_packs=args.contract_pack,
-        base_dir=cfg_dir,
     )
     profile = base.load_rig_profile(args.rig_profile)
     weapon_spec = profile.weapon_spec
@@ -1286,11 +1286,12 @@ def main():
             config_dir=cfg_dir,
         )
         default_contract = cs.default_gate4_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
-        contract_spec = recipe.gate4_contract if recipe.gate4_contract else default_contract
+        contract_spec = recipe.gate4_contract if recipe.gate4_contract is not None else default_contract
         rep = g4.evaluate_action(
             arm,
             recipe.action,
             contract=contract_spec,
+            default_contract=default_contract,
             profile=profile,
             registry=registry,
             base_dir=cfg_dir,

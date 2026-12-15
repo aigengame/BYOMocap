@@ -5,17 +5,18 @@ Zero `bpy` / `mathutils` dependencies so every strategy, schema, contract merger
 plugin loader runs identically inside headless Blender 5.2 LTS+ and pure-Python CI tests.
 
 DDD Ubiquitous Language (shared across AI-video & FBX retargeters):
-  - `RigProfile`        Target character skeleton + `weapon_spec` + export contract.
-  - `SourceProfile`     External FBX/mocap source skeleton mapping & facing reference.
-  - `ActionRecipe`      Declarative per-clip config (`CoupledIKRecipe` / `FbxActionRecipe`).
-  - `WeaponSpec`        Resolved weapon dimensions and control/deform bone names from
-                        `RigProfile.weapon_spec` (zero hardcoded staff constants).
-  - `StrategyRegistry`  Stateless-per-run registry of `weapon_strategy`,
-                        `denoise_strategy`, `posture_modifiers`, and `gate4_contract`
-                        entries, extensible via downstream `--plugin <module.py>`
-                        exporting `register(registry)`.
-  - `FrameSolverState`  Explicit per-action transient continuity state (`prev_palms`,
-                        `prev_eul`), scoped strictly to a single action solve.
+  - `RigProfile`             Target character skeleton + `weapon_spec` + export contract.
+  - `SourceProfile`          External FBX/mocap source skeleton mapping & facing reference.
+  - `HumanoidRetargetPolicy` Generic humanoid retargeting & biomechanics baseline layered via `--policy`.
+  - `ActionRecipe`           Declarative per-clip config (`CoupledIKRecipe` / `FbxActionRecipe`).
+  - `WeaponSpec`             Resolved weapon dimensions and control/deform bone names from
+                             `RigProfile.weapon_spec` (zero hardcoded staff constants).
+  - `StrategyRegistry`       Stateless-per-run registry of `weapon_strategy`,
+                             `denoise_strategy`, `posture_modifiers`, and `gate4_contract`
+                             entries, extensible via `--contract-pack <pack.json>` and
+                             downstream `--plugin <module.py>` exporting `register(registry)`.
+  - `FrameSolverState`       Explicit per-action transient continuity state (`prev_palms`,
+                             `prev_eul`), scoped strictly to a single action solve.
 """
 from __future__ import annotations
 
@@ -966,10 +967,7 @@ class StrategyRegistry:
         elif isinstance(contract, Mapping):
             preset_base = str(contract.get("preset") or "").strip()
             if preset_base:
-                if preset_base not in self._gate4_contracts:
-                    avail = ", ".join(sorted(self._gate4_contracts))
-                    raise ValueError(f"Unknown base gate4_contract={preset_base!r}; available: [{avail}]")
-                base_contract = self._gate4_contracts[preset_base]
+                base_contract = self.resolve_gate4_contract(preset_base)
             else:
                 base_contract = CORE_GATE4_CONTRACTS["weapon_2hand"]
             resolved = base_contract.with_overrides(contract, name=key)
@@ -1001,12 +999,15 @@ class StrategyRegistry:
         spec: str | Gate4Contract | Mapping[str, Any] | None,
         *,
         default_name: str = "weapon_2hand",
+        default_contract: str | Gate4Contract | Mapping[str, Any] | None = None,
         base_dir: Path | None = None,
     ) -> Gate4Contract:
         """Resolve a typed `Gate4Contract` from a preset name, external JSON path (`file.json[#name]`), inline dict, or default."""
         if isinstance(spec, Gate4Contract):
             return spec
         if spec is None or (isinstance(spec, str) and not spec.strip()):
+            if default_contract is not None:
+                return self.resolve_gate4_contract(default_contract, default_name=default_name, base_dir=base_dir)
             if default_name not in self._gate4_contracts:
                 avail = ", ".join(sorted(self._gate4_contracts))
                 raise ValueError(f"Unknown default gate4_contract={default_name!r}; available: [{avail}]")
@@ -1025,11 +1026,21 @@ class StrategyRegistry:
         if isinstance(spec, Mapping):
             if spec.get("preset"):
                 preset_spec = str(spec["preset"]).strip()
-                base_contract = self.resolve_gate4_contract(preset_spec, default_name=default_name, base_dir=base_dir)
+                base_contract = self.resolve_gate4_contract(
+                    preset_spec,
+                    default_name=default_name,
+                    default_contract=default_contract,
+                    base_dir=base_dir,
+                )
             elif spec.get("name") and str(spec["name"]).strip() in self._gate4_contracts:
                 base_contract = self._gate4_contracts[str(spec["name"]).strip()]
             else:
-                base_contract = self.resolve_gate4_contract(None, default_name=default_name, base_dir=base_dir)
+                base_contract = self.resolve_gate4_contract(
+                    None,
+                    default_name=default_name,
+                    default_contract=default_contract,
+                    base_dir=base_dir,
+                )
             return base_contract.with_overrides(spec)
         raise ValueError(f"gate4_contract must be a preset name, JSON path, Gate4Contract, or dict, got {type(spec).__name__}")
 
@@ -1064,16 +1075,19 @@ class StrategyRegistry:
 
 def _resolve_external_json_path(raw_path: str | Path, *, base_dir: Path | None = None) -> Path:
     p = Path(raw_path).expanduser()
+    if p.is_absolute():
+        if p.is_file():
+            return p.resolve()
+        raise FileNotFoundError(f"Gate-4 contract JSON not found: {raw_path}")
+    if base_dir is not None:
+        cand_base = (base_dir / p).resolve()
+        if cand_base.is_file():
+            return cand_base
     if p.is_file():
         return p.resolve()
-    if not p.is_absolute():
-        if base_dir is not None:
-            cand_base = (base_dir / p).resolve()
-            if cand_base.is_file():
-                return cand_base
-        cand_repo = (_REPO_ROOT / p).resolve()
-        if cand_repo.is_file():
-            return cand_repo
+    cand_repo = (_REPO_ROOT / p).resolve()
+    if cand_repo.is_file():
+        return cand_repo
     raise FileNotFoundError(f"Gate-4 contract JSON not found: {raw_path}")
 
 
@@ -1143,11 +1157,13 @@ def create_default_registry(
     for cname, contract in CORE_GATE4_CONTRACTS.items():
         reg.register_gate4_contract(cname, contract)
     for pack_path in contract_packs:
-        if str(pack_path).strip():
-            reg.load_gate4_contracts_json(pack_path, base_dir=base_dir)
+        if not str(pack_path).strip():
+            raise ValueError("Gate-4 contract pack path must be a non-empty file path.")
+        reg.load_gate4_contracts_json(pack_path, base_dir=base_dir)
     for plugin_path in plugins:
-        if str(plugin_path).strip():
-            reg.load_plugin(plugin_path)
+        if not str(plugin_path).strip():
+            raise ValueError("StrategyPlugin path must be a non-empty file path.")
+        reg.load_plugin(plugin_path)
     return reg
 
 
@@ -1284,7 +1300,8 @@ def parse_action_recipe(
     if recipe.timing_knots is not None:
         validate_timing_knots(recipe.timing_knots)
     if recipe.gate4_contract is not None:
-        reg.resolve_gate4_contract(recipe.gate4_contract, base_dir=recipe_dir)
+        mode_default = default_gate4_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
+        reg.resolve_gate4_contract(recipe.gate4_contract, default_contract=mode_default, base_dir=recipe_dir)
     if isinstance(recipe, CoupledIKRecipe):
         reg.get_denoise_strategy(recipe.denoise.mode)
     return recipe

@@ -1077,11 +1077,19 @@ def retarget_fbx_action(
     *,
     registry: strat.StrategyRegistry | None = None,
     base_policy: cs.HumanoidRetargetPolicy | None = None,
+    config_dir: Path | None = None,
 ) -> tuple[object, dict]:
     """Import an FBX clip and retarget it onto `arm` according to typed `FbxActionRecipe`, profiles, and `StrategyRegistry`."""
     bpy, Vector, Matrix, Euler, Quaternion, base = _import_blender_deps()
     reg = registry if registry is not None else strat.create_default_registry()
-    recipe = strat.parse_action_recipe(cfg, solver="fbx", registry=reg, base_policy=base_policy)
+    pol = base_policy if base_policy is not None else cs.DEFAULT_HUMANOID_POLICY
+    recipe = strat.parse_action_recipe(
+        cfg,
+        solver="fbx",
+        registry=reg,
+        base_policy=pol,
+        recipe_dir=config_dir,
+    )
     assert isinstance(recipe, cs.FbxActionRecipe)
     cfg_dict = recipe.to_dict()
     rig_profile = strat.validate_rig_profile_contract(rig_profile)
@@ -1606,7 +1614,7 @@ def retarget_fbx_action(
                                 c = (
                                     wb * GRIP_VOTE_WRIST_BEND_WEIGHT
                                     + tw * GRIP_VOTE_TWIST_LINEAR_WEIGHT
-                                    + max(0.0, tw - cs.DEFAULT_TW_FREE_DEG_NO_OBS) * GRIP_VOTE_TWIST_EXCESS_WEIGHT
+                                    + max(0.0, tw - pol.solver.tw_free_deg_no_obs) * GRIP_VOTE_TWIST_EXCESS_WEIGHT
                                 )
                                 if c < best_c:
                                     best_c = c
@@ -2268,6 +2276,8 @@ def retarget_fbx_action(
                         r_grip_sign=r_gs,
                         l_grip_sign=l_gs,
                         prev_palms=solver_state.prev_palms,
+                        palm_weight=pol.solver.palm_weight_no_obs,
+                        tw_free_deg=pol.solver.tw_free_deg_no_obs,
                         max_swivel_deg=TWO_HAND_MAX_SWIVEL_DEG,
                         l_reach_ratio=l_reach,
                         ctrl_weapon_bone=ctrl_weapon_bn,
@@ -2463,6 +2473,13 @@ def _load_clip_configs_from_args(
                 item_raw["fbx"] = resolve_config_relative_path(item_raw["fbx"], cfg_dir)
             if isinstance(item_raw.get("source_profile"), str) and item_raw["source_profile"].strip():
                 item_raw["source_profile"] = resolve_config_relative_path(item_raw["source_profile"], cfg_dir)
+            if args.fps_out is not None:
+                item_raw["fps_out"] = args.fps_out
+            if args.clavicle_mode is not None:
+                item_raw["clavicle_mode"] = args.clavicle_mode
+                if args.clavicle_mode != "source_2dof":
+                    for k_clav in cs.CLAVICLE_SOURCE_2DOF_PARAM_KEYS:
+                        item_raw.pop(k_clav, None)
             recipe = strat.parse_action_recipe(
                 item_raw,
                 solver="fbx",
@@ -2523,7 +2540,6 @@ def main() -> None:
     registry = strat.create_default_registry(
         plugins=args.plugin,
         contract_packs=args.contract_pack,
-        base_dir=cfg_dir,
     )
     recipes = _load_clip_configs_from_args(args, ap, registry=registry, base_policy=base_policy)
 
@@ -2539,7 +2555,7 @@ def main() -> None:
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
-    scene.render.fps = int(round(recipes[0].fps_out))
+    scene.render.fps = max(1, int(round(recipes[0].fps_out)))
     scene.render.fps_base = 1.0
 
     arm = base.resolve_armature(rig_profile)
@@ -2573,6 +2589,7 @@ def main() -> None:
             grip_l,
             registry=registry,
             base_policy=base_policy,
+            config_dir=cfg_dir,
         )
         built_actions.append(recipe.action)
 
@@ -2580,11 +2597,12 @@ def main() -> None:
             import validate_motion as g4
 
             default_contract = cs.default_gate4_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
-            contract_spec = recipe.gate4_contract if recipe.gate4_contract else default_contract
+            contract_spec = recipe.gate4_contract if recipe.gate4_contract is not None else default_contract
             rep["gate4"] = g4.evaluate_action(
                 arm,
                 recipe.action,
                 contract=contract_spec,
+                default_contract=default_contract,
                 profile=rig_profile,
                 registry=registry,
                 base_dir=cfg_dir,

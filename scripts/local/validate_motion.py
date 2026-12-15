@@ -115,6 +115,7 @@ def evaluate_action(
     obs_palm_bl=None,
     profile=None,
     registry=None,
+    default_contract=None,
     base_dir=None,
 ):
     act = bpy.data.actions.get(action_name)
@@ -123,6 +124,7 @@ def evaluate_action(
     resolved_contract: cs.Gate4Contract = reg.resolve_gate4_contract(
         contract,
         default_name="weapon_2hand",
+        default_contract=default_contract,
         base_dir=base_dir,
     )
     prof = cs.coerce_rig_profile(profile)
@@ -907,7 +909,7 @@ def render_sourcecam_comparison_sheet(
 def main():
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="BYOMocap Gate-4 Motion Validator")
-    ap.add_argument("--action", default="staff_light_thrust")
+    ap.add_argument("--action", required=True, help="Blender Action name to evaluate")
     ap.add_argument(
         "--contract",
         default="weapon_2hand",

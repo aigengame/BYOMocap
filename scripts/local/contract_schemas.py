@@ -766,7 +766,7 @@ class RigProfile:
 
     @classmethod
     def from_json_file(cls, path: str | Path) -> RigProfile:
-        p = Path(path)
+        p = Path(path).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"RigProfile JSON not found: {p}")
         return cls.from_dict(json.loads(p.read_text(encoding="utf-8")), source=str(p))
@@ -1794,7 +1794,7 @@ class SourceProfile:
 
     @classmethod
     def from_json_file(cls, path: str | Path) -> SourceProfile:
-        p = Path(path)
+        p = Path(path).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"Source profile not found: {p}")
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -1988,7 +1988,9 @@ def parse_gate4_contracts_mapping(raw: Any, *, source: str = "", default_single_
     if not isinstance(raw, Mapping) or not raw:
         raise ValueError(f"Gate-4 contract JSON{ctx} must be a non-empty JSON object.")
     raw_keys = set(raw.keys())
-    if raw_keys & _SINGLE_GATE4_CONTRACT_INDICATOR_KEYS:
+    if (raw_keys & _SINGLE_GATE4_CONTRACT_INDICATOR_KEYS) or (
+        raw_keys == {"name"} and isinstance(raw.get("name"), str)
+    ):
         single_payload = dict(raw)
         if "name" not in single_payload:
             single_payload["name"] = default_single_name
@@ -2018,7 +2020,7 @@ def parse_gate4_contracts_mapping(raw: Any, *, source: str = "", default_single_
 
 def load_gate4_contracts_json(path: str | Path) -> dict[str, Gate4Contract]:
     """Load and validate a single `Gate4Contract` or named contract pack from a UTF-8 JSON file."""
-    p = Path(path)
+    p = Path(path).expanduser()
     if not p.is_file():
         raise FileNotFoundError(f"Gate-4 contract JSON not found: {p}")
     raw = json.loads(p.read_text(encoding="utf-8"))
@@ -2289,17 +2291,6 @@ class WeaponStrategyPolicyDefaults:
     def default_weapon_chest_angle_deg(self, front_hand: str) -> float:
         return self.weapon_chest_angle_abs_deg if front_hand == "L" else -self.weapon_chest_angle_abs_deg
 
-    @classmethod
-    def from_dict(cls, raw: Any, *, source: str = "") -> WeaponStrategyPolicyDefaults:
-        ctx = f" in {source}" if source else ""
-        if not isinstance(raw, Mapping):
-            raise ValueError(f"Expected mapping for WeaponStrategyPolicyDefaults{ctx}, got {type(raw).__name__}")
-        _check_unknown_keys(raw, _field_names(cls), "weapon_strategy", source)
-        return cls(**dict(raw))
-
-    def to_json_dict(self) -> dict[str, Any]:
-        return {f.name: getattr(self, f.name) for f in fields(self)}
-
 
 @dataclass(frozen=True, slots=True)
 class WeaponCouplingDefaults:
@@ -2433,7 +2424,7 @@ class HumanoidRetargetPolicy:
 
     @classmethod
     def from_json_file(cls, path: str | Path) -> HumanoidRetargetPolicy:
-        p = Path(path)
+        p = Path(path).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"HumanoidRetargetPolicy JSON not found: {p}")
         return cls.from_dict(json.loads(p.read_text(encoding="utf-8")), source=str(p))
@@ -2462,8 +2453,8 @@ def load_humanoid_policy_json(
     for raw_path in paths:
         s = str(raw_path).strip()
         if not s:
-            continue
-        p = Path(s)
+            raise ValueError("Policy override path must be a non-empty file path.")
+        p = Path(s).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"Policy override JSON not found: {p}")
         policy = policy.with_overrides(json.loads(p.read_text(encoding="utf-8")), source=str(p))
@@ -3148,7 +3139,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             max_wrist_bend_deg=validate_finite_float(raw.get("max_wrist_bend_deg", pol.solver.max_wrist_bend_deg), "max_wrist_bend_deg", positive=True),
             smooth_sigma_explicit=(
                 denoise_policy.smooth_sigma
-                if ("smooth_sigma" in raw or (denoise_mode == "fixed" and denoise_policy.smooth_sigma != DEFAULT_SMOOTH_SIGMA))
+                if ("smooth_sigma" in raw or (denoise_mode != "adaptive" and denoise_policy.smooth_sigma != DEFAULT_SMOOTH_SIGMA))
                 else None
             ),
             denoise_tau_still_explicit=(

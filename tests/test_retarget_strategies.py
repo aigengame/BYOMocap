@@ -131,7 +131,7 @@ def test_weapon_spec_resolution_and_validation() -> None:
             strat.resolve_weapon_spec({"weapon_spec": {**armed_base, **bad_override}})
 
 
-def test_gate4_contract_presets_and_inline_overrides(tmp_path: Path) -> None:
+def test_gate4_contract_presets_and_inline_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reg = strat.create_default_registry()
     assert reg.list_gate4_contracts() == ("unarmed", "weapon_carry", "weapon_2hand")
     assert set(reg.list_gate4_contracts()) == set(strat.BUILTIN_GATE4_CONTRACTS)
@@ -185,6 +185,44 @@ def test_gate4_contract_presets_and_inline_overrides(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="Unknown gate4_contract"):
         reg.resolve_gate4_contract("nonexistent_contract")
+
+    # P1-4: base_dir (recipe_dir) takes precedence over CWD for relative gate4_contract paths
+    cwd_dir = tmp_path / "cwd_sim"
+    rec_dir = tmp_path / "rec_sim"
+    cwd_dir.mkdir()
+    rec_dir.mkdir()
+    (cwd_dir / "c.json").write_text(json.dumps({"name": "from_cwd", "max_wb_deg": 11.0}), encoding="utf-8")
+    (rec_dir / "c.json").write_text(json.dumps({"name": "from_rec", "max_wb_deg": 22.0}), encoding="utf-8")
+    monkeypatch.chdir(cwd_dir)
+    resolved_rec = reg.resolve_gate4_contract("c.json", base_dir=rec_dir)
+    assert resolved_rec.name == "from_rec" and resolved_rec.max_wb_deg == 22.0
+    resolved_cwd = reg.resolve_gate4_contract("c.json", base_dir=None)
+    assert resolved_cwd.name == "from_cwd" and resolved_cwd.max_wb_deg == 11.0
+
+    # P2-2: inline dict without "preset" inherits mode-aware default_contract (unarmed / weapon_carry L)
+    unarmed_override = reg.resolve_gate4_contract(
+        {"max_wb_deg": 45.0},
+        default_contract=strat.default_gate4_contract_for_arm_mode("fk"),
+    )
+    assert unarmed_override.require_weapon is False
+    assert unarmed_override.weapon_hands == "none"
+    assert unarmed_override.max_wb_deg == 45.0
+
+    carry_l_override = reg.resolve_gate4_contract(
+        {"max_wb_deg": 50.0},
+        default_contract=strat.default_gate4_contract_for_arm_mode("weapon-carry", carry_hand="L"),
+    )
+    assert carry_l_override.require_weapon is True
+    assert carry_l_override.weapon_hands == "L"
+    assert carry_l_override.max_wb_deg == 50.0
+
+    # P2-4: register_gate4_contract supports external JSON path in `preset`
+    reg.register_gate4_contract(
+        "game:custom_sweep",
+        {"preset": pack_ref, "min_sweep_az_deg": 125.0},
+    )
+    assert reg.resolve_gate4_contract("game:custom_sweep").min_sweep_az_deg == 125.0
+    assert reg.resolve_gate4_contract("game:custom_sweep").min_peak_angvel_dps == 220.0
 
 
 def test_plugin_loader_injects_custom_strategy_modifier_and_contract(tmp_path: Path) -> None:

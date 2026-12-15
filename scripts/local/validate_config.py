@@ -77,6 +77,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _require_nonempty_paths(paths: Sequence[str | Path], flag_name: str) -> list[str]:
+    cleaned: list[str] = []
+    for raw in paths:
+        s = str(raw).strip()
+        if not s:
+            raise ValueError(f"{flag_name} path must be a non-empty file path.")
+        cleaned.append(s)
+    return cleaned
+
+
 def validate_configs(
     *,
     rig_profiles: Sequence[str | Path] = (),
@@ -94,34 +104,43 @@ def validate_configs(
             "--policy, --contract-pack, --plugin, or --recipe)."
         )
 
+    rig_paths = _require_nonempty_paths(rig_profiles, "--rig-profile")
+    source_paths = _require_nonempty_paths(source_profiles, "--source-profile")
+    policy_paths = _require_nonempty_paths(policies, "--policy")
+    pack_paths = _require_nonempty_paths(contract_packs, "--contract-pack")
+    plugin_paths = _require_nonempty_paths(plugins, "--plugin")
+    recipe_paths = _require_nonempty_paths(recipes, "--recipe")
+
     validated_rigs: list[dict[str, Any]] = []
-    for rp in rig_profiles:
+    for rp in rig_paths:
         prof = cs.RigProfile.from_json_file(rp)
         validated_rigs.append(
             {
-                "path": str(Path(rp)),
+                "path": str(Path(rp).expanduser()),
                 "name": prof.name,
                 "weapon_enabled": prof.weapon_spec.enabled,
             }
         )
 
     validated_sources: list[dict[str, Any]] = []
-    for sp in source_profiles:
+    for sp in source_paths:
         src = cs.SourceProfile.from_json_file(sp)
         validated_sources.append(
             {
-                "path": str(Path(sp)),
+                "path": str(Path(sp).expanduser()),
                 "name": src.name,
                 "body_bone_count": len(src.body_map),
             }
         )
 
-    effective_policy = cs.load_humanoid_policy_json(policies)
-    registry = strat.create_default_registry(plugins=plugins, contract_packs=contract_packs)
+    effective_policy = cs.load_humanoid_policy_json(policy_paths)
+    registry = strat.create_default_registry(plugins=plugin_paths, contract_packs=pack_paths)
+    if policy_paths:
+        registry.get_denoise_strategy(effective_policy.denoise.mode)
 
     validated_recipes: list[dict[str, Any]] = []
-    for rec_path in recipes:
-        p = Path(rec_path)
+    for rec_path in recipe_paths:
+        p = Path(rec_path).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"ActionRecipe JSON not found: {p}")
         raw = json.loads(p.read_text(encoding="utf-8"))
@@ -153,11 +172,11 @@ def validate_configs(
         "ok": True,
         "rig_profiles": validated_rigs,
         "source_profiles": validated_sources,
-        "policy_files": [str(Path(p)) for p in policies],
+        "policy_files": [str(Path(p).expanduser()) for p in policy_paths],
         "effective_policy": effective_policy.to_json_dict(),
-        "contract_pack_files": [str(Path(p)) for p in contract_packs],
+        "contract_pack_files": [str(Path(p).expanduser()) for p in pack_paths],
         "registered_gate4_contracts": list(registry.list_gate4_contracts()),
-        "plugin_files": [str(Path(p)) for p in plugins],
+        "plugin_files": [str(Path(p).expanduser()) for p in plugin_paths],
         "recipes": validated_recipes,
     }
 

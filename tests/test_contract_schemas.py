@@ -909,6 +909,40 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
     assert proc_bad.returncode == 1
     assert "CONFIG_VALIDATION_FAILED" in proc_bad.stderr
 
+    # P1-3: fail closed on unknown denoise.mode in --policy (even without --recipe) and empty path flags
+    bad_denoise = tmp_path / "bad_denoise_policy.json"
+    bad_denoise.write_text(json.dumps({"denoise": {"mode": "nonexistent_filter_typo"}}), encoding="utf-8")
+    proc_bad_denoise = subprocess.run(
+        [sys.executable, str(cli), "--policy", str(bad_denoise)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc_bad_denoise.returncode == 1
+    assert "nonexistent_filter_typo" in proc_bad_denoise.stderr
+
+    for blank_flag in ("--policy", "--contract-pack", "--plugin"):
+        proc_blank = subprocess.run(
+            [sys.executable, str(cli), blank_flag, ""],
+            capture_output=True,
+            text=True,
+        )
+        assert proc_blank.returncode == 1
+        assert "CONFIG_VALIDATION_FAILED" in proc_blank.stderr
+
+    # P2-1: minimal single-contract JSON {"name": "..."} parses cleanly as a single contract
+    minimal_g4 = tmp_path / "minimal_contract.json"
+    minimal_g4.write_text(json.dumps({"name": "default_only"}), encoding="utf-8")
+    parsed_min = cs.load_gate4_contracts_json(minimal_g4)
+    assert set(parsed_min.keys()) == {"default_only"}
+    assert parsed_min["default_only"].name == "default_only"
+
+    # P2-3: custom --plugin denoise strategy preserves policy-overridden smooth_sigma
+    plug_pol = cs.DEFAULT_HUMANOID_POLICY.with_overrides(
+        {"denoise": {"mode": "mygame:custom_denoise", "smooth_sigma": 2.5}}
+    )
+    cik_plug = cs.CoupledIKRecipe.from_dict({"action": "a", "npz": "c.npz"}, base_policy=plug_pol)
+    assert cik_plug.to_dict()["smooth_sigma"] == 2.5
+
 
 def test_refactored_slice1_to_slice3_modules_have_zero_bare_magic_numbers() -> None:
     """AST guard: all 16 refactored production modules must contain zero bare inline magic numbers."""
