@@ -1876,8 +1876,10 @@ print("SUPERSET_CONTRACT_OK=1")
     base_prof_raw = json.loads(rig_profile.read_text(encoding="utf-8"))
     custom_prof_data = json.loads(json.dumps(base_prof_raw))
     custom_prof_data["name"] = "ci_asymmetric_polearm"
+    custom_prof_data["character_mesh_prefix"] = "PolearmHero_"
     custom_prof_data["weapon_spec"] = {
         **base_prof_raw["weapon_spec"],
+        "weapon_socket": "Weapon_Root",  # Non-DEF- custom socket verifies REV-1 COPY_TRANSFORMS wiring
         "length_m": 1.90,
         "grip_radius_m": 0.016,
         "grip_l_rest_offset_y": 0.50,
@@ -1899,6 +1901,35 @@ print("SUPERSET_CONTRACT_OK=1")
         ],
     )
     assert custom_rig.is_file()
+
+    # REV-1: invalid weapon_spec.parent_bone must fail closed (non-zero Blender exit)
+    bad_parent_prof = json.loads(json.dumps(base_prof_raw))
+    bad_parent_prof["weapon_spec"]["parent_bone"] = "DEF-nonexistent_spine"
+    bad_parent_path = tmp_path / "bad_parent_profile.json"
+    bad_parent_path.write_text(json.dumps(bad_parent_prof, indent=2), encoding="utf-8")
+    bad_parent_proc = subprocess.run(
+        [
+            blender_bin,
+            "-b",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--rig-profile",
+            str(bad_parent_path),
+            "--out",
+            str(tmp_path / "should_not_exist.blend"),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert bad_parent_proc.returncode != 0
+    assert "DEF-nonexistent_spine" in (bad_parent_proc.stderr + bad_parent_proc.stdout)
 
     unarmed_prof_data = json.loads(json.dumps(base_prof_raw))
     unarmed_prof_data["name"] = "ci_unarmed"
@@ -1935,6 +1966,14 @@ prof = base.load_rig_profile({str(custom_prof_path)!r})
 arm = base.resolve_armature(prof)
 ws = prof.weapon_spec
 assert ws.enabled and ws.rail_bounds_y == (-0.35, 1.45)
+assert ws.weapon_socket == "Weapon_Root"
+
+# REV-1: character_mesh_prefix honored & non-DEF weapon_socket wired with COPY_TRANSFORMS -> CTRL-weapon
+assert "PolearmHero_ProxyBody" in bpy.data.objects
+pb_sock = arm.pose.bones[ws.weapon_socket]
+ct_cons = [c for c in pb_sock.constraints if c.type == "COPY_TRANSFORMS"]
+assert len(ct_cons) == 1 and ct_cons[0].subtarget == ws.ctrl_weapon_bone, f"Missing COPY_TRANSFORMS on {{ws.weapon_socket}}"
+
 ctrl_w_inv = arm.data.bones[ws.ctrl_weapon_bone].matrix_local.inverted()
 
 # Verify rest head of MCH-grip.L sits at +0.50 m along CTRL-weapon Y
@@ -1954,16 +1993,18 @@ for mch_bn, off_y in ((ws.mch_grip_r_bone, 0.0), (ws.mch_grip_l_bone, ws.grip_l_
         assert abs(wy - exp_wy) < 1e-4, f"{{mch_bn}} custom clamp got {{wy}} != {{exp_wy}}"
     pb.location = Vector((0.0, 0.0, 0.0))
 
-# Verify weapon mesh length (along shaft +Y axis) and diameter (along X/Z) match custom length_m=1.90 m, grip_radius_m=0.016 m
+# REV-1: weapon cylinder is centered at rail_mid_y = (-0.35 + 1.45)/2 = +0.55 m so rail lies strictly inside cylinder
 w_obj = bpy.data.objects[prof.weapon_mesh_name]
 y_coords = [v.co.y for v in w_obj.data.vertices]
 z_coords = [v.co.z for v in w_obj.data.vertices]
-w_len = max(y_coords) - min(y_coords)
+y_min, y_max = min(y_coords), max(y_coords)
+w_len = y_max - y_min
 w_diam = max(z_coords) - min(z_coords)
 assert abs(w_len - 1.90) < 1e-3, f"Custom weapon length {{w_len}} != 1.90"
 assert abs(w_diam - 0.032) < 1e-3, f"Custom weapon diameter {{w_diam}} != 0.032"
+assert y_min <= -0.35 + 1e-3 and y_max >= 1.45 - 1e-3, f"Asymmetric rail outside weapon cylinder [{{y_min}}, {{y_max}}]"
 
-# B. Unarmed rig: 53 DEF bones, no weapon bones, no weapon mesh
+# B. Unarmed rig (REV-2 / ART-1): 53 DEF bones, no weapon bones, and exact mesh set has zero weapon mesh
 bpy.ops.wm.open_mainfile(filepath={str(unarmed_rig)!r})
 u_prof = base.load_rig_profile({str(unarmed_prof_path)!r})
 u_arm = base.resolve_armature(u_prof)
@@ -1971,13 +2012,87 @@ u_defs = [b.name for b in u_arm.data.bones if b.use_deform]
 assert len(u_defs) == 53, f"Expected 53 DEF bones on unarmed rig, got {{len(u_defs)}}"
 for absent_bn in ("DEF-weapon_root", "CTRL-weapon", "MCH-grip.R", "MCH-grip.L"):
     assert absent_bn not in u_arm.data.bones, f"Unarmed rig unexpectedly has {{absent_bn}}"
-assert "TestWeapon_Staff" not in bpy.data.objects
+mesh_names = sorted(o.name for o in bpy.data.objects if o.type == "MESH")
+assert mesh_names == ["Character_ProxyBody"], f"Unexpected meshes on unarmed rig: {{mesh_names}}"
+assert "Weapon_Staff" not in bpy.data.objects
 print("CUSTOM_AND_UNARMED_OK=1")
 """,
         encoding="utf-8",
     )
     c_proc = _run_blender(blender_bin, ["--python", str(custom_audit)])
     assert "CUSTOM_AND_UNARMED_OK=1" in c_proc.stdout
+
+    # C. End-to-end unarmed retarget + standalone validate_motion.py --contract unarmed (REV-2, REV-6, ART-1)
+    sample_npz = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    unarmed_cfg = tmp_path / "unarmed_action.json"
+    unarmed_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "tag": "ci_unarmed_ik",
+                    "action": "ci_unarmed_ik",
+                    "npz": str(sample_npz),
+                    "target_frames": 10,
+                    "arm_mode": "ik-hand",
+                    "gate4_contract": "unarmed",
+                }
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    unarmed_anim_blend = tmp_path / "unarmed_anim.blend"
+    unarmed_eval_dir = tmp_path / "unarmed_eval"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(unarmed_cfg),
+            "--blend-in",
+            str(unarmed_rig),
+            "--rig-profile",
+            str(unarmed_prof_path),
+            "--blend-out",
+            str(unarmed_anim_blend),
+            "--save",
+            "--eval-dir",
+            str(unarmed_eval_dir),
+            "--tag",
+            "ci_unarmed",
+        ],
+    )
+    assert (unarmed_eval_dir / "ci_unarmed_ci_unarmed_ik_scorecard.json").is_file()
+
+    val_unarmed_dir = tmp_path / "unarmed_val"
+    _run_blender(
+        blender_bin,
+        [
+            str(unarmed_anim_blend),
+            "--python",
+            str(SCRIPTS_LOCAL / "validate_motion.py"),
+            "--",
+            "--action",
+            "ci_unarmed_ik",
+            "--contract",
+            "unarmed",
+            "--rig-profile",
+            str(unarmed_prof_path),
+            "--out-dir",
+            str(val_unarmed_dir),
+            "--tag",
+            "val_unarmed",
+            "--no-render",
+            "--no-strict",
+        ],
+    )
+    val_sc_path = val_unarmed_dir / "val_unarmed_ci_unarmed_ik_scorecard.json"
+    assert val_sc_path.is_file()
+    val_sc = json.loads(val_sc_path.read_text(encoding="utf-8"))
+    assert val_sc["action"] == "ci_unarmed_ik"
+    assert val_sc["G3_weapon_lock"]["pass"] is True
 
 
 def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:

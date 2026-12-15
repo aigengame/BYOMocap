@@ -4,7 +4,7 @@ Decoupled, stateless AI-video / monocular SMPL-H retargeter implementing BYOMoca
 DDD Ubiquitous Language and 3-tier downstream extension contract:
   - Tier 1 (Declarative Config): `ActionRecipe` JSON selects `arm_mode`, `clavicle_mode`, `weapon_strategy`,
     `posture_modifiers`, `timing_knots`, `r_preset`/`l_preset`, and `gate4_contract`; weapon
-    geometry is sourced strictly from `RigProfile["weapon_spec"]` (zero hardcoded staff constants).
+    geometry is sourced strictly from `RigProfile.weapon_spec` (zero hardcoded staff constants).
   - Tier 2 (Strategy Plugin): Pass `--plugin path/to/my_strategies.py` (`register(registry)`)
     to inject custom `weapon_strategy`, `posture_modifier`, or `gate4_contract` entries.
   - Tier 3 (Solver Primitives): Composes `ik_core.py` and `retarget_strategies.py` primitives
@@ -209,9 +209,9 @@ def _resolve_npz_path(raw_path: str, config_dir: Path | None = None) -> str:
 
 
 def _fallback_hand_to_forearm_rest(arm, side: str, profile: cs.RigProfile | None = None) -> dict:
-    prof = profile if profile is not None else cs.RigProfile()
-    f_bn = prof.resolve_def_bone(f"forearm.{side}", f"DEF-forearm.{side}")
-    h_bn = prof.resolve_def_bone(f"hand.{side}", f"DEF-hand.{side}")
+    prof = cs.coerce_rig_profile(profile)
+    f_bn = prof.resolve_def_bone(f"forearm.{side}")
+    h_bn = prof.resolve_def_bone(f"hand.{side}")
     if f_bn not in arm.data.bones or h_bn not in arm.data.bones:
         raise RuntimeError(f"Missing rest bone {f_bn!r} or {h_bn!r} needed for arm_mode='ik-hand'.")
     mw = arm.matrix_world
@@ -236,11 +236,7 @@ def retarget_decoupled_action(
     """Retarget a `CanonicalMotion v3` or legacy SMPL-H `v2` `.npz` clip via `StrategyRegistry` & `FrameSolverState`."""
     reg = registry if registry is not None else strat.create_default_registry()
     cfg = strat.validate_action_recipe(cfg, solver="coupled_ik", registry=reg)
-    profile = (
-        profile
-        if isinstance(profile, cs.RigProfile)
-        else (cs.RigProfile.from_dict(profile) if profile is not None else cs.RigProfile())
-    )
+    profile = cs.coerce_rig_profile(profile)
     weapon_spec = profile.weapon_spec
     action_name = cfg["action"]
 
@@ -378,10 +374,10 @@ def retarget_decoupled_action(
 
     src_leg_span = mc.compute_motion_leg_span_m(motion)
     mw = arm.matrix_world
-    hips_def = profile.resolve_def_bone("hips", "DEF-hips")
-    chest_def = profile.resolve_def_bone("chest", "DEF-spine.002")
-    foot_l_def = profile.resolve_def_bone("foot.L", "DEF-foot.L")
-    foot_r_def = profile.resolve_def_bone("foot.R", "DEF-foot.R")
+    hips_def = profile.resolve_def_bone("hips")
+    chest_def = profile.resolve_def_bone("chest")
+    foot_l_def = profile.resolve_def_bone("foot.L")
+    foot_r_def = profile.resolve_def_bone("foot.R")
 
     ws_hip_z = (mw @ arm.data.bones[hips_def].head_local).z
     ws_ank_z = (mw @ arm.data.bones[foot_l_def].head_local).z
@@ -1111,14 +1107,17 @@ def main():
     clav_ctrls = profile.resolve_clavicle_ctrl_bones()
     body_ctrl_bones = [bn for _, bn in _resolve_body_map(profile)]
     explicit_fingers = list(profile.finger_bones.values()) if profile.finger_bones else []
+    weapon_ctrl_bones = (
+        [weapon_spec.ctrl_weapon_bone, weapon_spec.mch_grip_r_bone, weapon_spec.mch_grip_l_bone]
+        if weapon_spec.enabled
+        else []
+    )
     ctrl_candidates = [
         root_ctrl,
         *body_ctrl_bones,
         clav_ctrls["L"],
         clav_ctrls["R"],
-        weapon_spec.ctrl_weapon_bone,
-        weapon_spec.mch_grip_r_bone,
-        weapon_spec.mch_grip_l_bone,
+        *weapon_ctrl_bones,
         *explicit_fingers,
         *(
             b.name

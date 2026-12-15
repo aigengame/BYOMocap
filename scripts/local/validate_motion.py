@@ -63,16 +63,11 @@ def evaluate_action(
     assert act is not None, f"Action '{action_name}' not found!"
     reg = registry if registry is not None else strat.create_default_registry()
     resolved_contract = reg.resolve_gate4_contract(contract, default_name="linear_thrust")
-    prof = (
-        profile
-        if isinstance(profile, cs.RigProfile)
-        else (cs.RigProfile.from_dict(profile) if profile is not None else cs.RigProfile())
-    )
+    prof = cs.coerce_rig_profile(profile)
     weapon_spec = prof.weapon_spec
-    def_bones = prof.def_bones or {}
-    chest_def = prof.resolve_def_bone("chest", "DEF-spine.002")
-    foot_l_def = prof.resolve_def_bone("foot.L", "DEF-foot.L")
-    foot_r_def = prof.resolve_def_bone("foot.R", "DEF-foot.R")
+    chest_def = prof.resolve_def_bone("chest")
+    foot_l_def = prof.resolve_def_bone("foot.L")
+    foot_r_def = prof.resolve_def_bone("foot.R")
     weapon_def = weapon_spec.weapon_socket
 
     require_weapon = bool(resolved_contract.get("require_weapon", True))
@@ -100,8 +95,8 @@ def evaluate_action(
         if gd is not None:
             hand_rest[side] = gd["R_hand_to_forearm_rest"]
         else:
-            f_def = prof.resolve_def_bone(f"forearm.{side}", f"DEF-forearm.{side}")
-            h_def = prof.resolve_def_bone(f"hand.{side}", f"DEF-hand.{side}")
+            f_def = prof.resolve_def_bone(f"forearm.{side}")
+            h_def = prof.resolve_def_bone(f"hand.{side}")
             if f_def in arm.data.bones and h_def in arm.data.bones:
                 R_fa_r = (mw @ arm.data.bones[f_def].matrix_local).to_3x3()
                 R_h_r = (mw @ arm.data.bones[h_def].matrix_local).to_3x3()
@@ -111,7 +106,7 @@ def evaluate_action(
     sole_off = base.measure_rest_sole_offsets(
         arm,
         prof.footwear_meshes,
-        def_bones=def_bones,
+        def_bones=prof.def_bones,
     )
 
     arm.animation_data.use_nla = False
@@ -163,8 +158,8 @@ def evaluate_action(
         fr_rec = {"frame": fr, "az_deg": round(az_deg, 1), "elev_deg": round(elev_deg, 1)}
         weapon_hands = str(resolved_contract.get("weapon_hands", "both" if has_weapon else "none"))
         for side, gd in (("R", grip_r), ("L", grip_l)):
-            f_def = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
-            h_def = def_bones.get(f"hand.{side}", f"DEF-hand.{side}")
+            f_def = prof.resolve_def_bone(f"forearm.{side}")
+            h_def = prof.resolve_def_bone(f"hand.{side}")
             E = mw @ arm.pose.bones[f_def].head
             W = mw @ arm.pose.bones[h_def].head
             Rf = (mw @ arm.pose.bones[f_def].matrix).to_3x3()
@@ -193,12 +188,14 @@ def evaluate_action(
                 palm_z_l_list.append(live_palm.z)
                 if obs_palm_bl is not None and (fr - f0) < len(obs_palm_bl):
                     palm_cos_l_list.append(live_palm.dot(Vector(obs_palm_bl[fr - f0, 0]).normalized()))
+        hand_r_def = prof.resolve_def_bone("hand.R")
+        hand_l_def = prof.resolve_def_bone("hand.L")
         if grip_r is not None and grip_l is not None:
-            g_wr = (mw @ arm.pose.bones[def_bones.get("hand.R", "DEF-hand.R")].matrix) @ grip_r["grip_ctr_loc"]
-            g_wl = (mw @ arm.pose.bones[def_bones.get("hand.L", "DEF-hand.L")].matrix) @ grip_l["grip_ctr_loc"]
+            g_wr = (mw @ arm.pose.bones[hand_r_def].matrix) @ grip_r["grip_ctr_loc"]
+            g_wl = (mw @ arm.pose.bones[hand_l_def].matrix) @ grip_l["grip_ctr_loc"]
         else:
-            g_wr = mw @ arm.pose.bones[def_bones.get("hand.R", "DEF-hand.R")].head
-            g_wl = mw @ arm.pose.bones[def_bones.get("hand.L", "DEF-hand.L")].head
+            g_wr = mw @ arm.pose.bones[hand_r_def].head
+            g_wl = mw @ arm.pose.bones[hand_l_def].head
         hand_sep_cm_list.append((g_wl - g_wr).length * 100.0)
         per_frame.append(fr_rec)
 
@@ -373,14 +370,17 @@ def render_4view_contact_sheet(arm, action_name, key_frames, out_dir, tag, profi
         ("GameCam",  lambda p: (Vector((p.x - 0.55, p.y + 3.25, 2.05)), Vector((p.x, p.y - 0.65, 1.00)), 34.0)),
     ]
 
-    prof_r = (
-        profile
-        if isinstance(profile, cs.RigProfile)
-        else (cs.RigProfile.from_dict(profile) if profile is not None else cs.RigProfile())
-    )
-    def_bones = prof_r.def_bones or {}
+    prof_r = cs.coerce_rig_profile(profile)
     focus_bone = next(
-        (bn for bn in ("DEF-spine.001", def_bones.get("chest", ""), def_bones.get("hips", "DEF-hips")) if bn and bn in arm.pose.bones),
+        (
+            bn
+            for bn in (
+                prof_r.resolve_def_bone("spine.001"),
+                prof_r.resolve_def_bone("chest"),
+                prof_r.resolve_def_bone("hips"),
+            )
+            if bn and bn in arm.pose.bones
+        ),
         arm.pose.bones[0].name,
     )
     tiles = []
@@ -654,14 +654,9 @@ def render_sourcecam_comparison_sheet(
         f_start = int(round(act.frame_range[0]))
         f_end = max(f_start + 1, int(round(act.frame_range[1])))
 
-        prof_sc = (
-            profile
-            if isinstance(profile, cs.RigProfile)
-            else (cs.RigProfile.from_dict(profile) if profile is not None else cs.RigProfile())
-        )
-        def_bones = prof_sc.def_bones or {}
-        hips_def = def_bones.get("hips", "DEF-hips")
-        foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
+        prof_sc = cs.coerce_rig_profile(profile)
+        hips_def = prof_sc.resolve_def_bone("hips")
+        foot_l_def = prof_sc.resolve_def_bone("foot.L")
         mw = arm.matrix_world
         scene.frame_set(f_start)
         bpy.context.view_layer.update()

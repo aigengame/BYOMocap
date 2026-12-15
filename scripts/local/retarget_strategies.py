@@ -11,7 +11,7 @@ DDD Ubiquitous Language (shared across AI-video & FBX retargeters):
                         `anchor_mode`, `denoise_mode`, `finger_mode`, `root_motion`,
                         `foot_ik`, `posture_modifiers`, `gate4_contract`).
   - `WeaponSpec`        Resolved weapon dimensions and control/deform bone names from
-                        `RigProfile["weapon_spec"]` (zero hardcoded staff constants).
+                        `RigProfile.weapon_spec` (zero hardcoded staff constants).
   - `StrategyRegistry`  Stateless-per-run registry of `weapon_strategy`,
                         `denoise_strategy`, `posture_modifiers`, and `gate4_contract`
                         entries, extensible via downstream `--plugin <module.py>`
@@ -419,7 +419,7 @@ def resolve_clavicle_auto_bones(
 
 
 def resolve_clavicle_ctrl_bones(rig_profile: RigProfile | Mapping[str, Any] | None) -> dict[str, str]:
-    """Resolve bilateral clavicle control bone names from `RigProfile['ctrl_bones']` or `ctrl_prefixes`."""
+    """Resolve bilateral clavicle control bone names from `RigProfile.ctrl_bones` or `RigProfile.ctrl_prefixes`."""
     if isinstance(rig_profile, RigProfile):
         return rig_profile.resolve_clavicle_ctrl_bones()
     if rig_profile is None:
@@ -428,7 +428,7 @@ def resolve_clavicle_ctrl_bones(rig_profile: RigProfile | Mapping[str, Any] | No
 
 
 def resolve_clavicle_def_bones(rig_profile: RigProfile | Mapping[str, Any] | None) -> dict[str, str]:
-    """Resolve bilateral clavicle deform bone names from `RigProfile['def_bones']` or `engine_contract`."""
+    """Resolve bilateral clavicle deform bone names from `RigProfile.def_bones` or `RigProfile.engine_contract`."""
     if isinstance(rig_profile, RigProfile):
         return rig_profile.resolve_clavicle_def_bones()
     if rig_profile is None:

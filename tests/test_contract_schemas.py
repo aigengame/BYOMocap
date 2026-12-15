@@ -131,6 +131,12 @@ def test_weapon_spec_rail_bounds_derivation_asymmetry_and_fail_closed_validation
         ({**base_armed, "typo_key": 1}, "Unknown"),
         # Non-bool enabled
         ({**base_armed, "enabled": 1}, "boolean"),
+        # REV-3: omitting 'enabled' while providing weapon fields fails closed (no silent unarmed downgrade)
+        ({"length_m": 1.80, "grip_radius_m": 0.018, "grip_l_rest_offset_y": 0.25}, "omits 'enabled'"),
+        ({"weapon_socket": "DEF-axe"}, "omits 'enabled'"),
+        # REV-3: enabled=False with armed geometry fields fails closed
+        ({"enabled": False, "length_m": 1.80}, "enabled=false"),
+        ({"enabled": False, "rail_bounds_y": [-0.5, 0.5]}, "enabled=false"),
     ]
     for payload, match in bad_cases:
         with pytest.raises(ValueError, match=match):
@@ -193,13 +199,58 @@ def test_compute_grip_local_y_bounds_validation() -> None:
             cs.compute_grip_local_y_bounds(bad_bounds, off)
 
 
+def test_shared_primitive_validators_and_def_bone_prefix_resolution() -> None:
+    # validate_non_negative_float
+    assert cs.validate_non_negative_float(0, "x") == 0.0
+    assert cs.validate_non_negative_float(1.25, "x") == 1.25
+    for bad in (-0.01, True, float("nan"), float("inf"), "0.5"):
+        with pytest.raises(ValueError, match="x"):
+            cs.validate_non_negative_float(bad, "x")
+
+    # validate_unit_interval
+    assert cs.validate_unit_interval(0.0, "u") == 0.0
+    assert cs.validate_unit_interval(0.5, "u") == 0.5
+    assert cs.validate_unit_interval(1.0, "u") == 1.0
+    for bad in (-0.01, 1.01, False, float("nan"), float("inf"), "0.5"):
+        with pytest.raises(ValueError, match="u"):
+            cs.validate_unit_interval(bad, "u")
+
+    # validate_vec3_finite
+    assert cs.validate_vec3_finite([1, -2.5, 0], "v") == (1.0, -2.5, 0.0)
+    for bad in ([1.0, 2.0], [1.0, 2.0, 3.0, 4.0], [1.0, True, 0.0], [1.0, float("nan"), 0.0], "123"):
+        with pytest.raises(ValueError, match="v"):
+            cs.validate_vec3_finite(bad, "v")
+
+    # validate_single_segment_filename (REV-8: allows double-dots inside names, blocks '.' / '..' / paths)
+    assert cs.validate_single_segment_filename(" hero..v2.glb ", "fn") == "hero..v2.glb"
+    for bad in ("", "   ", ".", "..", "../escape.glb", "sub/a.glb", r"sub\a.glb", "/tmp/a.glb", "C:a.glb", 123):
+        with pytest.raises(ValueError, match="fn"):
+            cs.validate_single_segment_filename(bad, "fn")
+
+    # REV-4: resolve_def_bone honors engine_contract.def_prefix & canonical chest->spine.002 stem
+    p_def = cs.RigProfile()
+    assert p_def.resolve_def_bone("head") == "DEF-head"
+    assert p_def.resolve_def_bone("chest") == "DEF-spine.002"
+    p_empty = cs.RigProfile.from_json_file(REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_native.json")
+    assert p_empty.resolve_def_bone("head") == "head"
+    assert p_empty.resolve_def_bone("chest") == p_empty.def_bones["chest"]
+    p_mix = cs.RigProfile.from_json_file(REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo_template.json")
+    assert p_mix.resolve_def_bone("head") == "mixamorig:head"
+
+    # coerce_rig_profile helper
+    assert cs.coerce_rig_profile(p_def) is p_def
+    assert cs.coerce_rig_profile(None) == cs.RigProfile()
+    assert cs.coerce_rig_profile({"name": "coerced"}).name == "coerced"
+
+
 def test_slice1_refactored_modules_have_zero_bare_magic_numbers() -> None:
     """AST guard: `contract_schemas.py` and `generate_test_rig.py` must contain zero bare inline magic numbers."""
-    trivial_nums = {0, 1, 2, 3, -1, 0.0, 0.5, 1.0, -1.0}
+    trivial_nums = {0, 1, 2, 3, 0.0, 0.5, 1.0}
 
     for rel in ("scripts/local/contract_schemas.py", "scripts/local/generate_test_rig.py"):
         src_path = REPO_ROOT / rel
         tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+        seen: set[tuple[int, int]] = set()
         offenders: list[tuple[int, str, float | int]] = []
 
         for node in ast.walk(tree):
@@ -207,6 +258,8 @@ def test_slice1_refactored_modules_have_zero_bare_magic_numbers() -> None:
                 continue
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Constant) and isinstance(sub.value, (int, float)) and not isinstance(sub.value, bool):
-                    if sub.value not in trivial_nums:
+                    pos = (sub.lineno, sub.col_offset)
+                    if sub.value not in trivial_nums and pos not in seen:
+                        seen.add(pos)
                         offenders.append((sub.lineno, node.name, sub.value))
         assert offenders == [], f"Bare inline numeric literals found in {rel}: {offenders}"

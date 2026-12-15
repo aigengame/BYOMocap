@@ -5,7 +5,10 @@ with Python 3.10+ stdlib frozen `@dataclass(frozen=True, slots=True)` types (zer
 zero `numpy`, zero `yaml`, zero third-party packages — runs identically in CI, local CLI,
 Colab, and Blender 5.2 LTS embedded Python).
 
-Slice 1 contracts (1:1 wire alignment with merged `aigengame/BYORig` PR #40):
+Slice 1 contracts (1:1 wire parity for `BYORig`-emitted `RigProfile` JSON payloads,
+merged in `aigengame/BYORig` PR #40; intentional consumer defaults: `EngineContract.animations_importer`
+defaults to `"animation_library"`, `RigProfile` relaxes empty-string metadata defaults for partial
+profiles, and `WeaponSpec` models the `RigProfile` wire schema without `RigSpec`-only `rest_head`/`rest_tail`):
   - `WeaponSpec` (zero hardcoded weapon-instance defaults; `rail_bounds_y` validation &
     `Decimal` `ROUND_DOWN` derivation; `compute_grip_local_y_bounds`)
   - `EngineContract` (downstream engine Pure-LBS & importer handoff metadata)
@@ -19,6 +22,8 @@ from dataclasses import dataclass, field, fields
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import json
 import math
+import ntpath
+import os
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -44,6 +49,20 @@ DEFAULT_BODY_CTRL_PREFIX = "CTRL-"
 DEFAULT_FINGER_CTRL_PREFIX = "CTRL-"
 DEFAULT_DEF_PREFIX = "DEF-"
 
+# Canonical `def_bones` keys whose underlying bone stem differs from the lookup alias
+DEF_BONE_CANONICAL_STEMS: Mapping[str, str] = MappingProxyType({"chest": "spine.002"})
+
+# Geometry fields that belong exclusively to an armed (`enabled=True`) WeaponSpec
+WEAPON_SPEC_ARMED_GEOMETRY_KEYS: frozenset[str] = frozenset(
+    {
+        "length_m",
+        "grip_radius_m",
+        "grip_l_rest_offset_y",
+        "rail_bounds_y",
+        "rail_slide_ratio",
+    }
+)
+
 # Fixed 22-joint canonical humanoid topology (parent-before-child order, matching BYORig & CanonicalMotion v3)
 CANONICAL_JOINT_NAMES: tuple[str, ...] = (
     "hips",
@@ -68,39 +87,6 @@ CANONICAL_JOINT_NAMES: tuple[str, ...] = (
     "shin.R",
     "foot.R",
     "toe.R",
-)
-
-DEFAULT_BIPED_CTRL_BONES: Mapping[str, str] = MappingProxyType(
-    {cj: f"{DEFAULT_BODY_CTRL_PREFIX}{cj}" for cj in CANONICAL_JOINT_NAMES}
-)
-
-DEFAULT_BIPED_DEF_BONES: Mapping[str, str] = MappingProxyType(
-    {
-        "root": "DEF-root",
-        "hips": "DEF-hips",
-        "chest": "DEF-spine.002",
-        "clavicle.L": "DEF-clavicle.L",
-        "upper_arm.L": "DEF-upper_arm.L",
-        "forearm.L": "DEF-forearm.L",
-        "hand.L": "DEF-hand.L",
-        "clavicle.R": "DEF-clavicle.R",
-        "upper_arm.R": "DEF-upper_arm.R",
-        "forearm.R": "DEF-forearm.R",
-        "hand.R": "DEF-hand.R",
-        "thigh.L": "DEF-thigh.L",
-        "shin.L": "DEF-shin.L",
-        "foot.L": "DEF-foot.L",
-        "thigh.R": "DEF-thigh.R",
-        "shin.R": "DEF-shin.R",
-        "foot.R": "DEF-foot.R",
-    }
-)
-
-DEFAULT_BIPED_CLAVICLE_AUTO_BONES: Mapping[str, str] = MappingProxyType(
-    {
-        "L": "MCH-clavicle_auto.L",
-        "R": "MCH-clavicle_auto.R",
-    }
 )
 
 # ---------------------------------------------------------------------------
@@ -173,7 +159,15 @@ def validate_single_segment_filename(val: Any, field_name: str) -> str:
     s = val.strip()
     if not s:
         raise ValueError(f"{field_name} must be a non-empty filename.")
-    if "/" in s or "\\" in s or ".." in s or ":" in s or Path(s).name != s:
+    if (
+        os.path.isabs(s)
+        or ntpath.splitdrive(s)[0]
+        or ":" in s
+        or "/" in s
+        or "\\" in s
+        or s in (".", "..")
+        or Path(s).name != s
+    ):
         raise ValueError(f"{field_name} must be a single-segment filename (no path separators), got {val!r}")
     return s
 
@@ -246,13 +240,13 @@ def _resolve_weapon_bone_name(raw: Mapping[str, Any], key: str, default: str, *,
 
 
 # ---------------------------------------------------------------------------
-# Cross-Repo Handoff Contracts (1:1 Wire Parity with BYORig PR #40)
+# Cross-Repo Handoff Contracts (1:1 Wire Parity for BYORig-Emitted RigProfiles)
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class WeaponSpec:
-    """Authoritative `RigProfile['weapon_spec']` contract (zero hardcoded weapon-instance defaults)."""
+    """Authoritative `RigProfile.weapon_spec` contract (zero hardcoded weapon-instance defaults)."""
 
     enabled: bool = False
     weapon_socket: str = DEFAULT_WEAPON_SOCKET
@@ -390,8 +384,19 @@ class WeaponSpec:
                 raise ValueError(f"weapon_spec.enabled{ctx} must be a boolean, got {enabled_raw!r}")
             enabled = enabled_raw
         else:
+            if ws and not default_enabled:
+                raise ValueError(
+                    f"weapon_spec{ctx} omits 'enabled' while specifying {sorted(ws.keys())}; "
+                    "set 'enabled': true or false explicitly."
+                )
             enabled = bool(default_enabled)
         if not enabled:
+            bad_geom = sorted(k for k in WEAPON_SPEC_ARMED_GEOMETRY_KEYS if k in ws and ws[k] is not None)
+            if bad_geom:
+                raise ValueError(
+                    f"weapon_spec{ctx} has enabled=false but specifies armed geometry key(s) {bad_geom}; "
+                    "remove them or set 'enabled': true."
+                )
             return cls(enabled=False)
 
         for req_k in ("length_m", "grip_radius_m", "grip_l_rest_offset_y"):
@@ -505,8 +510,10 @@ class EngineContract:
 class RigProfile:
     """Authoritative target rig contract consumed by BYOMocap Domain 3 & `generate_test_rig.py`.
 
-    Mirrors `BYORig`'s emitted `RigProfile` wire schema 1:1, adding consumer deserializers
-    (`from_dict`/`from_json_file`) and optional `finger_bones` for rigs like `biped_arp_native.json`.
+    Maintains 1:1 wire parity for `BYORig`-emitted `RigProfile` JSON payloads (merged in
+    `BYORig` PR #40), while adding consumer deserializers (`from_dict`/`from_json_file`),
+    relaxed empty-string metadata defaults for partial profiles, and optional `finger_bones`
+    for rigs like `biped_arp_native.json`.
     """
 
     name: str = ""
@@ -715,7 +722,8 @@ class RigProfile:
             return self.def_bones[key]
         if default is not None:
             return default
-        return f"{self.engine_contract.def_prefix}{key}"
+        stem = DEF_BONE_CANONICAL_STEMS.get(key, key)
+        return f"{self.engine_contract.def_prefix}{stem}"
 
     def to_json_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -750,3 +758,16 @@ class RigProfile:
         if self.deform_bone_count is not None:
             out["deform_bone_count"] = self.deform_bone_count
         return out
+
+
+def coerce_rig_profile(
+    profile: RigProfile | Mapping[str, Any] | None,
+    *,
+    source: str = "",
+) -> RigProfile:
+    """Normalize a typed `RigProfile`, raw mapping, or `None` into a validated frozen `RigProfile`."""
+    if isinstance(profile, RigProfile):
+        return profile
+    if profile is None:
+        return RigProfile()
+    return RigProfile.from_dict(profile, source=source)

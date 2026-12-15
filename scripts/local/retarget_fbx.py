@@ -536,7 +536,7 @@ def _np_to_mat3(arr: np.ndarray, Matrix):
 
 def _apply_head_forward_gaze_fbx(arm, rig_profile: cs.RigProfile, avail_dst: Sequence[str], weight: float, bpy, Vector, Matrix, base) -> None:
     """Align neck/head yaw smoothly toward dead-forward (-Y)."""
-    head_def = rig_profile.resolve_def_bone("head", "DEF-head")
+    head_def = rig_profile.resolve_def_bone("head")
     if head_def not in arm.pose.bones or head_def not in arm.data.bones:
         return
     mw = arm.matrix_world
@@ -589,9 +589,9 @@ def _solve_single_foot_2bone_ik(
 ) -> float:
     """Solve analytical 2-bone leg IK for ONE leg, preserving swing-phase freedom on the other leg."""
     mw = arm.matrix_world
-    thigh_def = rig_profile.resolve_def_bone(f"thigh.{side}", f"DEF-thigh.{side}")
-    shin_def = rig_profile.resolve_def_bone(f"shin.{side}", f"DEF-shin.{side}")
-    foot_def = rig_profile.resolve_def_bone(f"foot.{side}", f"DEF-foot.{side}")
+    thigh_def = rig_profile.resolve_def_bone(f"thigh.{side}")
+    shin_def = rig_profile.resolve_def_bone(f"shin.{side}")
+    foot_def = rig_profile.resolve_def_bone(f"foot.{side}")
 
     avail = [b.name for b in arm.pose.bones]
     thigh_ctrl = resolve_target_ctrl_bone(f"thigh.{side}", rig_profile, avail)
@@ -688,9 +688,9 @@ def _solve_unarmed_hand_ik(
 ) -> None:
     """Proportional torso-relative 2-bone arm IK with chest clearance & safe wrist bend."""
     mw = arm.matrix_world
-    u_def = rig_profile.resolve_def_bone(f"upper_arm.{side}", f"DEF-upper_arm.{side}")
-    f_def = rig_profile.resolve_def_bone(f"forearm.{side}", f"DEF-forearm.{side}")
-    c_def = rig_profile.resolve_def_bone("chest", "DEF-spine.002")
+    u_def = rig_profile.resolve_def_bone(f"upper_arm.{side}")
+    f_def = rig_profile.resolve_def_bone(f"forearm.{side}")
+    c_def = rig_profile.resolve_def_bone("chest")
 
     avail = [b.name for b in arm.pose.bones]
     pb_u = arm.pose.bones[resolve_target_ctrl_bone(f"upper_arm.{side}", rig_profile, avail)]
@@ -746,8 +746,8 @@ def _solve_unarmed_hand_ik(
 
 def _compute_hand_to_forearm_rest(arm, side: str, rig_profile: cs.RigProfile):
     """Compute `R_hand_to_forearm_rest` directly from `def_bones` (no finger bones required)."""
-    f_def = rig_profile.resolve_def_bone(f"forearm.{side}", f"DEF-forearm.{side}")
-    h_def = rig_profile.resolve_def_bone(f"hand.{side}", f"DEF-hand.{side}")
+    f_def = rig_profile.resolve_def_bone(f"forearm.{side}")
+    h_def = rig_profile.resolve_def_bone(f"hand.{side}")
     if f_def not in arm.data.bones or h_def not in arm.data.bones:
         return None
     mw = arm.matrix_world
@@ -836,11 +836,10 @@ def evaluate_fbx_action(
         raise ValueError(f"Action {action_name!r} not found in bpy.data.actions")
 
     mw = arm.matrix_world
-    def_bones = rig_profile.def_bones or {}
-    root_def = rig_profile.resolve_def_bone("root", "DEF-root")
-    hips_def = rig_profile.resolve_def_bone("hips", "DEF-hips")
-    foot_l_def = rig_profile.resolve_def_bone("foot.L", "DEF-foot.L")
-    foot_r_def = rig_profile.resolve_def_bone("foot.R", "DEF-foot.R")
+    root_def = rig_profile.resolve_def_bone("root")
+    hips_def = rig_profile.resolve_def_bone("hips")
+    foot_l_def = rig_profile.resolve_def_bone("foot.L")
+    foot_r_def = rig_profile.resolve_def_bone("foot.R")
     weapon_def = rig_profile.weapon_spec.weapon_socket
 
     arm.animation_data.use_nla = False
@@ -890,8 +889,8 @@ def evaluate_fbx_action(
                 hips_local_xy.append((hp.x, hp.y))
 
         for side, gd in (("R", grip_r), ("L", grip_l)):
-            f_def = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
-            h_def = def_bones.get(f"hand.{side}", f"DEF-hand.{side}")
+            f_def = rig_profile.resolve_def_bone(f"forearm.{side}")
+            h_def = rig_profile.resolve_def_bone(f"hand.{side}")
             r_h2f = hand_rest[side]
             if r_h2f is not None and f_def in arm.pose.bones and h_def in arm.pose.bones:
                 Rf = (mw @ arm.pose.bones[f_def].matrix).to_3x3()
@@ -1177,7 +1176,6 @@ def retarget_fbx_action(
                 )
 
         # Measure leg ratio & arm lengths for proportional scaling
-        def_bones = rig_profile.def_bones or {}
         src_hips_bn = resolved["leg_ref"].get("hips") or resolved["body"]["hips"]
         src_ank_l_bn = resolved["leg_ref"].get("ankle_l") or resolved["body"]["foot.L"]
         src_ank_r_bn = resolved["leg_ref"].get("ankle_r") or resolved["body"]["foot.R"]
@@ -1186,8 +1184,8 @@ def retarget_fbx_action(
             (smw @ src_arm.data.bones[src_ank_l_bn].head_local).z
             + (smw @ src_arm.data.bones[src_ank_r_bn].head_local).z
         )
-        dst_hips_def = def_bones.get("hips", "DEF-hips")
-        dst_foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
+        dst_hips_def = rig_profile.resolve_def_bone("hips")
+        dst_foot_l_def = rig_profile.resolve_def_bone("foot.L")
         dst_hips_z = (dmw @ arm.data.bones[dst_hips_def].head_local).z
         dst_ank_z = (dmw @ arm.data.bones[dst_foot_l_def].head_local).z
         leg_ratio = (dst_hips_z - dst_ank_z) / max(src_hips_z - src_ank_z, 0.25)
@@ -1202,8 +1200,8 @@ def retarget_fbx_action(
             p_e = smw @ src_arm.data.bones[sf].head_local
             p_w = smw @ src_arm.data.bones[sh].head_local
             src_arm_len[side] = max((p_e - p_s).length + (p_w - p_e).length, 0.20)
-            du = def_bones.get(f"upper_arm.{side}", f"DEF-upper_arm.{side}")
-            df = def_bones.get(f"forearm.{side}", f"DEF-forearm.{side}")
+            du = rig_profile.resolve_def_bone(f"upper_arm.{side}")
+            df = rig_profile.resolve_def_bone(f"forearm.{side}")
             dst_arm_len[side] = (
                 (dmw @ arm.data.bones[du].tail_local - dmw @ arm.data.bones[du].head_local).length
                 + (dmw @ arm.data.bones[df].tail_local - dmw @ arm.data.bones[df].head_local).length
@@ -1315,8 +1313,8 @@ def retarget_fbx_action(
         hips_rest_w = dmw @ arm.data.bones[hips_ctrl].head_local
         root_rest_w = (dmw @ arm.data.bones[root_ctrl].head_local) if root_ctrl else Vector((0.0, 0.0, 0.0))
         root_rest_rot = (dmw @ arm.data.bones[root_ctrl].matrix_local).to_3x3() if root_ctrl else Matrix.Identity(3)
-        foot_l_def = def_bones.get("foot.L", "DEF-foot.L")
-        foot_r_def = def_bones.get("foot.R", "DEF-foot.R")
+        foot_l_def = rig_profile.resolve_def_bone("foot.L")
+        foot_r_def = rig_profile.resolve_def_bone("foot.R")
         floor_z = float(cfg["floor_z"])
 
         ankle_l_p1 = np.zeros((T, 3), dtype=np.float64)
@@ -1356,13 +1354,13 @@ def retarget_fbx_action(
             sole_r_p1[t] = ar.z - sole_offsets.get("R", 0.08)
             p1_arms.append(
                 {
-                    "C_ch": (dmw @ arm.pose.bones[def_bones.get("chest", "DEF-spine.002")].head).copy(),
-                    "S_l": (dmw @ arm.pose.bones[def_bones.get("upper_arm.L", "DEF-upper_arm.L")].head).copy(),
-                    "E_l": (dmw @ arm.pose.bones[def_bones.get("forearm.L", "DEF-forearm.L")].head).copy(),
-                    "W_l": (dmw @ arm.pose.bones[def_bones.get("hand.L", "DEF-hand.L")].head).copy(),
-                    "S_r": (dmw @ arm.pose.bones[def_bones.get("upper_arm.R", "DEF-upper_arm.R")].head).copy(),
-                    "E_r": (dmw @ arm.pose.bones[def_bones.get("forearm.R", "DEF-forearm.R")].head).copy(),
-                    "W_r": (dmw @ arm.pose.bones[def_bones.get("hand.R", "DEF-hand.R")].head).copy(),
+                    "C_ch": (dmw @ arm.pose.bones[rig_profile.resolve_def_bone("chest")].head).copy(),
+                    "S_l": (dmw @ arm.pose.bones[rig_profile.resolve_def_bone("upper_arm.L")].head).copy(),
+                    "E_l": (dmw @ arm.pose.bones[rig_profile.resolve_def_bone("forearm.L")].head).copy(),
+                    "W_l": (dmw @ arm.pose.bones[rig_profile.resolve_def_bone("hand.L")].head).copy(),
+                    "S_r": (dmw @ arm.pose.bones[rig_profile.resolve_def_bone("upper_arm.R")].head).copy(),
+                    "E_r": (dmw @ arm.pose.bones[rig_profile.resolve_def_bone("forearm.R")].head).copy(),
+                    "W_r": (dmw @ arm.pose.bones[rig_profile.resolve_def_bone("hand.R")].head).copy(),
                 }
             )
 
@@ -1520,9 +1518,10 @@ def retarget_fbx_action(
         for side in ("L", "R"):
             if clav_ctrl[side] in arm.pose.bones and clav_ctrl[side] not in ctrl_names:
                 ctrl_names.append(clav_ctrl[side])
-        for wb_bn in (ctrl_weapon_bn, mch_grip_r_bn, mch_grip_l_bn):
-            if wb_bn in arm.pose.bones and wb_bn not in ctrl_names:
-                ctrl_names.append(wb_bn)
+        if weapon_spec.enabled:
+            for wb_bn in (ctrl_weapon_bn, mch_grip_r_bn, mch_grip_l_bn):
+                if wb_bn in arm.pose.bones and wb_bn not in ctrl_names:
+                    ctrl_names.append(wb_bn)
         for fkey in CANONICAL_FINGER_KEYS:
             f_bn = resolve_target_ctrl_bone(fkey, rig_profile, avail_dst)
             if f_bn and f_bn not in ctrl_names:
@@ -1582,7 +1581,7 @@ def retarget_fbx_action(
         max_wb_deg = float(cfg["max_wrist_bend_deg"])
         s_r_rail = float(cfg["s_r_rail"])
         half_w_len = weapon_spec.half_length_m if weapon_spec.enabled else 0.0
-        chest_def_bn = def_bones.get("chest", "DEF-spine.002")
+        chest_def_bn = rig_profile.resolve_def_bone("chest")
         default_chest_z = (dmw @ arm.data.bones[chest_def_bn].head_local).z if chest_def_bn in arm.data.bones else hips_rest_w.z + 0.09
         w_mid_z_ref = float(np.mean([0.5 * (pa["W_r"].z + pa["W_l"].z) + dz_gnd for pa in p1_arms])) if p1_arms else default_chest_z
         upper_arm_ctrls = {
@@ -1699,7 +1698,7 @@ def retarget_fbx_action(
                         for side in ("L", "R"):
                             s_sh, _, s_wr = sf["arm_pts"][side]
                             scale = dst_arm_len[side] / src_arm_len[side]
-                            u_def = def_bones.get(f"upper_arm.{side}", f"DEF-upper_arm.{side}")
+                            u_def = rig_profile.resolve_def_bone(f"upper_arm.{side}")
                             dst_sh_pre = (dmw @ arm.pose.bones[u_def].head).copy()
                             pre_hand_tgts[side] = dst_sh_pre + (s_wr - s_sh) * scale
                         clav_rots = base.compute_clavicle_world_targets(
@@ -1718,11 +1717,11 @@ def retarget_fbx_action(
                         r_h2f = gd["R_hand_to_forearm_rest"] if gd is not None else _compute_hand_to_forearm_rest(arm, side, rig_profile)
                         if r_h2f is None:
                             raise RuntimeError(
-                                f"arm_mode='ik-hand' requires forearm/hand bones for side={side!r} in rig_profile['def_bones']."
+                                f"arm_mode='ik-hand' requires forearm/hand bones for side={side!r} in RigProfile.def_bones."
                             )
                         s_sh, s_el, s_wr = sf["arm_pts"][side]
                         scale = dst_arm_len[side] / src_arm_len[side]
-                        u_def = def_bones.get(f"upper_arm.{side}", f"DEF-upper_arm.{side}")
+                        u_def = rig_profile.resolve_def_bone(f"upper_arm.{side}")
                         dst_sh = (dmw @ arm.pose.bones[u_def].head).copy()
                         wrist_tgt = dst_sh + (s_wr - s_sh) * scale
                         pole = (s_el - s_sh.lerp(s_wr, 0.5))
@@ -1764,12 +1763,12 @@ def retarget_fbx_action(
                     u_bn = resolve_target_ctrl_bone(f"upper_arm.{carry_hand}", rig_profile, avail_dst)
                     f_bn = resolve_target_ctrl_bone(f"forearm.{carry_hand}", rig_profile, avail_dst)
                     h_bn = resolve_target_ctrl_bone(f"hand.{carry_hand}", rig_profile, avail_dst)
-                    u_def = def_bones.get(f"upper_arm.{carry_hand}", f"DEF-upper_arm.{carry_hand}")
-                    f_def = def_bones.get(f"forearm.{carry_hand}", f"DEF-forearm.{carry_hand}")
-                    h_def = def_bones.get(f"hand.{carry_hand}", f"DEF-hand.{carry_hand}")
+                    u_def = rig_profile.resolve_def_bone(f"upper_arm.{carry_hand}")
+                    f_def = rig_profile.resolve_def_bone(f"forearm.{carry_hand}")
+                    h_def = rig_profile.resolve_def_bone(f"hand.{carry_hand}")
 
-                    s_l_live = dmw @ arm.pose.bones[def_bones.get("upper_arm.L", "DEF-upper_arm.L")].head
-                    s_r_live = dmw @ arm.pose.bones[def_bones.get("upper_arm.R", "DEF-upper_arm.R")].head
+                    s_l_live = dmw @ arm.pose.bones[rig_profile.resolve_def_bone("upper_arm.L")].head
+                    s_r_live = dmw @ arm.pose.bones[rig_profile.resolve_def_bone("upper_arm.R")].head
                     v_lr_live = s_l_live - s_r_live
                     cf_live = Vector((v_lr_live.x, v_lr_live.y, 0.0)).cross(Vector((0.0, 0.0, 1.0)))
                     cf_live = cf_live.normalized() if cf_live.length > 1e-4 else Vector((0.0, -1.0, 0.0))
@@ -1799,8 +1798,8 @@ def retarget_fbx_action(
 
                         side_out = heading_fwd.cross(up_v).normalized() if carry_hand == "R" else up_v.cross(heading_fwd).normalized()
                         if carry_min_lateral_m is not None:
-                            th_l = dmw @ arm.pose.bones[def_bones.get("thigh.L", "DEF-thigh.L")].head
-                            th_r = dmw @ arm.pose.bones[def_bones.get("thigh.R", "DEF-thigh.R")].head
+                            th_l = dmw @ arm.pose.bones[rig_profile.resolve_def_bone("thigh.L")].head
+                            th_r = dmw @ arm.pose.bones[rig_profile.resolve_def_bone("thigh.R")].head
                             pelv_ctr = 0.5 * (th_l + th_r)
                             lat_cur = (grip_tgt_w - pelv_ctr).dot(side_out)
                             if lat_cur < float(carry_min_lateral_m):
@@ -2364,14 +2363,7 @@ def main() -> None:
             f"BYOMocap requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
         )
 
-    rig_profile_arg = args.rig_profile.strip()
-    if not Path(rig_profile_arg).is_file():
-        alt_rp = REPO_ROOT / rig_profile_arg
-        if alt_rp.is_file():
-            rig_profile_arg = str(alt_rp)
-        else:
-            raise FileNotFoundError(f"Rig profile not found: {rig_profile_arg}")
-    rig_profile = base.load_rig_profile(rig_profile_arg)
+    rig_profile = base.load_rig_profile(args.rig_profile)
     weapon_spec = rig_profile.weapon_spec
     default_src_profile = load_source_profile(args.source_profile or None)
 

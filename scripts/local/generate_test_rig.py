@@ -44,6 +44,7 @@ import contract_schemas as cs  # noqa: E402
 
 DEFAULT_TEST_RIG_PROFILE = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_staff.json"
 DEFAULT_ARMATURE_NAME = "Character_Rig"
+DEFAULT_CHARACTER_MESH_PREFIX = "Character_"
 DEFAULT_WEAPON_MESH_NAME = "Weapon_Staff"
 
 # Limb local +Z axis conventions matching BYORig `rig_biped_core.py` (`+X` left, `-Y` forward, `+Z` up).
@@ -251,7 +252,11 @@ def build_rig_and_meshes(rig_profile: cs.RigProfile) -> bpy.types.Object:
             parent=ctrl_w,
             deform=False,
         )
-        socket_parent_eb = eb.get(ws.parent_bone) or def_map["spine.001"]
+        if ws.parent_bone not in eb:
+            raise ValueError(
+                f"weapon_spec.parent_bone={ws.parent_bone!r} not found in TestRig54 armature edit bones."
+            )
+        socket_parent_eb = eb[ws.parent_bone]
         _add_bone(
             eb,
             ws.weapon_socket,
@@ -265,15 +270,15 @@ def build_rig_and_meshes(rig_profile: cs.RigProfile) -> bpy.types.Object:
     bpy.ops.object.mode_set(mode="POSE")
     for pb in arm.pose.bones:
         pb.rotation_mode = "XYZ"
-        if pb.name.startswith(cs.DEFAULT_DEF_PREFIX):
-            if ws.enabled and pb.name == ws.weapon_socket:
-                ctrl_name = ws.ctrl_weapon_bone
-            else:
-                ctrl_name = f"{cs.DEFAULT_BODY_CTRL_PREFIX}{pb.name.removeprefix(cs.DEFAULT_DEF_PREFIX)}"
-            if ctrl_name in arm.pose.bones:
-                con = pb.constraints.new("COPY_TRANSFORMS")
-                con.target = arm
-                con.subtarget = ctrl_name
+        ctrl_name: str | None = None
+        if ws.enabled and pb.name == ws.weapon_socket:
+            ctrl_name = ws.ctrl_weapon_bone
+        elif pb.name.startswith(cs.DEFAULT_DEF_PREFIX):
+            ctrl_name = f"{cs.DEFAULT_BODY_CTRL_PREFIX}{pb.name.removeprefix(cs.DEFAULT_DEF_PREFIX)}"
+        if ctrl_name is not None and ctrl_name in arm.pose.bones:
+            con = pb.constraints.new("COPY_TRANSFORMS")
+            con.target = arm
+            con.subtarget = ctrl_name
 
     if ws.enabled:
         assert ws.grip_l_rest_offset_y is not None
@@ -340,7 +345,8 @@ def build_rig_and_meshes(rig_profile: cs.RigProfile) -> bpy.types.Object:
     bpy.context.view_layer.objects.active = created_objs[0]
     bpy.ops.object.join()
     body_obj = bpy.context.active_object
-    body_obj.name = "Character_ProxyBody"
+    body_prefix = rig_profile.character_mesh_prefix or DEFAULT_CHARACTER_MESH_PREFIX
+    body_obj.name = f"{body_prefix}ProxyBody"
     body_obj.parent = arm
     mod = body_obj.modifiers.new("Armature", "ARMATURE")
     mod.object = arm
@@ -350,11 +356,13 @@ def build_rig_and_meshes(rig_profile: cs.RigProfile) -> bpy.types.Object:
     if ws.enabled:
         assert ws.length_m is not None
         assert ws.grip_radius_m is not None
+        assert ws.rail_bounds_y is not None
+        rail_mid_y = (ws.rail_bounds_y[0] + ws.rail_bounds_y[1]) * 0.5
         bpy.ops.mesh.primitive_cylinder_add(
             vertices=PROXY_WEAPON_CYL_VERTS,
             radius=ws.grip_radius_m,
             depth=ws.length_m,
-            location=(0.0, 0.0, TEST_RIG_WEAPON_REST_Z_M),
+            location=(0.0, rail_mid_y, TEST_RIG_WEAPON_REST_Z_M),
             rotation=(math.pi * 0.5, 0.0, 0.0),
         )
         weapon_obj = bpy.context.active_object

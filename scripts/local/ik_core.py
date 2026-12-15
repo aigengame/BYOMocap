@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import math
-import ntpath
 import os
 from pathlib import Path
 import sys
@@ -391,7 +390,7 @@ def compute_clavicle_world_targets(
         ht_map = hand_targets_w
         if ht_map is None:
             ht_map = {
-                side: (mw @ arm.pose.bones[prof.resolve_def_bone(f"hand.{side}", f"DEF-hand.{side}")].head).copy()
+                side: (mw @ arm.pose.bones[prof.resolve_def_bone(f"hand.{side}")].head).copy()
                 for side in ("L", "R")
             }
         return {
@@ -1223,19 +1222,15 @@ def _resolve_export_filename(export_names, key: str, default: str) -> str:
     if export_names is None:
         return default
     if not isinstance(export_names, Mapping):
-        raise ValueError(f"profile['export_names'] must be a dict, got {type(export_names).__name__}")
+        raise ValueError(f"profile.export_names must be a dict, got {type(export_names).__name__}")
     raw = export_names.get(key)
     if raw is None:
         return default
     if not isinstance(raw, str):
-        raise ValueError(f"profile['export_names'][{key!r}] must be a string, got {type(raw).__name__}")
-    name = raw.strip()
-    if not name:
+        raise ValueError(f"profile.export_names[{key!r}] must be a string, got {type(raw).__name__}")
+    if not raw.strip():
         return default
-    if os.path.isabs(name) or ntpath.splitdrive(name)[0] or ":" in name or "/" in name or "\\" in name or name in (".", ".."):
-        raise ValueError(
-            f"profile['export_names'][{key!r}] must be a single filename without path separators: {raw!r}"
-        )
+    name = cs.validate_single_segment_filename(raw, f"profile.export_names[{key!r}]")
     if not name.lower().endswith(".glb"):
         name = f"{name}.glb"
     return name

@@ -539,3 +539,21 @@ def test_ik_core_load_rig_profile_validates_fail_closed_and_strips_ctrl_bones(tm
         bad_p.write_text(json.dumps(bad_payload), encoding="utf-8")
         with pytest.raises(ValueError):
             ik_mod.load_rig_profile(str(bad_p))
+
+    # REV-7: required keyword-only grip_radius_m & grip_l_rest_offset_y guards fail closed
+    arm = _FakeArmature("Hero_Rig")
+    with pytest.raises(TypeError):
+        ik_mod.measure_curled_grip_data(arm, "R")  # type: ignore[call-arg]
+    for bad_rad in (None, True, 0.0, -0.02, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="grip_radius_m"):
+            ik_mod.measure_curled_grip_data(arm, "R", grip_radius_m=bad_rad)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        ik_mod.place_weapon_and_solve_hands(
+            arm, None, None, 0.3, None, None, None, None, None, None  # type: ignore[call-arg]
+        )
+    for bad_off in (None, False, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="grip_l_rest_offset_y"):
+            ik_mod.place_weapon_and_solve_hands(
+                arm, None, None, 0.3, None, None, None, None, None, None, grip_l_rest_offset_y=bad_off  # type: ignore[arg-type]
+            )
