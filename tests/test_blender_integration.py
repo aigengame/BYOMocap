@@ -188,6 +188,23 @@ specs = [
     ("RightForeArm", (0.46, 0.00, 1.45), (0.72, 0.00, 1.45), "RightArm"),
     ("RightHand",    (0.72, 0.00, 1.45), (0.81, 0.00, 1.45), "RightForeArm"),
 ]
+# 30 T-pose Mixamo finger bones (facing +Y, -X Left / +X Right, dorsal +Z up) for finger_mode="retarget" E2E (#63)
+for side_lbl, sx_m in (("Left", -1.0), ("Right", 1.0)):
+    for f_lbl, fy_m, fz_m, f_lens in (
+        ("Thumb",  0.035, -0.012, (0.030, 0.028, 0.024)),
+        ("Index",  0.028,  0.000, (0.036, 0.026, 0.020)),
+        ("Middle", 0.008,  0.003, (0.040, 0.028, 0.021)),
+        ("Ring",  -0.012,  0.000, (0.037, 0.026, 0.020)),
+        ("Pinky", -0.030, -0.004, (0.030, 0.021, 0.017)),
+    ):
+        cx = 0.75 if f_lbl == "Thumb" else 0.805
+        par_f = f"{side_lbl}Hand"
+        for seg_i, slen in enumerate(f_lens, 1):
+            nx = cx + slen
+            f_nm = f"{side_lbl}Hand{f_lbl}{seg_i}"
+            specs.append((f_nm, (sx_m * cx, fy_m, 1.45 + fz_m), (sx_m * nx, fy_m, 1.45 + fz_m), par_f))
+            par_f = f_nm
+            cx = nx
 
 bones = {}
 for name, h, t, par in specs:
@@ -219,6 +236,13 @@ for fr in range(1, 21):
         pb_leg = arm.pose.bones[f"mixamorig:{side}UpLeg"]
         pb_leg.rotation_euler = (0.25 * sgn * ang, 0.0, 0.0)
         pb_leg.keyframe_insert(data_path="rotation_euler", frame=fr)
+        # Keep frame 1 at 0 deg so FBX bind pose stays neutral T-pose; curl -45 deg palmar on frames 2..20 (#63)
+        pb_idx1 = arm.pose.bones[f"mixamorig:{side}HandIndex1"]
+        pb_idx1.rotation_euler = (0.0 if fr == 1 else math.radians(-45.0), 0.0, 0.0)
+        pb_idx1.keyframe_insert(data_path="rotation_euler", frame=fr)
+
+scene.frame_set(1)
+bpy.context.view_layer.update()
 
 bpy.ops.object.mode_set(mode="OBJECT")
 bpy.ops.object.select_all(action="DESELECT")
@@ -233,6 +257,7 @@ bpy.ops.export_scene.fbx(
     bake_anim=True,
     bake_anim_use_nla_strips=False,
     bake_anim_use_all_actions=False,
+    bake_anim_simplify_factor=0.0,
 )
 print(f"SYNTH_MIXAMO_FBX={out_fbx}", flush=True)
 """
@@ -357,7 +382,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "action": "ci_fbx_fk",
                     "fbx": str(synth_fbx),
                     "arm_mode": "fk",
-                    "finger_mode": "preset",
+                    "finger_mode": "retarget",
                     "root_motion": "root-xy",
                     "foot_ik": "ground",
                     "fps_out": 60,
@@ -600,11 +625,38 @@ p_deg = math.degrees(math.acos(max(-1.0, min(1.0, res["ci_fbx_carry_roll0"][1].d
 print(f"ROLL_CHECK weapon_deg={{w_deg:.2f}} palm_deg={{p_deg:.2f}}", flush=True)
 assert 42.0 <= w_deg <= 48.0, f"weapon roll {{w_deg}}"
 assert 40.0 <= p_deg <= 50.0, f"palm roll {{p_deg}}"
+
+# Issue #63 P1-2: verify T-pose Mixamo FBX -> 45-deg A-pose TestRig54 FK arm directions (R_ax) on frame 1
+# AND parent-relative finger curl retargeting (R_hand_align_np) on ci_fbx_fk frame 5
+arm.animation_data.action = bpy.data.actions["ci_fbx_fk"]
+bpy.context.scene.frame_set(1)
+bpy.context.view_layer.update()
+for side, sx in (("L", +1.0), ("R", -1.0)):
+    for seg_nm in ("upper_arm", "forearm", "hand"):
+        pb_seg = arm.pose.bones[f"DEF-{{seg_nm}}.{{side}}"]
+        seg_dir = (arm.matrix_world.to_3x3() @ pb_seg.matrix.to_3x3().col[1]).normalized()
+        assert abs(seg_dir.z) < 0.12, f"ci_fbx_fk DEF-{{seg_nm}}.{{side}} dropped out of horizontal plane: {{seg_dir}}"
+        assert sx * seg_dir.x > 0.70, f"ci_fbx_fk DEF-{{seg_nm}}.{{side}} lateral polarity broken: {{seg_dir}}"
+bpy.context.scene.frame_set(5)
+bpy.context.view_layer.update()
+for side, exp_palm_x in (("L", -1.0), ("R", +1.0)):
+    hm_fk = (arm.matrix_world @ arm.pose.bones[f"DEF-hand.{{side}}"].matrix).to_3x3()
+    im_fk = (arm.matrix_world @ arm.pose.bones[f"DEF-index.01.{{side}}"].matrix).to_3x3()
+    idx_in_hand = (hm_fk.transposed() @ im_fk.col[1]).normalized()
+    curl_deg = math.degrees(math.acos(max(-1.0, min(1.0, idx_in_hand.y))))
+    assert 40.0 <= curl_deg <= 50.0, f"ci_fbx_fk DEF-index.01.{{side}} curl={{curl_deg:.2f}} deg != 45"
+    assert idx_in_hand.x * exp_palm_x > 0.65, (
+        f"ci_fbx_fk DEF-index.01.{{side}} curled wrong side in hand frame: {{idx_in_hand}}"
+    )
+    # Small (~0.16) lateral component comes from synth_mixamo.fbx frame-1 -0.55 rad arm yaw bind-pose holonomy
+    assert abs(idx_in_hand.z) < 0.25, f"ci_fbx_fk DEF-index.01.{{side}} drifted laterally: {{idx_in_hand}}"
+print("FBX_FK_AND_FINGER_RETARGET_OK=1", flush=True)
 """,
         encoding="utf-8",
     )
     roll_check = _run_blender(blender_bin, [str(fbx_blend), "--python", str(roll_script)])
     assert "ROLL_CHECK" in roll_check.stdout
+    assert "FBX_FK_AND_FINGER_RETARGET_OK=1" in roll_check.stdout
 
 
 def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> None:
@@ -1707,6 +1759,10 @@ def test_headless_blender_testrig54_byorig64_superset_contract(tmp_path: Path) -
         rear grip `s_L = -0.82 m`, closing `#45`), and custom/unarmed `RigProfile` configs drive rig generation.
       - Limb local `+Z` axis alignment matches BYORig64 (`thigh/shin` -> `-Y`, `upper_arm/forearm/hand`
         -> `+Y`, `clavicle/foot/toe` -> `+Z`) on both `DEF-*` and `CTRL-*`.
+      - 45-degree A-pose rest geometry with 5–10° posterior elbow micro-bend, signed non-identity (~45°)
+        `compute_rest_alignment()` T-pose → A-pose calibration on `CTRL-upper_arm/forearm/hand` (neutral on
+        `CTRL-clavicle`), and all 30 finger bones (`thumb`..`pinky` × `01..03` × `L/R`) aligned to 45° hand-local
+        `+Y` (distal) and explicit dorsal `+Z` rolls on both `DEF-*` and `CTRL-*` (`#63`).
       - Pure-LBS Armature modifiers (`arm_mod.object == arm`, `use_deform_preserve_volume is False`,
         max weights <= 4).
       - `HAND_PRESETS` grip measurement matches palm-down BYORig64 hand-local frame and
@@ -1915,6 +1971,67 @@ for seg, exp_z in expected_z_axes.items():
             exp_orth = (exp_z - y_w * exp_z.dot(y_w)).normalized()
             dot_z = z_w.dot(exp_orth)
             assert dot_z > 0.999, f"{{bn}} local +Z {{tuple(round(v, 3) for v in z_w)}} != {{tuple(round(v, 3) for v in exp_orth)}} (dot={{dot_z:.4f}})"
+
+# 3b. 45-deg A-pose arm & 30-finger geometry + signed T-pose -> A-pose compute_rest_alignment contract (#63)
+M_align = base.compute_rest_alignment(arm, profile=profile)
+apose_cos = math.cos(math.radians(45.0))
+apose_sin = math.sin(math.radians(45.0))
+for side, sx in (("L", +1.0), ("R", -1.0)):
+    clav_b = arm.data.bones[f"CTRL-clavicle.{{side}}"]
+    u_b = arm.data.bones[f"CTRL-upper_arm.{{side}}"]
+    f_b = arm.data.bones[f"CTRL-forearm.{{side}}"]
+    h_b = arm.data.bones[f"CTRL-hand.{{side}}"]
+    u_dir = (R_mw @ (u_b.tail_local - u_b.head_local)).normalized()
+    f_dir = (R_mw @ (f_b.tail_local - f_b.head_local)).normalized()
+    h_dir = (R_mw @ (h_b.tail_local - h_b.head_local)).normalized()
+    for seg_nm, d_vec in (("upper_arm", u_dir), ("forearm", f_dir), ("hand", h_dir)):
+        xz_drop_deg = math.degrees(math.atan2(-d_vec.z, sx * d_vec.x))
+        pitch_3d_deg = math.degrees(math.asin(max(-1.0, min(1.0, -d_vec.z))))
+        assert abs(xz_drop_deg - 45.0) < 0.5, f"{{seg_nm}}.{{side}} A-pose XZ drop={{xz_drop_deg:.2f}} deg != 45.0"
+        assert abs(pitch_3d_deg - 45.0) < 0.5, f"{{seg_nm}}.{{side}} A-pose 3D pitch={{pitch_3d_deg:.2f}} deg != 45.0"
+    assert abs(h_dir.y) < 1e-4, f"hand.{{side}} unexpectedly swept out of XZ plane: {{h_dir}}"
+    elbow_bend_deg = math.degrees(u_dir.angle(f_dir))
+    assert 5.0 <= elbow_bend_deg <= 10.0, f"elbow.{{side}} micro-bend={{elbow_bend_deg:.2f}} deg outside [5, 10]"
+    assert u_b.tail_local.y > u_b.head_local.y + 0.01, f"elbow.{{side}} not bent posteriorly (+Y)"
+
+    t_dir_expected = Vector((sx, 0.0, 0.0))
+    for seg_nm, ctrl_b, d_vec in (("upper_arm", u_b, u_dir), ("forearm", f_b, f_dir), ("hand", h_b, h_dir)):
+        def_b = arm.data.bones[f"DEF-{{seg_nm}}.{{side}}"]
+        R_ctrl_rest = (mw @ ctrl_b.matrix_local).to_3x3()
+        R_def_rest = (mw @ def_b.matrix_local).to_3x3()
+        assert (R_ctrl_rest.transposed() @ R_def_rest).to_quaternion().angle < 1e-5, (
+            f"CTRL/DEF rest rotation mismatch on {{seg_nm}}.{{side}}"
+        )
+        M_seg = M_align[f"CTRL-{{seg_nm}}.{{side}}"]
+        R_delta = M_seg @ R_ctrl_rest.transposed()
+        cal_deg = math.degrees(R_delta.to_quaternion().angle)
+        assert 40.0 <= cal_deg <= 50.0, f"CTRL-{{seg_nm}}.{{side}} T->A calibration={{cal_deg:.2f}} deg != ~45"
+        # Signed T-pose mapping guard (P1-1): catches inverted-transpose bugs that preserve unsigned cal_deg
+        assert M_seg.col[1].normalized().dot(t_dir_expected) > 0.999, (
+            f"CTRL-{{seg_nm}}.{{side}} M_align col[1] {{tuple(round(v, 3) for v in M_seg.col[1])}} != T-pose {{t_dir_expected}}"
+        )
+        assert (R_delta @ d_vec).normalized().dot(t_dir_expected) > 0.999, (
+            f"CTRL-{{seg_nm}}.{{side}} R_delta @ d_vec failed signed T-pose mapping"
+        )
+    R_clav_rest = (mw @ clav_b.matrix_local).to_3x3()
+    R_clav_delta = M_align[f"CTRL-clavicle.{{side}}"] @ R_clav_rest.transposed()
+    clav_cal_deg = math.degrees(R_clav_delta.to_quaternion().angle)
+    assert clav_cal_deg < 1e-3, f"CTRL-clavicle.{{side}} calibration must stay neutral, got {{clav_cal_deg:.4f}} deg"
+
+    # P1-3: all 30 finger bones (incl. thumb.01..03) align to 45-deg hand_fwd (+Y) and explicit dorsal (+Z) on DEF-* & CTRL-*
+    exp_finger_fwd = Vector((sx * apose_cos, 0.0, -apose_sin))
+    exp_finger_dorsal = Vector((sx * apose_sin, 0.0, apose_cos))
+    for fn in ("thumb", "index", "middle", "ring", "pinky"):
+        for seg in ("01", "02", "03"):
+            for pref in ("DEF-", "CTRL-"):
+                fbn = f"{{pref}}{{fn}}.{{seg}}.{{side}}"
+                frot = R_mw @ arm.data.bones[fbn].matrix_local.to_3x3()
+                assert frot.col[1].normalized().dot(exp_finger_fwd) > 0.999, (
+                    f"{{fbn}} distal +Y {{tuple(round(v, 3) for v in frot.col[1])}} != {{exp_finger_fwd}}"
+                )
+                assert frot.col[2].normalized().dot(exp_finger_dorsal) > 0.999, (
+                    f"{{fbn}} dorsal +Z {{tuple(round(v, 3) for v in frot.col[2])}} != {{exp_finger_dorsal}}"
+                )
 
 # 4. Pure-LBS Armature modifier invariant (D-5)
 skinned_meshes = [o for o in bpy.data.objects if o.type == "MESH" and o.parent == arm]

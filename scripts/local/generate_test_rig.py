@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate a minimal, MIT-licensed articulated biped + data-driven weapon test rig (.blend).
 
-Produces `TestRig54`, a fixed 1.78 m T-pose smoke-test mannequin prototype that is a
+Produces `TestRig54`, a fixed 1.78 m 45-degree A-pose smoke-test mannequin prototype that is a
 contract-compatible subset of canonical 64-DEF-bone BYORig Pure-LBS humanoid rigs
 (`BYORig64 ⊇ TestRig54`), driven by a required `--rig-profile` JSON (custom production
 character proportions belong in BYORig):
@@ -59,6 +59,35 @@ _BYORIG_LIMB_Z_AXES: dict[str, tuple[float, float, float]] = {
     "hand": (0.0, 1.0, 0.0),        # posterior elbow_out (+Y)
 }
 
+# 45-deg A-pose arm rest parameters matching BYORig64 (35-45 deg A-pose + 5-10 deg posterior elbow micro-bend)
+TEST_RIG_ARM_APOSE_DROP_DEG = 45.0  # Arm downward drop angle from horizontal (deg)
+TEST_RIG_CLAVICLE_HEAD_L_M: tuple[float, float, float] = (0.03, 0.00, 1.45)
+TEST_RIG_SHOULDER_HEAD_L_M: tuple[float, float, float] = (0.18, 0.00, 1.45)
+TEST_RIG_UPPER_ARM_LEN_M = 0.28  # XZ-projected upper-arm span (m; 3D length ~0.2807 m with elbow Y offset)
+TEST_RIG_FOREARM_LEN_M = 0.26  # XZ-projected forearm span (m; 3D length ~0.2608 m with elbow Y offset)
+TEST_RIG_HAND_LEN_M = 0.09
+TEST_RIG_ELBOW_POSTERIOR_OFFSET_Y_M = 0.02  # ~8.5 deg posterior elbow micro-bend (world +Y is posterior)
+TEST_RIG_THUMB_AXIAL_OFFSET_M = 0.030  # Thumb metacarpal axial offset along hand local +Y (distal) from wrist (m)
+TEST_RIG_FINGER_AXIAL_OFFSET_M = 0.085  # Fingers 2-5 MCP axial offset along hand local +Y (distal) from wrist (m)
+
+_APOSE_COS = math.cos(math.radians(TEST_RIG_ARM_APOSE_DROP_DEG))
+_APOSE_SIN = math.sin(math.radians(TEST_RIG_ARM_APOSE_DROP_DEG))
+_ELBOW_L_M: tuple[float, float, float] = (
+    TEST_RIG_SHOULDER_HEAD_L_M[0] + TEST_RIG_UPPER_ARM_LEN_M * _APOSE_COS,
+    TEST_RIG_ELBOW_POSTERIOR_OFFSET_Y_M,
+    TEST_RIG_SHOULDER_HEAD_L_M[2] - TEST_RIG_UPPER_ARM_LEN_M * _APOSE_SIN,
+)
+_WRIST_L_M: tuple[float, float, float] = (
+    _ELBOW_L_M[0] + TEST_RIG_FOREARM_LEN_M * _APOSE_COS,
+    TEST_RIG_SHOULDER_HEAD_L_M[1],
+    _ELBOW_L_M[2] - TEST_RIG_FOREARM_LEN_M * _APOSE_SIN,
+)
+_HAND_TIP_L_M: tuple[float, float, float] = (
+    _WRIST_L_M[0] + TEST_RIG_HAND_LEN_M * _APOSE_COS,
+    TEST_RIG_SHOULDER_HEAD_L_M[1],
+    _WRIST_L_M[2] - TEST_RIG_HAND_LEN_M * _APOSE_SIN,
+)
+
 # TestRig54 proxy mannequin anatomical bone layout (asset-independent smoke-test skeleton geometry, meters)
 TEST_RIG_SPINE_BONES: tuple[tuple[str, tuple[float, float, float], tuple[float, float, float], str | None], ...] = (
     ("root",        (0.00, 0.00, 0.00), (0.00, 0.20, 0.00), None),
@@ -74,15 +103,12 @@ TEST_RIG_LIMB_BONES_L: tuple[tuple[str, tuple[float, float, float], tuple[float,
     ("shin",      (0.10,  0.00, 0.51), (0.10,  0.01, 0.08), "thigh"),
     ("foot",      (0.10,  0.01, 0.08), (0.10, -0.14, 0.02), "shin"),
     ("toe",       (0.10, -0.14, 0.02), (0.10, -0.22, 0.02), "foot"),
-    ("clavicle",  (0.03,  0.00, 1.45), (0.18,  0.00, 1.45), "spine.003"),
-    ("upper_arm", (0.18,  0.00, 1.45), (0.46,  0.01, 1.45), "clavicle"),
-    ("forearm",   (0.46,  0.01, 1.45), (0.72,  0.00, 1.45), "upper_arm"),
-    ("hand",      (0.72,  0.00, 1.45), (0.81,  0.00, 1.45), "forearm"),
+    ("clavicle",  TEST_RIG_CLAVICLE_HEAD_L_M, TEST_RIG_SHOULDER_HEAD_L_M, "spine.003"),
+    ("upper_arm", TEST_RIG_SHOULDER_HEAD_L_M, _ELBOW_L_M, "clavicle"),
+    ("forearm",   _ELBOW_L_M, _WRIST_L_M, "upper_arm"),
+    ("hand",      _WRIST_L_M, _HAND_TIP_L_M, "forearm"),
 )
-TEST_RIG_HAND_Z_M = 1.45  # Rest T-pose hand elevation (m)
-TEST_RIG_THUMB_BASE_X_M = 0.75  # Thumb metacarpal X anchor (m)
-TEST_RIG_FINGER_BASE_X_M = 0.805  # Fingers 2-5 MCP X anchor (m)
-# 5 fingers x 3 phalanges extending outward along +X (L) / -X (R) with palm facing -Z (palm-down BYORig64 parity)
+# 5 fingers x 3 phalanges in 45-deg A-pose hand-local frame (lat: world +Y posterior; dorsal: finger local +Z, palm-down)
 TEST_RIG_FINGER_LAYOUT: tuple[tuple[str, float, float, tuple[float, float, float]], ...] = (
     ("thumb",  -0.035, -0.012, (0.030, 0.028, 0.024)),
     ("index",  -0.028,  0.000, (0.036, 0.026, 0.020)),
@@ -175,50 +201,67 @@ def build_rig_and_meshes(rig_profile: cs.RigProfile) -> bpy.types.Object:
     bpy.ops.object.mode_set(mode="EDIT")
     eb = arm_data.edit_bones
 
-    core_specs: list[tuple[str, tuple[float, float, float], tuple[float, float, float], str | None]] = list(
-        TEST_RIG_SPINE_BONES
-    )
+    core_specs: list[
+        tuple[
+            str,
+            tuple[float, float, float],
+            tuple[float, float, float],
+            str | None,
+            tuple[float, float, float] | None,
+        ]
+    ] = [(bname, h, t, par, None) for bname, h, t, par in TEST_RIG_SPINE_BONES]
 
-    # Legs, arms, and articulated 5-finger hands (mirror X: +X is L, -X is R)
+    # Legs, 45-deg A-pose arms, and articulated 5-finger hands (mirror X: +X is L, -X is R)
     for side, sx in (("L", 1.0), ("R", -1.0)):
         for seg_name, h, t, par_base in TEST_RIG_LIMB_BONES_L:
             par_name = par_base if par_base in ("hips", "spine.003") else f"{par_base}.{side}"
             core_specs.append(
-                (f"{seg_name}.{side}", (sx * h[0], h[1], h[2]), (sx * t[0], t[1], t[2]), par_name)
+                (
+                    f"{seg_name}.{side}",
+                    (sx * h[0], h[1], h[2]),
+                    (sx * t[0], t[1], t[2]),
+                    par_name,
+                    _BYORIG_LIMB_Z_AXES.get(seg_name),
+                )
             )
 
+        wrist_pos = Vector((sx * _WRIST_L_M[0], _WRIST_L_M[1], _WRIST_L_M[2]))
+        hand_fwd = Vector((sx * _APOSE_COS, 0.0, -_APOSE_SIN))
+        hand_lat = Vector((0.0, 1.0, 0.0))
+        hand_dorsal = Vector((sx * _APOSE_SIN, 0.0, _APOSE_COS))
+        dorsal_z = (hand_dorsal.x, hand_dorsal.y, hand_dorsal.z)
+
         for fname, fy, fz, lens in TEST_RIG_FINGER_LAYOUT:
-            base_x = TEST_RIG_THUMB_BASE_X_M if fname == "thumb" else TEST_RIG_FINGER_BASE_X_M
+            axial = TEST_RIG_THUMB_AXIAL_OFFSET_M if fname == "thumb" else TEST_RIG_FINGER_AXIAL_OFFSET_M
             p_name = f"hand.{side}"
-            cx = base_x
             for seg_idx, seg_len in enumerate(lens, 1):
                 seg = f"{seg_idx:02d}"
-                nx = cx + seg_len
+                h_vec = wrist_pos + hand_fwd * axial + hand_lat * fy + hand_dorsal * fz
+                t_vec = h_vec + hand_fwd * seg_len
                 bname = f"{fname}.{seg}.{side}"
                 core_specs.append(
                     (
                         bname,
-                        (sx * cx, fy, TEST_RIG_HAND_Z_M + fz),
-                        (sx * nx, fy, TEST_RIG_HAND_Z_M + fz),
+                        (h_vec.x, h_vec.y, h_vec.z),
+                        (t_vec.x, t_vec.y, t_vec.z),
                         p_name,
+                        dorsal_z,
                     )
                 )
                 p_name = bname
-                cx = nx
+                axial += seg_len
 
     # Create CTRL hierarchy
     ctrl_map = {}
-    for bname, h, t, par in core_specs:
+    for bname, h, t, par, z_ax in core_specs:
         par_b = ctrl_map[par] if par else None
-        base_seg = bname.rsplit(".", 1)[0] if bname.endswith((".L", ".R")) else bname
-        z_ax = _BYORIG_LIMB_Z_AXES.get(base_seg)
         ctrl_map[bname] = _add_bone(
             eb, f"{cs.DEFAULT_BODY_CTRL_PREFIX}{bname}", h, t, parent=par_b, deform=False, roll=0.0, z_axis=z_ax
         )
 
     # Create parallel DEF hierarchy (only DEF-* bones deform & export to glTF; strict subset of BYORig64)
     def_map = {}
-    for bname, h, t, par in core_specs:
+    for bname, h, t, par, _z_ax in core_specs:
         par_b = def_map[par] if par else None
         roll = ctrl_map[bname].roll
         def_map[bname] = _add_bone(
