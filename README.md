@@ -343,10 +343,11 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # Character geometry/materials stay owned by BYORig; pass --export-glb-dir instead if you need both files.
 # Add --strict-gate4 in CI to abort before overwriting .glb/.blend if any clip fails Gate-4.
 # (For a production 64-bone BYORig rig, pass its BYORig-emitted rig_profile.json or biped_byorig_staff.example.json.)
-# (Running staff_skill_leap_slam — or omitting --action-filter — also requires --plugin scripts/examples/polearm_combat_plugin.py.)
+# (Bundled polearm recipes use polearm:* strategies/modifiers via --plugin scripts/examples/polearm_combat_plugin.py.)
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
+  --plugin scripts/examples/polearm_combat_plugin.py \
   --config configs/examples/thrust_leap_slam.json \
   --action-filter staff_light_thrust \
   --npz-override my_thrust_fullbody.npz \
@@ -374,6 +375,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
+  --plugin scripts/examples/polearm_combat_plugin.py \
   --config path/to/your_fbx_recipe.json \
   --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_pack.glb

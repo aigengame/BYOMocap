@@ -12,10 +12,10 @@ Enforces BOTH:
 
 Usage:
   blender -b --factory-startup --python-exit-code 1 character.blend --python scripts/local/validate_motion.py -- \
-      --action staff_light_thrust \
-      --contract configs/examples/action_presets/combat_gate4_contracts.example.json#linear_thrust \
-      --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
-      --out-dir /tmp/gate4_eval --tag thrust
+      --action my_action \
+      --contract path/to/gate4_contracts.json#my_contract \
+      --rig-profile configs/rig_profiles/biped_byorig.json \
+      --out-dir /tmp/gate4_eval --tag clip
 """
 from __future__ import annotations
 

@@ -1454,45 +1454,26 @@ DEFAULT_SOURCE_AXIAL_ALIGN_KEYS: tuple[str, ...] = (
     "hand.R",
 )
 
-# Reconciled Domain 3 Weapon-Strategy & Coupling Policy Defaults (Slice 3 extraction target in #57)
-DEFAULT_ARC_RADIUS_M = 0.41  # Reconciled SSOT (was 0.41 in coupled_ik/fbx vs 0.42 in parametric_arc)
-DEFAULT_MIN_HAND_SEP_M = 0.28  # Reconciled SSOT (was 0.28 in strategies vs 0.26 in fbx validate)
+BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = ("wrist_diff", "planar_fit")
+
+# Reconciled Domain 3 Generic Weapon-Strategy & Coupling Policy Defaults (Move-Agnostic Core)
+DEFAULT_ARC_RADIUS_M = 0.41
+DEFAULT_MIN_HAND_SEP_M = 0.28
 DEFAULT_MAX_HAND_SEP_M = 0.56
-DEFAULT_HAND_SEP_SCALE = 0.84
 DEFAULT_PELVIS_SHARE = 0.45
 DEFAULT_GUARD_DIST_M = 0.33
 DEFAULT_GUARD_X_OFFSET_M = 0.0
 DEFAULT_PLANE_Z_BLEND_ARC = 0.6
 DEFAULT_PLANE_Z_BLEND_GUARD = 0.35
-DEFAULT_PLANE_Z_BLEND_PARAMETRIC_ARC = 1.0
 DEFAULT_L_REACH_RATIO = 0.89
-DEFAULT_L_REACH_RATIO_HAND_FAITHFUL = 0.96
-DEFAULT_L_REACH_RATIO_SAGITTAL_CLEAVE = 0.95
 # Dimensionless rail fractions along `WeaponSpec.rail_bounds_y` (scale across any weapon length)
 DEFAULT_S_R_RAIL_RATIO_LEFT_FRONT = -0.54
 DEFAULT_S_R_RAIL_RATIO_RIGHT_FRONT = 0.15
 DEFAULT_CARRY_RAIL_RATIO = -0.36
 DEFAULT_MAX_PITCH_DEG = 14.0
-DEFAULT_THRUST_PITCH_DEG = -1.5
-DEFAULT_WHIP_GAIN = 0.5
-DEFAULT_WHIP_MAX_DEG = 22.0
-DEFAULT_WEAPON_CHEST_ANGLE_ABS_DEG = 65.0
-DEFAULT_WEAPON_ELEV_DEG = -2.5
-DEFAULT_ARC_AZ_START_DEG = -100.0
-DEFAULT_ARC_AZ_END_DEG = 80.0
-DEFAULT_ARC_ELEV_START_DEG = -4.0
-DEFAULT_ARC_ELEV_END_DEG = 4.0
-DEFAULT_ARC_BODY_LAG_DEG = 60.0
 DEFAULT_HAND_SEP_STANDARD = 0.34
-DEFAULT_HAND_SEP_WHIP = 0.38
-DEFAULT_HAND_SEP_ARC = 0.36
 DEFAULT_DIR_SMOOTH_PLANAR_FIT = 2.2
-DEFAULT_DIR_SMOOTH_HAND_FAITHFUL = 1.6
 DEFAULT_DIR_SMOOTH_WRIST_DIFF = 1.8
-DEFAULT_DIR_SMOOTH_TORSO_WHIP = 2.0
-DEFAULT_DIR_SMOOTH_BODY_RADIAL_SWEEP = 1.8
-DEFAULT_DIR_SMOOTH_DIAGONAL_GUARD = 2.0
-DEFAULT_DIR_SMOOTH_SAGITTAL_CLEAVE = 1.8
 
 DEFAULT_CARRY_HAND = "R"
 DEFAULT_FRONT_HAND = "L"
@@ -1526,11 +1507,11 @@ LEGACY_ACTION_RECIPE_KEYS: Mapping[str, str] = MappingProxyType(
     {
         "weapon_mode": "weapon_strategy",
         "axis_source": "weapon_strategy",
-        "staff_chest_angle_deg": "weapon_chest_angle_deg",
-        "staff_elev_deg": "weapon_elev_deg",
+        "staff_chest_angle_deg": "strategy_params (with a --plugin weapon_strategy)",
+        "staff_elev_deg": "strategy_params (with a --plugin weapon_strategy)",
         "stabilize_clavicles": "clavicle_mode ('ik_elevate')",
         "retarget_clavicles": "clavicle_mode ('source_2dof')",
-        "overhead_cleave_align": "posture_modifiers (['polearm:overhead_torso_align'] via --plugin scripts/examples/polearm_combat_plugin.py)",
+        "overhead_cleave_align": "posture_modifiers (via a --plugin posture modifier)",
         "head_forward_align": "posture_modifiers (['head_forward_gaze'])",
     }
 )
@@ -1553,13 +1534,7 @@ _SHARED_STRATEGY_KEYS: frozenset[str] = frozenset(
         "max_sep",
         "min_sep",
         "posture_modifiers",
-        "sep_scale",
-        "thrust_pitch_deg",
-        "weapon_arc",
-        "weapon_chest_angle_deg",
-        "weapon_elev_deg",
-        "whip_gain",
-        "whip_max_deg",
+        "strategy_params",
     }
 )
 
@@ -1569,8 +1544,6 @@ COUPLED_IK_RECIPE_KEYS: frozenset[str] = frozenset(
         *METADATA_ACTION_RECIPE_KEYS,
         "action",
         "airborne_thresh_m",
-        "arc_radius",
-        "arc_z",
         "arm_mode",
         "carry_abduction_deg",
         "carry_hand",
@@ -1585,9 +1558,6 @@ COUPLED_IK_RECIPE_KEYS: frozenset[str] = frozenset(
         "foot_contact_high",
         "foot_contact_low",
         "gate4_contract",
-        "guard_dist_m",
-        "guard_x_offset_m",
-        "guard_z_m",
         "head_forward_weight",
         "jump_scale",
         "l_grip_sign",
@@ -1627,8 +1597,6 @@ FBX_RECIPE_KEYS: frozenset[str] = frozenset(
         *_SHARED_STRATEGY_KEYS,
         *METADATA_ACTION_RECIPE_KEYS,
         "action",
-        "arc_radius",
-        "arc_z",
         "arm_mode",
         "carry_abduction_deg",
         "carry_flip_axis",
@@ -1646,9 +1614,6 @@ FBX_RECIPE_KEYS: frozenset[str] = frozenset(
         "foot_ik",
         "fps_out",
         "gate4_contract",
-        "guard_dist_m",
-        "guard_x_offset_m",
-        "guard_z_m",
         "head_forward_weight",
         "l_grip_sign",
         "l_preset",
@@ -2198,44 +2163,23 @@ class FootContactPolicy:
 
 @dataclass(frozen=True, slots=True)
 class WeaponStrategyPolicyDefaults:
-    """Category-2 weapon trajectory strategy defaults (queued for Slice 3 plugin extraction in #57)."""
+    """Category-2 generic geometric weapon-strategy & torso/wrist anchor defaults (zero concrete combat moves)."""
 
     arc_radius: float = DEFAULT_ARC_RADIUS_M
     min_sep: float = DEFAULT_MIN_HAND_SEP_M
     max_sep: float = DEFAULT_MAX_HAND_SEP_M
-    sep_scale: float = DEFAULT_HAND_SEP_SCALE
     pelvis_share: float = DEFAULT_PELVIS_SHARE
     guard_dist_m: float = DEFAULT_GUARD_DIST_M
     guard_x_offset_m: float = DEFAULT_GUARD_X_OFFSET_M
     plane_z_blend_arc: float = DEFAULT_PLANE_Z_BLEND_ARC
     plane_z_blend_guard: float = DEFAULT_PLANE_Z_BLEND_GUARD
-    plane_z_blend_parametric_arc: float = DEFAULT_PLANE_Z_BLEND_PARAMETRIC_ARC
     l_reach_ratio: float = DEFAULT_L_REACH_RATIO
-    l_reach_ratio_hand_faithful: float = DEFAULT_L_REACH_RATIO_HAND_FAITHFUL
-    l_reach_ratio_sagittal_cleave: float = DEFAULT_L_REACH_RATIO_SAGITTAL_CLEAVE
     s_r_rail_ratio_left_front: float = DEFAULT_S_R_RAIL_RATIO_LEFT_FRONT
     s_r_rail_ratio_right_front: float = DEFAULT_S_R_RAIL_RATIO_RIGHT_FRONT
     max_pitch_deg: float = DEFAULT_MAX_PITCH_DEG
-    thrust_pitch_deg: float = DEFAULT_THRUST_PITCH_DEG
-    whip_gain: float = DEFAULT_WHIP_GAIN
-    whip_max_deg: float = DEFAULT_WHIP_MAX_DEG
-    weapon_chest_angle_abs_deg: float = DEFAULT_WEAPON_CHEST_ANGLE_ABS_DEG
-    weapon_elev_deg: float = DEFAULT_WEAPON_ELEV_DEG
-    az_start_deg: float = DEFAULT_ARC_AZ_START_DEG
-    az_end_deg: float = DEFAULT_ARC_AZ_END_DEG
-    elev_start_deg: float = DEFAULT_ARC_ELEV_START_DEG
-    elev_end_deg: float = DEFAULT_ARC_ELEV_END_DEG
-    body_lag_deg: float = DEFAULT_ARC_BODY_LAG_DEG
     hand_sep_standard: float = DEFAULT_HAND_SEP_STANDARD
-    hand_sep_whip: float = DEFAULT_HAND_SEP_WHIP
-    hand_sep_arc: float = DEFAULT_HAND_SEP_ARC
     dir_smooth_planar_fit: float = DEFAULT_DIR_SMOOTH_PLANAR_FIT
-    dir_smooth_hand_faithful: float = DEFAULT_DIR_SMOOTH_HAND_FAITHFUL
     dir_smooth_wrist_diff: float = DEFAULT_DIR_SMOOTH_WRIST_DIFF
-    dir_smooth_torso_whip: float = DEFAULT_DIR_SMOOTH_TORSO_WHIP
-    dir_smooth_body_radial_sweep: float = DEFAULT_DIR_SMOOTH_BODY_RADIAL_SWEEP
-    dir_smooth_diagonal_guard: float = DEFAULT_DIR_SMOOTH_DIAGONAL_GUARD
-    dir_smooth_sagittal_cleave: float = DEFAULT_DIR_SMOOTH_SAGITTAL_CLEAVE
 
     def __post_init__(self) -> None:
         min_s = validate_finite_float(self.min_sep, "weapon_strategy.min_sep", positive=True)
@@ -2246,54 +2190,25 @@ class WeaponStrategyPolicyDefaults:
         object.__setattr__(self, "max_sep", max_s)
         for pos_key in (
             "arc_radius",
-            "sep_scale",
             "guard_dist_m",
             "l_reach_ratio",
-            "l_reach_ratio_hand_faithful",
-            "l_reach_ratio_sagittal_cleave",
             "max_pitch_deg",
-            "whip_max_deg",
-            "weapon_chest_angle_abs_deg",
             "hand_sep_standard",
-            "hand_sep_whip",
-            "hand_sep_arc",
         ):
             object.__setattr__(self, pos_key, validate_finite_float(getattr(self, pos_key), f"weapon_strategy.{pos_key}", positive=True))
-        for unit_key in ("pelvis_share", "plane_z_blend_arc", "plane_z_blend_guard", "plane_z_blend_parametric_arc"):
+        for unit_key in ("pelvis_share", "plane_z_blend_arc", "plane_z_blend_guard"):
             object.__setattr__(self, unit_key, validate_unit_interval(getattr(self, unit_key), f"weapon_strategy.{unit_key}"))
         for ratio_key in ("s_r_rail_ratio_left_front", "s_r_rail_ratio_right_front"):
             rval = validate_finite_float(getattr(self, ratio_key), f"weapon_strategy.{ratio_key}")
             if rval < -1.0 or rval > 1.0:
                 raise ValueError(f"weapon_strategy.{ratio_key} must lie within [-1.0, 1.0], got {rval}")
             object.__setattr__(self, ratio_key, rval)
-        for nonneg_key in (
-            "whip_gain",
-            "dir_smooth_planar_fit",
-            "dir_smooth_hand_faithful",
-            "dir_smooth_wrist_diff",
-            "dir_smooth_torso_whip",
-            "dir_smooth_body_radial_sweep",
-            "dir_smooth_diagonal_guard",
-            "dir_smooth_sagittal_cleave",
-        ):
+        for nonneg_key in ("dir_smooth_planar_fit", "dir_smooth_wrist_diff"):
             object.__setattr__(self, nonneg_key, validate_non_negative_float(getattr(self, nonneg_key), f"weapon_strategy.{nonneg_key}"))
-        for fin_key in (
-            "guard_x_offset_m",
-            "thrust_pitch_deg",
-            "weapon_elev_deg",
-            "az_start_deg",
-            "az_end_deg",
-            "elev_start_deg",
-            "elev_end_deg",
-            "body_lag_deg",
-        ):
-            object.__setattr__(self, fin_key, validate_finite_float(getattr(self, fin_key), f"weapon_strategy.{fin_key}"))
+        object.__setattr__(self, "guard_x_offset_m", validate_finite_float(self.guard_x_offset_m, "weapon_strategy.guard_x_offset_m"))
 
     def default_s_r_rail_ratio(self, front_hand: str) -> float:
         return self.s_r_rail_ratio_left_front if front_hand == "L" else self.s_r_rail_ratio_right_front
-
-    def default_weapon_chest_angle_deg(self, front_hand: str) -> float:
-        return self.weapon_chest_angle_abs_deg if front_hand == "L" else -self.weapon_chest_angle_abs_deg
 
 
 @dataclass(frozen=True, slots=True)
@@ -2516,21 +2431,6 @@ def _validate_opt_int(val: Any, key: str, *, min_value: int | None = None) -> in
     return validate_int(val, key, min_value=min_value)
 
 
-WEAPON_ARC_KEYS: frozenset[str] = frozenset(
-    {
-        "az_start_deg",
-        "az_end_deg",
-        "elev_start_deg",
-        "elev_end_deg",
-        "body_lag_deg",
-        "pelvis_share",
-        "arc_radius",
-        "arc_z",
-        "hand_sep",
-    }
-)
-
-
 def _freeze_json_value(val: Any) -> Any:
     if isinstance(val, Mapping):
         return MappingProxyType({k: _freeze_json_value(v) for k, v in val.items()})
@@ -2547,21 +2447,35 @@ def _unfreeze_json_value(val: Any) -> Any:
     return val
 
 
-def _validate_weapon_arc(raw: Any) -> Mapping[str, float] | None:
-    if raw is None:
-        return None
+def _validate_strategy_params(raw: Any) -> Mapping[str, Any]:
     if not isinstance(raw, Mapping):
-        raise ValueError(f"weapon_arc must be a mapping, got {type(raw).__name__}")
-    _check_unknown_keys(raw, WEAPON_ARC_KEYS, "weapon_arc", "")
-    out: dict[str, float] = {}
+        raise ValueError(f"strategy_params must be a JSON object mapping, got {type(raw).__name__}")
+    out: dict[str, Any] = {}
     for k, v in raw.items():
-        if k == "pelvis_share":
-            out[k] = validate_unit_interval(v, "weapon_arc.pelvis_share")
-        elif k in ("arc_radius", "hand_sep"):
-            out[k] = validate_finite_float(v, f"weapon_arc.{k}", positive=True)
-        else:
-            out[k] = validate_finite_float(v, f"weapon_arc.{k}")
+        if not isinstance(k, str) or not k.strip():
+            raise ValueError(f"strategy_params keys must be non-empty strings, got {k!r}")
+        k_clean = k.strip()
+        if k_clean in out:
+            raise ValueError(f"Duplicate strategy_params key after whitespace normalization: {k_clean!r}")
+        out[k_clean] = _freeze_json_value(v)
     return MappingProxyType(out)
+
+
+def validate_plan_defaults(defaults: Any, *, strategy_name: str = "") -> Mapping[str, Any]:
+    """Fail-closed domain validation for `WeaponTrajectoryPlan.defaults`."""
+    ctx = f"weapon_strategy {strategy_name!r} " if strategy_name else ""
+    if not isinstance(defaults, Mapping):
+        raise ValueError(f"{ctx}plan.defaults must be a mapping, got {type(defaults).__name__}")
+    for key in ("arc_radius", "guard_dist_m", "l_reach_ratio"):
+        if key in defaults and defaults[key] is not None:
+            validate_finite_float(defaults[key], f"{ctx}plan.defaults.{key}", positive=True)
+    for key in ("pelvis_share", "plane_z_blend"):
+        if key in defaults and defaults[key] is not None:
+            validate_unit_interval(defaults[key], f"{ctx}plan.defaults.{key}")
+    for key in ("arc_z", "guard_x_offset_m", "guard_z_m"):
+        if key in defaults and defaults[key] is not None:
+            validate_finite_float(defaults[key], f"{ctx}plan.defaults.{key}")
+    return defaults
 
 
 def _validate_recipe_gate4_contract(raw: Any) -> Any:
@@ -2645,21 +2559,15 @@ def _validate_recipe_common_invariants(recipe: Any, *, solver: str) -> None:
     object.__setattr__(recipe, "l_reach_ratio", _validate_opt_pos_float(recipe.l_reach_ratio, "l_reach_ratio"))
     object.__setattr__(recipe, "plane_z", _validate_opt_finite_float(recipe.plane_z, "plane_z"))
     object.__setattr__(recipe, "plane_z_blend", _validate_opt_unit_interval(recipe.plane_z_blend, "plane_z_blend"))
-    object.__setattr__(recipe, "guard_dist_m", _validate_opt_pos_float(recipe.guard_dist_m, "guard_dist_m"))
-    object.__setattr__(recipe, "guard_z_m", _validate_opt_finite_float(recipe.guard_z_m, "guard_z_m"))
-    object.__setattr__(recipe, "guard_x_offset_m", _validate_opt_finite_float(recipe.guard_x_offset_m, "guard_x_offset_m"))
-    object.__setattr__(recipe, "arc_radius", _validate_opt_pos_float(recipe.arc_radius, "arc_radius"))
-    object.__setattr__(recipe, "arc_z", _validate_opt_finite_float(recipe.arc_z, "arc_z"))
-    object.__setattr__(recipe, "weapon_arc", _validate_weapon_arc(recipe.weapon_arc))
     object.__setattr__(recipe, "hand_sep", _validate_opt_pos_float(recipe.hand_sep, "hand_sep"))
-    object.__setattr__(recipe, "sep_scale", _validate_opt_pos_float(recipe.sep_scale, "sep_scale"))
     object.__setattr__(recipe, "dir_smooth_sigma", _validate_opt_nonneg_float(recipe.dir_smooth_sigma, "dir_smooth_sigma"))
     object.__setattr__(recipe, "max_pitch_deg", _validate_opt_pos_float(recipe.max_pitch_deg, "max_pitch_deg"))
-    object.__setattr__(recipe, "thrust_pitch_deg", _validate_opt_finite_float(recipe.thrust_pitch_deg, "thrust_pitch_deg"))
-    object.__setattr__(recipe, "whip_gain", _validate_opt_nonneg_float(recipe.whip_gain, "whip_gain"))
-    object.__setattr__(recipe, "whip_max_deg", _validate_opt_pos_float(recipe.whip_max_deg, "whip_max_deg"))
-    object.__setattr__(recipe, "weapon_chest_angle_deg", _validate_opt_finite_float(recipe.weapon_chest_angle_deg, "weapon_chest_angle_deg"))
-    object.__setattr__(recipe, "weapon_elev_deg", _validate_opt_finite_float(recipe.weapon_elev_deg, "weapon_elev_deg"))
+    sp = _validate_strategy_params(recipe.strategy_params)
+    if sp and recipe.arm_mode != "weapon-2hand":
+        raise ValueError(
+            f"strategy_params is only supported when arm_mode='weapon-2hand', got arm_mode={recipe.arm_mode!r}."
+        )
+    object.__setattr__(recipe, "strategy_params", sp)
     object.__setattr__(recipe, "gate4_contract", _validate_recipe_gate4_contract(recipe.gate4_contract))
     if not isinstance(recipe.metadata, Mapping):
         raise ValueError(f"metadata must be a mapping, got {type(recipe.metadata).__name__}")
@@ -2750,14 +2658,8 @@ class _WeaponAnchorRecipeMixin:
     s_r_rail: float | None
     r_grip_sign: float | None
     l_grip_sign: float | None
-    guard_dist_m: float | None
-    guard_x_offset_m: float | None
-    guard_z_m: float | None
-    arc_radius: float | None
-    arc_z: float | None
     plane_z_blend: float | None
     l_reach_ratio: float | None
-    weapon_arc: Mapping[str, Any] | None
 
     def resolve_s_r_rail(self, weapon_spec: WeaponSpec) -> float:
         if self.s_r_rail is not None:
@@ -2776,53 +2678,49 @@ class _WeaponAnchorRecipeMixin:
     def resolve_l_grip_sign(self) -> float:
         return self.l_grip_sign if self.l_grip_sign is not None else DEFAULT_WEAPON_COUPLING.l_grip_sign_default
 
-    def resolve_guard_dist_m(self, plan_defaults: Mapping[str, Any]) -> float:
-        if self.guard_dist_m is not None:
-            return self.guard_dist_m
-        if "guard_dist_m" in plan_defaults:
-            return float(plan_defaults["guard_dist_m"])
+    def resolve_guard_dist_m(self, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
+        if "guard_dist_m" in plan_defaults and plan_defaults["guard_dist_m"] is not None:
+            return validate_finite_float(plan_defaults["guard_dist_m"], "plan.defaults.guard_dist_m", positive=True)
         return DEFAULT_WEAPON_STRATEGY_POLICY.guard_dist_m
 
-    def resolve_guard_x_offset_m(self) -> float:
-        return self.guard_x_offset_m if self.guard_x_offset_m is not None else DEFAULT_WEAPON_STRATEGY_POLICY.guard_x_offset_m
+    def resolve_guard_x_offset_m(self, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
+        if "guard_x_offset_m" in plan_defaults and plan_defaults["guard_x_offset_m"] is not None:
+            return validate_finite_float(plan_defaults["guard_x_offset_m"], "plan.defaults.guard_x_offset_m")
+        return DEFAULT_WEAPON_STRATEGY_POLICY.guard_x_offset_m
 
-    def resolve_arc_radius(self, plan_defaults: Mapping[str, Any]) -> float:
-        if self.arc_radius is not None:
-            return self.arc_radius
-        if self.weapon_arc is not None and "arc_radius" in self.weapon_arc:
-            return float(self.weapon_arc["arc_radius"])
-        if "arc_radius" in plan_defaults:
-            return float(plan_defaults["arc_radius"])
+    def resolve_arc_radius(self, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
+        if "arc_radius" in plan_defaults and plan_defaults["arc_radius"] is not None:
+            return validate_finite_float(plan_defaults["arc_radius"], "plan.defaults.arc_radius", positive=True)
         return DEFAULT_WEAPON_STRATEGY_POLICY.arc_radius
 
-    def resolve_arc_z(self, default_chest_z: float) -> float:
-        if self.arc_z is not None:
-            return self.arc_z
-        if self.weapon_arc is not None and "arc_z" in self.weapon_arc:
-            return float(self.weapon_arc["arc_z"])
+    def resolve_arc_z(self, default_chest_z: float, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
+        if "arc_z" in plan_defaults and plan_defaults["arc_z"] is not None:
+            return validate_finite_float(plan_defaults["arc_z"], "plan.defaults.arc_z")
         return default_chest_z
 
-    def resolve_guard_z_m(self, default_chest_z: float) -> float:
-        return self.guard_z_m if self.guard_z_m is not None else default_chest_z
+    def resolve_guard_z_m(self, default_chest_z: float, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
+        if "guard_z_m" in plan_defaults and plan_defaults["guard_z_m"] is not None:
+            return validate_finite_float(plan_defaults["guard_z_m"], "plan.defaults.guard_z_m")
+        return default_chest_z
 
     def resolve_plane_z_blend(self, plan_defaults: Mapping[str, Any], *, anchor_mode: str) -> float:
         if self.plane_z_blend is not None:
             return self.plane_z_blend
-        if "plane_z_blend" in plan_defaults:
-            return float(plan_defaults["plane_z_blend"])
+        if "plane_z_blend" in plan_defaults and plan_defaults["plane_z_blend"] is not None:
+            return validate_unit_interval(plan_defaults["plane_z_blend"], "plan.defaults.plane_z_blend")
         ws = DEFAULT_WEAPON_STRATEGY_POLICY
         return ws.plane_z_blend_arc if anchor_mode == "chest_arc" else ws.plane_z_blend_guard
 
     def resolve_l_reach_ratio(self, plan_defaults: Mapping[str, Any]) -> float:
         if self.l_reach_ratio is not None:
             return self.l_reach_ratio
-        if "l_reach_ratio" in plan_defaults:
-            return float(plan_defaults["l_reach_ratio"])
+        if "l_reach_ratio" in plan_defaults and plan_defaults["l_reach_ratio"] is not None:
+            return validate_finite_float(plan_defaults["l_reach_ratio"], "plan.defaults.l_reach_ratio", positive=True)
         return DEFAULT_WEAPON_STRATEGY_POLICY.l_reach_ratio
 
-    def resolve_pelvis_share(self) -> float:
-        if self.weapon_arc is not None and "pelvis_share" in self.weapon_arc:
-            return float(self.weapon_arc["pelvis_share"])
+    def resolve_pelvis_share(self, plan_defaults: Mapping[str, Any] = MappingProxyType({})) -> float:
+        if "pelvis_share" in plan_defaults and plan_defaults["pelvis_share"] is not None:
+            return validate_unit_interval(plan_defaults["pelvis_share"], "plan.defaults.pelvis_share")
         return DEFAULT_WEAPON_STRATEGY_POLICY.pelvis_share
 
 
@@ -2914,23 +2812,12 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
     l_reach_ratio: float | None = None
     plane_z: float | None = None
     plane_z_blend: float | None = None
-    guard_dist_m: float | None = None
-    guard_z_m: float | None = None
-    guard_x_offset_m: float | None = None
-    arc_radius: float | None = None
-    arc_z: float | None = None
-    weapon_arc: Mapping[str, Any] | None = None
     min_sep: float | None = None
     max_sep: float | None = None
     hand_sep: float | None = None
-    sep_scale: float | None = None
     dir_smooth_sigma: float | None = None
     max_pitch_deg: float | None = None
-    thrust_pitch_deg: float | None = None
-    whip_gain: float | None = None
-    whip_max_deg: float | None = None
-    weapon_chest_angle_deg: float | None = None
-    weapon_elev_deg: float | None = None
+    strategy_params: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     gate4_contract: Any = None
     metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     extra_plugin_keys: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
@@ -3099,7 +2986,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
         )
 
         posture_modifiers = _parse_posture_modifiers(raw, arm_mode=arm_mode)
-        weapon_arc = _validate_weapon_arc(raw.get("weapon_arc"))
+        strategy_params = _validate_strategy_params(raw["strategy_params"]) if "strategy_params" in raw else MappingProxyType({})
 
         min_sep = _validate_opt_pos_float(raw.get("min_sep"), "min_sep")
         max_sep = _validate_opt_pos_float(raw.get("max_sep"), "max_sep")
@@ -3170,23 +3057,12 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             l_reach_ratio=_validate_opt_pos_float(raw.get("l_reach_ratio"), "l_reach_ratio"),
             plane_z=_validate_opt_finite_float(raw.get("plane_z"), "plane_z"),
             plane_z_blend=_validate_opt_unit_interval(raw.get("plane_z_blend"), "plane_z_blend"),
-            guard_dist_m=_validate_opt_pos_float(raw.get("guard_dist_m"), "guard_dist_m"),
-            guard_z_m=_validate_opt_finite_float(raw.get("guard_z_m"), "guard_z_m"),
-            guard_x_offset_m=_validate_opt_finite_float(raw.get("guard_x_offset_m"), "guard_x_offset_m"),
-            arc_radius=_validate_opt_pos_float(raw.get("arc_radius"), "arc_radius"),
-            arc_z=_validate_opt_finite_float(raw.get("arc_z"), "arc_z"),
-            weapon_arc=weapon_arc,
             min_sep=min_sep,
             max_sep=max_sep,
             hand_sep=_validate_opt_pos_float(raw.get("hand_sep"), "hand_sep"),
-            sep_scale=_validate_opt_pos_float(raw.get("sep_scale"), "sep_scale"),
             dir_smooth_sigma=_validate_opt_nonneg_float(raw.get("dir_smooth_sigma"), "dir_smooth_sigma"),
             max_pitch_deg=_validate_opt_pos_float(raw.get("max_pitch_deg"), "max_pitch_deg"),
-            thrust_pitch_deg=_validate_opt_finite_float(raw.get("thrust_pitch_deg"), "thrust_pitch_deg"),
-            whip_gain=_validate_opt_nonneg_float(raw.get("whip_gain"), "whip_gain"),
-            whip_max_deg=_validate_opt_pos_float(raw.get("whip_max_deg"), "whip_max_deg"),
-            weapon_chest_angle_deg=_validate_opt_finite_float(raw.get("weapon_chest_angle_deg"), "weapon_chest_angle_deg"),
-            weapon_elev_deg=_validate_opt_finite_float(raw.get("weapon_elev_deg"), "weapon_elev_deg"),
+            strategy_params=strategy_params,
             gate4_contract=_validate_recipe_gate4_contract(raw.get("gate4_contract")),
             metadata=meta,
             extra_plugin_keys=extras,
@@ -3254,22 +3130,11 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             "l_reach_ratio",
             "plane_z",
             "plane_z_blend",
-            "guard_dist_m",
-            "guard_z_m",
-            "guard_x_offset_m",
-            "arc_radius",
-            "arc_z",
             "min_sep",
             "max_sep",
             "hand_sep",
-            "sep_scale",
             "dir_smooth_sigma",
             "max_pitch_deg",
-            "thrust_pitch_deg",
-            "whip_gain",
-            "whip_max_deg",
-            "weapon_chest_angle_deg",
-            "weapon_elev_deg",
             "gate4_contract",
         ):
             val = getattr(self, key)
@@ -3277,8 +3142,8 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
                 out[key] = _unfreeze_json_value(val) if key == "gate4_contract" else val
         if self.timing_knots is not None:
             out["timing_knots"] = _unfreeze_json_value(self.timing_knots)
-        if self.weapon_arc is not None:
-            out["weapon_arc"] = _unfreeze_json_value(self.weapon_arc)
+        if self.strategy_params:
+            out["strategy_params"] = _unfreeze_json_value(self.strategy_params)
         out.update(_unfreeze_json_value(self.metadata))
         out.update(_unfreeze_json_value(self.extra_plugin_keys))
         return out
@@ -3340,21 +3205,10 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
     l_reach_ratio: float | None = None
     plane_z: float | None = None
     plane_z_blend: float | None = None
-    guard_dist_m: float | None = None
-    guard_z_m: float | None = None
-    guard_x_offset_m: float | None = None
-    arc_radius: float | None = None
-    arc_z: float | None = None
-    weapon_arc: Mapping[str, Any] | None = None
     hand_sep: float | None = None
-    sep_scale: float | None = None
     dir_smooth_sigma: float | None = None
     max_pitch_deg: float | None = None
-    thrust_pitch_deg: float | None = None
-    whip_gain: float | None = None
-    whip_max_deg: float | None = None
-    weapon_chest_angle_deg: float | None = None
-    weapon_elev_deg: float | None = None
+    strategy_params: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     gate4_contract: Any = None
     metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     extra_plugin_keys: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
@@ -3441,7 +3295,7 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
         fps_out = validate_finite_float(raw["fps_out"] if "fps_out" in raw else pol.solver.default_fps_out, "fps_out", positive=True)
 
         posture_modifiers = _parse_posture_modifiers(raw, arm_mode=arm_mode)
-        weapon_arc = _validate_weapon_arc(raw.get("weapon_arc"))
+        strategy_params = _validate_strategy_params(raw["strategy_params"]) if "strategy_params" in raw else MappingProxyType({})
 
         min_sep = validate_finite_float(raw["min_sep"] if "min_sep" in raw else DEFAULT_MIN_HAND_SEP_M, "min_sep", positive=True)
         max_sep = validate_finite_float(raw["max_sep"] if "max_sep" in raw else DEFAULT_MAX_HAND_SEP_M, "max_sep", positive=True)
@@ -3499,21 +3353,10 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
             l_reach_ratio=_validate_opt_pos_float(raw.get("l_reach_ratio"), "l_reach_ratio"),
             plane_z=_validate_opt_finite_float(raw.get("plane_z"), "plane_z"),
             plane_z_blend=_validate_opt_unit_interval(raw.get("plane_z_blend"), "plane_z_blend"),
-            guard_dist_m=_validate_opt_pos_float(raw.get("guard_dist_m"), "guard_dist_m"),
-            guard_z_m=_validate_opt_finite_float(raw.get("guard_z_m"), "guard_z_m"),
-            guard_x_offset_m=_validate_opt_finite_float(raw.get("guard_x_offset_m"), "guard_x_offset_m"),
-            arc_radius=_validate_opt_pos_float(raw.get("arc_radius"), "arc_radius"),
-            arc_z=_validate_opt_finite_float(raw.get("arc_z"), "arc_z"),
-            weapon_arc=weapon_arc,
             hand_sep=_validate_opt_pos_float(raw.get("hand_sep"), "hand_sep"),
-            sep_scale=_validate_opt_pos_float(raw.get("sep_scale"), "sep_scale"),
             dir_smooth_sigma=_validate_opt_nonneg_float(raw.get("dir_smooth_sigma"), "dir_smooth_sigma"),
             max_pitch_deg=_validate_opt_pos_float(raw.get("max_pitch_deg"), "max_pitch_deg"),
-            thrust_pitch_deg=_validate_opt_finite_float(raw.get("thrust_pitch_deg"), "thrust_pitch_deg"),
-            whip_gain=_validate_opt_nonneg_float(raw.get("whip_gain"), "whip_gain"),
-            whip_max_deg=_validate_opt_pos_float(raw.get("whip_max_deg"), "whip_max_deg"),
-            weapon_chest_angle_deg=_validate_opt_finite_float(raw.get("weapon_chest_angle_deg"), "weapon_chest_angle_deg"),
-            weapon_elev_deg=_validate_opt_finite_float(raw.get("weapon_elev_deg"), "weapon_elev_deg"),
+            strategy_params=strategy_params,
             gate4_contract=_validate_recipe_gate4_contract(raw.get("gate4_contract")),
             metadata=meta,
             extra_plugin_keys=extras,
@@ -3578,20 +3421,9 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
             "l_reach_ratio",
             "plane_z",
             "plane_z_blend",
-            "guard_dist_m",
-            "guard_z_m",
-            "guard_x_offset_m",
-            "arc_radius",
-            "arc_z",
             "hand_sep",
-            "sep_scale",
             "dir_smooth_sigma",
             "max_pitch_deg",
-            "thrust_pitch_deg",
-            "whip_gain",
-            "whip_max_deg",
-            "weapon_chest_angle_deg",
-            "weapon_elev_deg",
             "gate4_contract",
         ):
             val = getattr(self, key)
@@ -3599,8 +3431,8 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
                 out[key] = _unfreeze_json_value(val) if key == "gate4_contract" else val
         if self.timing_knots is not None:
             out["timing_knots"] = _unfreeze_json_value(self.timing_knots)
-        if self.weapon_arc is not None:
-            out["weapon_arc"] = _unfreeze_json_value(self.weapon_arc)
+        if self.strategy_params:
+            out["strategy_params"] = _unfreeze_json_value(self.strategy_params)
         out.update(_unfreeze_json_value(self.metadata))
         out.update(_unfreeze_json_value(self.extra_plugin_keys))
         return out

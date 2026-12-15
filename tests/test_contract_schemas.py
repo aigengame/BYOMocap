@@ -661,19 +661,23 @@ def test_domain3_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> No
     with pytest.raises(ValueError, match="unknown_solver_key"):
         cs.DEFAULT_HUMANOID_POLICY.with_overrides({"solver": {"unknown_solver_key": 1}})
 
-    # Reconciled Domain 3 weapon strategy defaults (queued for #57 extraction)
+    # Generic move-agnostic Domain 3 weapon strategy defaults (combat moves extracted to polearm_combat_plugin in #57)
     ws_pol = cs.DEFAULT_WEAPON_STRATEGY_POLICY
+    assert cs.BUILTIN_WEAPON_STRATEGIES == ("wrist_diff", "planar_fit")
     assert ws_pol.arc_radius == 0.41
     assert ws_pol.min_sep == 0.28
-    assert ws_pol.dir_smooth_torso_whip == 2.0
-    assert ws_pol.dir_smooth_body_radial_sweep == 1.8
-    assert ws_pol.dir_smooth_diagonal_guard == 2.0
-    assert ws_pol.dir_smooth_sagittal_cleave == 1.8
-    assert ws_pol.l_reach_ratio_hand_faithful == 0.96
-    assert ws_pol.l_reach_ratio_sagittal_cleave == 0.95
-    assert ws_pol.plane_z_blend_parametric_arc == 1.0
+    assert ws_pol.dir_smooth_planar_fit == 2.2
+    assert ws_pol.dir_smooth_wrist_diff == 1.8
     assert ws_pol.default_s_r_rail_ratio("L") == -0.54
     assert ws_pol.default_s_r_rail_ratio("R") == 0.15
+    for removed_attr in (
+        "thrust_pitch_deg",
+        "whip_gain",
+        "dir_smooth_torso_whip",
+        "l_reach_ratio_hand_faithful",
+        "plane_z_blend_parametric_arc",
+    ):
+        assert not hasattr(ws_pol, removed_attr)
     assert cs.DEFAULT_HUMANOID_POLICY.solver.default_palm_weight(True) == 180.0
     assert cs.DEFAULT_HUMANOID_POLICY.solver.default_palm_weight(False) == 4.0
     assert cs.DEFAULT_HUMANOID_POLICY.solver.default_tw_free_deg(True) == 148.0
@@ -719,11 +723,36 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
     assert cik.tw_free_deg is None
     assert cik.resolve_tw_free_deg(True) == 148.0
     assert cik.resolve_tw_free_deg(False) == 95.0
-    assert cik.arc_radius is None
     assert cik.resolve_arc_radius({}) == 0.41
     assert cik.resolve_arc_radius({"arc_radius": 0.44}) == 0.44
-    assert cik.guard_z_m is None
     assert cik.resolve_guard_z_m(1.21) == 1.21
+    assert cik.resolve_guard_z_m(1.21, {"guard_z_m": 1.35}) == 1.35
+    assert cik.resolve_guard_x_offset_m({"guard_x_offset_m": -0.05}) == -0.05
+    assert cik.resolve_arc_z(1.21, {"arc_z": 1.12}) == 1.12
+    assert cik.resolve_pelvis_share({"pelvis_share": 0.55}) == 0.55
+    assert cik.strategy_params == {}
+    # P1-2: resolve_* helpers and validate_plan_defaults fail closed on invalid plan.defaults values
+    for bad_defaults in (
+        {"arc_radius": float("nan")},
+        {"arc_radius": -0.5},
+        {"guard_dist_m": 0.0},
+        {"pelvis_share": 1.5},
+        {"plane_z_blend": -0.1},
+        {"guard_z_m": True},
+        {"l_reach_ratio": False},
+    ):
+        with pytest.raises(ValueError):
+            cs.validate_plan_defaults(bad_defaults, strategy_name="test:s")
+    with pytest.raises(ValueError):
+        cs.validate_plan_defaults(None, strategy_name="test:s")
+    with pytest.raises(ValueError):
+        cik.resolve_arc_radius({"arc_radius": float("nan")})
+    with pytest.raises(ValueError):
+        cik.resolve_guard_dist_m({"guard_dist_m": -5.0})
+    with pytest.raises(ValueError):
+        cik.resolve_pelvis_share({"pelvis_share": 9.0})
+    with pytest.raises(ValueError):
+        cik.resolve_guard_z_m(1.2, {"guard_z_m": True})
     assert cik.s_l_rail_fixed is None
     assert cik.smooth_sigma_explicit is None
 
@@ -779,7 +808,7 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
         {
             "action": "staff_arc",
             "npz": "clip.npz",
-            "weapon_arc": {"arc_radius": 0.42, "pelvis_share": 0.5},
+            "strategy_params": {"arc_radius": 0.42, "pelvis_share": 0.5, "nested": {"x": 1}},
             "gate4_contract": {"preset": "weapon_2hand", "max_wb_deg": 35.0},
             "plugin_params": {"nested": {"k": 1}},
         }
@@ -789,8 +818,12 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
     with pytest.raises(TypeError):
         cik_nested.gate4_contract["max_wb_deg"] = 999.0  # type: ignore[index]
     with pytest.raises(TypeError):
-        cik_nested.weapon_arc["arc_radius"] = 9.0  # type: ignore[index]
-    assert json.loads(json.dumps(cik_nested.to_dict()))["plugin_params"] == {"nested": {"k": 1}}
+        cik_nested.strategy_params["arc_radius"] = 9.0  # type: ignore[index]
+    with pytest.raises(TypeError):
+        cik_nested.strategy_params["nested"]["x"] = 9  # type: ignore[index]
+    dumped = json.loads(json.dumps(cik_nested.to_dict()))
+    assert dumped["plugin_params"] == {"nested": {"k": 1}}
+    assert dumped["strategy_params"] == {"arc_radius": 0.42, "pelvis_share": 0.5, "nested": {"x": 1}}
 
     # Direct constructor fail-closed invariants (__post_init__)
     with pytest.raises(ValueError, match="npz"):
@@ -802,7 +835,7 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
     with pytest.raises(ValueError, match="min_sep"):
         cs.FbxActionRecipe(action="a", fbx="a.fbx", min_sep=0.9, max_sep=0.2)
 
-    # Fail-closed checks: explicit None, legacy keys, bounds, cross-field ordering, weapon_arc, gate4_contract
+    # Fail-closed checks: explicit None, legacy keys, removed strategy-private top-level keys, strategy_params, bounds
     for bad_cik in (
         {"action": "a", "npz": "a.npz", "arm_mode": None},
         {"action": "a", "npz": "a.npz", "r_preset": None},
@@ -814,9 +847,15 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
         {"action": "a", "npz": "a.npz", "f_start": 50, "f_end": 10},
         {"action": "a", "npz": "a.npz", "t_start": 3.0, "t_end": 1.0},
         {"action": "a", "npz": "a.npz", "plane_z_blend": 1.5},
-        {"action": "a", "npz": "a.npz", "weapon_arc": {"arc_radius": None}},
-        {"action": "a", "npz": "a.npz", "weapon_arc": {"pelvis_share": 1.5}},
-        {"action": "a", "npz": "a.npz", "weapon_arc": {"unknown_arc_key": 1.0}},
+        {"action": "a", "npz": "a.npz", "thrust_pitch_deg": -1.5},
+        {"action": "a", "npz": "a.npz", "whip_gain": 0.5},
+        {"action": "a", "npz": "a.npz", "weapon_arc": {"arc_radius": 0.42}},
+        {"action": "a", "npz": "a.npz", "guard_dist_m": 0.33},
+        {"action": "a", "npz": "a.npz", "arc_radius": 0.41},
+        {"action": "a", "npz": "a.npz", "strategy_params": None},
+        {"action": "a", "npz": "a.npz", "strategy_params": ["bad"]},
+        {"action": "a", "npz": "a.npz", "strategy_params": {"k": 1, " k ": 2}},
+        {"action": "a", "npz": "a.npz", "arm_mode": "fk", "strategy_params": {"k": 1}},
         {"action": "a", "npz": "a.npz", "gate4_contract": ""},
         {"action": "a", "npz": "a.npz", "gate4_contract": 12345},
         {"action": "a", "npz": "a.npz", "timing_knots": "not_a_list"},
@@ -835,7 +874,10 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
         {"fbx": "a.fbx", "f_start": 20, "f_end": 5},
         {"fbx": "a.fbx", "t_start": 2.0, "t_end": 0.5},
         {"fbx": "a.fbx", "plane_z_blend": 2.0},
-        {"fbx": "a.fbx", "weapon_arc": {"arc_radius": "bad"}},
+        {"fbx": "a.fbx", "weapon_arc": {"arc_radius": 0.41}},
+        {"fbx": "a.fbx", "guard_x_offset_m": 0.05},
+        {"fbx": "a.fbx", "strategy_params": None},
+        {"fbx": "a.fbx", "arm_mode": "fk", "strategy_params": {"k": 1}},
         {"fbx": "a.fbx", "gate4_contract": ""},
         {"fbx": "a.fbx", "staff_elev_deg": 5.0},
     ):
@@ -880,13 +922,15 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
     assert len(summary["recipes"]) == 2
     assert "linear_thrust" in summary["registered_gate4_contracts"]
 
-    # Validate bundled FBX example recipes via CLI
+    # Validate bundled FBX example recipes via CLI (polearm_combat_plugin provides polearm:torso_whip)
     proc_fbx = subprocess.run(
         [
             sys.executable,
             str(cli),
             "--policy",
             str(REPO_ROOT / "configs" / "retarget_policies" / "humanoid_base.json"),
+            "--plugin",
+            str(REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"),
             "--recipe",
             str(REPO_ROOT / "configs" / "examples" / "fbx_locomotion_combat.example.json"),
             "--recipe",
@@ -899,6 +943,36 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
         check=True,
     )
     assert "CONFIG_VALIDATION_OK" in proc_fbx.stdout
+
+    # Issue #57: validate_config.py fails closed on unknown strategy_params key for plugin & core strategies
+    bad_sp_rec = tmp_path / "bad_strategy_params.json"
+    bad_sp_rec.write_text(
+        json.dumps(
+            {
+                "action": "bad_thrust",
+                "npz": "clip.npz",
+                "weapon_strategy": "polearm:linear_thrust",
+                "strategy_params": {"unknown_typo_param": 1.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc_bad_sp = subprocess.run(
+        [
+            sys.executable,
+            str(cli),
+            "--plugin",
+            str(REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"),
+            "--recipe",
+            str(bad_sp_rec),
+            "--solver",
+            "coupled_ik",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc_bad_sp.returncode == 1
+    assert "unknown_typo_param" in proc_bad_sp.stderr
 
     # Fail-closed on invalid policy override
     bad_pol = tmp_path / "bad_policy.json"
@@ -1022,3 +1096,72 @@ def test_refactored_slice1_to_slice3_modules_have_zero_bare_magic_numbers() -> N
                             continue
                         _scan_expr(stmt.value, node.name, seen, offenders)
         assert offenders == [], f"Bare inline numeric literals found in {rel}: {offenders}"
+
+
+def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers() -> None:
+    """Issue #57 CI boundary guard: core scripts/local/ and configs/retarget_policies/ stay free of concrete combat moves."""
+    import re
+
+    assert cs.BUILTIN_WEAPON_STRATEGIES == ("wrist_diff", "planar_fit")
+    assert cs.BUILTIN_POSTURE_MODIFIERS == ("head_forward_gaze", "weapon_floor_clamp")
+    assert set(cs.CORE_GATE4_CONTRACTS.keys()) == {"unarmed", "weapon_carry", "weapon_2hand"}
+
+    removed_recipe_keys = {
+        "thrust_pitch_deg",
+        "whip_gain",
+        "whip_max_deg",
+        "weapon_chest_angle_deg",
+        "weapon_elev_deg",
+        "weapon_arc",
+        "sep_scale",
+        "guard_dist_m",
+        "guard_x_offset_m",
+        "guard_z_m",
+        "arc_radius",
+        "arc_z",
+    }
+    assert removed_recipe_keys.isdisjoint(cs.COUPLED_IK_RECIPE_KEYS)
+    assert removed_recipe_keys.isdisjoint(cs.FBX_RECIPE_KEYS)
+    assert "strategy_params" in cs.COUPLED_IK_RECIPE_KEYS
+    assert "strategy_params" in cs.FBX_RECIPE_KEYS
+
+    # P1-4: substring/case-insensitive scan catches snake_case, camelCase, compound names, and removed combat keys
+    forbidden_pattern = re.compile(
+        r"(?:"
+        r"linear_thrust|linearthrust|torso_whip|torsowhip|body_radial_sweep|bodyradialsweep|"
+        r"diagonal_guard|diagonalguard|sagittal_cleave|sagittalcleave|parametric_arc|parametricarc|"
+        r"hand_faithful|handfaithful|overhead_torso_align|overheadtorsoalign|"
+        r"horizontal_sweep|horizontalsweep|vertical_cleave|verticalcleave|guard_stance|guardstance|"
+        r"polearm|thrust_pitch_deg|whip_gain|whip_max_deg|weapon_chest_angle_deg|"
+        r"weapon_elev_deg|weapon_arc|sep_scale"
+        r")",
+        re.IGNORECASE,
+    )
+
+    offenders: list[tuple[str, int, str]] = []
+    scan_paths = (
+        sorted(p for p in (REPO_ROOT / "scripts" / "local").rglob("*.py") if "__pycache__" not in p.parts)
+        + sorted((REPO_ROOT / "configs" / "retarget_policies").rglob("*.json"))
+        + sorted((REPO_ROOT / "configs" / "rig_profiles").rglob("*.json"))
+    )
+    assert scan_paths, "Expected core modules, policy JSONs, and generic rig profiles to scan"
+    for p in scan_paths:
+        rel = p.relative_to(REPO_ROOT).as_posix()
+        for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), start=1):
+            m = forbidden_pattern.search(line)
+            if m:
+                offenders.append((rel, lineno, m.group(0)))
+    assert offenders == [], f"Concrete combat-move / polearm identifiers leaked into core: {offenders}"
+
+    # Reference polearm preset JSON carries all 7 extracted combat strategies
+    presets_path = REPO_ROOT / "configs" / "examples" / "action_presets" / "polearm_weapon_strategies.example.json"
+    presets = json.loads(presets_path.read_text(encoding="utf-8"))
+    assert set(presets.keys()) == {
+        "polearm:hand_faithful",
+        "polearm:linear_thrust",
+        "polearm:torso_whip",
+        "polearm:body_radial_sweep",
+        "polearm:diagonal_guard",
+        "polearm:sagittal_cleave",
+        "polearm:parametric_arc",
+    }

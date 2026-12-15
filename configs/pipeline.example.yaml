@@ -88,6 +88,8 @@ wilor_hands:
 
 retarget:
   rig_profile: "configs/examples/rig_profiles/testrig54_staff.example.json"
+  # Bundled polearm example recipes require `--plugin scripts/examples/polearm_combat_plugin.py`
+  plugin: "scripts/examples/polearm_combat_plugin.py"
   fps: 60
   gltf_export:
     export_def_bones_only: true

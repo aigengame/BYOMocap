@@ -6,7 +6,7 @@ In monocular 3D human recovery, even a small `2–3 cm` relative Z-depth error b
 **BYOMocap** solves this with a two-layer decoupled solver (`scripts/local/retarget_coupled_ik.py` + `scripts/local/ik_core.py`):
 1. **Pass 1 (Temporal Denoise & Authentic Body Prior)**: Applies the registered `denoise_mode` (default FPS-invariant speed-adaptive zero-phase `adaptive` in `motion_filters.py`, or explicit `fixed` via `smooth_sigma`) to canonical positions, root translation, and SO(3) rotations, then maps Y-up world poses to Blender Z-up using exact T-pose→A-pose rest-alignment matrices (`ik_core.compute_rest_alignment`), preserving authentic pelvis lunge, spine torque, and head gaze.
 2. **Pass 2 (Weapon-First Coupled IK & Foot Grounding)**:
-   - Stabilizes `CTRL-weapon` via a registered `weapon_strategy` (`planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, `wrist_diff`, or a custom `--plugin` strategy) with weapon-direction smoothing (`dir_smooth_sigma`) and weapon dimensions read strictly from `RigProfile["weapon_spec"]`.
+   - Stabilizes `CTRL-weapon` via a registered `weapon_strategy` (generic core built-ins `wrist_diff` and `planar_fit`, or `--plugin` strategies such as `polearm:*` from `scripts/examples/polearm_combat_plugin.py`) with generic weapon-direction smoothing (`dir_smooth_sigma`), strategy-private `strategy_params`, and weapon dimensions read strictly from `RigProfile["weapon_spec"]`.
    - Slides grip targets (`MCH-grip.R` / `MCH-grip.L`) along the weapon's local `+Y` shaft rail with reachability clamping (`l_reach_ratio`).
    - Solves **3-iteration closed-loop analytical 2-bone arm IK** (0.0° elbow axial twist by construction, live clavicle lift convergence, WiLoR palm-normal guidance, cylindrical torso clearance, and temporal elbow/palm continuity).
    - Solves **2-bone analytical leg IK** (`ground_both_feet_2bone_ik`) on grounded frames so both soles rest flush at `Z = +0.002 m` without toe burial or floating feet. When `ActionRecipe` sets `"use_foot_contact_grounding": true` (default `false`; enabled on the airborne `gem_soma` Leap Slam showcase recipe while grounded lunges keep `plant_both_feet: true`) and `CanonicalMotion v3` carries optional `foot_contact_prob (T, 2)` (`[L, R]` in `[0.0, 1.0]`, e.g., mapped from `GEM-X` static-joint confidence logits `static_conf_logits`), `retarget_coupled_ik.py` combines the contact smoothstep (`foot_contact_low = 0.25`, `foot_contact_high = 0.65`) with a unilateral floor-proximity gate (`motion_contract.gate_foot_contact_by_height`, attenuating airborne soles over `[0.05 m, 0.11 m]` above `floor_z` while smoothly ramping penetrating soles below `floor_z` back to `1.0` over `0.015 m`) before calling `ground_feet_weighted_2bone_ik`. This eliminates grounded/crouch floor penetration while preventing velocity-static false positives at slow-motion jump apexes from pulling airborne feet to the floor, takes precedence over `plant_both_feet` when `foot_contact_prob` is present, and falls back to legacy grounding when absent.
@@ -88,7 +88,7 @@ Both `retarget_coupled_ik.py` and `retarget_fbx.py` share `retarget_strategies.b
 
 ### 3.2 2D Weapon-Axis Prior Injection (`scripts/local/extract_weapon_prior.py`)
 
-Monocular 3D human trackers do not observe weapons, so overhead cleaves (`sagittal_cleave`) benefit from tracking the prop directly in 2D video. `extract_weapon_prior.py` extracts `weapon_pitch_deg` and writes it into `CanonicalMotion v3`; `retarget_coupled_ik.py` consumes that field generically when `"use_video_pitch": true` is set in `ActionRecipe` (zero backend branching):
+Monocular 3D human trackers do not observe weapons, so overhead cleaves (`polearm:sagittal_cleave`) benefit from tracking the prop directly in 2D video. `extract_weapon_prior.py` extracts `weapon_pitch_deg` and writes it into `CanonicalMotion v3`; `retarget_coupled_ik.py` consumes that field generically when `"use_video_pitch": true` is set in `ActionRecipe` (zero backend branching):
 
 ```bash
 uv run --no-sync python scripts/local/extract_weapon_prior.py \
@@ -147,7 +147,7 @@ Alongside AI-video custom hero skills (`retarget_coupled_ik.py`), **BYOMocap** i
   - `fk`: Rest-aligned FK + `0°` forearm axial twist + declarative clavicle control (`--clavicle-mode rig_auto | ik_elevate | source_2dof`; `rig_auto` protects `RigProfile["clavicle_auto_bones"]` while `ik_elevate` and `source_2dof` mute and counter-compensate auto-clavicle layers cleanly).
   - `ik-hand`: Proportional torso-relative 2-bone arm IK + chest clearance + safe wrist-bend clamping for unarmed actions across differing shoulder/arm proportions.
   - `weapon-carry`: Single-hand weapon carry with live torso-forward thigh-clearance abduction (`--carry-hand` CLI flag; JSON recipe keys `carry_rail_pos`, `carry_abduction_deg`, `carry_flip_axis`), optional 3-DOF IK-guided carry orientation relative to smoothed pelvis heading (`--carry-yaw-deg`, `--carry-pitch-deg`, `--carry-roll-deg`, `--carry-min-lateral-m` / matching JSON keys — omitting all four retains default `hand-follow`), and floor-penetration clamping (`posture_modifiers` including `"weapon_floor_clamp"`, enabled by default), driving `CTRL-weapon` directly (`0.00 mm` grip sync).
-  - `weapon-2hand`: Two-handed weapon-first coupled IK reusing `ik_core.place_weapon_and_solve_hands()`, dispatched through the shared `StrategyRegistry` via `--weapon-strategy` (`wrist_diff`, `planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, or a `--plugin` strategy; use `torso_whip` or `body_radial_sweep` for tight-hilt sword/axe clips; `sagittal_cleave` uses optional `video_weapon_pitch_deg` when present on AI-video `.npz` clips and falls back cleanly to smoothed wrist axes on FBX clips).
+  - `weapon-2hand`: Two-handed weapon-first coupled IK reusing `ik_core.place_weapon_and_solve_hands()`, dispatched through the shared `StrategyRegistry` via `--weapon-strategy` (generic core built-ins `wrist_diff` and `planar_fit`, or `--plugin` combat strategies such as `polearm:torso_whip`, `polearm:body_radial_sweep`, `polearm:linear_thrust`, `polearm:diagonal_guard`, `polearm:sagittal_cleave`, `polearm:parametric_arc`, and `polearm:hand_faithful` from `scripts/examples/polearm_combat_plugin.py`, configured via `strategy_params` and backed at runtime by `configs/examples/action_presets/polearm_weapon_strategies.example.json`).
 
 ### Usage Examples
 ```bash
@@ -164,6 +164,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/hero_rigged.blend \
   --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
+  --plugin scripts/examples/polearm_combat_plugin.py \
   --config configs/examples/fbx_locomotion_combat.example.json \
   --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_pack.glb
@@ -239,7 +240,11 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
        )
 
    def register(registry: strat.StrategyRegistry) -> None:
-       registry.register_weapon_strategy("mygame:dual_blade", my_dual_blade_strategy)
+       registry.register_weapon_strategy(
+           "mygame:dual_blade",
+           my_dual_blade_strategy,
+           params_validator=lambda p: p,  # Optional fail-closed validator run at recipe parse time
+       )
        registry.register_denoise_strategy("mygame:passthrough", my_denoise)
        registry.register_posture_modifier("mygame:forward_lean", my_lean_modifier)
        registry.register_gate4_contract("mygame:boss_slash", {"min_sweep_az_deg": 90.0, "max_active_elev_deg": 35.0})
@@ -256,8 +261,9 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | `ActionRecipe` | Unified per-clip JSON recipe (`arm_mode`, `clavicle_mode`, `weapon_strategy`, `anchor_mode`, `denoise_mode`, `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`, `gate4_contract`). |
 | `arm_mode` | `fk` · `ik-hand` · `weapon-carry` · `weapon-2hand`. |
 | `clavicle_mode` | Declarative clavicle control across all `arm_mode`s using `<driver>_<mechanism>` grammar (`rig_auto` [default] · `ik_elevate` · `source_2dof`). `ik_elevate` applies 0°–20° 1-DOF elevation from pre-IK hand target height (evaluated prior to `pre_weapon_solve` modifiers such as `polearm:overhead_torso_align` on `weapon-2hand`). Optional `clavicle_gain` (`0.5`), `clavicle_elev_limits_deg` (`[-6, 22]`), and `clavicle_protract_limits_deg` (`[-15, 20]`) are valid only under `source_2dof` (fail closed otherwise); `ik_elevate` and `source_2dof` automatically mute and post-IK counter-compensate `RigProfile["clavicle_auto_bones"]`. |
-| `weapon_strategy` | `StrategyRegistry` key for `weapon-2hand` (`wrist_diff`, `planar_fit`, `hand_faithful`, `linear_thrust`, `torso_whip`, `body_radial_sweep`, `diagonal_guard`, `sagittal_cleave`, `parametric_arc`, or plugin key). |
-| `anchor_mode` | Optional per-recipe JSON override for `arm_mode="weapon-2hand"` (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`; defaults to the selected `weapon_strategy`'s native anchor mode; fails closed if set outside `weapon-2hand`). Both `wrist_r` and `wrist_midpoint` honor optional `plane_z` / `plane_z_blend`. |
+| `weapon_strategy` | `StrategyRegistry` key for `weapon-2hand`: generic core built-ins (`wrist_diff`, `planar_fit`) or `--plugin` keys (e.g. `polearm:*` from [`scripts/examples/polearm_combat_plugin.py`](../scripts/examples/polearm_combat_plugin.py), backed by [`configs/examples/action_presets/polearm_weapon_strategies.example.json`](../configs/examples/action_presets/polearm_weapon_strategies.example.json)). |
+| `strategy_params` | Optional JSON object on `weapon-2hand` `ActionRecipe`s carrying strictly strategy-private parameters (validated fail-closed by the target strategy's optional `params_validator` during `parse_action_recipe()` and `validate_config.py`; fails closed if non-empty outside `weapon-2hand` or if generic top-level keys are duplicated inside `strategy_params`). |
+| `anchor_mode` | Optional per-recipe JSON override for `arm_mode="weapon-2hand"` (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`; defaults to the selected `weapon_strategy`'s native anchor mode; fails closed if set outside `weapon-2hand`). Both `wrist_r` and `wrist_midpoint` honor optional `plane_z` / `plane_z_blend`; core built-ins (`wrist_diff`, `planar_fit`) use `WeaponStrategyPolicyDefaults` when overriding `anchor_mode` to `chest_arc`/`chest_guard`, while custom chest-anchor geometry offsets are configured via `--plugin` strategies (`plan.defaults`). |
 | `denoise_mode` | `StrategyRegistry` temporal filter for canonical motion: `adaptive` (default, `denoise_tau_still_s`, `denoise_tau_fast_s`, `denoise_v_ref_mps`), `fixed` (`smooth_sigma`), or a `--plugin` key (`register_denoise_strategy`). Setting `smooth_sigma` under `adaptive` or `denoise_tau_*`/`denoise_v_ref_mps` under `fixed` fails closed. |
 | `finger_mode` | `retarget` (30-bone source retarget) · `preset` (`Grip_Tight`, `Grip_Slide`, `Grip_ThumbSupport`, `Grip_Open`). |
 | `root_motion` | `in-place` · `root-xy` · `root-xyz` · `hips`. |
@@ -271,7 +277,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 |---|---|---|
 | `arm_mode` | `fk`, `ik-hand`, `weapon-carry`, `weapon-2hand` (default: `weapon-2hand`) | `fk`, `ik-hand`, `weapon-carry` (optional `carry_yaw_deg` / `carry_pitch_deg` / `carry_roll_deg` / `carry_min_lateral_m` 3-DOF IK carry), `weapon-2hand` (default: `fk`) |
 | `clavicle_mode` | `rig_auto` (default), `ik_elevate`, `source_2dof` (`clavicle_gain`, `clavicle_elev_limits_deg`, `clavicle_protract_limits_deg` only under `source_2dof`); zero backend branching; mutes & counter-compensates `RigProfile["clavicle_auto_bones"]` | `rig_auto` (default), `ik_elevate`, `source_2dof` (CLI `--clavicle-mode`); scale-free `SO(3)` source-rest canonicalization decoupled from output `yaw_deg`; mutes & counter-compensates `RigProfile["clavicle_auto_bones"]` |
-| `weapon_strategy` | All 9 built-ins + `--plugin` (default: `planar_fit`) | All 9 built-ins + `--plugin` (default: `wrist_diff`; `sagittal_cleave` falls back to smoothed wrist axis when `video_weapon_pitch_deg` is absent) |
+| `weapon_strategy` | Core built-ins (`wrist_diff`, `planar_fit`; default: `planar_fit`) + `--plugin` (with optional `strategy_params` + `params_validator`) | Core built-ins (`wrist_diff`, `planar_fit`; default: `wrist_diff`) + `--plugin` (with optional `strategy_params` + `params_validator`) |
 | `anchor_mode` | Optional JSON recipe override for `weapon-2hand` (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`; defaults to the strategy's native anchor mode when omitted; unknown values, plugin-only `"custom"`, or non-`weapon-2hand` modes fail closed with `ValueError`) | Optional JSON `--config` recipe override for `weapon-2hand` (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`); identical fail-closed contract |
 | `denoise_mode` | `adaptive` (default, FPS-invariant zero-phase SO(3) + position filter in `motion_filters.py`), `fixed` (explicit `smooth_sigma` Gaussian), or `--plugin` (`register_denoise_strategy`); mismatched `smooth_sigma` / `denoise_tau_*` keys fail closed with `ValueError` | Unsupported (FBX clips keep native optical keyframes; `denoise_*` keys fail closed with `ValueError`) |
 | `finger_mode` | Preset + optional WiLoR `finger_curl` modulation (`r_preset`/`l_preset`) | `retarget` (30-bone FBX fingers, default) or `preset` (`r_preset`/`l_preset`) |

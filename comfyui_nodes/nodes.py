@@ -515,7 +515,7 @@ class BYOMocapBlenderCoupledIK:
                 "blend_in": ("STRING", {"default": "AUTO_TEST_RIG"}),
                 "blender_exe": ("STRING", {"default": ""}),
                 "render_qc": ("BOOLEAN", {"default": False}),
-                "plugin_path": ("STRING", {"default": ""}),
+                "plugin_path": ("STRING", {"default": "scripts/examples/polearm_combat_plugin.py"}),
             },
         }
 

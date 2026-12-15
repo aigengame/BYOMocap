@@ -40,8 +40,8 @@ Usage (single FBX):
 Usage (batch JSON recipe):
     blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \\
         --blend-in hero_rigged.blend \\
-        --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \\
-        --config configs/examples/fbx_locomotion_combat.example.json \\
+        --rig-profile path/to/your_rig_profile.json \\
+        --config path/to/your_fbx_recipe.json \\
         --strict-gate4 \\
         --anims-out outputs/anim_pack.glb
 """
@@ -115,9 +115,9 @@ ARM_WRIST_TORSO_MIN_R_M = 0.22
 ARM_FALLBACK_POLE_Y = 0.4
 ARM_FALLBACK_POLE_Z = -0.6
 
-PARAM_ARC_SPINE1_SHARE = 0.30
-PARAM_ARC_SPINE2_SHARE = 0.35
-PARAM_ARC_SPINE3_SHARE = 0.35
+BODY_YAW_SPINE1_SHARE = 0.30
+BODY_YAW_SPINE2_SHARE = 0.35
+BODY_YAW_SPINE3_SHARE = 0.35
 
 GRIP_VOTE_SAMPLE_COUNT = 7
 GRIP_VOTE_POLE_Y = 0.3
@@ -1537,16 +1537,16 @@ def retarget_fbx_action(
             strat.validate_weapon_trajectory_plan(plan, T, strategy_name=recipe.weapon_strategy)
             strat.apply_recipe_plan_overrides(plan, cfg_dict)
 
-            # Optional parametric body-yaw override (e.g. parametric_arc strategy)
+            # Optional strategy-supplied body-yaw override
             if plan.body_yaws_rad is not None:
-                pelvis_share = float(plan.defaults.get("pelvis_share", recipe.resolve_pelvis_share()))
+                pelvis_share = recipe.resolve_pelvis_share(plan.defaults)
                 for t in range(T):
                     by = float(plan.body_yaws_rad[t])
                     Rp = Matrix.Rotation(by * pelvis_share, 3, "Z")
                     sp = by * (1.0 - pelvis_share)
-                    Rs1 = Matrix.Rotation(sp * PARAM_ARC_SPINE1_SHARE, 3, "Z")
-                    Rs2 = Matrix.Rotation(sp * PARAM_ARC_SPINE2_SHARE, 3, "Z")
-                    Rs3 = Matrix.Rotation(sp * PARAM_ARC_SPINE3_SHARE, 3, "Z")
+                    Rs1 = Matrix.Rotation(sp * BODY_YAW_SPINE1_SHARE, 3, "Z")
+                    Rs2 = Matrix.Rotation(sp * BODY_YAW_SPINE2_SHARE, 3, "Z")
+                    Rs3 = Matrix.Rotation(sp * BODY_YAW_SPINE3_SHARE, 3, "Z")
                     brots = dict(sampled_frames[t]["body_rots"])
                     if "hips" in brots:
                         brots["hips"] = Rp @ brots["hips"]
@@ -2217,7 +2217,7 @@ def retarget_fbx_action(
                         cf = Vector(plan.chest_fwds[t]).normalized()
                         arc_r = recipe.resolve_arc_radius(plan.defaults)
                         w_mid_z = 0.5 * (pa["W_r"].z + pa["W_l"].z) + dz_gnd - hip_drop
-                        arc_z = recipe.resolve_arc_z(default_chest_z) + r_off.z
+                        arc_z = recipe.resolve_arc_z(default_chest_z, plan.defaults) + r_off.z
                         z_blend = recipe.resolve_plane_z_blend(plan.defaults, anchor_mode="chest_arc")
                         grip_mid = Vector((c_ch.x + cf.x * arc_r, c_ch.y + cf.y * arc_r, w_mid_z * (1.0 - z_blend) + arc_z * z_blend))
                         r_tgt = (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
@@ -2225,9 +2225,9 @@ def retarget_fbx_action(
                         c_ch = (dmw @ arm.pose.bones[chest_def_bn].head).copy()
                         cf = Vector(plan.chest_fwds[t]).normalized()
                         guard_dist = recipe.resolve_guard_dist_m(plan.defaults)
-                        guard_z = recipe.resolve_guard_z_m(default_chest_z) + r_off.z
+                        guard_z = recipe.resolve_guard_z_m(default_chest_z, plan.defaults) + r_off.z
                         breath_dz = (0.5 * (pa["W_r"].z + pa["W_l"].z) + dz_gnd) - w_mid_z_ref
-                        guard_x_off = recipe.resolve_guard_x_offset_m()
+                        guard_x_off = recipe.resolve_guard_x_offset_m(plan.defaults)
                         grip_mid = Vector((c_ch.x + cf.x * guard_dist + guard_x_off, c_ch.y + cf.y * guard_dist, guard_z + breath_dz))
                         r_tgt = (grip_mid - sdir * (sep * 0.5)) if front_hand == "L" else (grip_mid + sdir * (sep * 0.5))
                     else:
@@ -2470,7 +2470,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--weapon-strategy",
         default="wrist_diff",
-        help="Registered weapon_strategy for --arm-mode weapon-2hand (built-ins: wrist_diff, planar_fit, hand_faithful, linear_thrust, torso_whip, body_radial_sweep, diagonal_guard, sagittal_cleave, parametric_arc; or custom --plugin strategy)",
+        help="Registered weapon_strategy for --arm-mode weapon-2hand (core built-ins: wrist_diff, planar_fit; or a custom --plugin strategy)",
     )
     ap.add_argument(
         "--r-preset",
