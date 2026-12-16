@@ -176,7 +176,12 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | :---: | :---: |
 | ![弓步直刺双后端遥测曲线](showcase/charts/telemetry_thrust_backends.png) | ![腾空下劈双后端遥测曲线](showcase/charts/telemetry_leap_slam_backends.png) |
 
-> **内置质量优化与重定向控制**：重定向管线内置跨帧率速度自适应零相位去噪（`denoise_mode: "adaptive"`）、可选原生足部接触门控接地（`use_foot_contact_grounding`）、可选 2D 武器轴先验（`extract_weapon_prior.py`）、原机位对齐 `SourceCam` 叠画质检，以及基于 22 骨 `CanonicalMotion v3` 契约的声明式 `anchor_mode` / `clavicle_mode`。完整消融基准、多骨架 Gate-4 矩阵与复现命令见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) 与 [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md)。
+<details>
+<summary>展开内置质量优化与重定向控制</summary>
+
+重定向管线内置跨帧率速度自适应零相位去噪（`denoise_mode: "adaptive"`）、可选原生足部接触门控接地（`use_foot_contact_grounding`）、可选 2D 武器轴先验（`extract_weapon_prior.py`）、原机位对齐 `SourceCam` 叠画质检，以及基于 22 骨 `CanonicalMotion v3` 契约的声明式 `anchor_mode` / `clavicle_mode`。完整消融基准、多骨架 Gate-4 矩阵与复现命令见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) 与 [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md)。
+
+</details>
 
 ---
 

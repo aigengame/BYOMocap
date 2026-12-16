@@ -176,7 +176,12 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | :---: | :---: |
 | ![Thrust Backend Telemetry](showcase/charts/telemetry_thrust_backends.png) | ![Leap Slam Backend Telemetry](showcase/charts/telemetry_leap_slam_backends.png) |
 
-> **Built-in Quality & Retargeting Controls**: The retargeting pipeline ships with FPS-invariant speed-adaptive zero-phase denoising (`denoise_mode: "adaptive"`), opt-in native foot-contact grounding (`use_foot_contact_grounding`), optional 2D weapon-axis priors (`extract_weapon_prior.py`), matched-camera `SourceCam` overlay QA, and declarative per-recipe `anchor_mode` / `clavicle_mode` over the 22-joint `CanonicalMotion v3` contract. See [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) and [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md) for full ablation benchmarks, per-rig Gate-4 matrices, and reproduction commands.
+<details>
+<summary>Expand Built-in Quality &amp; Retargeting Controls</summary>
+
+The retargeting pipeline ships with FPS-invariant speed-adaptive zero-phase denoising (`denoise_mode: "adaptive"`), opt-in native foot-contact grounding (`use_foot_contact_grounding`), optional 2D weapon-axis priors (`extract_weapon_prior.py`), matched-camera `SourceCam` overlay QA, and declarative per-recipe `anchor_mode` / `clavicle_mode` over the 22-joint `CanonicalMotion v3` contract. See [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) and [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md) for full ablation benchmarks, per-rig Gate-4 matrices, and reproduction commands.
+
+</details>
 
 ---
 
