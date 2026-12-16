@@ -135,7 +135,6 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 - **可插拔 3D HMR 后端（商用友好 vs. 研究默认）**：Domain 2 经 `scripts/local/run_extract.py`（`ExtractionBackendRegistry` + 原生 `CanonicalMotion v3` 契约，支持 `--plugin` 扩展）统一分发：
   - **商用友好（`--backend gem_soma --commercial-only`）** 使用 NVIDIA GEM-X 和 SOMA-X 0.3.3 提取 77 关节全身动作，无需 SMPL-H、MANO 或 AGPL 依赖。商业使用须遵循 NVIDIA Open Model License、Apache-2.0 和 Meta SAM/DINOv3 条款。两段 Jet 样片的脚踝速度代理指标、手部几何有效性和 Gate-4 结果见[授权审计与基准测试](docs/EXTRACTION_BACKENDS.md)。
   - **研究默认（`--backend flowhmr_wilor`）**：`flowhmr_base` + `--static_camera` + `WiLoR-mini`（直刺端到端漂移 `1.33 cm` / 极差 `1.91 cm`，腾空下劈漂移 `0.13 cm`；未调参腾空稳定性与手腕自然度最佳；上游依赖非商用 SMPL-H / MANO / WiLoR / Ultralytics AGPL）。
-- **平地稳态平滑招式（附加 `--also-latest`）**：格挡、起手/收势、待机转换等平地招式可在执行 `scripts/colab/run_flowhmr_extract.py` 时附加 `--also-latest`（复用 FlowHMR 缓存的前序检测与 SAM 特征，仅多花约 `+1.3 s`，全身抖动再降约 `26%`），按动作幅度与顺滑度择优使用。
 - **双源动作闭环（AI 视频定制招式 + Mixamo 或商业光学动捕 FBX）**：用第 2–7 步（`retarget_coupled_ik.py`）从 AI 视频生产高辨识度定制招式，用 `scripts/local/retarget_fbx.py` 与声明式 `SourceProfile`（`configs/source_profiles/mixamo_humanoid.json`）批量接入 Mixamo 或商业光学动捕 FBX 补齐基础移动与常规招式——原生支持 30 骨手指重定向、`CTRL-root → DEF-root` 根运动（Root Motion）提取、支撑脚 XY 防滑步锁、徒手 2-Bone 臂部 IK、单手持械与双手耦合 IK。双源共享统一 `ActionRecipe`、`StrategyRegistry`（支持 `--plugin` 扩展）、`RigProfile` 与 `--anims-out` 导出契约，且零 Auto-Rig Pro 运行时依赖。
 
 ---
