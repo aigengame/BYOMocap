@@ -187,8 +187,8 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | 维度 | 传统真人动捕方案 | 常规单目视频转 FK 流程 | **BYOMocap 架构方案** |
 |---|---|---|---|
 | **素材来源与编排** | 需要真人演员、机位与拍摄场地 | 依赖已有实拍视频素材 | **双模式 ComfyUI E2E 与模块化 CLI**：虚拟动捕演员 **Jet**（`v2`）+ 可插拔 `0.5×` 慢放 AI 视频（默认开源 33B `MiniMax-H3`，可换 `Wan` 等）+ 流式 1080p SPAN 超分 |
-| **3D HMR（动作恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：商用友好 **`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复、滑步较 `FlowHMR` 降 `17%–31%`、手部覆盖 `100%`）或研究默认 **`FlowHMR (base_static)`**（地面漂移较 `GVHMR` 降 `80%`、可选 `--also-latest` 约 `+1.3 s` 抖动再降 `26%`） |
-| **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **双路径手部恢复**：`GEM-SOMA` 原生 `SOMA-77` 全身含手（`100%` 覆盖、零 MANO），或 `FlowHMR` 配合 **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`** 世界水平朝向（yaw）圆均值对齐融合 |
+| **3D HMR（动作恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：声明为 `commercial_clean` 的 **`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复；实测样本上逐帧间隔慢侧脚踝 P95 水平速度代理较 `FlowHMR` 降 `17%–31%`，几何有效手部 `100%`）或研究默认 **`FlowHMR (base_static)`**（地面漂移较 `GVHMR` 降 `80%`、可选 `--also-latest` 约 `+1.3 s` 抖动再降 `26%`） |
+| **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **双路径手部恢复**：`GEM-SOMA` 原生 `SOMA-77` 全身含手（实测样本二值几何校验 `100%` 有效、零 MANO），或 `FlowHMR` 配合 **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`**（以检测置信度 `hand_conf > 0.5` 计有效率，并经世界水平朝向圆均值对齐融合） |
 | **重定向与质检** | 依赖动画师在 DCC 软件中逐帧手动清理（Mocap Cleanup） | 直接 FK 拷贝易出现滑步、穿模或双手脱械 | **双阶段手械耦合 IK**（解析 2-Bone 臂/腿 + 武器轨迹锁定）+ **自动化生物力学与动作契约门禁（Gate-4）** |
 | **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **不限算力平台（compute-agnostic）、低门槛**：`16 GB+` CUDA / Colab GPU（`SPAN + FlowHMR + WiLoR` 约 `2 分钟 L4 / 3.5 分钟 T4`；`GEM-SOMA` 在 23 GB L4 实测约 `2.3 分钟`）+ 跨平台 headless Blender → 网格/动画解耦 glTF 2.0 |
 
@@ -214,8 +214,8 @@ cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/
 cd /path/to/ComfyUI && /path/to/comfyui-venv/bin/python main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
 ```
 
-- **方案 A — 单段 I2V（第 2–7 步，如弓步直刺）**：提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json)（Colab L4 单次 prompt 实测 `13m55s` 通过；默认 `blend_in="AUTO_TEST_RIG"` 使用内置 MIT 极简程序化测试骨架，正式生产替换为已标定的角色 `.blend` 以完成完整 `G2` 生物力学校验）。
-- **方案 B — 两段式 FLF2V + 无缝拼接（第 2–7 步，如腾空下劈）**：复制 `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` 到 `ComfyUI/input/`，提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json)（Colab L4 单次 prompt 实测 `26m01s` 通过，拼接为 `128f`、地面漂移 `1.03 cm`，在测试骨架上 `G3_weapon_lock PASS` `0.00/0.00 cm`；正式生产替换为已标定角色 `.blend` 完成 `G2` 生物力学校验；`configs/examples/thrust_leap_slam.json` 已为腾空下劈配置 `vertical_cleave` `Gate4Contract`，完整解码参数见 [`workflows/comfyui/README.md`](workflows/comfyui/README.md)）。
+- **方案 A — 单段 I2V（第 2–7 步，如弓步直刺）**：提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json)（Colab L4 单次 prompt 实测 `13m55s` 通过；默认 `blend_in="AUTO_TEST_RIG"` 使用内置 MIT 极简程序化测试骨架，正式生产替换为已标定的角色 `.blend` 时请同步切换其对应的 `rig_profile` 以完成完整 `G2` 生物力学校验）。
+- **方案 B — 两段式 FLF2V + 无缝拼接（第 2–7 步，如腾空下劈）**：复制 `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` 到 `ComfyUI/input/`，提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json)（Colab L4 单次 prompt 实测 `26m01s` 通过，拼接为 `128f`、地面漂移 `1.03 cm`，在测试骨架上 `G3_weapon_lock PASS` `0.00/0.00 cm`；正式生产替换为已标定角色 `.blend` 时请同步切换其对应的 `rig_profile` 完成 `G2` 生物力学校验；`configs/examples/thrust_leap_slam.json` 已为腾空下劈配置 `vertical_cleave` `Gate4Contract`，完整解码参数见 [`workflows/comfyui/README.md`](workflows/comfyui/README.md)）。
 - **下游第 3–7 步（接入任意视频模型/素材）**：提交 [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json)（`flowhmr_wilor`）或 [`workflows/comfyui/byomocap_gem_soma_extract.json`](workflows/comfyui/byomocap_gem_soma_extract.json)（`gem_soma`，`--commercial-only`），接入任意 `720p+` 慢放视频。
 - **Colab L4 自动化端到端校验脚本**：使用 `scripts/colab/run_comfyui_e2e_verify.py`（支持 `--mode single_i2v` 与 `--mode flf2v_2stage`，参数见 `--help`）可一键完成环境配置、`--fast-disk --cache-none` 启动、提交完整工作流、Gate-4 评分输出与产物打包。8 个自定义节点的完整参数与独立 `python_exe` / `blender_exe` 隔离说明见 [`workflows/comfyui/README.md`](workflows/comfyui/README.md)。
 

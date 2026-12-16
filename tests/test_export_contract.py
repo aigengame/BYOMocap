@@ -709,29 +709,23 @@ def test_configure_scene_fps_fractional_and_fbx_mixed_fps_guard(tmp_path: Path) 
         spec.loader.exec_module(ik_mod)
         sc = types.SimpleNamespace(render=types.SimpleNamespace(fps=24, fps_base=1.0))
 
-        # Exact fractional FPS (23.5 & 29.97) preserved via fps / fps_base
-        eff_235 = ik_mod.configure_scene_fps(sc, 23.5)
-        assert sc.render.fps == 24
-        assert sc.render.fps / sc.render.fps_base == pytest.approx(23.5, rel=1e-9)
-        assert eff_235 == pytest.approx(23.5, rel=1e-9)
+        # Positive whole-number FPS sets exact integer fps with fps_base == 1.0
+        for rate in (24, 30.0, 60.0):
+            eff = ik_mod.configure_scene_fps(sc, rate)
+            assert sc.render.fps == int(rate)
+            assert sc.render.fps_base == pytest.approx(1.0)
+            assert eff == pytest.approx(float(rate))
 
-        eff_2997 = ik_mod.configure_scene_fps(sc, 29.97)
-        assert sc.render.fps == 30
-        assert sc.render.fps / sc.render.fps_base == pytest.approx(29.97, rel=1e-9)
-        assert eff_2997 == pytest.approx(29.97, rel=1e-9)
-
-        # Integer FPS keeps fps_base == 1.0
-        eff_60 = ik_mod.configure_scene_fps(sc, 60.0)
-        assert sc.render.fps == 60
-        assert sc.render.fps_base == pytest.approx(1.0)
-        assert eff_60 == pytest.approx(60.0)
-
-        for bad_fps in (0.0, -24.0, float("nan"), float("inf")):
-            with pytest.raises(ValueError, match="fps_out"):
+        # Fractional rates (23.5, 29.97) and invalid rates fail closed before export
+        for bad_fps in (23.5, 29.97, 0.0, -24.0, float("nan"), float("inf"), True):
+            with pytest.raises(ValueError, match="fps"):
                 ik_mod.configure_scene_fps(sc, bad_fps)
+            with pytest.raises(ValueError, match="default_fps_out"):
+                cs.HumanoidSolverPolicy(default_fps_out=bad_fps)
 
-        # Mixed fps_out in one retarget_fbx.py batch fails closed
+        # Mixed fps_out in one FBX batch fails closed in BOTH validate_config.py and retarget_fbx.py
         import retarget_fbx as rfbx
+        import validate_config as vcfg
 
         cfg = tmp_path / "fbx_mixed_fps.json"
         cfg.write_text(
@@ -743,6 +737,18 @@ def test_configure_scene_fps_fractional_and_fbx_mixed_fps_guard(tmp_path: Path) 
             ),
             encoding="utf-8",
         )
+        with pytest.raises(ValueError, match="same fps_out"):
+            vcfg.validate_configs(recipes=[str(cfg)], solver="fbx")
+
+        # Fractional fps_out in policy or FBX recipe also fails closed in validate_config.py
+        cfg_frac = tmp_path / "fbx_frac_fps.json"
+        cfg_frac.write_text(
+            json.dumps([{"action": "clip_a", "fbx": str(tmp_path / "a.fbx"), "fps_out": 23.5}]),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="whole-number"):
+            vcfg.validate_configs(recipes=[str(cfg_frac)], solver="fbx")
+
         prof = tmp_path / "prof.json"
         prof.write_text(json.dumps({"name": "hero"}), encoding="utf-8")
         argv = [
@@ -755,9 +761,10 @@ def test_configure_scene_fps_fractional_and_fbx_mixed_fps_guard(tmp_path: Path) 
             mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": ik_mod}),
             mock.patch.object(rfbx, "_import_blender_deps", return_value=(fake_bpy, None, None, None, None, ik_mod)),
             mock.patch.object(sys, "argv", argv),
-            pytest.raises(ValueError, match="same fps_out"),
+            pytest.raises(SystemExit) as exc,
         ):
             rfbx.main()
+        assert exc.value.code == 2
 
 
 def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:

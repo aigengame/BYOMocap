@@ -894,6 +894,18 @@ class StrategyRegistry:
     def list_posture_modifiers(self) -> tuple[str, ...]:
         return tuple(self._posture_modifiers.keys())
 
+    @staticmethod
+    def _extract_gate4_preset_spec(spec: Mapping[str, Any]) -> str | None:
+        """Validate optional `preset` key in a Gate-4 contract mapping (fail closed on non-string/blank)."""
+        if "preset" not in spec:
+            return None
+        raw_preset = spec["preset"]
+        if not isinstance(raw_preset, str) or not raw_preset.strip():
+            raise ValueError(
+                f"gate4_contract['preset'] must be a non-empty string when present, got {raw_preset!r}."
+            )
+        return raw_preset.strip()
+
     def register_gate4_contract(
         self,
         name: str,
@@ -909,8 +921,8 @@ class StrategyRegistry:
         if isinstance(contract, Gate4Contract):
             resolved = contract if contract.name == key else contract.with_overrides({}, name=key)
         elif isinstance(contract, Mapping):
-            preset_base = str(contract.get("preset") or "").strip()
-            if preset_base:
+            preset_base = self._extract_gate4_preset_spec(contract)
+            if preset_base is not None:
                 base_contract = self.resolve_gate4_contract(preset_base)
             else:
                 base_contract = CORE_GATE4_CONTRACTS["weapon_2hand"]
@@ -968,13 +980,8 @@ class StrategyRegistry:
                 "(or pass a JSON contract file path / '<pack.json>#<name>' or load via --contract-pack)."
             )
         if isinstance(spec, Mapping):
-            if "preset" in spec:
-                raw_preset = spec["preset"]
-                if not isinstance(raw_preset, str) or not raw_preset.strip():
-                    raise ValueError(
-                        f"gate4_contract['preset'] must be a non-empty string when present, got {raw_preset!r}."
-                    )
-                preset_spec = raw_preset.strip()
+            preset_spec = self._extract_gate4_preset_spec(spec)
+            if preset_spec is not None:
                 base_contract = self.resolve_gate4_contract(
                     preset_spec,
                     default_name=default_name,

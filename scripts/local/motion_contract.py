@@ -369,6 +369,28 @@ def _normalize_vec(v: np.ndarray, fallback: tuple[float, float, float]) -> np.nd
     return np.where(n > VEC_NORM_EPS, v / np.maximum(n, VEC_NORM_EPS), fb)
 
 
+BUILTIN_CANONICAL_SKELETONS: tuple[str, ...] = ("canonical22", "smplh", "somaskel77")
+
+
+def _validate_scalar_fps(raw_fps: Any, *, context: str = "") -> float:
+    """Validate scalar or length-1 non-boolean numeric FPS (shared by reader and writer)."""
+    ctx = f" in {context}" if context else ""
+    if isinstance(raw_fps, (bool, np.bool_)):
+        raise ValueError(f"CanonicalMotion `fps`{ctx} must be numeric (non-boolean), got {raw_fps!r}.")
+    if isinstance(raw_fps, (str, bytes)):
+        raise ValueError(f"CanonicalMotion `fps`{ctx} must be numeric (not string), got {raw_fps!r}.")
+    arr = np.asarray(raw_fps)
+    if arr.ndim > 1 or arr.size != 1 or arr.dtype.kind not in ("i", "u", "f"):
+        raise ValueError(
+            f"CanonicalMotion `fps`{ctx} must be a single numeric scalar/length-1 array (non-boolean), "
+            f"got dtype={arr.dtype}, shape={arr.shape}."
+        )
+    fps_val = float(arr.reshape(()))
+    if not math.isfinite(fps_val) or fps_val <= 0.0:
+        raise ValueError(f"CanonicalMotion `fps`{ctx} must be finite and positive, got {fps_val!r}.")
+    return fps_val
+
+
 def validate_canonical_motion(motion: CanonicalMotion) -> None:
     """Validate shapes, required joints, schema version, finiteness, and full-sequence SO(3) orthonormality."""
     if not isinstance(motion.schema_version, str) or motion.schema_version != SCHEMA_VERSION:
@@ -386,10 +408,10 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
     missing_core = REQUIRED_CORE_JOINTS - set(motion.joint_names)
     if missing_core:
         raise ValueError(f"CanonicalMotion is missing required core joint(s): {sorted(missing_core)}.")
-    if motion.source_skeleton == "canonical22" and tuple(motion.joint_names) != CANONICAL_JOINT_NAMES:
+    if motion.source_skeleton in BUILTIN_CANONICAL_SKELETONS and tuple(motion.joint_names) != CANONICAL_JOINT_NAMES:
         raise ValueError(
-            "CanonicalMotion with source_skeleton='canonical22' must use exact canonical parent-before-child "
-            f"joint ordering {CANONICAL_JOINT_NAMES}, got {tuple(motion.joint_names)}."
+            f"CanonicalMotion with built-in source_skeleton={motion.source_skeleton!r} must use exact canonical "
+            f"parent-before-child joint ordering {CANONICAL_JOINT_NAMES}, got {tuple(motion.joint_names)}."
         )
     if motion.joint_rot_world.shape != (T, J, 3, 3):
         raise ValueError(f"Expected joint_rot_world shape {(T, J, 3, 3)}, got {motion.joint_rot_world.shape}.")
@@ -397,8 +419,7 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
         raise ValueError(f"Expected joint_pos_world shape {(T, J, 3)}, got {motion.joint_pos_world.shape}.")
     if motion.root_transl.shape != (T, 3):
         raise ValueError(f"Expected root_transl shape {(T, 3)}, got {motion.root_transl.shape}.")
-    if isinstance(motion.fps, bool) or not math.isfinite(float(motion.fps)) or float(motion.fps) <= 0.0:
-        raise ValueError(f"CanonicalMotion fps must be finite and positive, got {motion.fps!r}.")
+    _validate_scalar_fps(motion.fps)
     if motion.license_tier != "unknown" and motion.license_tier not in VALID_LICENSE_TIERS:
         raise ValueError(
             f"CanonicalMotion license_tier={motion.license_tier!r} must be 'unknown' or one of "
@@ -569,13 +590,7 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
     cam_wh_val = parse_cam_wh(data["cam_wh"], context=str(p)) if "cam_wh" in data else None
     raw_fc = np.asarray(data["foot_contact_prob"]) if "foot_contact_prob" in data else None
 
-    raw_fps = np.asarray(data["fps"])
-    if raw_fps.ndim > 1 or raw_fps.size != 1 or raw_fps.dtype.kind not in ("i", "u", "f"):
-        raise ValueError(
-            f"CanonicalMotion `fps` in {p} must be a single numeric scalar/length-1 array (non-boolean), "
-            f"got dtype={raw_fps.dtype}, shape={raw_fps.shape}."
-        )
-    fps_val = float(raw_fps.reshape(()))
+    fps_val = _validate_scalar_fps(data["fps"], context=str(p))
 
     motion = CanonicalMotion(
         joint_names=joint_names,

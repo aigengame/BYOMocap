@@ -861,6 +861,10 @@ def test_cache_models_to_drive_preserves_unrelated_user_hf_cache(tmp_path: Path,
 
     drive_root = tmp_path / "drive"
     stage_dir = tmp_path / "stage"
+    # N1: sibling files inside a shared staging dir (including legacy <stage>/hf_cache/other-task/keep) must survive
+    sibling_stage_file = stage_dir / "hf_cache" / "other-task" / "keep"
+    sibling_stage_file.parent.mkdir(parents=True, exist_ok=True)
+    sibling_stage_file.write_text("other-task-keep", encoding="utf-8")
 
     def _seed_drive(skip_rel: str) -> None:
         if drive_root.exists():
@@ -897,6 +901,25 @@ def test_cache_models_to_drive_preserves_unrelated_user_hf_cache(tmp_path: Path,
     fake_hf.hf_hub_download = _fake_hf_download
     fake_hf.snapshot_download = lambda *a, **kw: None
 
+    # 0. All-hit cache run (zero downloads) must preserve both global HF cache AND shared staging files
+    _seed_drive(skip_rel="__NONE__")
+    fake_hf_fail = types.ModuleType("huggingface_hub")
+    fake_hf_fail.__spec__ = importlib.machinery.ModuleSpec("huggingface_hub", None)
+    fake_hf_fail.hf_hub_download = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("unexpected download on cache hit"))
+    fake_hf_fail.snapshot_download = fake_hf_fail.hf_hub_download
+    hit_argv = [
+        "--backend", "gem_soma",
+        "--drive-root", str(drive_root),
+        "--stage-dir", str(stage_dir),
+        "--hf-token-file", str(tmp_path / "no_token"),
+        "--rclone-conf", str(tmp_path / "no_rclone"),
+    ]
+    with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf_fail}):
+        cmd_mod.main(hit_argv)
+    assert unrelated_file.is_file() and unrelated_file.read_text(encoding="utf-8") == "do-not-delete"
+    assert sibling_stage_file.is_file() and sibling_stage_file.read_text(encoding="utf-8") == "other-task-keep"
+
+    # 1 & 2. Cache misses for GEM weight and SOMA asset use per-invocation temp cache dirs and leave sibling/global intact
     for missing_rel in (
         f"01_models/gem_soma/weights/{cmd_mod.GEM_WEIGHT_SPECS[0][0]}",
         f"01_models/gem_soma/soma_v0.3.3/{cmd_mod.SOMA_ASSET_SPECS[0][0]}",
@@ -913,9 +936,11 @@ def test_cache_models_to_drive_preserves_unrelated_user_hf_cache(tmp_path: Path,
             cmd_mod.main(argv)
         assert unrelated_file.is_file(), f"Unrelated HF cache file was deleted during {missing_rel} upload!"
         assert unrelated_file.read_text(encoding="utf-8") == "do-not-delete"
+        assert sibling_stage_file.is_file() and sibling_stage_file.read_text(encoding="utf-8") == "other-task-keep"
         assert (drive_root / missing_rel).is_file()
-        assert not (stage_dir / "hf_cache").exists()
+        assert not list(stage_dir.glob("byomocap_hf_cache_*"))
     assert len(used_cache_dirs) == 2
+    assert len(set(used_cache_dirs)) == 2, "Each invocation must use a distinct per-invocation cache dir"
     assert all(str(stage_dir) in d for d in used_cache_dirs)
 
 
@@ -956,15 +981,21 @@ def test_resolve_gem_infer_cmd_respects_symlinked_venv(tmp_path: Path, monkeypat
 
 
 def test_canonical_motion_rejects_bad_fps_and_reordered_canonical22(tmp_path: Path) -> None:
-    """S1: CanonicalMotion loader rejects non-scalar/boolean fps and canonical22 requires canonical joint order."""
+    """S1: CanonicalMotion rejects non-scalar/boolean/string fps on read+write and enforces order for all built-in producers."""
     R, P = _make_synthetic_soma77_clip(6)
     m = mc.soma77_to_canonical_v3(R, P, fps=30.0)
-    m.source_skeleton = "canonical22"
     good_npz = tmp_path / "good_v3.npz"
     mc.save_canonical_motion_v3(m, good_npz)
     base_data = dict(np.load(good_npz, allow_pickle=False))
 
-    # Multi-element [30, 60] and boolean [True] fps must fail closed
+    # Writer rejects np.bool_(True) and string "30"
+    for bad_write_fps in (np.bool_(True), True, "30"):
+        m_bad = mc.soma77_to_canonical_v3(R, P, fps=30.0)
+        m_bad.fps = bad_write_fps  # type: ignore[assignment]
+        with pytest.raises(ValueError, match="fps"):
+            mc.save_canonical_motion_v3(m_bad, tmp_path / "bad_write.npz")
+
+    # Reader rejects multi-element [30, 60] and boolean [True] fps
     for bad_fps in (np.array([30.0, 60.0], dtype=np.float64), np.array([True], dtype=bool)):
         bad_p = tmp_path / f"bad_fps_{bad_fps.dtype}_{bad_fps.size}.npz"
         payload = dict(base_data)
@@ -973,19 +1004,41 @@ def test_canonical_motion_rejects_bad_fps_and_reordered_canonical22(tmp_path: Pa
         with pytest.raises(ValueError, match="fps"):
             mc.load_canonical_motion(bad_p)
 
-    # Reordered joint_names fails closed for built-in source_skeleton='canonical22'
+    # Reordered joint_names fails closed for ALL built-in source_skeleton identities (canonical22, smplh, somaskel77)
     reordered = list(mc.CANONICAL_JOINT_NAMES)
     reordered[1], reordered[2] = reordered[2], reordered[1]
-    bad_order_p = tmp_path / "bad_order.npz"
-    payload_ord = dict(base_data)
-    payload_ord["joint_names"] = np.asarray(reordered)
-    np.savez(bad_order_p, **payload_ord)
-    with pytest.raises(ValueError, match="canonical parent-before-child"):
-        mc.load_canonical_motion(bad_order_p)
+    for builtin_skel in ("canonical22", "smplh", "somaskel77"):
+        bad_order_p = tmp_path / f"bad_order_{builtin_skel}.npz"
+        payload_ord = dict(base_data)
+        payload_ord["source_skeleton"] = np.asarray(builtin_skel)
+        payload_ord["joint_names"] = np.asarray(reordered)
+        np.savez(bad_order_p, **payload_ord)
+        with pytest.raises(ValueError, match="canonical parent-before-child"):
+            mc.load_canonical_motion(bad_order_p)
 
-    # Custom plugin skeleton with explicit source_skeleton != 'canonical22' remains name-indexed
+    # Actual shipped showcase NPZs also fail closed if spine.001/spine.002 are swapped in a temporary copy
+    for npz_name in (
+        "thrust_flowhmr_wilor_fullbody.npz",
+        "leap_slam_flowhmr_wilor_fullbody.npz",
+        "thrust_gem_soma_canonical_v3.npz",
+        "leap_slam_gem_soma_canonical_v3.npz",
+    ):
+        shipped = REPO_ROOT / "showcase" / "data" / npz_name
+        if not shipped.is_file():
+            continue
+        raw = dict(np.load(shipped, allow_pickle=False))
+        names = list(raw["joint_names"].tolist())
+        names[1], names[2] = names[2], names[1]
+        raw["joint_names"] = np.asarray(names)
+        corrupted = tmp_path / f"swapped_{npz_name}"
+        np.savez(corrupted, **raw)
+        with pytest.raises(ValueError, match="canonical parent-before-child"):
+            mc.load_canonical_motion(corrupted)
+
+    # Custom plugin skeleton with explicit source_skeleton not in BUILTIN_CANONICAL_SKELETONS remains name-indexed
     custom_p = tmp_path / "custom_skel.npz"
-    payload_custom = dict(payload_ord)
+    payload_custom = dict(base_data)
+    payload_custom["joint_names"] = np.asarray(reordered)
     payload_custom["source_skeleton"] = np.asarray("custom_plugin_skel")
     np.savez(custom_p, **payload_custom)
     loaded_custom = mc.load_canonical_motion(custom_p)

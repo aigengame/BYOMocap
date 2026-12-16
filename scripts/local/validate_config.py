@@ -148,6 +148,7 @@ def validate_configs(
         if items is None or not items:
             raise ValueError(f"ActionRecipe JSON {p} must be a non-empty object or list of objects.")
         actions: list[str] = []
+        parsed_recipes: list[Any] = []
         for idx, item in enumerate(items):
             try:
                 parsed = strat.parse_action_recipe(
@@ -159,7 +160,13 @@ def validate_configs(
                 )
             except Exception as exc:
                 raise ValueError(f"{p}[{idx}]: {exc}") from exc
+            parsed_recipes.append(parsed)
             actions.append(parsed.action)
+        if solver == "fbx":
+            try:
+                cs.validate_fbx_batch_fps(parsed_recipes)
+            except Exception as exc:
+                raise ValueError(f"{p}: {exc}") from exc
         validated_recipes.append(
             {
                 "path": str(p),

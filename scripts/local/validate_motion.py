@@ -67,6 +67,7 @@ STUDIO_RESOLUTION_PCT = 100
 STUDIO_BG_RGBA: tuple[float, float, float, float] = (0.11, 0.12, 0.14, 1.0)
 STUDIO_BG_STRENGTH = 0.72
 STUDIO_FLOOR_SIZE_M = 10.0
+STUDIO_FLOOR_HALF_SIZE_M = STUDIO_FLOOR_SIZE_M * 0.5
 STUDIO_FLOOR_ROUGHNESS = 0.85
 STUDIO_FLOOR_CHECKER_SCALE = 20.0
 STUDIO_FLOOR_COLOR1_RGBA: tuple[float, float, float, float] = (0.14, 0.15, 0.17, 1.0)
@@ -388,7 +389,12 @@ def resolve_qa_render_quality(tile_res: int, samples: int) -> tuple[int, int]:
 def _collect_target_meshes(arm, profile: cs.RigProfile) -> list:
     """Return only scene mesh objects belonging to the evaluated character rig or its weapon."""
     prefix = (profile.character_mesh_prefix or "").strip()
-    footwear = set(profile.footwear_meshes or ())
+    footwear_names = {
+        v.strip()
+        for v in (profile.footwear_meshes.values() if isinstance(profile.footwear_meshes, dict) or hasattr(profile.footwear_meshes, "values") else ())
+        if isinstance(v, str) and v.strip()
+    }
+    weapon_mesh = (profile.weapon_mesh_name or "").strip()
     targets: list = []
     for o in bpy.data.objects:
         if o.type != "MESH":
@@ -404,7 +410,11 @@ def _collect_target_meshes(arm, profile: cs.RigProfile) -> list:
             getattr(m, "type", None) == "ARMATURE" and getattr(m, "object", None) == arm
             for m in getattr(o, "modifiers", ())
         )
-        is_named = (bool(prefix) and o.name.startswith(prefix)) or o.name in footwear
+        is_named = (
+            (bool(prefix) and o.name.startswith(prefix))
+            or o.name in footwear_names
+            or (bool(weapon_mesh) and o.name == weapon_mesh)
+        )
         if is_descendant or is_deformed or is_named:
             targets.append(o)
     return targets
@@ -421,90 +431,146 @@ def render_4view_contact_sheet(
     tile_res: int = STUDIO_TILE_RES_PX,
     samples: int = STUDIO_EEVEE_TAA_SAMPLES,
 ):
-    """Render 4x4 grid: rows = [Front, Right-Side, Top-Down, Godot-3rd-Person-Behind], cols = 4 key frames."""
+    """Render 4x4 grid: rows = [Front, Right-Side, Top-Down, Godot-3rd-Person-Behind], cols = 4 key frames.
+
+    Non-destructive: creates temporary studio objects/world/camera by reference and restores all prior
+    scene settings, user lights/cameras, mesh visibility, and armature animation state on exit.
+    """
     res, taa = resolve_qa_render_quality(tile_res, samples)
-    scene = bpy.context.scene
-    saved_res_pct = scene.render.resolution_percentage
-    scene.render.engine = QA_RENDER_ENGINE
-    scene.eevee.taa_render_samples = taa
-    scene.render.image_settings.file_format = 'PNG'
-    scene.render.image_settings.color_mode = 'RGB'
-    scene.view_settings.view_transform = 'AgX'
-    scene.view_settings.look = 'None'
-    scene.view_settings.exposure = STUDIO_EXPOSURE_EV
-    scene.render.resolution_x = res
-    scene.render.resolution_y = res
-    scene.render.resolution_percentage = STUDIO_RESOLUTION_PCT
-    scene.render.pixel_aspect_x = 1.0
-    scene.render.pixel_aspect_y = 1.0
-
-    for obj in list(bpy.data.objects):
-        if obj.type in ('CAMERA', 'LIGHT') or obj.name.startswith("G4_"):
-            bpy.data.objects.remove(obj, do_unlink=True)
-
-    world = scene.world or bpy.data.worlds.new("G4_World")
-    scene.world = world
-    bg = world.node_tree.nodes.get("Background")
-    if bg:
-        bg.inputs[0].default_value = STUDIO_BG_RGBA
-        bg.inputs[1].default_value = STUDIO_BG_STRENGTH
-
-    bpy.ops.mesh.primitive_plane_add(size=STUDIO_FLOOR_SIZE_M, location=(0.0, 0.0, 0.0))
-    fl = bpy.context.active_object; fl.name = "G4_Floor"
-    fm = bpy.data.materials.new("G4_FloorMat")
-    nt = fm.node_tree; nt.nodes.clear()
-    out_n = nt.nodes.new("ShaderNodeOutputMaterial")
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.inputs["Roughness"].default_value = STUDIO_FLOOR_ROUGHNESS
-    chk = nt.nodes.new("ShaderNodeTexChecker"); chk.inputs["Scale"].default_value = STUDIO_FLOOR_CHECKER_SCALE
-    chk.inputs["Color1"].default_value = STUDIO_FLOOR_COLOR1_RGBA
-    chk.inputs["Color2"].default_value = STUDIO_FLOOR_COLOR2_RGBA
-    nt.links.new(chk.outputs["Color"], bsdf.inputs["Base Color"])
-    nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
-    fl.data.materials.append(fm)
-
-    def add_light(name, loc, rot_deg, energy, color, size=STUDIO_LIGHT_DEFAULT_SIZE_M):
-        ld = bpy.data.lights.new(name=name, type='AREA')
-        ld.energy = energy; ld.color = color; ld.size = size
-        lo = bpy.data.objects.new(name=name, object_data=ld)
-        scene.collection.objects.link(lo)
-        lo.location = loc
-        lo.rotation_euler = tuple(math.radians(a) for a in rot_deg)
-
-    add_light("G4_Key",  STUDIO_KEY_LIGHT_LOC, STUDIO_KEY_LIGHT_ROT_DEG, STUDIO_KEY_LIGHT_ENERGY, STUDIO_KEY_LIGHT_COLOR, STUDIO_LIGHT_DEFAULT_SIZE_M)
-    add_light("G4_Fill", STUDIO_FILL_LIGHT_LOC, STUDIO_FILL_LIGHT_ROT_DEG, STUDIO_FILL_LIGHT_ENERGY, STUDIO_FILL_LIGHT_COLOR, STUDIO_FILL_LIGHT_SIZE_M)
-    add_light("G4_Rim",  STUDIO_RIM_LIGHT_LOC, STUDIO_RIM_LIGHT_ROT_DEG, STUDIO_RIM_LIGHT_ENERGY, STUDIO_RIM_LIGHT_COLOR, STUDIO_RIM_LIGHT_SIZE_M)
-
-    cam_d = bpy.data.cameras.new("G4_Cam")
-    cam_o = bpy.data.objects.new("G4_Cam", cam_d)
-    scene.collection.objects.link(cam_o)
-    scene.camera = cam_o
-
-    arm.animation_data.use_nla = False
-    arm.animation_data.action = bpy.data.actions[action_name]
-    prof_r = cs.coerce_rig_profile(profile)
-    saved_mesh_vis = [(o, o.hide_viewport, o.hide_render) for o in _collect_target_meshes(arm, prof_r)]
-    for o, _, _ in saved_mesh_vis:
-        o.hide_viewport = False
-        o.hide_render = False
-
     os.makedirs(out_dir, exist_ok=True)
-    focus_bone = next(
-        (
-            bn
-            for bn in (
-                prof_r.resolve_def_bone("spine.001"),
-                prof_r.resolve_def_bone("chest"),
-                prof_r.resolve_def_bone("hips"),
-            )
-            if bn and bn in arm.pose.bones
-        ),
-        arm.pose.bones[0].name,
-    )
-    tiles = []
+
+    scene = bpy.context.scene
+    prof_r = cs.coerce_rig_profile(profile)
+    saved_render = {
+        "engine": scene.render.engine,
+        "taa_samples": getattr(scene.eevee, "taa_render_samples", STUDIO_EEVEE_TAA_SAMPLES),
+        "file_format": scene.render.image_settings.file_format,
+        "color_mode": scene.render.image_settings.color_mode,
+        "view_transform": scene.view_settings.view_transform,
+        "look": scene.view_settings.look,
+        "exposure": scene.view_settings.exposure,
+        "res_x": scene.render.resolution_x,
+        "res_y": scene.render.resolution_y,
+        "res_pct": scene.render.resolution_percentage,
+        "pa_x": scene.render.pixel_aspect_x,
+        "pa_y": scene.render.pixel_aspect_y,
+        "filepath": scene.render.filepath,
+        "camera": scene.camera,
+        "world": scene.world,
+        "frame_current": scene.frame_current,
+        "use_nla": arm.animation_data.use_nla,
+        "action": arm.animation_data.action,
+    }
+    saved_light_vis = [(o, o.hide_viewport, o.hide_render) for o in bpy.data.objects if o.type == "LIGHT"]
+    saved_mesh_vis = [(o, o.hide_viewport, o.hide_render) for o in _collect_target_meshes(arm, prof_r)]
+
+    studio_world = None
+    floor_obj = None
+    floor_mesh = None
+    floor_mat = None
+    created_lights: list[tuple] = []
+    cam_o = None
+    cam_d = None
+
     try:
+        scene.render.engine = QA_RENDER_ENGINE
+        scene.eevee.taa_render_samples = taa
+        scene.render.image_settings.file_format = 'PNG'
+        scene.render.image_settings.color_mode = 'RGB'
+        scene.view_settings.view_transform = 'AgX'
+        scene.view_settings.look = 'None'
+        scene.view_settings.exposure = STUDIO_EXPOSURE_EV
+        scene.render.resolution_x = res
+        scene.render.resolution_y = res
+        scene.render.resolution_percentage = STUDIO_RESOLUTION_PCT
+        scene.render.pixel_aspect_x = 1.0
+        scene.render.pixel_aspect_y = 1.0
+
+        for o, _, _ in saved_light_vis:
+            o.hide_viewport = True
+            o.hide_render = True
+
+        studio_world = bpy.data.worlds.new("G4_World")
+        studio_world.use_nodes = True
+        scene.world = studio_world
+        bg = studio_world.node_tree.nodes.get("Background")
+        if bg:
+            bg.inputs[0].default_value = STUDIO_BG_RGBA
+            bg.inputs[1].default_value = STUDIO_BG_STRENGTH
+
+        half_floor = STUDIO_FLOOR_HALF_SIZE_M
+        floor_mesh = bpy.data.meshes.new("G4_Floor")
+        floor_mesh.from_pydata(
+            [
+                (-half_floor, -half_floor, 0.0),
+                (half_floor, -half_floor, 0.0),
+                (half_floor, half_floor, 0.0),
+                (-half_floor, half_floor, 0.0),
+            ],
+            [],
+            [(0, 1, 2, 3)],
+        )
+        floor_mesh.update()
+        floor_obj = bpy.data.objects.new("G4_Floor", floor_mesh)
+        scene.collection.objects.link(floor_obj)
+        floor_mat = bpy.data.materials.new("G4_FloorMat")
+        floor_mat.use_nodes = True
+        nt = floor_mat.node_tree
+        nt.nodes.clear()
+        out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        bsdf.inputs["Roughness"].default_value = STUDIO_FLOOR_ROUGHNESS
+        chk = nt.nodes.new("ShaderNodeTexChecker")
+        chk.inputs["Scale"].default_value = STUDIO_FLOOR_CHECKER_SCALE
+        chk.inputs["Color1"].default_value = STUDIO_FLOOR_COLOR1_RGBA
+        chk.inputs["Color2"].default_value = STUDIO_FLOOR_COLOR2_RGBA
+        nt.links.new(chk.outputs["Color"], bsdf.inputs["Base Color"])
+        nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+        floor_mesh.materials.append(floor_mat)
+
+        def add_light(name, loc, rot_deg, energy, color, size=STUDIO_LIGHT_DEFAULT_SIZE_M):
+            ld = bpy.data.lights.new(name=name, type='AREA')
+            ld.energy = energy
+            ld.color = color
+            ld.size = size
+            lo = bpy.data.objects.new(name=name, object_data=ld)
+            scene.collection.objects.link(lo)
+            lo.location = loc
+            lo.rotation_euler = tuple(math.radians(a) for a in rot_deg)
+            created_lights.append((lo, ld))
+
+        add_light("G4_Key",  STUDIO_KEY_LIGHT_LOC, STUDIO_KEY_LIGHT_ROT_DEG, STUDIO_KEY_LIGHT_ENERGY, STUDIO_KEY_LIGHT_COLOR, STUDIO_LIGHT_DEFAULT_SIZE_M)
+        add_light("G4_Fill", STUDIO_FILL_LIGHT_LOC, STUDIO_FILL_LIGHT_ROT_DEG, STUDIO_FILL_LIGHT_ENERGY, STUDIO_FILL_LIGHT_COLOR, STUDIO_FILL_LIGHT_SIZE_M)
+        add_light("G4_Rim",  STUDIO_RIM_LIGHT_LOC, STUDIO_RIM_LIGHT_ROT_DEG, STUDIO_RIM_LIGHT_ENERGY, STUDIO_RIM_LIGHT_COLOR, STUDIO_RIM_LIGHT_SIZE_M)
+
+        cam_d = bpy.data.cameras.new("G4_Cam")
+        cam_o = bpy.data.objects.new("G4_Cam", cam_d)
+        scene.collection.objects.link(cam_o)
+        scene.camera = cam_o
+
+        arm.animation_data.use_nla = False
+        arm.animation_data.action = bpy.data.actions[action_name]
+        for o, _, _ in saved_mesh_vis:
+            o.hide_viewport = False
+            o.hide_render = False
+
+        focus_bone = next(
+            (
+                bn
+                for bn in (
+                    prof_r.resolve_def_bone("spine.001"),
+                    prof_r.resolve_def_bone("chest"),
+                    prof_r.resolve_def_bone("hips"),
+                )
+                if bn and bn in arm.pose.bones
+            ),
+            arm.pose.bones[0].name,
+        )
+        tiles = []
         for vname, dx, dy, loc_z, tgt_dy, tgt_z, lens in STUDIO_VIEW_SPECS:
             for fr in key_frames:
-                scene.frame_set(fr); bpy.context.view_layer.update()
+                scene.frame_set(fr)
+                bpy.context.view_layer.update()
                 p = arm.matrix_world @ arm.pose.bones[focus_bone].head
                 loc = Vector((p.x + dx, p.y + dy, loc_z))
                 tgt = Vector((p.x, p.y + tgt_dy, tgt_z))
@@ -518,17 +584,56 @@ def render_4view_contact_sheet(
                 scene.render.filepath = os.path.join(out_dir, fn)
                 bpy.ops.render.render(write_still=True)
                 tiles.append({"file": fn, "label": f"{tag} | {vname} f{fr:02d}"})
+
+        man_path = os.path.join(out_dir, f"{tag}_{action_name}_manifest.json")
+        with open(man_path, "w", encoding="utf-8") as f:
+            json.dump({"cols": 4, "rows": 4, "tiles": tiles}, f, indent=2)
+        return man_path
     finally:
-        scene.render.resolution_percentage = saved_res_pct
+        if cam_o is not None and cam_o.name in bpy.data.objects:
+            bpy.data.objects.remove(cam_o, do_unlink=True)
+        if cam_d is not None and cam_d.name in bpy.data.cameras and cam_d.users == 0:
+            bpy.data.cameras.remove(cam_d)
+        for lo, ld in created_lights:
+            if lo.name in bpy.data.objects:
+                bpy.data.objects.remove(lo, do_unlink=True)
+            if ld.name in bpy.data.lights and ld.users == 0:
+                bpy.data.lights.remove(ld)
+        if floor_obj is not None and floor_obj.name in bpy.data.objects:
+            bpy.data.objects.remove(floor_obj, do_unlink=True)
+        if floor_mesh is not None and floor_mesh.name in bpy.data.meshes and floor_mesh.users == 0:
+            bpy.data.meshes.remove(floor_mesh)
+        if floor_mat is not None and floor_mat.name in bpy.data.materials and floor_mat.users == 0:
+            bpy.data.materials.remove(floor_mat)
+        scene.world = saved_render["world"]
+        if studio_world is not None and studio_world.name in bpy.data.worlds and studio_world.users == 0:
+            bpy.data.worlds.remove(studio_world)
+        scene.render.engine = saved_render["engine"]
+        if hasattr(scene.eevee, "taa_render_samples"):
+            scene.eevee.taa_render_samples = saved_render["taa_samples"]
+        scene.render.image_settings.file_format = saved_render["file_format"]
+        scene.render.image_settings.color_mode = saved_render["color_mode"]
+        scene.view_settings.view_transform = saved_render["view_transform"]
+        scene.view_settings.look = saved_render["look"]
+        scene.view_settings.exposure = saved_render["exposure"]
+        scene.render.resolution_x = saved_render["res_x"]
+        scene.render.resolution_y = saved_render["res_y"]
+        scene.render.resolution_percentage = saved_render["res_pct"]
+        scene.render.pixel_aspect_x = saved_render["pa_x"]
+        scene.render.pixel_aspect_y = saved_render["pa_y"]
+        scene.render.filepath = saved_render["filepath"]
+        scene.camera = saved_render["camera"]
+        scene.frame_set(saved_render["frame_current"])
+        arm.animation_data.use_nla = saved_render["use_nla"]
+        arm.animation_data.action = saved_render["action"]
+        for o, hv, hr in saved_light_vis:
+            if o.name in bpy.data.objects:
+                o.hide_viewport = hv
+                o.hide_render = hr
         for o, hv, hr in saved_mesh_vis:
             if o.name in bpy.data.objects:
                 o.hide_viewport = hv
                 o.hide_render = hr
-
-    man_path = os.path.join(out_dir, f"{tag}_{action_name}_manifest.json")
-    with open(man_path, "w", encoding="utf-8") as f:
-        json.dump({"cols": 4, "rows": 4, "tiles": tiles}, f, indent=2)
-    return man_path
 
 
 def _load_rgba_image_blender(path: str) -> np.ndarray:
@@ -706,6 +811,7 @@ def render_sourcecam_comparison_sheet(
     if not motion.has_camera:
         print(f"[SOURCE-CAM] No virtual camera metadata in {motion_npz}; skipping SourceCam QA.", flush=True)
         return None
+    os.makedirs(out_dir, exist_ok=True)
 
     act = bpy.data.actions[action_name]
     resolved_yaw = (

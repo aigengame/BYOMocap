@@ -27,6 +27,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from urllib.request import urlopen
@@ -203,7 +204,7 @@ def main(argv: list[str] | None = None) -> None:
                 continue
             push_file(p, target_rel)
 
-    hf_cache_dir = stage / "hf_cache"
+    hf_cache_dir = Path(tempfile.mkdtemp(prefix="byomocap_hf_cache_", dir=stage))
 
     def clear_hf_cache() -> None:
         if hf_cache_dir.exists():

@@ -165,7 +165,7 @@ drive.flush_and_unmount()
 
 ## 5. Security Hygiene
 - **Never** commit `.hf_token`, `rclone.conf`, `client_secret_*.json`, API keys, or SMPL-H/MANO files to Git (`.gitignore` already excludes all of them).
-- Per-script ephemeral credential cleanup (persistent configs outside these ephemeral paths are never deleted):
-  - `cache_models_to_drive.py`: deletes `.hf_token` and `.rclone.conf` only when located inside `--stage-dir` or `/content/` (and downloads Hugging Face files into a dedicated staging cache under `--stage-dir` without touching `~/.cache/huggingface/hub`).
-  - `run_flowhmr_extract.py`: deletes ephemeral `.hf_token` and `.rclone.conf` placed inside `--work-dir` or `/content/`.
-  - `run_gem_soma_extract.py`: does **not** read or delete `.hf_token`, and deletes `rclone.conf` only when its resolved parent directory matches `--work-dir`—if you place a temporary `/content/.rclone.conf` outside `--work-dir`, remove it manually after the run.
+- Per-script ephemeral credential cleanup (persistent configs outside these ephemeral paths are never deleted; remove temporary files manually if a run aborts before cleanup begins):
+  - `cache_models_to_drive.py`: deletes `.hf_token` and `.rclone.conf` only when located inside `--stage-dir` or `/content/` (and downloads Hugging Face files into a per-invocation temporary cache directory under `--stage-dir`, removing only that invocation's cache directory on exit without touching `~/.cache/huggingface/hub` or sibling files).
+  - `run_flowhmr_extract.py`: deletes `.hf_token` and `.rclone.conf` only when the resolved immediate parent directory equals `--work-dir` (a temporary file placed directly in `/content/` while using a different `--work-dir` is **not** auto-deleted and must be removed manually).
+  - `run_gem_soma_extract.py`: does **not** read or delete `.hf_token`, and deletes `rclone.conf` only inside its weight-setup `finally:` block when the resolved immediate parent directory equals `--work-dir`—if setup fails earlier (e.g., during `GEM-X` installation) or if you place `/content/.rclone.conf` outside `--work-dir`, remove it manually.

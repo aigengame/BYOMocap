@@ -908,16 +908,21 @@ def test_clavicle_mode_recipe_validation() -> None:
         assert validated[1]["clavicle_mode"] == "ik_elevate"
         assert "clavicle_shrug" not in validated[1]["posture_modifiers"]
 
-    # P2-6: gate4_contract={'preset': bad} must fail closed for false/0/null/blank in both validation and runtime
+    # P2-6: gate4_contract={'preset': bad} must fail closed for false/0/null/blank in inline resolution,
+    # recipe validation, AND direct plugin registration (while absent 'preset' keeps default base).
     for bad_preset in (False, 0, None, "", "   "):
         with pytest.raises(ValueError, match="preset"):
             reg.resolve_gate4_contract({"preset": bad_preset}, default_name="weapon_2hand")
+        with pytest.raises(ValueError, match="preset"):
+            reg.register_gate4_contract("bad_plugin_contract", {"preset": bad_preset})
         with pytest.raises(ValueError, match="preset"):
             strat.validate_action_recipe(
                 {"action": "a", "npz": "x.npz", "gate4_contract": {"preset": bad_preset}},
                 solver="coupled_ik",
                 registry=reg,
             )
+    reg.register_gate4_contract("valid_no_preset", {"max_wb_deg": 40.0})
+    assert reg.resolve_gate4_contract("valid_no_preset").max_wb_deg == 40.0
 
 
 def _rot_axis_angle_np(axis: tuple[float, float, float], deg: float) -> np.ndarray:

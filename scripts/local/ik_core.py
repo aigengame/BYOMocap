@@ -1136,14 +1136,12 @@ def ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=cs.DEFAULT_FLOOR_Z_M):
 
 
 def configure_scene_fps(scene, fps_out: float) -> float:
-    """Configure Blender scene.render.fps and fps_base so effective rate (fps / fps_base) equals fps_out."""
-    rate = float(fps_out)
-    if not math.isfinite(rate) or rate <= 0.0:
-        raise ValueError(f"fps_out must be finite and positive, got {fps_out!r}.")
-    int_fps = max(1, int(math.ceil(rate - EPS_NORM)))
+    """Configure Blender scene.render.fps and fps_base=1.0 using validated integer output FPS."""
+    rate = cs.validate_output_fps(fps_out, "fps_out")
+    int_fps = int(round(rate))
     scene.render.fps = int_fps
-    scene.render.fps_base = float(int_fps) / rate
-    return float(scene.render.fps) / float(scene.render.fps_base)
+    scene.render.fps_base = 1.0
+    return float(int_fps)
 
 
 def ground_feet_weighted_2bone_ik(
