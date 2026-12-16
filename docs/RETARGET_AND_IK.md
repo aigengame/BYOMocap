@@ -63,7 +63,9 @@ Generic unarmed skeleton templates live in `configs/rig_profiles/*.json` (strict
   - `retarget_fbx.py` also reads `ctrl_bones`, `finger_bones`, and `def_bones` for unarmed modes (`fk`, `ik-hand`, `root-motion`, `foot-ik`) on experimental templates such as `biped_arp_native.json`. Upstream `BYORig` fields (`archetype`, `weapon_spec.parent_bone`, `engine_contract`) maintain cross-pipeline parity: `weapon_spec.enabled: false` actively gates weapon modes in both `retarget_coupled_ik.py` and `retarget_fbx.py`, `weapon_spec.parent_bone` parents the weapon socket in `generate_test_rig.py`, and `engine_contract.def_prefix` drives fallback deform-bone resolution in `RigProfile.resolve_def_bone()`. If you use ARP as an interactive GUI Blender tool for manual animation polish, keep headless batch retargeting and glTF export cleanly inside BYOMocap's SSOT CLI.
 - If `footwear_meshes` is left blank, `ik_core.measure_rest_sole_offsets()` automatically scans all armature-deformed meshes to detect the rest sole floor height.
 - **Optional `export_names` & Export Modes (`--anims-out` vs `--export-glb-dir`)**:
-  - Pass `--anims-out <file.glb>` (recommended CLI SSOT mode) to export **only** the pure-skeleton, 0-mesh 60fps animation library `.glb` without touching character geometry owned by `BYORig`. `--anims-out` and `--export-glb-dir` are mutually exclusive.
+  - Both retargeters default to **60 FPS**. Use `--policy` with `solver.default_fps_out` for Coupled IK. FBX uses the policy default unless a recipe sets `fps_out` or the CLI sets `--fps-out`. The CLI takes precedence. All actions in an FBX batch share one rate.
+  - Output rates must be integers from **1 to 32,767 FPS**, the Blender 5.2 scene range. This applies even when saving only a `.blend`. A single rate with `fps_base = 1.0` keeps playback and Blender 5.2.1 glTF timestamps aligned. Source motion can have a fractional rate.
+  - Pass `--anims-out <file.glb>` to export only the skeleton animation library (zero meshes). `--anims-out` and `--export-glb-dir` are mutually exclusive.
   - Pass `--export-glb-dir <dir>` (also used by the `BYOMocapBlenderCoupledIK` ComfyUI node) to export both model and animation `.glb` files. You may optionally override the default filenames (`character_model.glb` / `character_anims.glb`) in your rig profile via single-segment filenames:
     ```json
     "export_names": {
@@ -128,7 +130,7 @@ blender -b --factory-startup --python-exit-code 1 animated.blend --python script
 
 ## 5. Dual-Source Motion Loop: Generic FBX / Mixamo Retargeter (`scripts/local/retarget_fbx.py`)
 
-Alongside AI-video custom hero skills (`retarget_coupled_ik.py`), **BYOMocap** includes a project-agnostic, headless FBX retargeter (`scripts/local/retarget_fbx.py`) to close the **Dual-Source Motion Loop**: **AI video for signature custom skills + Mixamo / commercial optical-mocap FBX for base locomotion and routine combat**. Both paths share `ik_core.py`, `--rig-profile`, Pure-LBS `0°` elbow-twist protection, and `--anims-out` pure-skeleton 60fps `.glb` export.
+Use `retarget_coupled_ik.py` for AI-video motion and `retarget_fbx.py` for Mixamo or optical motion capture. Both use `ik_core.py`, `--rig-profile`, Pure-LBS elbow-twist protection and the same output rate rules in Section 2 (default 60 FPS). Both support skeleton-only export via `--anims-out`.
 
 ### Key Capabilities
 - **Declarative Source Profiles (`configs/source_profiles/*.json`)**: Ships with [`configs/source_profiles/mixamo_humanoid.json`](../configs/source_profiles/mixamo_humanoid.json) supporting `mixamorig:`, numbered `mixamorigN:`, and unprefixed bone names (22 body bones + 30 finger bones) plus automatic cardinal facing detection (`+Y/-Y/+X/-X → -Y`). Extend to Rokoko, ActorCore, or studio optical FBX by adding a JSON profile—no Python edits needed.
@@ -181,12 +183,13 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
    - **Policy & Contract Layering Precedence**:
      `HumanoidRetargetPolicy` SSOT ([`configs/retarget_policies/humanoid_base.json`](../configs/retarget_policies/humanoid_base.json)) → `--policy <project_policy.json>` (ordered partial overrides) → `ActionRecipe (--config)` → explicit CLI override flags (`--fps-out`, `--clavicle-mode` on `retarget_fbx.py`; `--npz-override` on `retarget_coupled_ik.py`).
    - **External Gate-4 Contract Packs**: Load game-specific Gate-4 thresholds via `--contract-pack <contracts.json>` or reference them directly via `<pack.json>#<name>` / `<single_contract.json>` (reference combat examples live in [`configs/examples/action_presets/combat_gate4_contracts.example.json`](../configs/examples/action_presets/combat_gate4_contracts.example.json)).
-   - **Blender-Free CI Config Validation (`scripts/local/validate_config.py`)**: Downstream repositories can validate all profiles, policies, contract packs, plugins, and recipes fail-closed in pure Python CI without Blender:
+   - **Blender-Free CI Config Validation (`scripts/local/validate_config.py`)**: Downstream repositories can validate all profiles, policies, contract packs, plugins, and recipes fail-closed in pure Python CI without Blender (pass `--plugin` whenever a recipe references plugin strategies or modifiers, e.g., `--plugin scripts/examples/polearm_combat_plugin.py` for `configs/examples/thrust_leap_slam_gem_soma.json`):
      ```bash
      uv run --no-sync python scripts/local/validate_config.py \
        --rig-profile path/to/hero_rig.json \
        --policy path/to/project_policy.json \
        --contract-pack path/to/combat_contracts.json \
+       --plugin path/to/my_strategies.py \
        --recipe path/to/action_recipes.json --solver coupled_ik
      ```
 2. **Tier 2 — Strategy Plugin Injection (`--plugin <module.py>`)**: When a game needs bespoke weapon kinematics, posture modifiers, or Gate-4 rules without modifying BYOMocap source, write a small Python plugin exporting `register(registry)` and pass `--plugin path/to/my_strategies.py`:

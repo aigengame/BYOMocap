@@ -27,17 +27,17 @@ BYOMocap itself ships **MIT-licensed code only** with zero bundled weights or bo
 - **22 Canonical Humanoid Joints (`CANONICAL_JOINT_NAMES`, strict parent-before-child order matching `BYORig` & FBX)**:
   `hips`, `spine.001`, `spine.002`, `spine.003`, `neck`, `head`, `clavicle.L`, `upper_arm.L`, `forearm.L`, `hand.L`, `clavicle.R`, `upper_arm.R`, `forearm.R`, `hand.R`, `thigh.L`, `shin.L`, `foot.L`, `toe.L`, `thigh.R`, `shin.R`, `foot.R`, `toe.R` (with T-pose `R_sp3.T @ R_clav == I`).
 - **Serialized `.npz` Keys (`schema_version = "3.0"`)**:
-  - `joint_names`: `(22,)` canonical joint names for built-in extractors (`validate_canonical_motion()` enforces all 22 required `CANONICAL_JOINT_NAMES` core joints—failing closed on legacy 20-joint clips missing `clavicle.L`/`clavicle.R`—while permitting additional custom `--plugin` joints indexed by name)
-  - `joint_rot_world`: `(T, 22, 3, 3)` proper world rotation matrices (`det = +1`) relative to canonical T-pose
-  - `joint_pos_world`: `(T, 22, 3)` world joint positions in meters
+  - `joint_names` has shape `(J,)`. For `source_skeleton` tags `canonical22`, `smplh` and `somaskel77`, `J = 22` and the order must match `CANONICAL_JOINT_NAMES`. Other plugin skeletons must include all 22 core joints with unique names and can include more joints. Each name identifies the corresponding column in both arrays below.
+  - `joint_rot_world` has shape `(T, J, 3, 3)` and contains proper world rotations (`det = +1`) relative to the canonical T-pose.
+  - `joint_pos_world` has shape `(T, J, 3)` and contains world joint positions in meters.
   - `root_transl`: `(T, 3)` root world translation in meters
-  - `fps`: `(1,)` clip frame rate
+  - `fps` is a finite positive numeric source rate, scalar or shape `(1,)`. Fractional source rates are valid. The writer stores one `float32` and rejects values that become zero or infinity.
   - `backend`, `source_skeleton`, `license_tier`, `native_sidecar_path`: provenance metadata (preserving lossless `*_gem_soma_raw.npz` for future SOMA-native tools such as MotionBricks / Kimodo)
   - Optional hand observations `[L, R]`: `palm_normal_world (T, 2, 3)` (outward palm normal), `thumb_axis_world (T, 2, 3)` (transverse metacarpal axis `unit(index_MCP - pinky_MCP)` orthogonal to `palm_normal_world`), `hand_fwd_world (T, 2, 3)` (`unit(middle_MCP - wrist)`), `hand_conf (T, 2)`, `finger_curl (T, 2, 5)`
   - Optional external video priors: `jump_z_m (T,)`, `weapon_pitch_deg (T,)`
   - Optional per-frame foot-contact probability: `foot_contact_prob (T, 2)` (`[L, R]` in `[0.0, 1.0]`, e.g., mapped via `max(sigmoid(ankle), sigmoid(foot))` from `GEM-X` static-joint confidence logits `static_conf_logits`)
   - Optional static virtual camera metadata (**all-or-none**, OpenCV pinhole convention `+X` right, `+Y` down, `+Z` forward): `cam_K (3, 3)` (zero-skew pinhole intrinsics, `fx, fy > 0`, bottom row `[0, 0, 1]`), `cam_R_w2c (3, 3)` (proper `SO(3)` world-to-camera rotation), `cam_t_w2c (3,)` (world-to-camera translation in meters), `cam_wh (2,)` (`[width, height]` positive integers)
-- **Strict `CanonicalMotion v3` & `RigProfile` Contracts**: `load_canonical_motion()` strictly loads native 22-joint `CanonicalMotion v3` `.npz` files with `allow_pickle=False` and fails closed on legacy `v2` SMPL-H or pickled files (raw SMPL-22 FK lives solely at the FlowHMR ingestion boundary inside `scripts/local/fuse_body_hands.py`). `RigProfile` enforces the 22-key canonical `ctrl_bones` + 17-key `def_bones` + optional bilateral `clavicle_auto_bones` contract (see [RETARGET_AND_IK.md](RETARGET_AND_IK.md)) and fails closed on legacy `smpl_to_ctrl`.
+- **Strict `CanonicalMotion v3` & `RigProfile` Contracts**: `load_canonical_motion()` loads `CanonicalMotion v3` with the 22 required joints `.npz` files with `allow_pickle=False` and fails closed on legacy `v2` SMPL-H or pickled files (raw SMPL-22 FK lives solely at the FlowHMR ingestion boundary inside `scripts/local/fuse_body_hands.py`). `RigProfile` enforces the 22-key canonical `ctrl_bones` + 17-key `def_bones` + optional bilateral `clavicle_auto_bones` contract (see [RETARGET_AND_IK.md](RETARGET_AND_IK.md)) and fails closed on legacy `smpl_to_ctrl`.
 
 ---
 
@@ -164,15 +164,15 @@ To keep the comparison strictly apples-to-apples, both backends were evaluated i
 ### 4.4 Honest Engineering Trade-offs & Backend Selection Guidance
 
 - **Where `gem_soma` wins**:
-  - **Commercial licensing**: zero SMPL-H, zero MANO, zero Ultralytics AGPL-3.0 (`commercial_clean` under NVIDIA Open Model + Apache-2.0 + Meta SAM/DINOv3 terms).
-  - **Foot stability (FPS-normalized)**: cuts P95 planted foot skate speed by **16.8%** on Staff Thrust (`12.55 -> 10.44 cm/s`) and **30.7%** on Leap Slam (`37.98 -> 26.33 cm/s`).
-  - **Hand coverage**: single-pass SOMA-77 whole-body tracking delivers **100% / 100%** valid hand frames on fast airborne swings where 2D crop-based WiLoR drops to `58.1% / 65.6%`, while holding weapon grip lock at `0.00–0.26 cm`.
+  - **Commercial licensing**: zero SMPL-H, zero MANO, zero Ultralytics AGPL-3.0 (declared tier `commercial_clean` under NVIDIA Open Model + Apache-2.0 + Meta SAM/DINOv3 terms; `--commercial-only` filters by each backend's declared `license_tier`, including plugins).
+  - **Lower ankle-speed skate proxy (FPS-normalized, tested clips)**: on the historical 20-joint capture, cuts the P95 slower-ankle horizontal speed proxy (computed per frame interval without contact classification) by **16.8%** on Staff Thrust (`12.55 -> 10.44 cm/s`) and **30.7%** on Leap Slam (`37.98 -> 26.33 cm/s`).
+  - **Continuous hand geometry availability (tested clips, Domain 2 extraction)**: single-pass SOMA-77 whole-body tracking produces **100% / 100%** finite non-degenerate hand-geometry frames (binary geometry check in `motion_contract.py`) on the tested airborne swings, whereas 2D crop-based WiLoR reports **58.1% / 65.6%** detection-confidence-valid frames (`hand_conf > 0.5`). Downstream Domain 3 weapon grip lock on the historical BYORig64 captures held `0.00 cm` on Leap Slam and `0.00–0.26 cm` on historical GEM Thrust.
   - **Native SOMA-77 sidecar**: preserves lossless `*_gem_soma_raw.npz` for downstream SOMA-native tooling (e.g., NVIDIA Kimodo / MotionBricks).
 - **Where `flowhmr_wilor` still leads**:
   - **Airborne landing drift**: FlowHMR holds `0.13 cm` floor drift across the jump-and-land cycle vs `7.64 cm` for GEM-SOMA (`--postprocess`), keeping `min_sole_cm` within Gate-4's `-2.0 cm` bound (`-1.7 cm` vs `-3.8 cm`).
-  - **Temporal smoothness (FPS-normalized)**: FlowHMR+WiLoR shows roughly half the RMS body acceleration (`4.61 / 5.86 m/s²` vs `9.22 / 10.46 m/s²` for `gem_soma`).
-  - **Untuned Gate-4 biomechanics**: On Staff Thrust, `flowhmr_wilor` preserves `37.6 cm` chest clearance vs `7.2 cm` clipping on `gem_soma` (and tighter wrist bend `35.5°/36.0°` vs `43.7°/58.3°`); on pure-3D Leap Slam, `flowhmr_wilor` passes Gate-4 out of the box (`22.8°/32.5°` wrist vs `85.3°/30.5°` on `gem_soma`).
-- **Default Policy**: BYOMocap keeps **`flowhmr_wilor`** as the default for non-commercial research/prototyping and ships **`gem_soma`** (`--backend gem_soma --commercial-only`) as the verified, pluggable commercial-clean backend. Reproduce this A/B table locally with:
+  - **Temporal smoothness (FPS-normalized)**: FlowHMR+WiLoR shows roughly half the RMS body acceleration (`4.61 / 5.86 m/s²` vs `9.22 / 10.46 m/s²` on the historical 20-joint capture; `4.45 / 5.73 m/s²` vs `9.01 / 10.14 m/s²` on the current bundled 22-joint fixtures in `showcase/data/extraction_ab_summary.json`).
+  - **Untuned Gate-4 biomechanics**: On the historical BYORig64 Staff Thrust run, `flowhmr_wilor` preserves `37.6 cm` chest clearance vs `7.2 cm` clipping on `gem_soma` (and tighter wrist bend `35.5°/36.0°` vs `43.7°/58.3°`); on pure-3D Leap Slam, `flowhmr_wilor` passes Gate-4 out of the box (`22.8°/32.5°` wrist vs `85.3°/30.5°` on `gem_soma`).
+- **Default Policy & Reproduction Scope**: BYOMocap keeps **`flowhmr_wilor`** as the default for non-commercial research/prototyping and ships **`gem_soma`** (`--backend gem_soma --commercial-only`) as the verified, pluggable commercial-clean backend. The tables in §4.2–§4.3 record the historical Colab L4 20-joint capture + external BYORig64 Gate-4 scorecards; `compare_extractions.py` below reproduces the **Domain 2 extraction metrics** (Floor Drift, Foot Skate P95 proxy, Body Accel RMS, Hand Valid %) directly from the current bundled 22-joint fixtures in `showcase/data/` (matching `showcase/data/extraction_ab_summary.json`). To include Gate-4 columns, attach scorecard JSONs via `--entry "label=clip.npz,scorecard=sc.json"` (reproducing the historical Gate-4 columns requires the corresponding historical BYORig64 scorecards):
 
 ```bash
 uv run --no-sync python scripts/local/compare_extractions.py \

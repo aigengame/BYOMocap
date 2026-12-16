@@ -20,6 +20,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 from typing import Any
@@ -92,13 +93,19 @@ def _pip_install(packages: list[str], *, cwd: Path | None = None) -> None:
 
 
 def _resolve_gem_infer_cmd() -> list[str]:
-    """Resolve `gem-infer` from the active Python environment before falling back to `$PATH`."""
-    bin_dir = Path(sys.executable).resolve().parent
+    """Resolve `gem-infer` from the active Python environment (preserving venv symlinks) before `$PATH`."""
     names = ("gem-infer.exe", "gem-infer") if os.name == "nt" else ("gem-infer",)
-    for name in names:
-        cand = bin_dir / name
-        if cand.is_file():
-            return [str(cand)]
+    cand_dirs: list[Path] = [Path(sys.executable).parent]
+    scripts_dir = sysconfig.get_path("scripts")
+    if scripts_dir:
+        scripts_path = Path(scripts_dir)
+        if scripts_path not in cand_dirs:
+            cand_dirs.append(scripts_path)
+    for bin_dir in cand_dirs:
+        for name in names:
+            cand = bin_dir / name
+            if cand.is_file():
+                return [str(cand)]
     found = shutil.which("gem-infer")
     if found:
         return [found]
@@ -592,7 +599,7 @@ def export_gem_motion_pt_to_canonical_v3(
     from gem.inference.timing import prediction_fps
 
     saved = torch.load(motion_pt, map_location="cpu", weights_only=False)
-    fps_val = float(prediction_fps(saved))
+    fps_val = mc.parse_motion_fps(prediction_fps(saved), context="GEM prediction")
     params_g = saved["pred_soma_params_global"]
 
     def _ensure_bt(x: Any, *, expected_ndim_with_batch: int) -> torch.Tensor:
@@ -768,7 +775,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="BYOMocap GPU Runner: NVIDIA GEM-X (GEM-SOMA) -> CanonicalMotion v3")
     ap.add_argument("--video", required=True, help="Input 1080p slow-motion video (.mp4)")
     ap.add_argument("--tag", default="clip", help="Output filename prefix")
-    ap.add_argument("--camera-mode", default="static", choices=("static", "dynamic"), help="Camera mode")
+    ap.add_argument(
+        "--camera-mode",
+        default="static",
+        choices=("static",),
+        help="Camera mode forwarded to upstream `gem-infer` (currently supports 'static' only; upstream moving-camera SLAM requires 'vipe')",
+    )
     ap.add_argument("--postprocess", dest="postprocess", action="store_true", default=True, help="Enable GEM Contact/IK")
     ap.add_argument("--no-postprocess", dest="postprocess", action="store_false", help="Export raw GEM-SOMA prediction")
     ap.add_argument("--soma-assets", default=None, help="Optional path to SOMA v0.3.3 assets directory")

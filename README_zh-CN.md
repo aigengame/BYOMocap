@@ -133,7 +133,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   - **模式 A — Full ComfyUI E2E 全管线（第 2–7 步）**：将本仓库直接克隆/软链至 `ComfyUI/custom_nodes/BYOMocap`，即可启用 8 个内置子进程隔离自定义节点（`BYOMocapSaveVideo`、`BYOMocapSpliceVideos`、`BYOMocapSpanSR`、`BYOMocapExtract3D`、`BYOMocapFlowHMR`、`BYOMocapWiLoRHands`、`BYOMocapFuseBodyHands`、`BYOMocapBlenderCoupledIK`），**零额外第三方 ComfyUI 插件依赖**。其中**方案 A 单段 I2V（`13m55s`）**与**方案 B 两段式 FLF2V + 无缝拼接（`26m01s`）**已在 Colab L4（`--fast-disk --cache-none`）实测跑通；[`workflows/comfyui/byomocap_gem_soma_extract.json`](workflows/comfyui/byomocap_gem_soma_extract.json) 提供面向商用友好 3D HMR 提取的 schema 与 CLI 校验工作流（底层 `run_gem_soma_extract.py` + Blender Coupled IK 已在 Colab L4 实测验证；详见 [`workflows/comfyui/`](workflows/comfyui/README.md)）。
   - **模式 B — 独立模块化 CLI（单一事实源）**：所有 ComfyUI 自定义节点均为轻量封装，底层直接调用独立的 CLI 脚本（`scripts/colab/*.py`、`scripts/local/*.py`），通过标准 `.mp4` / `.npz` / `.glb` 契约衔接，脱离 ComfyUI 亦可按需单独调用或灵活组合。
 - **可插拔 3D HMR 后端（商用友好 vs. 研究默认）**：Domain 2 经 `scripts/local/run_extract.py`（`ExtractionBackendRegistry` + 原生 `CanonicalMotion v3` 契约，支持 `--plugin` 扩展）统一分发：
-  - **商用友好（`--backend gem_soma --commercial-only`）**：NVIDIA `GEM-X` + `SOMA-X 0.3.3` 77 关节全身+手部单阶段恢复（零 SMPL-H、零 MANO、零 AGPL；商业使用须遵循 NVIDIA Open Model License、Apache-2.0 及 Meta SAM / DINOv3 条款；Colab L4 实测跨帧率归一化脚底滑步较 `FlowHMR` 降 `-16.8% / -30.7%` 且手部覆盖率 `100%`，完整授权审计、未调参 Gate-4 说明与 A/B 对比见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md)）。
+  - **商用友好（`--backend gem_soma --commercial-only`）** 使用 NVIDIA GEM-X 和 SOMA-X 0.3.3 提取 77 关节全身动作，无需 SMPL-H、MANO 或 AGPL 依赖。商业使用须遵循 NVIDIA Open Model License、Apache-2.0 和 Meta SAM/DINOv3 条款。两段 Jet 样片的脚踝速度代理指标、手部几何有效性和 Gate-4 结果见[授权审计与基准测试](docs/EXTRACTION_BACKENDS.md)。
   - **研究默认（`--backend flowhmr_wilor`）**：`flowhmr_base` + `--static_camera` + `WiLoR-mini`（直刺端到端漂移 `1.33 cm` / 极差 `1.91 cm`，腾空下劈漂移 `0.13 cm`；未调参腾空稳定性与手腕自然度最佳；上游依赖非商用 SMPL-H / MANO / WiLoR / Ultralytics AGPL）。
 - **平地稳态平滑招式（附加 `--also-latest`）**：格挡、起手/收势、待机转换等平地招式可在执行 `scripts/colab/run_flowhmr_extract.py` 时附加 `--also-latest`（复用 FlowHMR 缓存的前序检测与 SAM 特征，仅多花约 `+1.3 s`，全身抖动再降约 `26%`），按动作幅度与顺滑度择优使用。
 - **双源动作闭环（AI 视频定制招式 + Mixamo 或商业光学动捕 FBX）**：用第 2–7 步（`retarget_coupled_ik.py`）从 AI 视频生产高辨识度定制招式，用 `scripts/local/retarget_fbx.py` 与声明式 `SourceProfile`（`configs/source_profiles/mixamo_humanoid.json`）批量接入 Mixamo 或商业光学动捕 FBX 补齐基础移动与常规招式——原生支持 30 骨手指重定向、`CTRL-root → DEF-root` 根运动（Root Motion）提取、支撑脚 XY 防滑步锁、徒手 2-Bone 臂部 IK、单手持械与双手耦合 IK。双源共享统一 `ActionRecipe`、`StrategyRegistry`（支持 `--plugin` 扩展）、`RigProfile` 与 `--anims-out` 导出契约，且零 Auto-Rig Pro 运行时依赖。
@@ -165,9 +165,11 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 ### 商用友好 vs. 研究默认（`gem_soma` vs. `flowhmr_wilor`，Colab L4 实测）
 
-两套后端基于同一 1080p Jet 视频进入同一无头 Blender 5.2 手械耦合 IK 管线。下表统一使用端到端 `floor_drift_cm`（起止脚踝中位差，区别于上表直刺 `1.91 cm` 极差 `floor_span_cm`）以及 24 fps / 30 fps 跨帧率归一化单位（完整数据、Gate-4 诊断与对比图见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md)）：
+下表记录 Colab L4 上的历史测试，提取阶段使用 20 关节数据，Gate-4 使用 BYORig64 角色。复现[当前 22 关节样例和历史评分卡](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)所需的输入不同。
 
-| 后端 | 授权层级 | 直刺 漂移 / 滑步 / 加速度 | 直刺 握持锁定 R/L | 腾空下劈 漂移 / 滑步 | 腾空下劈 手部有效率 | 未调参 Gate-4 与权衡 |
+漂移（`floor_drift_cm`）按每帧较低一侧的脚踝高度计算，取起止时段中位数之差的绝对值。上文的 1.91 cm 指全程高度极差（`floor_span_cm`）。脚踝速度代理指标取每个帧间隔内较慢一侧脚踝的水平速度，再计算所有间隔的第 95 百分位数，不判断脚是否着地。手部有效率按帧统计，GEM-SOMA 采用手部几何有效性，WiLoR 采用检测置信度 `hand_conf > 0.5`。
+
+| 后端 | 授权层级 | 直刺 漂移 / 脚踝速度 P95 / 加速度 | 直刺 握持锁定 R/L | 腾空下劈 漂移 / 脚踝速度 P95 | 腾空下劈 手部有效率 L/R | 未调参 Gate-4 与权衡 |
 |---|---|---|---|---|---|---|
 | **`gem_soma`**（`somaskel77`） | **`commercial_clean`** *（遵循 NVIDIA Open Model + Meta SAM/DINOv3 条款）* | `1.65 cm` / **`10.44 cm/s (-16.8%)`** / `9.22 m/s²` | **`0.00 / 0.26 cm`** | `7.64 cm` / **`26.33 cm/s (-30.7%)`** | **`100.0% / 100.0%`** | 商业游戏发行（`--backend gem_soma --commercial-only`；未调参直刺胸距 `7.2 cm` 及腾空右腕 `85.3°` / 脚底 `-3.8 cm` 未过 Gate-4 G2，需按条微调） |
 | **`flowhmr_wilor`**（`smplh`） | `research_noncommercial` | **`1.33 cm`** / `12.55 cm/s` / **`4.61 m/s²`** | `0.00 / 0.33 cm` | **`0.13 cm`** / `37.98 cm/s` | `58.1% / 65.6%` | 研究/原型默认：纯 3D 腾空下劈 Gate-4 **PASS**；直刺手腕略超 `4°` |
@@ -187,8 +189,8 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | 维度 | 传统真人动捕方案 | 常规单目视频转 FK 流程 | **BYOMocap 架构方案** |
 |---|---|---|---|
 | **素材来源与编排** | 需要真人演员、机位与拍摄场地 | 依赖已有实拍视频素材 | **双模式 ComfyUI E2E 与模块化 CLI**：虚拟动捕演员 **Jet**（`v2`）+ 可插拔 `0.5×` 慢放 AI 视频（默认开源 33B `MiniMax-H3`，可换 `Wan` 等）+ 流式 1080p SPAN 超分 |
-| **3D HMR（动作恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：商用友好 **`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复、滑步较 `FlowHMR` 降 `17%–31%`、手部覆盖 `100%`）或研究默认 **`FlowHMR (base_static)`**（地面漂移较 `GVHMR` 降 `80%`、可选 `--also-latest` 约 `+1.3 s` 抖动再降 `26%`） |
-| **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **双路径手部恢复**：`GEM-SOMA` 原生 `SOMA-77` 全身含手（`100%` 覆盖、零 MANO），或 `FlowHMR` 配合 **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`** 世界水平朝向（yaw）圆均值对齐融合 |
+| **3D HMR（动作恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：声明为 `commercial_clean` 的 **`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复；实测样本上逐帧间隔慢侧脚踝 P95 水平速度代理较 `FlowHMR` 降 `17%–31%`，几何有效手部 `100%`）或研究默认 **`FlowHMR (base_static)`**（地面漂移较 `GVHMR` 降 `80%`、可选 `--also-latest` 约 `+1.3 s` 抖动再降 `26%`） |
+| **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **双路径手部恢复**：`GEM-SOMA` 原生 `SOMA-77` 全身含手（实测样本二值几何校验 `100%` 有效、零 MANO），或 `FlowHMR` 配合 **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`**（以检测置信度 `hand_conf > 0.5` 计有效率，并经世界水平朝向圆均值对齐融合） |
 | **重定向与质检** | 依赖动画师在 DCC 软件中逐帧手动清理（Mocap Cleanup） | 直接 FK 拷贝易出现滑步、穿模或双手脱械 | **双阶段手械耦合 IK**（解析 2-Bone 臂/腿 + 武器轨迹锁定）+ **自动化生物力学与动作契约门禁（Gate-4）** |
 | **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **不限算力平台（compute-agnostic）、低门槛**：`16 GB+` CUDA / Colab GPU（`SPAN + FlowHMR + WiLoR` 约 `2 分钟 L4 / 3.5 分钟 T4`；`GEM-SOMA` 在 23 GB L4 实测约 `2.3 分钟`）+ 跨平台 headless Blender → 网格/动画解耦 glTF 2.0 |
 
@@ -214,8 +216,8 @@ cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/
 cd /path/to/ComfyUI && /path/to/comfyui-venv/bin/python main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
 ```
 
-- **方案 A — 单段 I2V（第 2–7 步，如弓步直刺）**：提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json)（Colab L4 单次 prompt 实测 `13m55s` 通过；默认 `blend_in="AUTO_TEST_RIG"` 使用内置 MIT 极简程序化测试骨架，正式生产替换为已标定的角色 `.blend` 以完成完整 `G2` 生物力学校验）。
-- **方案 B — 两段式 FLF2V + 无缝拼接（第 2–7 步，如腾空下劈）**：复制 `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` 到 `ComfyUI/input/`，提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json)（Colab L4 单次 prompt 实测 `26m01s` 通过，拼接为 `128f`、地面漂移 `1.03 cm`，在测试骨架上 `G3_weapon_lock PASS` `0.00/0.00 cm`；正式生产替换为已标定角色 `.blend` 完成 `G2` 生物力学校验；`configs/examples/thrust_leap_slam.json` 已为腾空下劈配置 `vertical_cleave` `Gate4Contract`，完整解码参数见 [`workflows/comfyui/README.md`](workflows/comfyui/README.md)）。
+- **方案 A — 单段 I2V（第 2–7 步，如弓步直刺）**：提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json)（Colab L4 单次 prompt 实测 `13m55s` 通过；默认 `blend_in="AUTO_TEST_RIG"` 使用内置 MIT 极简程序化测试骨架，正式生产替换为已标定的角色 `.blend` 时请同步切换其对应的 `rig_profile` 以完成完整 `G2` 生物力学校验）。
+- **方案 B — 两段式 FLF2V + 无缝拼接（第 2–7 步，如腾空下劈）**：复制 `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` 到 `ComfyUI/input/`，提交 [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json)（Colab L4 单次 prompt 实测 `26m01s` 通过，拼接为 `128f`、地面漂移 `1.03 cm`，在测试骨架上 `G3_weapon_lock PASS` `0.00/0.00 cm`；正式生产替换为已标定角色 `.blend` 时请同步切换其对应的 `rig_profile` 完成 `G2` 生物力学校验；`configs/examples/thrust_leap_slam.json` 已为腾空下劈配置 `vertical_cleave` `Gate4Contract`，完整解码参数见 [`workflows/comfyui/README.md`](workflows/comfyui/README.md)）。
 - **下游第 3–7 步（接入任意视频模型/素材）**：提交 [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json)（`flowhmr_wilor`）或 [`workflows/comfyui/byomocap_gem_soma_extract.json`](workflows/comfyui/byomocap_gem_soma_extract.json)（`gem_soma`，`--commercial-only`），接入任意 `720p+` 慢放视频。
 - **Colab L4 自动化端到端校验脚本**：使用 `scripts/colab/run_comfyui_e2e_verify.py`（支持 `--mode single_i2v` 与 `--mode flf2v_2stage`，参数见 `--help`）可一键完成环境配置、`--fast-disk --cache-none` 启动、提交完整工作流、Gate-4 评分输出与产物打包。8 个自定义节点的完整参数与独立 `python_exe` / `blender_exe` 隔离说明见 [`workflows/comfyui/README.md`](workflows/comfyui/README.md)。
 
@@ -236,8 +238,9 @@ uv sync
 # 可选本地无头 Blender 5.2+ 双源集成烟雾测试（若 Blender 不在 PATH 中可设置 BLENDER_BIN）：
 # BYOMOCAP_RUN_BLENDER_TESTS=1 uv run --no-sync pytest -v tests/test_blender_integration.py
 
-# 方案 A — 商用友好 GEM-SOMA GPU 依赖（零 SMPL-H / MANO / WiLoR / Ultralytics AGPL）：
-uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20" "huggingface_hub>=1.31.0,<3.0"
+# 方案 A — 商用友好 GEM-SOMA GPU 依赖（零 SMPL-H / MANO / WiLoR / Ultralytics AGPL；
+# 上游 NVlabs/GEM-X 要求 PyTorch 2.x 中的 2.10 及以上版本）：
+uv pip install --python .venv --torch-backend=auto "torch>=2.10,<3.0" "torchvision>=0.25,<1.0" "huggingface_hub>=1.31.0,<3.0"
 
 # 方案 B — 研究默认 FlowHMR + WiLoR-mini GPU 依赖（拉取 AGPL ultralytics 与 CC-BY-NC-ND wilor-mini）：
 # uv sync --extra gpu --no-install-package torch --no-install-package torchvision
@@ -339,11 +342,13 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # 还没有绑定角色 .blend？可先用 MIT 协议程序化脚本生成测试骨架：
 # blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json --out test_rig.blend
 
-# 推荐 SSOT 导出模式：仅导出纯骨骼动画库 .glb（0 网格、纯 DEF-* 60fps NLA 轨道），
+# 推荐 SSOT 导出模式：仅导出纯骨骼动画库 .glb（0 网格、纯 DEF-* NLA 轨道，按场景配置帧率导出，默认 60fps），
 # 不重复导出由 BYORig 维护的角色网格；如需同时导出模型与动画，改用 --export-glb-dir。
 # 传入 --strict-gate4 可在任意动作未过 Gate-4 时于写出 .glb/.blend 之前失败中止。
 # （生产级 64 骨 BYORig 骨架请改用 BYORig 自动产出的 rig_profile.json 或 biped_byorig_staff.example.json。）
 # （仓库内置长兵示例配方依赖 --plugin scripts/examples/polearm_combat_plugin.py 提供的 polearm:* 策略与姿态修饰器。）
+#
+# 方案 B（第 4–6 步 FlowHMR + WiLoR 路径 — `staff_light_thrust` 已在 TestRig54 上验证通过 --strict-gate4）：
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
@@ -355,6 +360,20 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   --save \
   --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_combat.glb
+
+# 方案 A（第 4 步 GEM-SOMA 路径，已跳过第 5–6 步）：
+# 注意：GEM-SOMA 示例配方与 FlowHMR Leap Slam 面向完整 BYORig64 生产骨架调优，在简化程序化 TestRig54 上会触发
+# G2 腕弯门禁；在 TestRig54 上试跑时请省略 --strict-gate4，或替换为完整 BYORig64 .blend 及对应 RigProfile。
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
+  --blend-in test_rig.blend \
+  --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
+  --plugin scripts/examples/polearm_combat_plugin.py \
+  --config configs/examples/thrust_leap_slam_gem_soma.json \
+  --action-filter staff_light_thrust_gemsoma \
+  --npz-override outputs/gem_soma/my_thrust_gem_soma_canonical_v3.npz \
+  --blend-out output_animated_gemsoma.blend \
+  --save \
+  --anims-out ./exported_glbs/anim_hero_combat_gemsoma.glb
 ```
 
 #### 7b（可选）. 通用 FBX / Mixamo 双源动作重定向（补齐基础移动与常规招式）
@@ -388,7 +407,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | 管线 / 层级 | 唯一职责（SSOT） | 推荐交付物（`snake_case`） |
 |---|---|---|
 | **[BYORig](https://github.com/aigengame/BYORig)** | 角色/生物网格、PBR 材质、`DEF-*` 骨架、独立武器与道具 | `chr_<name>_base.glb`、`wpn_<name>.glb`、`--rig-profile` JSON |
-| **BYOMocap**（本仓库） | 视频→3D 动捕提取、FBX / Mixamo 重定向、手械耦合 IK、纯骨骼 60fps 动作库 | `anim_<name>_<set>.glb`（经 `--anims-out`，`0` 网格） |
+| **BYOMocap**（本仓库） | 视频→3D 动捕提取、FBX / Mixamo 重定向、手械耦合 IK、纯骨骼动作库（默认 60 FPS） | `anim_<name>_<set>.glb`（经 `--anims-out`，`0` 网格） |
 | **游戏引擎（Godot 4）** | 场景组装、`BoneAttachment3D` 武器挂载、`AnimationPlayer` / `AnimationTree` | 将 `anim_*.glb` 导入为独立 `AnimationLibrary`（`.res`） |
 
 ### Godot 4 `AnimationLibrary` 导入规范

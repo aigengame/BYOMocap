@@ -369,6 +369,28 @@ def _normalize_vec(v: np.ndarray, fallback: tuple[float, float, float]) -> np.nd
     return np.where(n > VEC_NORM_EPS, v / np.maximum(n, VEC_NORM_EPS), fb)
 
 
+BUILTIN_CANONICAL_SKELETONS: tuple[str, ...] = ("canonical22", "smplh", "somaskel77")
+
+
+def parse_motion_fps(raw_fps: Any, *, context: str = "") -> float:
+    """Read a single source rate before any coercion can hide an invalid type or shape."""
+    ctx = f" in {context}" if context else ""
+    if isinstance(raw_fps, (bool, np.bool_)):
+        raise ValueError(f"CanonicalMotion `fps`{ctx} must be numeric (non-boolean), got {raw_fps!r}.")
+    if isinstance(raw_fps, (str, bytes)):
+        raise ValueError(f"CanonicalMotion `fps`{ctx} must be numeric (not string), got {raw_fps!r}.")
+    arr = np.asarray(raw_fps)
+    if arr.ndim > 1 or arr.size != 1 or arr.dtype.kind not in ("i", "u", "f"):
+        raise ValueError(
+            f"CanonicalMotion `fps`{ctx} must be a single numeric scalar/length-1 array (non-boolean), "
+            f"got dtype={arr.dtype}, shape={arr.shape}."
+        )
+    fps_val = float(arr.reshape(()))
+    if not math.isfinite(fps_val) or fps_val <= 0.0:
+        raise ValueError(f"CanonicalMotion `fps`{ctx} must be finite and positive, got {fps_val!r}.")
+    return fps_val
+
+
 def validate_canonical_motion(motion: CanonicalMotion) -> None:
     """Validate shapes, required joints, schema version, finiteness, and full-sequence SO(3) orthonormality."""
     if not isinstance(motion.schema_version, str) or motion.schema_version != SCHEMA_VERSION:
@@ -386,14 +408,18 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
     missing_core = REQUIRED_CORE_JOINTS - set(motion.joint_names)
     if missing_core:
         raise ValueError(f"CanonicalMotion is missing required core joint(s): {sorted(missing_core)}.")
+    if motion.source_skeleton in BUILTIN_CANONICAL_SKELETONS and tuple(motion.joint_names) != CANONICAL_JOINT_NAMES:
+        raise ValueError(
+            f"CanonicalMotion with built-in source_skeleton={motion.source_skeleton!r} must use exact canonical "
+            f"parent-before-child joint ordering {CANONICAL_JOINT_NAMES}, got {tuple(motion.joint_names)}."
+        )
     if motion.joint_rot_world.shape != (T, J, 3, 3):
         raise ValueError(f"Expected joint_rot_world shape {(T, J, 3, 3)}, got {motion.joint_rot_world.shape}.")
     if motion.joint_pos_world.shape != (T, J, 3):
         raise ValueError(f"Expected joint_pos_world shape {(T, J, 3)}, got {motion.joint_pos_world.shape}.")
     if motion.root_transl.shape != (T, 3):
         raise ValueError(f"Expected root_transl shape {(T, 3)}, got {motion.root_transl.shape}.")
-    if not math.isfinite(float(motion.fps)) or float(motion.fps) <= 0.0:
-        raise ValueError(f"CanonicalMotion fps must be finite and positive, got {motion.fps}.")
+    parse_motion_fps(motion.fps)
     if motion.license_tier != "unknown" and motion.license_tier not in VALID_LICENSE_TIERS:
         raise ValueError(
             f"CanonicalMotion license_tier={motion.license_tier!r} must be 'unknown' or one of "
@@ -490,6 +516,11 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
 def save_canonical_motion_v3(motion: CanonicalMotion, out_npz: str | Path) -> Path:
     """Serialize a validated `CanonicalMotion` to a compressed `v3` `.npz` file."""
     validate_canonical_motion(motion)
+    # Check the actual v3 wire value before opening the destination. A positive
+    # source rate may become zero or infinity when narrowed to float32.
+    with np.errstate(over="ignore", under="ignore"):
+        fps = np.asarray(motion.fps, dtype=np.float32).reshape(1)
+    parse_motion_fps(fps, context="float32 output")
     out_p = Path(out_npz)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
@@ -501,7 +532,7 @@ def save_canonical_motion_v3(motion: CanonicalMotion, out_npz: str | Path) -> Pa
         "joint_rot_world": np.asarray(motion.joint_rot_world, dtype=np.float32),
         "joint_pos_world": np.asarray(motion.joint_pos_world, dtype=np.float32),
         "root_transl": np.asarray(motion.root_transl, dtype=np.float32),
-        "fps": np.array([float(motion.fps)], dtype=np.float32),
+        "fps": fps,
         "native_sidecar_path": np.asarray(motion.native_sidecar_path),
     }
     for key in (
@@ -564,12 +595,14 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
     cam_wh_val = parse_cam_wh(data["cam_wh"], context=str(p)) if "cam_wh" in data else None
     raw_fc = np.asarray(data["foot_contact_prob"]) if "foot_contact_prob" in data else None
 
+    fps_val = parse_motion_fps(data["fps"], context=str(p))
+
     motion = CanonicalMotion(
         joint_names=joint_names,
         joint_rot_world=np.asarray(data["joint_rot_world"], dtype=np.float64),
         joint_pos_world=np.asarray(data["joint_pos_world"], dtype=np.float64),
         root_transl=np.asarray(data["root_transl"], dtype=np.float64),
-        fps=float(np.asarray(data["fps"]).ravel()[0]),
+        fps=fps_val,
         schema_version=schema_version,
         backend=_opt_str("backend", "unknown"),
         source_skeleton=_opt_str("source_skeleton", "canonical22"),
@@ -753,7 +786,7 @@ def soma77_to_canonical_v3(
         joint_rot_world=R_sel,
         joint_pos_world=P_sel,
         root_transl=root_transl,
-        fps=float(fps),
+        fps=parse_motion_fps(fps, context="SOMA"),
         schema_version=SCHEMA_VERSION,
         backend=backend,
         source_skeleton="somaskel77",

@@ -1123,7 +1123,11 @@ def test_all_production_modules_have_zero_bare_magic_numbers() -> None:
         for p in (REPO_ROOT / root_dir).rglob("*.py")
         if "__pycache__" not in p.parts
     )
-    assert len(checked_paths) >= 28, f"Expected full-repo production module scan (>=28 files), got {len(checked_paths)}"
+    checked_rels = {p.relative_to(REPO_ROOT).as_posix() for p in checked_paths}
+    for required_root in ("scripts/local/", "scripts/colab/", "scripts/ci/", "scripts/examples/", "comfyui_nodes/"):
+        assert any(r.startswith(required_root) for r in checked_rels), (
+            f"Expected production AST scan to cover {required_root}, got {sorted(checked_rels)}"
+        )
 
     for src_path in checked_paths:
         rel = src_path.relative_to(REPO_ROOT).as_posix()
@@ -1418,7 +1422,11 @@ def test_core_executable_code_contains_zero_example_or_showcase_references() -> 
         for p in root_dir.rglob("*.py")
         if "__pycache__" not in p.parts
     )
-    assert len(py_paths) >= 20, f"Expected scripts/local/ + comfyui_nodes/ modules to scan (>=20), got {len(py_paths)}"
+    core_rels = {p.relative_to(REPO_ROOT).as_posix() for p in py_paths}
+    for required_root in ("scripts/local/", "comfyui_nodes/"):
+        assert any(r.startswith(required_root) for r in core_rels), (
+            f"Expected core boundary AST scan to cover {required_root}, got {sorted(core_rels)}"
+        )
     for py_path in py_paths:
         rel = py_path.relative_to(REPO_ROOT).as_posix()
         exec_example_offenders.extend(

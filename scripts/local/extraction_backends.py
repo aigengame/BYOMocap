@@ -254,9 +254,10 @@ class GemSomaBackend:
         }
 
     def build_commands(self, request: ExtractionRequest) -> list[list[str]]:
-        if request.camera_mode not in VALID_CAMERA_MODES:
+        if request.camera_mode != "static":
             raise ValueError(
-                f"Unsupported camera_mode={request.camera_mode!r}; expected one of {sorted(VALID_CAMERA_MODES)}."
+                f"Backend 'gem_soma' currently supports camera_mode='static' only (got {request.camera_mode!r}); "
+                "upstream `gem-infer` does not accept 'dynamic' (moving-camera SLAM requires 'vipe')."
             )
         py = _resolve_python(request.python_exe)
         paths = self._artifact_paths(request)

@@ -178,6 +178,31 @@ CANONICAL_JOINT_NAMES: tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 
 
+def validate_output_fps(value: Any, field_name: str = "fps_out") -> float:
+    """Require a finite positive integer output frame rate (Blender 5.2.1 glTF export requires fps_base=1.0)."""
+    rate = validate_finite_float(value, field_name, positive=True)
+    if not rate.is_integer() or rate > BLENDER_MAX_FPS:
+        raise ValueError(
+            f"{field_name} must be a positive whole-number frame rate in [1, {BLENDER_MAX_FPS}] for exact .blend/.glb timing "
+            f"(Blender 5.2 glTF 2.0 export requires fps_base=1.0), got {value!r}."
+        )
+    return rate
+
+
+def validate_fbx_batch_fps(recipes: Sequence[Any]) -> float:
+    """Ensure every recipe in a single FBX batch shares the exact same validated output FPS."""
+    if not recipes:
+        return DEFAULT_FPS_OUT
+    first_fps = validate_output_fps(recipes[0].fps_out, "fps_out")
+    distinct = sorted({validate_output_fps(r.fps_out, "fps_out") for r in recipes})
+    if len(distinct) > 1:
+        raise ValueError(
+            "All FBX recipes in one batch must share the same fps_out (single Blender scene rate); "
+            f"got {distinct}."
+        )
+    return first_fps
+
+
 def validate_finite_float(val: Any, field_name: str, *, positive: bool = False) -> float:
     """Validate that `val` is a finite non-boolean numeric value (optionally strictly positive)."""
     if isinstance(val, bool) or not isinstance(val, (int, float)):
@@ -1492,6 +1517,7 @@ DEFAULT_JUMP_SCALE = 1.0
 DEFAULT_AIRBORNE_THRESH_M = 0.015
 DEFAULT_XY_MOTION_SCALE = 0.35
 DEFAULT_FPS_OUT = 60.0
+BLENDER_MAX_FPS = 32_767  # Blender 5.2 RenderSettings.fps RNA hard maximum
 DEFAULT_ROOT_XY_SCALE = 1.0
 DEFAULT_LOOP_BLEND_FRAMES = 4
 
@@ -2268,7 +2294,7 @@ class HumanoidSolverPolicy:
     tw_free_deg_no_obs: float = DEFAULT_TW_FREE_DEG_NO_OBS
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "default_fps_out", validate_finite_float(self.default_fps_out, "solver.default_fps_out", positive=True))
+        object.__setattr__(self, "default_fps_out", validate_output_fps(self.default_fps_out, "solver.default_fps_out"))
         object.__setattr__(self, "default_root_xy_scale", validate_non_negative_float(self.default_root_xy_scale, "solver.default_root_xy_scale"))
         object.__setattr__(self, "default_loop_blend_frames", validate_int(self.default_loop_blend_frames, "solver.default_loop_blend_frames", min_value=0))
         object.__setattr__(self, "xy_motion_scale", validate_non_negative_float(self.xy_motion_scale, "solver.xy_motion_scale"))
@@ -2861,7 +2887,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             return self.target_frames
         n_src = validate_int(source_frames, "source_frames", min_value=2)
         fps_in = validate_finite_float(src_fps, "src_fps", positive=True)
-        fps_dst = validate_finite_float(fps_out, "fps_out", positive=True)
+        fps_dst = validate_output_fps(fps_out, "fps_out")
         duration_s = float(n_src - 1) / fps_in
         return max(2, int(round(duration_s * fps_dst)) + 1)
 
@@ -3228,7 +3254,7 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
         if not isinstance(self.foot_ik, str) or self.foot_ik.strip() not in VALID_FOOT_IK_MODES:
             raise ValueError(f"Invalid foot_ik={self.foot_ik!r}; expected one of {VALID_FOOT_IK_MODES}")
         object.__setattr__(self, "foot_ik", self.foot_ik.strip())
-        object.__setattr__(self, "fps_out", validate_finite_float(self.fps_out, "fps_out", positive=True))
+        object.__setattr__(self, "fps_out", validate_output_fps(self.fps_out, "fps_out"))
         object.__setattr__(self, "root_xy_scale", validate_non_negative_float(self.root_xy_scale, "root_xy_scale"))
         object.__setattr__(self, "floor_z", validate_finite_float(self.floor_z, "floor_z"))
         _validate_strict_bool(self.loop_seamless, "loop_seamless")
@@ -3292,7 +3318,7 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
         finger_mode = _parse_enum_str(raw, "finger_mode", "retarget", VALID_FINGER_MODES)
         root_motion = _parse_enum_str(raw, "root_motion", "in-place", VALID_ROOT_MOTION_MODES)
         foot_ik = _parse_enum_str(raw, "foot_ik", "ground", VALID_FOOT_IK_MODES)
-        fps_out = validate_finite_float(raw["fps_out"] if "fps_out" in raw else pol.solver.default_fps_out, "fps_out", positive=True)
+        fps_out = validate_output_fps(raw["fps_out"] if "fps_out" in raw else pol.solver.default_fps_out, "fps_out")
 
         posture_modifiers = _parse_posture_modifiers(raw, arm_mode=arm_mode)
         strategy_params = _validate_strategy_params(raw["strategy_params"]) if "strategy_params" in raw else MappingProxyType({})

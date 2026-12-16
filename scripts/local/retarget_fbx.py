@@ -1155,8 +1155,7 @@ def retarget_fbx_action(
             ignore_leaf_bones=True,
         )
         src_fps = float(scene.render.fps) / max(float(scene.render.fps_base), EPS_QUAT)
-        scene.render.fps = int(round(fps_out))
-        scene.render.fps_base = 1.0
+        base.configure_scene_fps(scene, fps_out)
 
         new_objs = [o for o in bpy.data.objects if o not in before_objs]
         src_arm = next((o for o in new_objs if o.type == "ARMATURE"), None)
@@ -2553,8 +2552,10 @@ def _load_clip_configs_from_args(
             )
             assert isinstance(recipe, cs.FbxActionRecipe)
             normalized.append(recipe)
-        if (args.anims_out.strip() or args.export_glb_dir.strip()) and len({int(round(r.fps_out)) for r in normalized}) > 1:
-            ap.error("All clips in a single batch GLB export must share the same fps_out.")
+        try:
+            cs.validate_fbx_batch_fps(normalized)
+        except ValueError as exc:
+            ap.error(str(exc))
         return normalized
 
     single: dict[str, Any] = {
@@ -2617,10 +2618,10 @@ def main() -> None:
     weapon_spec = rig_profile.weapon_spec
     default_src_profile = load_source_profile(args.source_profile or None)
 
+    first_fps = cs.validate_fbx_batch_fps(recipes)
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
-    scene.render.fps = max(1, int(round(recipes[0].fps_out)))
-    scene.render.fps_base = 1.0
+    base.configure_scene_fps(scene, first_fps)
 
     arm = base.resolve_armature(rig_profile)
     sole_offsets = base.measure_rest_sole_offsets(

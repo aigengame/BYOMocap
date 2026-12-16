@@ -133,7 +133,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 8 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapExtract3D`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`). Pattern A single-stage I2V (`13m55s` graph) and Pattern B two-stage FLF2V + seam-deduplicated splice (`26m01s` graph) are live-verified on Colab L4 (`--fast-disk --cache-none`); `workflows/comfyui/byomocap_gem_soma_extract.json` provides a schema- and CLI-verified commercial-friendly graph over the L4-verified `run_gem_soma_extract.py` + Blender Coupled IK pipeline — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
   - **Mode B — Standalone Modular CLI (Single Source of Truth)**: Every Custom Node is a thin wrapper over the decoupled atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, so you can invoke, script, or re-run any individual step without ComfyUI.
 - **Pluggable 3D HMR Backends (Commercial-Friendly vs. Research Default)**: Domain 2 dispatches through `scripts/local/run_extract.py` (`ExtractionBackendRegistry` + native `CanonicalMotion v3` contract, extensible via `--plugin`):
-  - **Commercial-Friendly (`--backend gem_soma --commercial-only`)**: NVIDIA `GEM-X` + `SOMA-X 0.3.3` 77-joint whole-body extraction (zero SMPL-H, zero MANO, zero AGPL; commercial use is conditional on NVIDIA Open Model License, Apache-2.0, and Meta SAM / DINOv3 terms; live-verified on Colab L4 with `-16.8% / -30.7%` FPS-normalized foot skating vs. `FlowHMR` and `100%` hand validity; see [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) for full license audit, untuned Gate-4 caveats, and FPS-normalized A/B benchmark).
+  - **Commercial-Friendly (`--backend gem_soma --commercial-only`)** uses NVIDIA GEM-X and SOMA-X 0.3.3 for 77-joint whole-body extraction without SMPL-H, MANO or AGPL dependencies. Commercial use is conditional on NVIDIA Open Model License, Apache-2.0 and Meta SAM/DINOv3 terms. See the [license audit and benchmark](docs/EXTRACTION_BACKENDS.md) for the ankle-speed proxy, hand geometry checks and Gate-4 results on the two Jet clips.
   - **Research Default (`--backend flowhmr_wilor`)**: `flowhmr_base` + `--static_camera` + `WiLoR-mini` (`1.33 cm` end-to-end drift / `1.91 cm` ankle-Y span on Thrust; `0.13 cm` drift on Leap Slam; best untuned airborne stability & wrist biomechanics; upstream uses non-commercial SMPL-H / MANO / WiLoR / Ultralytics AGPL).
 - **Smooth flat-ground moves (`--also-latest`)**: For blocks, idles, or grounded transitions, append `--also-latest` to `scripts/colab/run_flowhmr_extract.py` (reusing FlowHMR's cached detection & SAM features in only `~+1.3 s` for `~26%` less full-body jitter) and choose the better fit per move.
 - **Dual-Source Motion Loop (AI Video Custom Skills + Mixamo / Commercial Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_coupled_ik.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative `SourceProfile` configs (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, unarmed 2-bone arm IK, single-hand weapon carry, and two-handed Coupled IK. Both paths share a unified `ActionRecipe` schema, `StrategyRegistry` (extensible via `--plugin`), `RigProfile`, and `--anims-out` export contract with zero Auto-Rig Pro runtime dependency.
@@ -165,9 +165,11 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 ### Commercial-Friendly vs. Research Default (`gem_soma` vs. `flowhmr_wilor`, Live Colab L4)
 
-Both backends run on the same 1080p Jet clips into the same Headless Blender 5.2 Coupled Weapon-Hand IK pipeline. Metrics below use `floor_drift_cm` (`|median(end) - median(start)|`, distinct from the `1.91 cm` `floor_span_cm` reported above) and FPS-normalized units across 24 fps vs. 30 fps (full tables, Gate-4 diagnostics & keyframe sheets in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md)):
+This historical Colab L4 comparison used 20-joint extraction and the BYORig64 character for Gate-4. The [current 22-joint fixtures and historical scorecards](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips) have different reproduction requirements.
 
-| Backend | License Tier | Thrust Drift / Skate / Accel | Thrust Lock R/L | Leap Slam Drift / Skate | Leap Slam Hand Valid | Untuned Gate-4 & Trade-offs |
+Drift (`floor_drift_cm`) measures the absolute difference between the start and end medians of the lower ankle’s height. The earlier 1.91 cm figure measures the full height range (`floor_span_cm`). The ankle-speed proxy takes the slower ankle’s horizontal speed for each frame interval and reports the 95th percentile across intervals, without classifying foot contact. Hand validity counts frames with valid hand geometry for GEM-SOMA and detection confidence `hand_conf > 0.5` for WiLoR.
+
+| Backend | License Tier | Thrust Drift / Ankle P95 / Accel | Thrust Lock R/L | Leap Slam Drift / Ankle P95 | Leap Slam Hand Valid L/R | Untuned Gate-4 & Trade-offs |
 |---|---|---|---|---|---|---|
 | **`gem_soma`** (`somaskel77`) | **`commercial_clean`** *(conditional on NVIDIA Open Model + Meta SAM/DINOv3 terms)* | `1.65 cm` / **`10.44 cm/s (-16.8%)`** / `9.22 m/s²` | **`0.00 / 0.26 cm`** | `7.64 cm` / **`26.33 cm/s (-30.7%)`** | **`100.0% / 100.0%`** | Commercial game shipping (`--backend gem_soma --commercial-only`; untuned clips fail Gate-4 G2 on Thrust `min_chest=7.2 cm` & Leap `wb_R=85.3°` / `min_sole=-3.8 cm` and benefit from per-clip tuning) |
 | **`flowhmr_wilor`** (`smplh`) | `research_noncommercial` | **`1.33 cm`** / `12.55 cm/s` / **`4.61 m/s²`** | `0.00 / 0.33 cm` | **`0.13 cm`** / `37.98 cm/s` | `58.1% / 65.6%` | Research default: pure-3D Leap Slam Gate-4 **PASS**; Thrust misses wrist bound by `4°` |
@@ -187,8 +189,8 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 | Dimension | Traditional Real-Actor Capture | Conventional Video-to-FK Workflows | **BYOMocap Approach** |
 |---|---|---|---|
 | **Source Footage & Orchestration** | Requires human performers, cameras, and studio space | Assumes pre-recorded real-world video | **Dual-Mode ComfyUI E2E & Modular CLI**: **Jet** (virtual mocap actor v2) + pluggable `0.5×` slow-mo AI video (default open-source 33B `MiniMax-H3`, swappable for `Wan / etc.`) + streaming 1080p SPAN SR |
-| **3D HMR (Motion Recovery)** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **Pluggable 3D HMR**: commercial-friendly **`GEM-SOMA`** (`SOMA-77` whole-body, `-17% to -31%` foot skating vs. `FlowHMR`, `100%` hands) or research-default **`FlowHMR (base_static)`** (`-80%` floor drift vs. `GVHMR`, optional `--also-latest` `~+1.3 s` / `~26%` less jitter) |
-| **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **Dual-path hand recovery**: native `SOMA-77` whole-body hands (`GEM-SOMA`, `100%` validity, zero MANO) or **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** fused via circular-mean world-yaw alignment (`FlowHMR`) |
+| **3D HMR (Motion Recovery)** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **Pluggable 3D HMR**: declared `commercial_clean` **`GEM-SOMA`** (`SOMA-77` whole-body; on tested clips: `-17% to -31%` per-interval slower-ankle P95 speed proxy vs. `FlowHMR`, `100%` geometry-valid hands) or research-default **`FlowHMR (base_static)`** (`-80%` floor drift vs. `GVHMR`, optional `--also-latest` `~+1.3 s` / `~26%` less jitter) |
+| **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **Dual-path hand recovery**: native `SOMA-77` whole-body hands (`GEM-SOMA`, `100%` binary geometry validity on tested clips, zero MANO) or **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** (`hand_conf > 0.5` detection validity, fused via circular-mean world-yaw alignment with `FlowHMR`) |
 | **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **biomechanical & action-contract QA (Gate-4)** |
 | **Runtime & Cost** | Specialized studio hardware | Often tied to a fixed local GPU or single-OS app | **Compute-agnostic & low-cost**: `16 GB+` CUDA / Colab GPU (`SPAN + FlowHMR + WiLoR` `~2 min L4 / ~3.5 min T4`; `GEM-SOMA` `~2.3 min` on 23 GB L4) + cross-platform headless Blender → decoupled glTF 2.0 |
 
@@ -214,8 +216,8 @@ cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/
 cd /path/to/ComfyUI && /path/to/comfyui-venv/bin/python main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
 ```
 
-- **Pattern A — Single-Stage I2V (Steps 2–7, e.g. Staff Thrust)**: Submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json) (live-verified in `13m55s` on Colab L4; defaults to `blend_in="AUTO_TEST_RIG"`—a minimal MIT procedural smoke-test rig; swap in your calibrated production character `.blend` for full `G2` biomechanics validation).
-- **Pattern B — Two-Stage FLF2V + Seamless Splice (Steps 2–7, e.g. Leap Slam)**: Copy `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` into `ComfyUI/input/` and submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json) (live-verified in `26m01s` ComfyUI graph on Colab L4: `MiniMax-H3` `length=57/41` decoded `73f + 56f − 1f/seam = 128f` via `BYOMocapSpliceVideos`, `1.03 cm` floor drift, `G3_weapon_lock PASS` `0.00/0.00 cm` on `blend_in="AUTO_TEST_RIG"`—swap in a calibrated production `.blend` for full `G2` biomechanics; `thrust_leap_slam.json` pairs Leap Slam with the `vertical_cleave` `Gate4Contract`).
+- **Pattern A — Single-Stage I2V (Steps 2–7, e.g. Staff Thrust)**: Submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json) (live-verified in `13m55s` on Colab L4; defaults to `blend_in="AUTO_TEST_RIG"`—a minimal MIT procedural smoke-test rig; when swapping in your calibrated production character `.blend`, also select its matching `rig_profile` for full `G2` biomechanics validation).
+- **Pattern B — Two-Stage FLF2V + Seamless Splice (Steps 2–7, e.g. Leap Slam)**: Copy `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` into `ComfyUI/input/` and submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json) (live-verified in `26m01s` ComfyUI graph on Colab L4: `MiniMax-H3` `length=57/41` decoded `73f + 56f − 1f/seam = 128f` via `BYOMocapSpliceVideos`, `1.03 cm` floor drift, `G3_weapon_lock PASS` `0.00/0.00 cm` on `blend_in="AUTO_TEST_RIG"`—when swapping in a calibrated production `.blend`, also select its matching `rig_profile` for full `G2` biomechanics; `thrust_leap_slam.json` pairs Leap Slam with the `vertical_cleave` `Gate4Contract`).
 - **Steps 3–7 Only (Bring Any Video / Generator)**: Submit [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json) (`flowhmr_wilor`) or [`workflows/comfyui/byomocap_gem_soma_extract.json`](workflows/comfyui/byomocap_gem_soma_extract.json) (`gem_soma`, `--commercial-only`) pointing to any `720p+` slow-motion clip.
 - **Automated Colab L4 E2E Runner**: Use `scripts/colab/run_comfyui_e2e_verify.py` (`--mode single_i2v` or `--mode flf2v_2stage`; see `--help`) for unattended Colab setup, ComfyUI execution, Gate-4 scorecard output, and tarball bundling. See [`workflows/comfyui/README.md`](workflows/comfyui/README.md) for all 8 node schemas and per-node `python_exe` / `blender_exe` isolation options.
 
@@ -236,8 +238,9 @@ uv sync
 # Optional local headless Blender 5.2+ dual-source integration smoke test (set BLENDER_BIN if Blender is not on PATH):
 # BYOMOCAP_RUN_BLENDER_TESTS=1 uv run --no-sync pytest -v tests/test_blender_integration.py
 
-# Option A — Commercial-friendly GEM-SOMA GPU stack (zero SMPL-H / MANO / WiLoR / Ultralytics AGPL):
-uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20" "huggingface_hub>=1.31.0,<3.0"
+# Option A — Commercial-friendly GEM-SOMA GPU stack (zero SMPL-H / MANO / WiLoR / Ultralytics AGPL;
+# upstream NVlabs/GEM-X requires PyTorch 2.10+ within 2.x):
+uv pip install --python .venv --torch-backend=auto "torch>=2.10,<3.0" "torchvision>=0.25,<1.0" "huggingface_hub>=1.31.0,<3.0"
 
 # Option B — Research-default FlowHMR + WiLoR-mini GPU stack (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini):
 # uv sync --extra gpu --no-install-package torch --no-install-package torchvision
@@ -339,11 +342,13 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # Don't have a rigged .blend yet? Generate an MIT-licensed procedural test rig first:
 # blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json --out test_rig.blend
 
-# Recommended SSOT export: animation-only .glb (0 meshes, pure DEF-* 60fps NLA clips).
+# Recommended SSOT export: animation-only .glb (0 meshes, pure DEF-* NLA clips at configured scene FPS, default 60fps).
 # Character geometry/materials stay owned by BYORig; pass --export-glb-dir instead if you need both files.
 # Add --strict-gate4 in CI to abort before overwriting .glb/.blend if any clip fails Gate-4.
 # (For a production 64-bone BYORig rig, pass its BYORig-emitted rig_profile.json or biped_byorig_staff.example.json.)
 # (Bundled polearm recipes use polearm:* strategies/modifiers via --plugin scripts/examples/polearm_combat_plugin.py.)
+#
+# Option B (FlowHMR + WiLoR from Steps 4–6 — `staff_light_thrust` is verified --strict-gate4 PASS on TestRig54):
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
@@ -355,6 +360,21 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   --save \
   --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_combat.glb
+
+# Option A (GEM-SOMA from Step 4, skipping Steps 5–6):
+# Note: GEM-SOMA example clips and FlowHMR Leap Slam are tuned for a full BYORig64 production rig and exceed
+# TestRig54's G2 wrist-bend threshold; omit --strict-gate4 when smoke-testing them on TestRig54, or swap in a
+# calibrated BYORig64 .blend + matching RigProfile.
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
+  --blend-in test_rig.blend \
+  --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
+  --plugin scripts/examples/polearm_combat_plugin.py \
+  --config configs/examples/thrust_leap_slam_gem_soma.json \
+  --action-filter staff_light_thrust_gemsoma \
+  --npz-override outputs/gem_soma/my_thrust_gem_soma_canonical_v3.npz \
+  --blend-out output_animated_gemsoma.blend \
+  --save \
+  --anims-out ./exported_glbs/anim_hero_combat_gemsoma.glb
 ```
 
 #### Step 7b (Optional) — Dual-Source FBX / Mixamo Retargeting (Base Locomotion & Routine Combat)
@@ -390,7 +410,7 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 | Pipeline / Layer | Sole Ownership (SSOT) | Recommended Output (`snake_case`) |
 |---|---|---|
 | **[BYORig](https://github.com/aigengame/BYORig)** | Character/creature meshes, PBR materials, `DEF-*` rig, weapons & props | `chr_<name>_base.glb`, `wpn_<name>.glb`, `--rig-profile` JSON |
-| **BYOMocap** (this repo) | Video → 3D motion recovery, FBX / Mixamo retargeting, Coupled Weapon-Hand IK, pure-skeleton 60fps clips | `anim_<name>_<set>.glb` (via `--anims-out`, `0` meshes) |
+| **BYOMocap** (this repo) | Video → 3D motion recovery, FBX / Mixamo retargeting, Coupled Weapon-Hand IK, skeleton-only clips (default 60 FPS) | `anim_<name>_<set>.glb` (via `--anims-out`, `0` meshes) |
 | **Game Engine (Godot 4)** | Scene composition, `BoneAttachment3D` weapon attachment, `AnimationPlayer` / `AnimationTree` | Imports `anim_*.glb` as standalone `AnimationLibrary` (`.res`) |
 
 ### Godot 4 `AnimationLibrary` Import Guidelines

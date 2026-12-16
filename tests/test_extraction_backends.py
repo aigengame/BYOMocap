@@ -5,8 +5,10 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import types
 
 import numpy as np
 import pytest
@@ -126,6 +128,11 @@ def test_fuse_body_hands_smpl22_fk_to_v3_and_v2_loader_fail_closed(tmp_path: Pat
         "mocap_framerate": np.array([30.0], dtype=np.float32),
     }
     m, yaw_diag = fbh.fuse_smpl_body_and_hands_to_v3(body_flat)
+    for invalid in (np.array([True]), np.array([24, 30]), "30"):
+        with pytest.raises(ValueError, match="fps"):
+            fbh.fuse_smpl_body_and_hands_to_v3({**body_flat, "mocap_framerate": invalid})
+        with pytest.raises(ValueError, match="fps"):
+            fbh.fuse_smpl_body_and_hands_to_v3(body_flat, {**body_flat, "fps": invalid})
     assert yaw_diag is None
     assert m.schema_version == mc.SCHEMA_VERSION
     assert m.backend == "flowhmr"
@@ -622,19 +629,30 @@ def test_gem_soma_runner_cli_and_fk_alignment_guard(tmp_path: Path) -> None:
     args_def = ap.parse_args(["--video", "clip.mp4"])
     assert args_def.camera_mode == "static"
     assert args_def.postprocess is True
-    args_raw = ap.parse_args(["--video", "clip.mp4", "--no-postprocess", "--camera-mode", "dynamic"])
-    assert args_raw.camera_mode == "dynamic"
+    args_raw = ap.parse_args(["--video", "clip.mp4", "--no-postprocess", "--camera-mode", "static"])
+    assert args_raw.camera_mode == "static"
     assert args_raw.postprocess is False
+    # P2-1: unsupported camera_mode='dynamic' fails closed (upstream gem-infer expects static|vipe|background|provided)
+    with pytest.raises(SystemExit):
+        ap.parse_args(["--video", "clip.mp4", "--camera-mode", "dynamic"])
 
-    # REV-7: GemSomaBackend forwards drive_root, remote, rclone_conf, and camera_mode=dynamic; native_fps == 30.0
+    # GemSomaBackend forwards drive_root, remote, rclone_conf, rejects dynamic, and exposes native_fps == 30.0
     gem = eb.create_default_registry().get("gem_soma", commercial_only=True)
     assert gem.capabilities.native_fps == 30.0
     assert eb.create_default_registry().get("flowhmr_wilor").capabilities.native_fps is None
-    cmds_dyn = gem.build_commands(
+    with pytest.raises(ValueError, match="camera_mode='static'"):
+        gem.build_commands(
+            eb.ExtractionRequest(
+                video_path=tmp_path / "v.mp4",
+                out_dir=tmp_path / "out",
+                camera_mode="dynamic",
+            )
+        )
+    cmds_stat = gem.build_commands(
         eb.ExtractionRequest(
             video_path=tmp_path / "v.mp4",
             out_dir=tmp_path / "out",
-            camera_mode="dynamic",
+            camera_mode="static",
             extra_options={
                 "drive_root": str(tmp_path / "drive"),
                 "remote": "gdrive:byomocap",
@@ -642,10 +660,10 @@ def test_gem_soma_runner_cli_and_fk_alignment_guard(tmp_path: Path) -> None:
             },
         )
     )
-    assert "--camera-mode" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--camera-mode") + 1] == "dynamic"
-    assert "--drive-root" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--drive-root") + 1] == str(tmp_path / "drive")
-    assert "--remote" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--remote") + 1] == "gdrive:byomocap"
-    assert "--rclone-conf" in cmds_dyn[0] and cmds_dyn[0][cmds_dyn[0].index("--rclone-conf") + 1] == str(tmp_path / ".rclone.conf")
+    assert "--camera-mode" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--camera-mode") + 1] == "static"
+    assert "--drive-root" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--drive-root") + 1] == str(tmp_path / "drive")
+    assert "--remote" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--remote") + 1] == "gdrive:byomocap"
+    assert "--rclone-conf" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--rclone-conf") + 1] == str(tmp_path / ".rclone.conf")
 
     # Verify run_extract.py emits non-blocking FPS advisory (without contradicting optical-flow ban),
     # supports --result-json & --no-postprocess, and warns when --postprocess is passed to flowhmr_wilor
@@ -823,4 +841,247 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
     assert "polearm:overhead_torso_align" in gem_recipes[1]["posture_modifiers"]
     for rec in gem_recipes:
         assert (REPO_ROOT / rec["npz"]).is_file()
+
+
+def test_cache_models_to_drive_preserves_unrelated_user_hf_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1-2: GEM-SOMA cache misses must only clean staging HF cache and never delete ~/.cache/huggingface/hub."""
+    from unittest import mock
+
+    colab_dir = REPO_ROOT / "scripts" / "colab"
+    if str(colab_dir) not in sys.path:
+        sys.path.insert(0, str(colab_dir))
+    import cache_models_to_drive as cmd_mod  # noqa: E402
+
+    fake_home = tmp_path / "home"
+    unrelated_file = fake_home / ".cache" / "huggingface" / "hub" / "unrelated-model" / "keep"
+    unrelated_file.parent.mkdir(parents=True, exist_ok=True)
+    unrelated_file.write_text("do-not-delete", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    monkeypatch.setattr(cmd_mod, "SPAN_SR_SPEC", ("http://stub/span", "01_models/span/span.safetensors", 16))
+    monkeypatch.setattr(cmd_mod, "YOLOX_MIN_BYTES", 16)
+    monkeypatch.setattr(cmd_mod, "GEM_WEIGHT_SPECS", (("gem_a.pt", 16), ("gem_b.pt", 16)))
+    monkeypatch.setattr(cmd_mod, "SOMA_ASSET_SPECS", (("soma_a.npz", 16), ("soma_b.npz", 16)))
+
+    drive_root = tmp_path / "drive"
+    stage_dir = tmp_path / "stage"
+    # Treat the entire staging root as borrowed, including names previously used for downloads.
+    for folder in ("hf_cache", "gem_soma_weights", "gem_soma_assets"):
+        sibling = stage_dir / folder / "other-task" / "keep"
+        sibling.parent.mkdir(parents=True, exist_ok=True)
+        sibling.write_bytes(b"keep")
+    (stage_dir / "gem_soma_drive_manifest.json").write_bytes(b"other run")
+
+    def staging_snapshot():
+        return {p.relative_to(stage_dir): p.read_bytes() if p.is_file() else None for p in stage_dir.rglob("*")}
+
+    before = staging_snapshot()
+
+    def _seed_drive(skip_rel: str) -> None:
+        if drive_root.exists():
+            shutil.rmtree(drive_root)
+        all_specs = [
+            (cmd_mod.SPAN_SR_SPEC[1], cmd_mod.SPAN_SR_SPEC[2]),
+            ("01_models/gem_soma/weights/yolox_humanart.onnx", cmd_mod.YOLOX_MIN_BYTES),
+            *[(f"01_models/gem_soma/weights/{fn}", mb) for fn, mb in cmd_mod.GEM_WEIGHT_SPECS],
+            *[(f"01_models/gem_soma/soma_v0.3.3/{fn}", mb) for fn, mb in cmd_mod.SOMA_ASSET_SPECS],
+        ]
+        for rel, min_b in all_specs:
+            if rel == skip_rel:
+                continue
+            dst = drive_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(b"x" * (min_b + 8))
+
+    used_cache_dirs: list[str] = []
+
+    def _fake_hf_download(repo_id: str, filename: str, *, local_dir: str, cache_dir: str | None = None, **kw) -> str:
+        assert cache_dir is not None, "hf_hub_download must receive dedicated staging cache_dir"
+        used_cache_dirs.append(cache_dir)
+        Path(cache_dir).mkdir(parents=True, exist_ok=True)
+        (Path(cache_dir) / "temp_blob").write_bytes(b"tmp")
+        out = Path(local_dir) / filename
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"x" * 32)
+        return str(out)
+
+    import importlib.machinery
+
+    fake_hf = types.ModuleType("huggingface_hub")
+    fake_hf.__spec__ = importlib.machinery.ModuleSpec("huggingface_hub", None)
+    fake_hf.hf_hub_download = _fake_hf_download
+    fake_hf.snapshot_download = lambda *a, **kw: None
+
+    # 0. All-hit cache run (zero downloads) must preserve both global HF cache AND shared staging files
+    _seed_drive(skip_rel="__NONE__")
+    fake_hf_fail = types.ModuleType("huggingface_hub")
+    fake_hf_fail.__spec__ = importlib.machinery.ModuleSpec("huggingface_hub", None)
+    fake_hf_fail.hf_hub_download = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("unexpected download on cache hit"))
+    fake_hf_fail.snapshot_download = fake_hf_fail.hf_hub_download
+    manifest = drive_root / "01_models/gem_soma/gem_soma_drive_manifest.json"
+    existing_tmp = manifest.with_suffix(".json.tmp")
+    existing_tmp.write_bytes(b"other upload")
+    argv = [
+        "--backend", "gem_soma",
+        "--drive-root", str(drive_root),
+        "--stage-dir", str(stage_dir),
+        "--hf-token-file", str(tmp_path / "no_token"),
+        "--rclone-conf", str(tmp_path / "no_rclone"),
+    ]
+    with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf_fail}):
+        cmd_mod.main(argv)
+    assert unrelated_file.is_file() and unrelated_file.read_text(encoding="utf-8") == "do-not-delete"
+    assert staging_snapshot() == before
+    assert manifest.is_file() and existing_tmp.read_bytes() == b"other upload"
+
+    with mock.patch.object(cmd_mod, "ensure_huggingface_hub", side_effect=RuntimeError("setup failed")):
+        with pytest.raises(RuntimeError, match="setup failed"):
+            cmd_mod.main(argv)
+    assert staging_snapshot() == before
+
+    # 1 & 2. Cache misses for GEM weight and SOMA asset use per-invocation temp cache dirs and leave sibling/global intact
+    for missing_rel in (
+        f"01_models/gem_soma/weights/{cmd_mod.GEM_WEIGHT_SPECS[0][0]}",
+        f"01_models/gem_soma/soma_v0.3.3/{cmd_mod.SOMA_ASSET_SPECS[0][0]}",
+    ):
+        _seed_drive(missing_rel)
+        with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf}):
+            cmd_mod.main(argv)
+        assert unrelated_file.is_file(), f"Unrelated HF cache file was deleted during {missing_rel} upload!"
+        assert unrelated_file.read_text(encoding="utf-8") == "do-not-delete"
+        assert staging_snapshot() == before
+        assert (drive_root / missing_rel).is_file()
+    assert len(used_cache_dirs) == 2
+    assert len(set(used_cache_dirs)) == 2, "Each invocation must use a distinct per-invocation cache dir"
+    assert all(str(stage_dir) in d for d in used_cache_dirs)
+
+    _seed_drive("01_models/gem_soma/weights/gem_a.pt")
+    with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf_fail}):
+        with pytest.raises(AssertionError, match="unexpected download"):
+            cmd_mod.main(argv)
+    assert staging_snapshot() == before
+
+
+def test_resolve_gem_infer_cmd_respects_symlinked_venv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P2-2: Symlinked venv python must resolve gem-infer from the venv scripts dir before PATH."""
+    colab_dir = REPO_ROOT / "scripts" / "colab"
+    if str(colab_dir) not in sys.path:
+        sys.path.insert(0, str(colab_dir))
+    import run_gem_soma_extract as gem_runner  # noqa: E402
+
+    base_bin = tmp_path / "base_python_bin"
+    venv_bin = tmp_path / "my_venv" / "bin"
+    other_path_bin = tmp_path / "other_path"
+    for d in (base_bin, venv_bin, other_path_bin):
+        d.mkdir(parents=True)
+
+    real_py = base_bin / "python3.12"
+    real_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    venv_py = venv_bin / "python"
+    try:
+        venv_py.symlink_to(real_py)
+    except OSError:
+        pytest.skip("Symlinks unsupported in this test environment")
+
+    exe_name = "gem-infer.exe" if os.name == "nt" else "gem-infer"
+    venv_gem = venv_bin / exe_name
+    path_gem = other_path_bin / exe_name
+    venv_gem.write_text("#!/bin/sh\necho venv\n", encoding="utf-8")
+    path_gem.write_text("#!/bin/sh\necho path\n", encoding="utf-8")
+    venv_gem.chmod(0o755)
+    path_gem.chmod(0o755)
+
+    monkeypatch.setattr(sys, "executable", str(venv_py))
+    monkeypatch.setattr(gem_runner.sysconfig, "get_path", lambda name: str(venv_bin) if name == "scripts" else "")
+    monkeypatch.setenv("PATH", str(other_path_bin))
+    resolved = gem_runner._resolve_gem_infer_cmd()
+    assert resolved == [str(venv_gem)]
+
+
+def test_motion_fps_survives_adaptation_and_wire_conversion(tmp_path: Path) -> None:
+    R, P = _make_synthetic_soma77_clip(6)
+    for fps in (True, np.bool_(True), "30", np.array([30, 60])):
+        with pytest.raises(ValueError, match="fps"):
+            mc.soma77_to_canonical_v3(R, P, fps=fps)
+
+    path = tmp_path / "clip.npz"
+    motion = mc.soma77_to_canonical_v3(R, P, fps=29.97)
+    for fps in (29.97, np.array([29.97])):
+        motion.fps = fps
+        mc.save_canonical_motion_v3(motion, path)
+        assert mc.load_canonical_motion(path).fps == pytest.approx(29.97)
+
+    # Reject overflow and underflow before touching the last valid output.
+    saved = path.read_bytes()
+    for fps in (1e-48, 1e40):
+        motion.fps = fps
+        with pytest.raises(ValueError, match="fps"):
+            mc.save_canonical_motion_v3(motion, path)
+        assert path.read_bytes() == saved
+
+
+def test_canonical_motion_rejects_bad_fps_and_reordered_canonical22(tmp_path: Path) -> None:
+    """S1: CanonicalMotion rejects non-scalar/boolean/string fps on read+write and enforces order for all built-in producers."""
+    R, P = _make_synthetic_soma77_clip(6)
+    m = mc.soma77_to_canonical_v3(R, P, fps=30.0)
+    good_npz = tmp_path / "good_v3.npz"
+    mc.save_canonical_motion_v3(m, good_npz)
+    base_data = dict(np.load(good_npz, allow_pickle=False))
+
+    # Writer rejects np.bool_(True) and string "30"
+    for bad_write_fps in (np.bool_(True), True, "30"):
+        m_bad = mc.soma77_to_canonical_v3(R, P, fps=30.0)
+        m_bad.fps = bad_write_fps  # type: ignore[assignment]
+        with pytest.raises(ValueError, match="fps"):
+            mc.save_canonical_motion_v3(m_bad, tmp_path / "bad_write.npz")
+
+    # Reader rejects multi-element [30, 60] and boolean [True] fps
+    for bad_fps in (np.array([30.0, 60.0], dtype=np.float64), np.array([True], dtype=bool)):
+        bad_p = tmp_path / f"bad_fps_{bad_fps.dtype}_{bad_fps.size}.npz"
+        payload = dict(base_data)
+        payload["fps"] = bad_fps
+        np.savez(bad_p, **payload)
+        with pytest.raises(ValueError, match="fps"):
+            mc.load_canonical_motion(bad_p)
+
+    # Reordered joint_names fails closed for ALL built-in source_skeleton identities (canonical22, smplh, somaskel77)
+    reordered = list(mc.CANONICAL_JOINT_NAMES)
+    reordered[1], reordered[2] = reordered[2], reordered[1]
+    for builtin_skel in ("canonical22", "smplh", "somaskel77"):
+        bad_order_p = tmp_path / f"bad_order_{builtin_skel}.npz"
+        payload_ord = dict(base_data)
+        payload_ord["source_skeleton"] = np.asarray(builtin_skel)
+        payload_ord["joint_names"] = np.asarray(reordered)
+        np.savez(bad_order_p, **payload_ord)
+        with pytest.raises(ValueError, match="canonical parent-before-child"):
+            mc.load_canonical_motion(bad_order_p)
+
+    # Actual shipped showcase NPZs also fail closed if spine.001/spine.002 are swapped in a temporary copy
+    for npz_name in (
+        "thrust_flowhmr_wilor_fullbody.npz",
+        "leap_slam_flowhmr_wilor_fullbody.npz",
+        "thrust_gem_soma_canonical_v3.npz",
+        "leap_slam_gem_soma_canonical_v3.npz",
+    ):
+        shipped = REPO_ROOT / "showcase" / "data" / npz_name
+        if not shipped.is_file():
+            continue
+        raw = dict(np.load(shipped, allow_pickle=False))
+        names = list(raw["joint_names"].tolist())
+        names[1], names[2] = names[2], names[1]
+        raw["joint_names"] = np.asarray(names)
+        corrupted = tmp_path / f"swapped_{npz_name}"
+        np.savez(corrupted, **raw)
+        with pytest.raises(ValueError, match="canonical parent-before-child"):
+            mc.load_canonical_motion(corrupted)
+
+    # Custom plugin skeleton with explicit source_skeleton not in BUILTIN_CANONICAL_SKELETONS remains name-indexed
+    custom_p = tmp_path / "custom_skel.npz"
+    payload_custom = dict(base_data)
+    payload_custom["joint_names"] = np.asarray(reordered)
+    payload_custom["source_skeleton"] = np.asarray("custom_plugin_skel")
+    np.savez(custom_p, **payload_custom)
+    loaded_custom = mc.load_canonical_motion(custom_p)
+    assert loaded_custom.joint_names[1] == "spine.002"
 

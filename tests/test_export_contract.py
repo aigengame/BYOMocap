@@ -254,6 +254,8 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
     fake_mathutils = _make_fake_mathutils()
 
     fake_ik = types.ModuleType("ik_core")
+    fake_ik.EPS_NORM = 1e-8
+    fake_ik.configure_scene_fps = lambda sc, fps: (setattr(sc.render, "fps", max(1, int(round(fps)))) or setattr(sc.render, "fps_base", 1.0) or float(fps))
     fake_ik.load_rig_profile = lambda p: cs.RigProfile(character_mesh_prefix="Hero_")
     fake_ik.resolve_armature = lambda p: arm
     grip_measured: list[str] = []
@@ -359,6 +361,8 @@ def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(
     fake_mathutils = _make_fake_mathutils()
 
     fake_ik = types.ModuleType("ik_core")
+    fake_ik.EPS_NORM = 1e-8
+    fake_ik.configure_scene_fps = lambda sc, fps: (setattr(sc.render, "fps", max(1, int(round(fps)))) or setattr(sc.render, "fps_base", 1.0) or float(fps))
     fake_ik.load_rig_profile = lambda p: cs.RigProfile(name="hero", character_mesh_prefix="Hero_")
     fake_ik.resolve_armature = lambda p: arm
     fake_ik.measure_rest_sole_offsets = lambda a, f, **kw: {}
@@ -603,6 +607,8 @@ def test_retarget_cli_render_mode_and_quality_flags(tmp_path: Path) -> None:
     fake_mathutils = _make_fake_mathutils()
 
     fake_ik = types.ModuleType("ik_core")
+    fake_ik.EPS_NORM = 1e-8
+    fake_ik.configure_scene_fps = lambda sc, fps: (setattr(sc.render, "fps", max(1, int(round(fps)))) or setattr(sc.render, "fps_base", 1.0) or float(fps))
     fake_ik.load_rig_profile = lambda p: cs.RigProfile(character_mesh_prefix="Hero_")
     fake_ik.resolve_armature = lambda p: arm
     fake_ik.measure_curled_grip_data = lambda a, s, **kw: {}
@@ -690,6 +696,82 @@ def test_retarget_cli_render_mode_and_quality_flags(tmp_path: Path) -> None:
                 mod.main()
             assert calls_4v == []
             assert len(calls_sc) == 1 and calls_sc[0]["tile_width"] == 128 and calls_sc[0]["samples"] == 1
+
+
+def test_configure_scene_fps_fractional_and_fbx_mixed_fps_guard(tmp_path: Path) -> None:
+    fake_bpy = _make_fake_bpy([], [], [], [])
+    fake_mathutils = _make_fake_mathutils()
+    ik_path = REPO_ROOT / "scripts" / "local" / "ik_core.py"
+    spec = importlib.util.spec_from_file_location("ik_core_fps_test_mod", ik_path)
+    assert spec and spec.loader
+    ik_mod = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils}):
+        spec.loader.exec_module(ik_mod)
+        sc = types.SimpleNamespace(render=types.SimpleNamespace(fps=24, fps_base=1.0))
+
+        # Positive whole-number FPS sets exact integer fps with fps_base == 1.0
+        for rate in (1, 24, 30.0, 60.0, 32767):
+            eff = ik_mod.configure_scene_fps(sc, rate)
+            assert sc.render.fps == int(rate)
+            assert sc.render.fps_base == pytest.approx(1.0)
+            assert eff == pytest.approx(float(rate))
+
+        # Fractional rates (23.5, 29.97) and invalid rates fail closed before export
+        for bad_fps in (23.5, 29.97, 23.9999999, 32768, 40000, 0.0, -24.0, float("nan"), float("inf"), True):
+            with pytest.raises(ValueError, match="fps"):
+                ik_mod.configure_scene_fps(sc, bad_fps)
+            with pytest.raises(ValueError, match="default_fps_out"):
+                cs.HumanoidSolverPolicy(default_fps_out=bad_fps)
+
+        # Never report success if Blender stores a different scene rate.
+        class ClampedRender:
+            fps = property(lambda self: 24, lambda self, value: None)
+
+        with pytest.raises(ValueError, match="fps"):
+            ik_mod.configure_scene_fps(types.SimpleNamespace(render=ClampedRender()), 60)
+
+        # Mixed fps_out in one FBX batch fails closed in BOTH validate_config.py and retarget_fbx.py
+        import retarget_fbx as rfbx
+        import validate_config as vcfg
+
+        cfg = tmp_path / "fbx_mixed_fps.json"
+        cfg.write_text(
+            json.dumps(
+                [
+                    {"action": "clip_a", "fbx": str(tmp_path / "a.fbx"), "fps_out": 24.0},
+                    {"action": "clip_b", "fbx": str(tmp_path / "b.fbx"), "fps_out": 60.0},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="same fps_out"):
+            vcfg.validate_configs(recipes=[str(cfg)], solver="fbx")
+
+        # Fractional fps_out in policy or FBX recipe also fails closed in validate_config.py
+        cfg_frac = tmp_path / "fbx_frac_fps.json"
+        cfg_frac.write_text(
+            json.dumps([{"action": "clip_a", "fbx": str(tmp_path / "a.fbx"), "fps_out": 23.5}]),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="whole-number"):
+            vcfg.validate_configs(recipes=[str(cfg_frac)], solver="fbx")
+
+        prof = tmp_path / "prof.json"
+        prof.write_text(json.dumps({"name": "hero"}), encoding="utf-8")
+        argv = [
+            "blender", "--",
+            "--blend-in", str(tmp_path / "rig.blend"),
+            "--rig-profile", str(prof),
+            "--config", str(cfg),
+        ]
+        with (
+            mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": ik_mod}),
+            mock.patch.object(rfbx, "_import_blender_deps", return_value=(fake_bpy, None, None, None, None, ik_mod)),
+            mock.patch.object(sys, "argv", argv),
+            pytest.raises(SystemExit) as exc,
+        ):
+            rfbx.main()
+        assert exc.value.code == 2
 
 
 def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:

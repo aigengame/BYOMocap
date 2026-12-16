@@ -240,6 +240,27 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 m_cli.assert_not_called()
                 self.assertTrue(sentinel_sc.is_file())
 
+                # P2-3: AUTO_TEST_RIG regenerates even when an old auto-rig file exists or rig_profile changes
+                stale_rig = od / "byomocap_auto_test_rig.blend"
+                stale_rig.write_bytes(b"OLD_TPOSE_RIG")
+                m_cli.reset_mock()
+                node.run_retarget(
+                    fullbody_npz="/tmp/demo_fullbody.npz",
+                    rig_profile="configs/examples/rig_profiles/biped_byorig_staff.example.json",
+                    action_config="configs/examples/thrust_leap_slam.json",
+                    action_filter="staff_light_thrust",
+                    tag="demo",
+                    out_dir=str(od),
+                    blend_in="AUTO_TEST_RIG",
+                    blender_exe="/usr/bin/blender",
+                )
+                self.assertEqual(m_cli.call_count, 2)
+                cmd_regen = m_cli.call_args_list[0][0][0]
+                self.assertTrue(any(x.endswith("generate_test_rig.py") for x in cmd_regen))
+                self.assertTrue(
+                    cmd_regen[cmd_regen.index("--rig-profile") + 1].endswith("biped_byorig_staff.example.json")
+                )
+
                 # P0-1: plugin_path forwards one or multiple --plugin flags resolved against REPO_ROOT
                 m_cli.reset_mock()
                 extra_plugin = (od / "extra_plugin.py").resolve()

@@ -83,6 +83,32 @@ def _parse_glb_json(glb_path: Path) -> dict:
     return json.loads(raw[20 : 20 + chunk_len].decode("utf-8"))
 
 
+def _read_glb_anim_time_span(glb_path: Path, anim_name: str) -> tuple[int, float]:
+    """Return `(keyframe_count, last_time - first_time)` from the binary float32 time accessor in a GLB."""
+    raw = glb_path.read_bytes()
+    json_len, _ = struct.unpack_from("<I4s", raw, 12)
+    gltf = json.loads(raw[20 : 20 + json_len].decode("utf-8"))
+    bin_off = 20 + json_len
+    bin_len, bin_type = struct.unpack_from("<I4s", raw, bin_off)
+    assert bin_type == b"BIN\x00", f"Expected BIN chunk, got {bin_type!r}"
+    bin_blob = raw[bin_off + 8 : bin_off + 8 + bin_len]
+
+    anim = next(a for a in gltf["animations"] if a.get("name") == anim_name)
+    best_count = 0
+    best_span = 0.0
+    for smp in anim["samplers"]:
+        acc = gltf["accessors"][smp["input"]]
+        cnt = int(acc["count"])
+        if cnt < best_count:
+            continue
+        bv = gltf["bufferViews"][acc["bufferView"]]
+        offset = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        times = struct.unpack_from(f"<{cnt}f", bin_blob, offset)
+        best_count = cnt
+        best_span = float(times[-1] - times[0])
+    return best_count, best_span
+
+
 def _assert_anims_only_glb(glb_path: Path, expected_anims: set[str]) -> None:
     assert glb_path.is_file(), f"Missing exported GLB: {glb_path}"
     gltf = _parse_glb_json(glb_path)
@@ -583,6 +609,11 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
     }
     _assert_anims_only_glb(fbx_glb, set(expected_fbx_actions.keys()))
     for act, exp_f in expected_fbx_actions.items():
+        fbx_k_cnt, fbx_k_span = _read_glb_anim_time_span(fbx_glb, act)
+        assert fbx_k_cnt == exp_f, f"{act}: expected {exp_f} keys, got {fbx_k_cnt}"
+        assert fbx_k_span == pytest.approx((exp_f - 1) / 60.0, abs=1e-4), (
+            f"{act}: GLB time span {fbx_k_span} != {(exp_f - 1) / 60.0}"
+        )
         rep_p = eval_fbx / f"ci_fbx_{act}_report.json"
         assert rep_p.is_file(), f"Missing FBX telemetry report: {rep_p}"
         rep = json.loads(rep_p.read_text(encoding="utf-8"))
@@ -1171,6 +1202,7 @@ t_w2c = -(R_w2c @ C_yup)
 
 cases = [
     (1920, 1080, 1400.0, 1100.0, 1100.0, 400.0, 480),
+    (1920, 1080, 1100.0, 1400.0, 1100.0, 400.0, 480),
     (1080, 1920, 1300.0, 1250.0, 520.0, 990.0, 480),
 ]
 for W, H, fx, fy, cx, cy, tw in cases:
@@ -1195,8 +1227,12 @@ for W, H, fx, fy, cx, cy, tw in cases:
     ))
     scene.render.resolution_x = tw
     scene.render.resolution_y = th
-    scene.render.pixel_aspect_x = 1.0
-    scene.render.pixel_aspect_y = tile_pa_y
+    if tile_pa_y >= 1.0:
+        scene.render.pixel_aspect_x = 1.0
+        scene.render.pixel_aspect_y = tile_pa_y
+    else:
+        scene.render.pixel_aspect_x = 1.0 / tile_pa_y
+        scene.render.pixel_aspect_y = 1.0
     bpy.context.view_layer.update()
 
     yaw_rad = math.radians(-55.0)
@@ -1415,6 +1451,287 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
     )
     assert not (val_nocam / "sc_no_cam_ci_sc_thrust_manifest.json").exists()
     assert not (val_nocam / "sc_no_cam_ci_sc_thrust_SourceCam_manifest.json").exists()
+
+    # 9c. P1-3 & P2-4: SourceCam review must preserve pre-existing G4_SourceCam + UserCamData,
+    #     unrelated hidden mesh visibility, and handle 50% scene render scale on success, exception, and save/reopen.
+    sc_preserve_blend = tmp_path / "sourcecam_preserve_copy.blend"
+    shutil.copy2(sc_blend, sc_preserve_blend)
+    sc_preserve_out = tmp_path / "val_sc_preserve"
+    sc_preserve_script = tmp_path / "test_sc_preserve.py"
+    sc_preserve_script.write_text(
+        f"""
+import sys
+import bpy
+
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+import validate_motion as vm
+
+scene = bpy.context.scene
+profile = base.load_rig_profile({str(canonical_profile)!r})
+arm = base.resolve_armature(profile)
+
+# Add an unrelated hidden mesh and a pre-existing camera named G4_SourceCam with UserCamData
+bpy.ops.mesh.primitive_cube_add(location=(5.0, 5.0, 0.5))
+unrelated = bpy.context.active_object
+unrelated.name = "UserHiddenProp"
+unrelated.hide_viewport = True
+unrelated.hide_render = True
+
+user_cam_data = bpy.data.cameras.new("UserCamData")
+user_cam_obj = bpy.data.objects.new("G4_SourceCam", user_cam_data)
+scene.collection.objects.link(user_cam_obj)
+shot = bpy.data.objects.new("Shot", bpy.data.cameras.new("ShotData"))
+scene.collection.objects.link(shot)
+marker = scene.timeline_markers.new("Shot change", frame=1)
+marker.camera = shot
+scene.frame_set(5, subframe=0.5)
+scene.camera = user_cam_obj
+scene.render.resolution_percentage = 50
+scene.render.image_settings.file_format = "OPEN_EXR"
+scene.render.image_settings.color_depth = "32"
+original_scenes = set(bpy.data.scenes)
+original_action = arm.animation_data.action
+original_nla = arm.animation_data.use_nla
+
+def assert_restored():
+    assert bpy.context.scene == scene and set(bpy.data.scenes) == original_scenes
+    assert scene.camera == user_cam_obj and marker.camera == shot
+    assert (scene.frame_current, scene.frame_subframe) == (5, 0.5)
+    assert scene.render.image_settings.file_format == "OPEN_EXR"
+    assert scene.render.image_settings.color_depth == "32"
+    assert arm.animation_data.action == original_action and arm.animation_data.use_nla == original_nla
+
+render_cameras = []
+def capture_camera(render_scene, *args):
+    if render_scene.camera:
+        render_cameras.append(render_scene.camera.data.name)
+bpy.app.handlers.render_pre.append(capture_camera)
+
+# 1. Success path at 50% input render scale
+man = vm.render_sourcecam_comparison_sheet(
+    arm,
+    "ci_sc_thrust",
+    [1],
+    {str(sc_preserve_out)!r},
+    "pres",
+    motion_npz={str(cam_npz)!r},
+    source_video={str(thrust_video)!r},
+    profile=profile,
+    tile_width=128,
+    samples=1,
+)
+assert man is not None
+assert render_cameras == ["G4_SourceCam"], render_cameras
+assert_restored()
+render_cameras.clear()
+vm.render_4view_contact_sheet(
+    arm, "ci_sc_thrust", [1], {str(sc_preserve_out)!r}, "pres4v", profile=profile, tile_res=128, samples=1,
+)
+bpy.app.handlers.render_pre.remove(capture_camera)
+assert render_cameras == ["G4_Cam"] * 4, render_cameras
+assert_restored()
+assert man["resolution"] == [128, 72], man["resolution"]
+assert "side_by_side" in man["sheets"] and "overlay" in man["sheets"]
+im_sbs = bpy.data.images.load(man["sheets"]["side_by_side"], check_existing=False)
+assert list(im_sbs.size) == [128, 144], f"50% scale corrupted side_by_side size: {{list(im_sbs.size)}}"
+assert unrelated.hide_viewport is True and unrelated.hide_render is True
+assert "G4_SourceCam" in bpy.data.objects and bpy.data.objects["G4_SourceCam"].data == user_cam_data
+assert "UserCamData" in bpy.data.cameras
+assert scene.camera == user_cam_obj
+assert scene.render.resolution_percentage == 50
+
+# 2. Exception path inside render_sourcecam_comparison_sheet must also restore all scene state
+orig_load = vm._load_rgba_image_blender
+def _boom(_p):
+    raise RuntimeError("injected_render_failure")
+vm._load_rgba_image_blender = _boom
+try:
+    failed = False
+    try:
+        vm.render_sourcecam_comparison_sheet(
+            arm,
+            "ci_sc_thrust",
+            [1],
+            {str(sc_preserve_out)!r},
+            "pres_err",
+            motion_npz={str(cam_npz)!r},
+            source_video={str(thrust_video)!r},
+            profile=profile,
+            tile_width=128,
+            samples=1,
+        )
+    except RuntimeError as exc:
+        assert "injected_render_failure" in str(exc)
+        failed = True
+    assert failed, "Expected injected RuntimeError"
+finally:
+    vm._load_rgba_image_blender = orig_load
+
+assert_restored()
+assert unrelated.hide_viewport is True and unrelated.hide_render is True
+assert "G4_SourceCam" in bpy.data.objects and bpy.data.objects["G4_SourceCam"].data == user_cam_data
+assert "UserCamData" in bpy.data.cameras
+assert scene.render.resolution_percentage == 50
+
+# 2b. N2: _collect_target_meshes must match footwear_meshes values (not L/R keys) and weapon_mesh_name
+import contract_schemas as cs
+n2_profile = cs.RigProfile(
+    character_mesh_prefix="Body_",
+    footwear_meshes={{"L": "BootL", "R": "BootR"}},
+    weapon_mesh_name="NamedProp",
+)
+n2_created = []
+for mname in ("Body_Test", "BootL", "BootR", "NamedProp", "L", "R", "BootL ", "NamedProp "):
+    md = bpy.data.meshes.new(mname + "_Mesh")
+    mo = bpy.data.objects.new(mname, md)
+    scene.collection.objects.link(mo)
+    mo.hide_viewport = True
+    mo.hide_render = True
+    n2_created.append((mo, md))
+try:
+    selected_names = {{o.name for o in vm._collect_target_meshes(arm, n2_profile)}}
+    assert {{"Body_Test", "BootL", "BootR", "NamedProp"}} <= selected_names, selected_names
+    assert "L" not in selected_names and "R" not in selected_names, selected_names
+    exact = cs.RigProfile(footwear_meshes={{"L": "BootL "}}, weapon_mesh_name="NamedProp ", character_mesh_prefix="")
+    selected = {{o.name for o in vm._collect_target_meshes(arm, exact)}}
+    assert selected & {{o.name for o, _ in n2_created}} == {{"BootL ", "NamedProp "}}, selected
+finally:
+    for mo, md in n2_created:
+        bpy.data.objects.remove(mo, do_unlink=True)
+        bpy.data.meshes.remove(md)
+
+# 2c. P2-4: Early setup failure (out_dir is an existing regular file) must not mutate render scale or target visibility
+blocking_file = {str(tmp_path / "out_dir_blocker.txt")!r}
+with open(blocking_file, "w", encoding="utf-8") as bf:
+    bf.write("not-a-dir")
+target_meshes = vm._collect_target_meshes(arm, profile)
+assert target_meshes
+saved_target_flags = [(o, o.hide_viewport, o.hide_render) for o in target_meshes]
+for o, _, _ in saved_target_flags:
+    o.hide_viewport = True
+    o.hide_render = True
+try:
+    got_fex = False
+    try:
+        vm.render_4view_contact_sheet(arm, "ci_sc_thrust", [1], blocking_file, "fail4v", profile=profile, tile_res=128, samples=1)
+    except FileExistsError:
+        got_fex = True
+    assert got_fex, "Expected FileExistsError when out_dir is a regular file"
+    assert scene.render.resolution_percentage == 50
+    for o, _, _ in saved_target_flags:
+        assert o.hide_viewport is True and o.hide_render is True
+finally:
+    for o, hv, hr in saved_target_flags:
+        o.hide_viewport = hv
+        o.hide_render = hr
+
+# 3. Save and reopen round trip confirms no leaked datablocks or mutated visibility
+bpy.ops.wm.save_as_mainfile(filepath={str(sc_preserve_blend)!r})
+bpy.ops.wm.open_mainfile(filepath={str(sc_preserve_blend)!r})
+assert bpy.data.objects["UserHiddenProp"].hide_viewport is True
+assert bpy.data.objects["UserHiddenProp"].hide_render is True
+assert "G4_SourceCam" in bpy.data.objects and bpy.data.objects["G4_SourceCam"].data.name == "UserCamData"
+assert len([c for c in bpy.data.cameras if c.name.startswith("G4_SourceCam")]) == 0
+assert bpy.context.scene.render.resolution_percentage == 50
+assert bpy.context.scene.render.image_settings.color_depth == "32"
+assert bpy.context.scene.timeline_markers["Shot change"].camera.name == "Shot"
+print("SOURCECAM_PRESERVE_AND_SCALE50_OK=1")
+""",
+        encoding="utf-8",
+    )
+    pres_proc = _run_blender(blender_bin, [str(sc_preserve_blend), "--python", str(sc_preserve_script)])
+    assert "SOURCECAM_PRESERVE_AND_SCALE50_OK=1" in pres_proc.stdout
+
+    # 9d. P1-3 CLI default --render --save (--render-mode all) must preserve ALL user cameras, lights, G4_Marker,
+    #     active camera, hidden unrelated mesh, and 50% render scale without leaving temporary G4_Floor/Cam/Key behind.
+    cli_user_in = tmp_path / "cli_user_scene_in.blend"
+    cli_user_out = tmp_path / "cli_user_scene_out.blend"
+    shutil.copy2(test_rig, cli_user_in)
+    seed_user_scene = tmp_path / "seed_user_scene.py"
+    seed_user_scene.write_text(
+        f"""
+import bpy
+scene = bpy.context.scene
+cam1_d = bpy.data.cameras.new("UserCam1Data")
+cam1 = bpy.data.objects.new("G4_SourceCam", cam1_d)
+scene.collection.objects.link(cam1)
+cam2_d = bpy.data.cameras.new("OtherCamData")
+cam2 = bpy.data.objects.new("OtherCam", cam2_d)
+scene.collection.objects.link(cam2)
+scene.camera = cam2
+lt_d = bpy.data.lights.new("UserLightData", type="POINT")
+lt = bpy.data.objects.new("UserLight", lt_d)
+scene.collection.objects.link(lt)
+mk = bpy.data.objects.new("G4_Marker", None)
+scene.collection.objects.link(mk)
+bpy.ops.mesh.primitive_cube_add(location=(6.0, 6.0, 0.5))
+uh = bpy.context.active_object
+uh.name = "UserHiddenProp"
+uh.hide_viewport = True
+uh.hide_render = True
+scene.render.resolution_percentage = 50
+scene.render.image_settings.file_format = "OPEN_EXR"
+scene.render.image_settings.color_depth = "32"
+bpy.ops.wm.save_as_mainfile(filepath={str(cli_user_in)!r})
+""",
+        encoding="utf-8",
+    )
+    _run_blender(blender_bin, [str(cli_user_in), "--python", str(seed_user_scene)])
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--config",
+            str(sc_cfg),
+            "--blend-in",
+            str(cli_user_in),
+            "--blend-out",
+            str(cli_user_out),
+            "--rig-profile",
+            str(canonical_profile),
+            "--contract-pack",
+            str(COMBAT_GATE4_PACK),
+            "--plugin",
+            str(POLEARM_PLUGIN),
+            "--render",
+            "--save",
+            "--tile-res",
+            "128",
+            "--render-samples",
+            "1",
+            "--source-video",
+            str(thrust_video),
+            "--eval-dir",
+            str(tmp_path / "eval_cli_default_all"),
+            "--tag",
+            "cli_all",
+        ],
+    )
+    check_user_scene = tmp_path / "check_user_scene.py"
+    check_user_scene.write_text(
+        """
+import bpy
+scene = bpy.context.scene
+for keep in ("G4_SourceCam", "OtherCam", "UserLight", "G4_Marker", "UserHiddenProp"):
+    assert keep in bpy.data.objects, f"User object deleted by default --render --save: {keep}"
+assert scene.camera is not None and scene.camera.name == "OtherCam", f"Active camera mutated: {scene.camera}"
+assert bpy.data.objects["UserHiddenProp"].hide_viewport is True
+assert bpy.data.objects["UserHiddenProp"].hide_render is True
+assert scene.render.resolution_percentage == 50
+assert scene.render.image_settings.file_format == "OPEN_EXR"
+assert scene.render.image_settings.color_depth == "32"
+for leaked in ("G4_Floor", "G4_Cam", "G4_Key", "G4_Fill", "G4_Rim", "G4_SC_Key"):
+    assert leaked not in bpy.data.objects, f"Temporary QA object leaked into saved .blend: {leaked}"
+assert not any(w.name.startswith("G4_World") for w in bpy.data.worlds)
+print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
+""",
+        encoding="utf-8",
+    )
+    cproc = _run_blender(blender_bin, [str(cli_user_out), "--python", str(check_user_scene)])
+    assert "CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1" in cproc.stdout
 
     # 10. Native Foot-Contact-Guided Grounding (Issue #36 Slice 4):
     #     - On real GEM-SOMA Leap Slam (which shows ~-4.9 cm baseline floor penetration on this 54-bone
@@ -3374,5 +3691,152 @@ def register(registry: strat.StrategyRegistry) -> None:
     )
     assert bad_hook_proc.returncode != 0
     assert "test:bad_sep" in (bad_hook_proc.stdout + bad_hook_proc.stderr)
+
+
+def test_documented_strict_flowhmr_thrust_export_and_foot_contact_continuity(tmp_path: Path) -> None:
+    """P1-1 & P1-4: Verify documented README Step 7 strict FlowHMR Thrust GLB export AND asymmetric foot contact C1 continuity."""
+    blender_bin = _resolve_blender()
+    test_rig = tmp_path / "test_rig_strict.blend"
+    rig_profile = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--rig-profile",
+            str(rig_profile),
+            "--out",
+            str(test_rig),
+        ],
+    )
+
+    # P1-1: Documented README Step 7 strict FlowHMR Thrust export (full 38 frames) must exit 0 and emit a valid GLB
+    eval_dir = tmp_path / "strict_thrust_eval"
+    out_glb = tmp_path / "anim_strict_thrust.glb"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile),
+            "--plugin",
+            str(POLEARM_PLUGIN),
+            "--config",
+            str(REPO_ROOT / "configs" / "examples" / "thrust_leap_slam.json"),
+            "--action-filter",
+            "staff_light_thrust",
+            "--npz-override",
+            str(REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"),
+            "--eval-dir",
+            str(eval_dir),
+            "--strict-gate4",
+            "--anims-out",
+            str(out_glb),
+        ],
+    )
+    sc_files = list(eval_dir.glob("*staff_light_thrust_scorecard.json"))
+    assert len(sc_files) == 1, f"Expected thrust scorecard in {eval_dir}"
+    sc = json.loads(sc_files[0].read_text(encoding="utf-8"))
+    assert sc["OVERALL_HARD_PASS"] is True, f"Documented strict FlowHMR Thrust failed Gate-4: {sc}"
+    assert sc["G2_biomechanics"]["max_wb_L_deg"] <= 32.0
+    assert sc["G2_biomechanics"]["max_wb_R_deg"] <= 32.0
+    _assert_anims_only_glb(out_glb, {"staff_light_thrust"})
+    # P2-7: Verify exact binary GLB animation duration matches (38 - 1) / 60.0 = 0.616667 s
+    k_cnt, k_span = _read_glb_anim_time_span(out_glb, "staff_light_thrust")
+    assert k_cnt == 38
+    assert k_span == pytest.approx(37.0 / 60.0, abs=1e-4)
+
+    # Also verify non-default integer FPS (30 FPS via --policy) produces exact binary GLB span (37 / 30.0 s)
+    pol_30 = tmp_path / "policy_30fps.json"
+    pol_30.write_text(json.dumps({"solver": {"default_fps_out": 30}}), encoding="utf-8")
+    out_glb_30 = tmp_path / "anim_strict_thrust_30fps.glb"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            "--",
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile),
+            "--policy",
+            str(pol_30),
+            "--plugin",
+            str(POLEARM_PLUGIN),
+            "--config",
+            str(REPO_ROOT / "configs" / "examples" / "thrust_leap_slam.json"),
+            "--action-filter",
+            "staff_light_thrust",
+            "--npz-override",
+            str(REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"),
+            "--eval-dir",
+            str(tmp_path / "strict_thrust_eval_30"),
+            "--anims-out",
+            str(out_glb_30),
+        ],
+    )
+    k_cnt_30, k_span_30 = _read_glb_anim_time_span(out_glb_30, "staff_light_thrust")
+    assert k_cnt_30 == 38
+    assert k_span_30 == pytest.approx(37.0 / 30.0, abs=1e-4)
+
+    # P1-4: Sweeping opposite foot weight across (0.0, 0.001, 0.1, 1.0) on BOTH sides must keep planted foot at floor_z
+    foot_sweep_script = tmp_path / "probe_foot_continuity.py"
+    foot_sweep_script.write_text(
+        f"""
+import math, sys
+import bpy
+from mathutils import Euler, Vector
+
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+import motion_contract as mc
+
+profile = base.load_rig_profile({str(rig_profile)!r})
+arm = base.resolve_armature(profile)
+sole_offsets = base.measure_rest_sole_offsets(arm, profile.footwear_meshes, def_bones=profile.def_bones)
+mw = arm.matrix_world
+pb_h = arm.pose.bones["CTRL-hips"]
+
+def _reset_pose():
+    for pb in arm.pose.bones:
+        pb.location = (0.0, 0.0, 0.0)
+        pb.rotation_mode = "XYZ"
+        pb.rotation_euler = (0.0, 0.0, 0.0)
+        pb.scale = (1.0, 1.0, 1.0)
+    bpy.context.view_layer.update()
+
+rest_hp = (mw @ pb_h.head).copy()
+rest_hR = (mw @ pb_h.matrix).to_3x3().copy()
+
+for planted_side, tilt_sign in (("L", 1.0), ("R", -1.0)):
+    heights_cm = []
+    for w_opp in (0.0, 0.001, 0.1, 1.0):
+        _reset_pose()
+        tilt_R = Euler((0.0, math.radians(12.0 * tilt_sign), 0.0), "XYZ").to_matrix()
+        base.set_pose_bone_world_transform(arm, pb_h, rest_hp + Vector((0.0, 0.0, 0.015)), tilt_R @ rest_hR)
+        bpy.context.view_layer.update()
+        s_l = (mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_offsets["L"]
+        s_r = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_offsets["R"]
+        raw_w_l, raw_w_r = (1.0, w_opp) if planted_side == "L" else (w_opp, 1.0)
+        w_l, w_r = mc.gate_foot_contact_by_height(raw_w_l, raw_w_r, s_l, s_r, floor_z=0.002)
+        base.ground_feet_weighted_2bone_ik(arm, sole_offsets, w_l, w_r, floor_z=0.002)
+        planted_z = (mw @ arm.pose.bones[f"DEF-foot.{{planted_side}}"].head).z - sole_offsets[planted_side]
+        heights_cm.append(planted_z * 100.0)
+    assert max(heights_cm) - min(heights_cm) < 0.25, f"{{planted_side}} planted foot jumped: {{heights_cm}}"
+    for h in heights_cm:
+        assert abs(h - 0.20) < 0.25, f"{{planted_side}} planted sole drifted from 0.20 cm: {{heights_cm}}"
+print("FOOT_CONTACT_C1_SWEEP_OK=1")
+""",
+        encoding="utf-8",
+    )
+    fproc = _run_blender(blender_bin, [str(test_rig), "--python", str(foot_sweep_script)])
+    assert "FOOT_CONTACT_C1_SWEEP_OK=1" in fproc.stdout
+
 
 

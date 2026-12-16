@@ -170,7 +170,7 @@ def fuse_smpl_body_and_hands_to_v3(
     fps_key_fh = "fps" if "fps" in body_data else ("mocap_framerate" if "mocap_framerate" in body_data else None)
     if fps_key_fh is None:
         raise ValueError("Body SMPL-H NPZ is missing both `fps` and `mocap_framerate`.")
-    fh_fps = float(np.asarray(body_data[fps_key_fh]).ravel()[0])
+    fh_fps = mc.parse_motion_fps(body_data[fps_key_fh], context="body NPZ")
 
     go_raw = unwrap_axis_angle(np.asarray(body_data["global_orient"], dtype=np.float64))
     bp_raw = _normalize_smpl_body_pose(body_data["body_pose"])
@@ -194,7 +194,7 @@ def fuse_smpl_body_and_hands_to_v3(
             raise ValueError("Hands NPZ must contain `global_orient` for world-yaw alignment.")
         T_out = int(len(hands_data["global_orient"]))
         fps_key = "fps" if "fps" in hands_data else ("mocap_framerate" if "mocap_framerate" in hands_data else None)
-        fps_out = float(np.asarray(hands_data[fps_key]).ravel()[0]) if fps_key else fh_fps
+        fps_out = mc.parse_motion_fps(hands_data[fps_key], context="hands NPZ") if fps_key else fh_fps
     else:
         T_out = int(len(go_raw))
         fps_out = fh_fps
