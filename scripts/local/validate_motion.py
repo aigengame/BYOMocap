@@ -20,6 +20,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, contextmanager
 import json
 import math
 import os
@@ -388,15 +389,13 @@ def resolve_qa_render_quality(tile_res: int, samples: int) -> tuple[int, int]:
 
 def _collect_target_meshes(arm, profile: cs.RigProfile) -> list:
     """Return only scene mesh objects belonging to the evaluated character rig or its weapon."""
-    prefix = (profile.character_mesh_prefix or "").strip()
-    footwear_names = {
-        v.strip()
-        for v in (profile.footwear_meshes.values() if isinstance(profile.footwear_meshes, dict) or hasattr(profile.footwear_meshes, "values") else ())
-        if isinstance(v, str) and v.strip()
-    }
-    weapon_mesh = (profile.weapon_mesh_name or "").strip()
+    # Blender identifiers are exact, including leading and trailing spaces.
+    prefix = profile.character_mesh_prefix
+    named = {name for name in (profile.footwear_meshes or {}).values() if name.strip()}
+    if profile.weapon_mesh_name.strip():
+        named.add(profile.weapon_mesh_name)
     targets: list = []
-    for o in bpy.data.objects:
+    for o in bpy.context.scene.objects:
         if o.type != "MESH":
             continue
         cur = o.parent
@@ -410,14 +409,62 @@ def _collect_target_meshes(arm, profile: cs.RigProfile) -> list:
             getattr(m, "type", None) == "ARMATURE" and getattr(m, "object", None) == arm
             for m in getattr(o, "modifiers", ())
         )
-        is_named = (
-            (bool(prefix) and o.name.startswith(prefix))
-            or o.name in footwear_names
-            or (bool(weapon_mesh) and o.name == weapon_mesh)
-        )
+        is_named = o.name in named or (bool(prefix.strip()) and o.name.startswith(prefix))
         if is_descendant or is_deformed or is_named:
             targets.append(o)
     return targets
+
+
+@contextmanager
+def _qa_scene(arm, action, profile, width, height, samples, *, studio=False):
+    """Render on a shallow scene copy. Only objects and their animation are shared."""
+    source = bpy.context.scene
+    window = bpy.context.window
+    camera, layer = source.camera, window.view_layer
+    anim = arm.animation_data
+    meshes = _collect_target_meshes(arm, profile)
+    lights = [o for o in source.objects if o.type == "LIGHT"] if studio else []
+    with ExitStack() as cleanup:
+        # Track each temporary ID immediately, even if setup fails before linking.
+        def create(collection, *args, **kwargs):
+            block = collection.new(*args, **kwargs)
+            cleanup.callback(collection.remove, block, do_unlink=True)
+            return block
+
+        scene = source.copy()
+        cleanup.callback(bpy.data.scenes.remove, scene)
+        # Changing scenes can reselect a marker camera. Restore the explicit camera last.
+        cleanup.callback(setattr, source, "camera", camera)
+        cleanup.callback(setattr, window, "view_layer", layer)
+        cleanup.callback(setattr, window, "scene", source)
+        scene.timeline_markers.clear()
+        window.scene = scene
+        scene.render.engine = QA_RENDER_ENGINE
+        scene.eevee.taa_render_samples = samples
+        scene.render.use_sequencer = False
+        scene.render.use_compositing = False
+        scene.render.image_settings.file_format = "PNG"
+        scene.render.image_settings.color_mode = "RGB"
+        scene.view_settings.view_transform = "AgX"
+        scene.view_settings.look = "None"
+        scene.view_settings.exposure = STUDIO_EXPOSURE_EV
+        scene.render.resolution_x = width
+        scene.render.resolution_y = height
+        scene.render.resolution_percentage = STUDIO_RESOLUTION_PCT
+        scene.render.pixel_aspect_x = 1.0
+        scene.render.pixel_aspect_y = 1.0
+
+        cleanup.callback(setattr, anim, "use_nla", anim.use_nla)
+        cleanup.callback(setattr, anim, "action_slot", anim.action_slot)
+        cleanup.callback(setattr, anim, "action", anim.action)
+        anim.use_nla = False
+        anim.action = action
+        for objects, hidden in ((meshes, False), (lights, True)):
+            for obj in objects:
+                cleanup.callback(setattr, obj, "hide_viewport", obj.hide_viewport)
+                cleanup.callback(setattr, obj, "hide_render", obj.hide_render)
+                obj.hide_viewport = obj.hide_render = hidden
+        yield scene, create
 
 
 def render_4view_contact_sheet(
@@ -439,58 +486,9 @@ def render_4view_contact_sheet(
     res, taa = resolve_qa_render_quality(tile_res, samples)
     os.makedirs(out_dir, exist_ok=True)
 
-    scene = bpy.context.scene
     prof_r = cs.coerce_rig_profile(profile)
-    saved_render = {
-        "engine": scene.render.engine,
-        "taa_samples": getattr(scene.eevee, "taa_render_samples", STUDIO_EEVEE_TAA_SAMPLES),
-        "file_format": scene.render.image_settings.file_format,
-        "color_mode": scene.render.image_settings.color_mode,
-        "view_transform": scene.view_settings.view_transform,
-        "look": scene.view_settings.look,
-        "exposure": scene.view_settings.exposure,
-        "res_x": scene.render.resolution_x,
-        "res_y": scene.render.resolution_y,
-        "res_pct": scene.render.resolution_percentage,
-        "pa_x": scene.render.pixel_aspect_x,
-        "pa_y": scene.render.pixel_aspect_y,
-        "filepath": scene.render.filepath,
-        "camera": scene.camera,
-        "world": scene.world,
-        "frame_current": scene.frame_current,
-        "use_nla": arm.animation_data.use_nla,
-        "action": arm.animation_data.action,
-    }
-    saved_light_vis = [(o, o.hide_viewport, o.hide_render) for o in bpy.data.objects if o.type == "LIGHT"]
-    saved_mesh_vis = [(o, o.hide_viewport, o.hide_render) for o in _collect_target_meshes(arm, prof_r)]
-
-    studio_world = None
-    floor_obj = None
-    floor_mesh = None
-    floor_mat = None
-    created_lights: list[tuple] = []
-    cam_o = None
-    cam_d = None
-
-    try:
-        scene.render.engine = QA_RENDER_ENGINE
-        scene.eevee.taa_render_samples = taa
-        scene.render.image_settings.file_format = 'PNG'
-        scene.render.image_settings.color_mode = 'RGB'
-        scene.view_settings.view_transform = 'AgX'
-        scene.view_settings.look = 'None'
-        scene.view_settings.exposure = STUDIO_EXPOSURE_EV
-        scene.render.resolution_x = res
-        scene.render.resolution_y = res
-        scene.render.resolution_percentage = STUDIO_RESOLUTION_PCT
-        scene.render.pixel_aspect_x = 1.0
-        scene.render.pixel_aspect_y = 1.0
-
-        for o, _, _ in saved_light_vis:
-            o.hide_viewport = True
-            o.hide_render = True
-
-        studio_world = bpy.data.worlds.new("G4_World")
+    with _qa_scene(arm, bpy.data.actions[action_name], prof_r, res, res, taa, studio=True) as (scene, create):
+        studio_world = create(bpy.data.worlds, "G4_World")
         studio_world.use_nodes = True
         scene.world = studio_world
         bg = studio_world.node_tree.nodes.get("Background")
@@ -499,7 +497,7 @@ def render_4view_contact_sheet(
             bg.inputs[1].default_value = STUDIO_BG_STRENGTH
 
         half_floor = STUDIO_FLOOR_HALF_SIZE_M
-        floor_mesh = bpy.data.meshes.new("G4_Floor")
+        floor_mesh = create(bpy.data.meshes, "G4_Floor")
         floor_mesh.from_pydata(
             [
                 (-half_floor, -half_floor, 0.0),
@@ -511,9 +509,9 @@ def render_4view_contact_sheet(
             [(0, 1, 2, 3)],
         )
         floor_mesh.update()
-        floor_obj = bpy.data.objects.new("G4_Floor", floor_mesh)
+        floor_obj = create(bpy.data.objects, "G4_Floor", floor_mesh)
         scene.collection.objects.link(floor_obj)
-        floor_mat = bpy.data.materials.new("G4_FloorMat")
+        floor_mat = create(bpy.data.materials, "G4_FloorMat")
         floor_mat.use_nodes = True
         nt = floor_mat.node_tree
         nt.nodes.clear()
@@ -529,30 +527,23 @@ def render_4view_contact_sheet(
         floor_mesh.materials.append(floor_mat)
 
         def add_light(name, loc, rot_deg, energy, color, size=STUDIO_LIGHT_DEFAULT_SIZE_M):
-            ld = bpy.data.lights.new(name=name, type='AREA')
+            ld = create(bpy.data.lights, name=name, type='AREA')
             ld.energy = energy
             ld.color = color
             ld.size = size
-            lo = bpy.data.objects.new(name=name, object_data=ld)
+            lo = create(bpy.data.objects, name=name, object_data=ld)
             scene.collection.objects.link(lo)
             lo.location = loc
             lo.rotation_euler = tuple(math.radians(a) for a in rot_deg)
-            created_lights.append((lo, ld))
 
         add_light("G4_Key",  STUDIO_KEY_LIGHT_LOC, STUDIO_KEY_LIGHT_ROT_DEG, STUDIO_KEY_LIGHT_ENERGY, STUDIO_KEY_LIGHT_COLOR, STUDIO_LIGHT_DEFAULT_SIZE_M)
         add_light("G4_Fill", STUDIO_FILL_LIGHT_LOC, STUDIO_FILL_LIGHT_ROT_DEG, STUDIO_FILL_LIGHT_ENERGY, STUDIO_FILL_LIGHT_COLOR, STUDIO_FILL_LIGHT_SIZE_M)
         add_light("G4_Rim",  STUDIO_RIM_LIGHT_LOC, STUDIO_RIM_LIGHT_ROT_DEG, STUDIO_RIM_LIGHT_ENERGY, STUDIO_RIM_LIGHT_COLOR, STUDIO_RIM_LIGHT_SIZE_M)
 
-        cam_d = bpy.data.cameras.new("G4_Cam")
-        cam_o = bpy.data.objects.new("G4_Cam", cam_d)
+        cam_d = create(bpy.data.cameras, "G4_Cam")
+        cam_o = create(bpy.data.objects, "G4_Cam", cam_d)
         scene.collection.objects.link(cam_o)
         scene.camera = cam_o
-
-        arm.animation_data.use_nla = False
-        arm.animation_data.action = bpy.data.actions[action_name]
-        for o, _, _ in saved_mesh_vis:
-            o.hide_viewport = False
-            o.hide_render = False
 
         focus_bone = next(
             (
@@ -589,51 +580,6 @@ def render_4view_contact_sheet(
         with open(man_path, "w", encoding="utf-8") as f:
             json.dump({"cols": 4, "rows": 4, "tiles": tiles}, f, indent=2)
         return man_path
-    finally:
-        if cam_o is not None and cam_o.name in bpy.data.objects:
-            bpy.data.objects.remove(cam_o, do_unlink=True)
-        if cam_d is not None and cam_d.name in bpy.data.cameras and cam_d.users == 0:
-            bpy.data.cameras.remove(cam_d)
-        for lo, ld in created_lights:
-            if lo.name in bpy.data.objects:
-                bpy.data.objects.remove(lo, do_unlink=True)
-            if ld.name in bpy.data.lights and ld.users == 0:
-                bpy.data.lights.remove(ld)
-        if floor_obj is not None and floor_obj.name in bpy.data.objects:
-            bpy.data.objects.remove(floor_obj, do_unlink=True)
-        if floor_mesh is not None and floor_mesh.name in bpy.data.meshes and floor_mesh.users == 0:
-            bpy.data.meshes.remove(floor_mesh)
-        if floor_mat is not None and floor_mat.name in bpy.data.materials and floor_mat.users == 0:
-            bpy.data.materials.remove(floor_mat)
-        scene.world = saved_render["world"]
-        if studio_world is not None and studio_world.name in bpy.data.worlds and studio_world.users == 0:
-            bpy.data.worlds.remove(studio_world)
-        scene.render.engine = saved_render["engine"]
-        if hasattr(scene.eevee, "taa_render_samples"):
-            scene.eevee.taa_render_samples = saved_render["taa_samples"]
-        scene.render.image_settings.file_format = saved_render["file_format"]
-        scene.render.image_settings.color_mode = saved_render["color_mode"]
-        scene.view_settings.view_transform = saved_render["view_transform"]
-        scene.view_settings.look = saved_render["look"]
-        scene.view_settings.exposure = saved_render["exposure"]
-        scene.render.resolution_x = saved_render["res_x"]
-        scene.render.resolution_y = saved_render["res_y"]
-        scene.render.resolution_percentage = saved_render["res_pct"]
-        scene.render.pixel_aspect_x = saved_render["pa_x"]
-        scene.render.pixel_aspect_y = saved_render["pa_y"]
-        scene.render.filepath = saved_render["filepath"]
-        scene.camera = saved_render["camera"]
-        scene.frame_set(saved_render["frame_current"])
-        arm.animation_data.use_nla = saved_render["use_nla"]
-        arm.animation_data.action = saved_render["action"]
-        for o, hv, hr in saved_light_vis:
-            if o.name in bpy.data.objects:
-                o.hide_viewport = hv
-                o.hide_render = hr
-        for o, hv, hr in saved_mesh_vis:
-            if o.name in bpy.data.objects:
-                o.hide_viewport = hv
-                o.hide_render = hr
 
 
 def _load_rgba_image_blender(path: str) -> np.ndarray:
@@ -831,62 +777,18 @@ def render_sourcecam_comparison_sheet(
                 resolved_src_indices = None
     xy_motion_scale = act.get("byomocap_xy_motion_scale")
 
-    scene = bpy.context.scene
-    saved_render = {
-        "engine": scene.render.engine,
-        "taa_samples": getattr(scene.eevee, "taa_render_samples", STUDIO_EEVEE_TAA_SAMPLES),
-        "file_format": scene.render.image_settings.file_format,
-        "color_mode": scene.render.image_settings.color_mode,
-        "view_transform": scene.view_settings.view_transform,
-        "look": scene.view_settings.look,
-        "exposure": scene.view_settings.exposure,
-        "res_x": scene.render.resolution_x,
-        "res_y": scene.render.resolution_y,
-        "res_pct": scene.render.resolution_percentage,
-        "pa_x": scene.render.pixel_aspect_x,
-        "pa_y": scene.render.pixel_aspect_y,
-        "filepath": scene.render.filepath,
-        "camera": scene.camera,
-        "frame_current": scene.frame_current,
-        "use_nla": arm.animation_data.use_nla,
-        "action": arm.animation_data.action,
-    }
     prof_sc = cs.coerce_rig_profile(profile)
-    saved_mesh_vis = [(o, o.hide_viewport, o.hide_render) for o in _collect_target_meshes(arm, prof_sc)]
-    created_light_obj = None
-    created_light_data = None
-    cam_o = None
-    cam_d = None
-
-    try:
-        scene.render.engine = QA_RENDER_ENGINE
-        scene.eevee.taa_render_samples = taa
-        scene.render.image_settings.file_format = "PNG"
-        scene.render.image_settings.color_mode = "RGB"
-        scene.view_settings.view_transform = "AgX"
-        scene.view_settings.look = "None"
-        scene.view_settings.exposure = STUDIO_EXPOSURE_EV
-
-        W, H = motion.cam_wh
-        th = max(STUDIO_MIN_TILE_RES_PX, int(round(tw * float(H) / float(W)) // 2 * 2))
-        scene.render.resolution_x = tw
-        scene.render.resolution_y = th
-        scene.render.resolution_percentage = STUDIO_RESOLUTION_PCT
-
+    W, H = motion.cam_wh
+    th = max(STUDIO_MIN_TILE_RES_PX, int(round(tw * float(H) / float(W)) // 2 * 2))
+    with _qa_scene(arm, act, prof_sc, tw, th, taa) as (scene, create):
         # Ensure lighting exists if called independently of render_4view_contact_sheet
-        if not any(o.type == "LIGHT" for o in bpy.data.objects):
-            created_light_data = bpy.data.lights.new(name="G4_SC_Key", type="AREA")
+        if not any(o.type == "LIGHT" and not o.hide_render for o in scene.objects):
+            created_light_data = create(bpy.data.lights, name="G4_SC_Key", type="AREA")
             created_light_data.energy = STUDIO_KEY_LIGHT_ENERGY
-            created_light_obj = bpy.data.objects.new(name="G4_SC_Key", object_data=created_light_data)
+            created_light_obj = create(bpy.data.objects, name="G4_SC_Key", object_data=created_light_data)
             scene.collection.objects.link(created_light_obj)
             created_light_obj.location = STUDIO_KEY_LIGHT_LOC
             created_light_obj.rotation_euler = tuple(math.radians(a) for a in STUDIO_KEY_LIGHT_ROT_DEG)
-
-        arm.animation_data.use_nla = False
-        arm.animation_data.action = act
-        for o, _, _ in saved_mesh_vis:
-            o.hide_viewport = False
-            o.hide_render = False
 
         f_start = int(round(act.frame_range[0]))
         f_end = max(f_start + 1, int(round(act.frame_range[1])))
@@ -935,7 +837,7 @@ def render_sourcecam_comparison_sheet(
         # Blender clamps pixel_aspect_x/y >= 1.0, so normalize both components to preserve pa_y / pa_x == tile_pa_y.
         tile_pa_y = cam_pose.pixel_aspect_y * (float(H) * float(tw)) / (float(W) * float(th))
 
-        cam_d = bpy.data.cameras.new("G4_SourceCam")
+        cam_d = create(bpy.data.cameras, "G4_SourceCam")
         cam_d.sensor_fit = "HORIZONTAL"
         cam_d.sensor_width = cam_pose.sensor_width_mm
         cam_d.lens = cam_pose.lens_mm
@@ -948,7 +850,7 @@ def render_sourcecam_comparison_sheet(
             scene.render.pixel_aspect_x = 1.0 / tile_pa_y
             scene.render.pixel_aspect_y = 1.0
 
-        cam_o = bpy.data.objects.new("G4_SourceCam", cam_d)
+        cam_o = create(bpy.data.objects, "G4_SourceCam", cam_d)
         scene.collection.objects.link(cam_o)
         R_c = cam_pose.rotation_matrix
         loc_c = cam_pose.location
@@ -960,7 +862,6 @@ def render_sourcecam_comparison_sheet(
         ))
         scene.camera = cam_o
 
-        os.makedirs(out_dir, exist_ok=True)
         render_files: list[str] = []
         render_arrays: list[np.ndarray] = []
         for fr in key_frames:
@@ -1055,38 +956,6 @@ def render_sourcecam_comparison_sheet(
             json.dump(manifest, f, indent=2)
         manifest["manifest_path"] = man_path
         return manifest
-    finally:
-        # Clean up temporary camera/light datablocks and restore scene render settings
-        if cam_o is not None and cam_o.name in bpy.data.objects:
-            bpy.data.objects.remove(cam_o, do_unlink=True)
-        if cam_d is not None and cam_d.name in bpy.data.cameras and cam_d.users == 0:
-            bpy.data.cameras.remove(cam_d)
-        if created_light_obj is not None and created_light_obj.name in bpy.data.objects:
-            bpy.data.objects.remove(created_light_obj, do_unlink=True)
-        if created_light_data is not None and created_light_data.name in bpy.data.lights and created_light_data.users == 0:
-            bpy.data.lights.remove(created_light_data)
-        scene.render.engine = saved_render["engine"]
-        if hasattr(scene.eevee, "taa_render_samples"):
-            scene.eevee.taa_render_samples = saved_render["taa_samples"]
-        scene.render.image_settings.file_format = saved_render["file_format"]
-        scene.render.image_settings.color_mode = saved_render["color_mode"]
-        scene.view_settings.view_transform = saved_render["view_transform"]
-        scene.view_settings.look = saved_render["look"]
-        scene.view_settings.exposure = saved_render["exposure"]
-        scene.render.resolution_x = saved_render["res_x"]
-        scene.render.resolution_y = saved_render["res_y"]
-        scene.render.resolution_percentage = saved_render["res_pct"]
-        scene.render.pixel_aspect_x = saved_render["pa_x"]
-        scene.render.pixel_aspect_y = saved_render["pa_y"]
-        scene.render.filepath = saved_render["filepath"]
-        scene.camera = saved_render["camera"]
-        scene.frame_set(saved_render["frame_current"])
-        arm.animation_data.use_nla = saved_render["use_nla"]
-        arm.animation_data.action = saved_render["action"]
-        for o, hv, hr in saved_mesh_vis:
-            if o.name in bpy.data.objects:
-                o.hide_viewport = hv
-                o.hide_render = hr
 
 
 def main():

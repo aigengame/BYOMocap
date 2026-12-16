@@ -97,7 +97,7 @@ def _download_yolox_humanart_onnx(stage_dir: Path) -> Path:
 
 
 def _is_ephemeral_secret_path(p: Path, stage: Path) -> bool:
-    """Only delete ephemeral credential files located under `/content/` or `stage`."""
+    """Only credentials directly in /content or the caller's staging root are ephemeral."""
     try:
         resolved = p.resolve()
         return resolved.parent == Path("/content").resolve() or resolved.parent == stage.resolve()
@@ -140,12 +140,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
+    root = Path(args.stage_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    # The caller owns root. Every disposable file, including HF local_dir and
+    # manifests before upload, belongs to this invocation alone.
+    with tempfile.TemporaryDirectory(prefix="byomocap_", dir=root) as run_dir:
+        _cache_models(args, Path(run_dir))
 
+
+def _cache_models(args: argparse.Namespace, stage: Path) -> None:
     drive_mount = Path(args.drive_root)
     conf = Path(args.rclone_conf)
     token_file = Path(args.hf_token_file)
-    stage = Path(args.stage_dir)
-    stage.mkdir(parents=True, exist_ok=True)
     use_mount = drive_mount.exists()
 
     def ensure_tools() -> None:
@@ -175,7 +181,8 @@ def main(argv: list[str] | None = None) -> None:
         if use_mount:
             dst = drive_mount / rel_path
             dst.parent.mkdir(parents=True, exist_ok=True)
-            tmp_dst = dst.with_name(f"{dst.name}.tmp")
+            with tempfile.NamedTemporaryFile(dir=dst.parent, suffix=".tmp", delete=False) as tmp:
+                tmp_dst = Path(tmp.name)
             try:
                 shutil.copy2(local_path, tmp_dst)
                 os.replace(tmp_dst, dst)
@@ -204,7 +211,7 @@ def main(argv: list[str] | None = None) -> None:
                 continue
             push_file(p, target_rel)
 
-    hf_cache_dir = Path(tempfile.mkdtemp(prefix="byomocap_hf_cache_", dir=stage))
+    hf_cache_dir = stage / "hf_cache"
 
     def clear_hf_cache() -> None:
         if hf_cache_dir.exists():
@@ -281,13 +288,12 @@ def main(argv: list[str] | None = None) -> None:
                 manifest.append({"path": "01_models/flowhmr/ckpts/sam-3d-body-dinov3/", "sentinel_mb": round(sz / BYTES_PER_MB, 1), "status": "cached"})
             else:
                 sam_dir = stage / "sam-3d-body-dinov3"
-                if not (sam_dir / "model.ckpt").exists():
-                    snapshot_download(
-                        "facebook/sam-3d-body-dinov3",
-                        local_dir=str(sam_dir),
-                        cache_dir=str(hf_cache_dir),
-                        token=hf_token,
-                    )
+                snapshot_download(
+                    "facebook/sam-3d-body-dinov3",
+                    local_dir=str(sam_dir),
+                    cache_dir=str(hf_cache_dir),
+                    token=hf_token,
+                )
                 push_dir(sam_dir, "01_models/flowhmr/ckpts/sam-3d-body-dinov3")
                 sz = (sam_dir / "model.ckpt").stat().st_size
                 shutil.rmtree(sam_dir, ignore_errors=True)
@@ -413,10 +419,10 @@ def main(argv: list[str] | None = None) -> None:
             push_file(gmpath, "01_models/gem_soma/gem_soma_drive_manifest.json")
             print(f"GEM_SOMA_DRIVE_CACHE_COMPLETE=OK in {time.time() - t_all:.1f}s", flush=True)
     finally:
-        clear_hf_cache()
-        if _is_ephemeral_secret_path(token_file, stage):
+        root = Path(args.stage_dir)
+        if _is_ephemeral_secret_path(token_file, root):
             token_file.unlink(missing_ok=True)
-        if _is_ephemeral_secret_path(conf, stage):
+        if _is_ephemeral_secret_path(conf, root):
             conf.unlink(missing_ok=True)
 
 

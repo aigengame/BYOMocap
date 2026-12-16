@@ -599,7 +599,7 @@ def export_gem_motion_pt_to_canonical_v3(
     from gem.inference.timing import prediction_fps
 
     saved = torch.load(motion_pt, map_location="cpu", weights_only=False)
-    fps_val = float(prediction_fps(saved))
+    fps_val = mc.parse_motion_fps(prediction_fps(saved), context="GEM prediction")
     params_g = saved["pred_soma_params_global"]
 
     def _ensure_bt(x: Any, *, expected_ndim_with_batch: int) -> torch.Tensor:

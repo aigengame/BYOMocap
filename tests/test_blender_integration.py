@@ -1481,8 +1481,32 @@ unrelated.hide_render = True
 user_cam_data = bpy.data.cameras.new("UserCamData")
 user_cam_obj = bpy.data.objects.new("G4_SourceCam", user_cam_data)
 scene.collection.objects.link(user_cam_obj)
+shot = bpy.data.objects.new("Shot", bpy.data.cameras.new("ShotData"))
+scene.collection.objects.link(shot)
+marker = scene.timeline_markers.new("Shot change", frame=1)
+marker.camera = shot
+scene.frame_set(5, subframe=0.5)
 scene.camera = user_cam_obj
 scene.render.resolution_percentage = 50
+scene.render.image_settings.file_format = "OPEN_EXR"
+scene.render.image_settings.color_depth = "32"
+original_scenes = set(bpy.data.scenes)
+original_action = arm.animation_data.action
+original_nla = arm.animation_data.use_nla
+
+def assert_restored():
+    assert bpy.context.scene == scene and set(bpy.data.scenes) == original_scenes
+    assert scene.camera == user_cam_obj and marker.camera == shot
+    assert (scene.frame_current, scene.frame_subframe) == (5, 0.5)
+    assert scene.render.image_settings.file_format == "OPEN_EXR"
+    assert scene.render.image_settings.color_depth == "32"
+    assert arm.animation_data.action == original_action and arm.animation_data.use_nla == original_nla
+
+render_cameras = []
+def capture_camera(render_scene, *args):
+    if render_scene.camera:
+        render_cameras.append(render_scene.camera.data.name)
+bpy.app.handlers.render_pre.append(capture_camera)
 
 # 1. Success path at 50% input render scale
 man = vm.render_sourcecam_comparison_sheet(
@@ -1498,6 +1522,15 @@ man = vm.render_sourcecam_comparison_sheet(
     samples=1,
 )
 assert man is not None
+assert render_cameras == ["G4_SourceCam"], render_cameras
+assert_restored()
+render_cameras.clear()
+vm.render_4view_contact_sheet(
+    arm, "ci_sc_thrust", [1], {str(sc_preserve_out)!r}, "pres4v", profile=profile, tile_res=128, samples=1,
+)
+bpy.app.handlers.render_pre.remove(capture_camera)
+assert render_cameras == ["G4_Cam"] * 4, render_cameras
+assert_restored()
 assert man["resolution"] == [128, 72], man["resolution"]
 assert "side_by_side" in man["sheets"] and "overlay" in man["sheets"]
 im_sbs = bpy.data.images.load(man["sheets"]["side_by_side"], check_existing=False)
@@ -1535,6 +1568,7 @@ try:
 finally:
     vm._load_rgba_image_blender = orig_load
 
+assert_restored()
 assert unrelated.hide_viewport is True and unrelated.hide_render is True
 assert "G4_SourceCam" in bpy.data.objects and bpy.data.objects["G4_SourceCam"].data == user_cam_data
 assert "UserCamData" in bpy.data.cameras
@@ -1548,7 +1582,7 @@ n2_profile = cs.RigProfile(
     weapon_mesh_name="NamedProp",
 )
 n2_created = []
-for mname in ("Body_Test", "BootL", "BootR", "NamedProp", "L", "R"):
+for mname in ("Body_Test", "BootL", "BootR", "NamedProp", "L", "R", "BootL ", "NamedProp "):
     md = bpy.data.meshes.new(mname + "_Mesh")
     mo = bpy.data.objects.new(mname, md)
     scene.collection.objects.link(mo)
@@ -1559,6 +1593,9 @@ try:
     selected_names = {{o.name for o in vm._collect_target_meshes(arm, n2_profile)}}
     assert {{"Body_Test", "BootL", "BootR", "NamedProp"}} <= selected_names, selected_names
     assert "L" not in selected_names and "R" not in selected_names, selected_names
+    exact = cs.RigProfile(footwear_meshes={{"L": "BootL "}}, weapon_mesh_name="NamedProp ", character_mesh_prefix="")
+    selected = {{o.name for o in vm._collect_target_meshes(arm, exact)}}
+    assert selected & {{o.name for o, _ in n2_created}} == {{"BootL ", "NamedProp "}}, selected
 finally:
     for mo, md in n2_created:
         bpy.data.objects.remove(mo, do_unlink=True)
@@ -1597,6 +1634,8 @@ assert bpy.data.objects["UserHiddenProp"].hide_render is True
 assert "G4_SourceCam" in bpy.data.objects and bpy.data.objects["G4_SourceCam"].data.name == "UserCamData"
 assert len([c for c in bpy.data.cameras if c.name.startswith("G4_SourceCam")]) == 0
 assert bpy.context.scene.render.resolution_percentage == 50
+assert bpy.context.scene.render.image_settings.color_depth == "32"
+assert bpy.context.scene.timeline_markers["Shot change"].camera.name == "Shot"
 print("SOURCECAM_PRESERVE_AND_SCALE50_OK=1")
 """,
         encoding="utf-8",
@@ -1632,6 +1671,8 @@ uh.name = "UserHiddenProp"
 uh.hide_viewport = True
 uh.hide_render = True
 scene.render.resolution_percentage = 50
+scene.render.image_settings.file_format = "OPEN_EXR"
+scene.render.image_settings.color_depth = "32"
 bpy.ops.wm.save_as_mainfile(filepath={str(cli_user_in)!r})
 """,
         encoding="utf-8",
@@ -1680,6 +1721,8 @@ assert scene.camera is not None and scene.camera.name == "OtherCam", f"Active ca
 assert bpy.data.objects["UserHiddenProp"].hide_viewport is True
 assert bpy.data.objects["UserHiddenProp"].hide_render is True
 assert scene.render.resolution_percentage == 50
+assert scene.render.image_settings.file_format == "OPEN_EXR"
+assert scene.render.image_settings.color_depth == "32"
 for leaked in ("G4_Floor", "G4_Cam", "G4_Key", "G4_Fill", "G4_Rim", "G4_SC_Key"):
     assert leaked not in bpy.data.objects, f"Temporary QA object leaked into saved .blend: {leaked}"
 assert not any(w.name.startswith("G4_World") for w in bpy.data.worlds)

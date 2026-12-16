@@ -181,13 +181,12 @@ CANONICAL_JOINT_NAMES: tuple[str, ...] = (
 def validate_output_fps(value: Any, field_name: str = "fps_out") -> float:
     """Require a finite positive integer output frame rate (Blender 5.2.1 glTF export requires fps_base=1.0)."""
     rate = validate_finite_float(value, field_name, positive=True)
-    rounded = float(round(rate))
-    if rounded < 1.0 or abs(rate - rounded) > FPS_INT_TOL:
+    if not rate.is_integer() or rate > BLENDER_MAX_FPS:
         raise ValueError(
-            f"{field_name} must be a positive whole-number frame rate for exact .blend/.glb timing "
+            f"{field_name} must be a positive whole-number frame rate in [1, {BLENDER_MAX_FPS}] for exact .blend/.glb timing "
             f"(Blender 5.2 glTF 2.0 export requires fps_base=1.0), got {value!r}."
         )
-    return rounded
+    return rate
 
 
 def validate_fbx_batch_fps(recipes: Sequence[Any]) -> float:
@@ -1518,7 +1517,7 @@ DEFAULT_JUMP_SCALE = 1.0
 DEFAULT_AIRBORNE_THRESH_M = 0.015
 DEFAULT_XY_MOTION_SCALE = 0.35
 DEFAULT_FPS_OUT = 60.0
-FPS_INT_TOL = 1e-6
+BLENDER_MAX_FPS = 32_767  # Blender 5.2 RenderSettings.fps RNA hard maximum
 DEFAULT_ROOT_XY_SCALE = 1.0
 DEFAULT_LOOP_BLEND_FRAMES = 4
 

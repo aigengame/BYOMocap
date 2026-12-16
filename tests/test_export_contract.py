@@ -710,18 +710,25 @@ def test_configure_scene_fps_fractional_and_fbx_mixed_fps_guard(tmp_path: Path) 
         sc = types.SimpleNamespace(render=types.SimpleNamespace(fps=24, fps_base=1.0))
 
         # Positive whole-number FPS sets exact integer fps with fps_base == 1.0
-        for rate in (24, 30.0, 60.0):
+        for rate in (1, 24, 30.0, 60.0, 32767):
             eff = ik_mod.configure_scene_fps(sc, rate)
             assert sc.render.fps == int(rate)
             assert sc.render.fps_base == pytest.approx(1.0)
             assert eff == pytest.approx(float(rate))
 
         # Fractional rates (23.5, 29.97) and invalid rates fail closed before export
-        for bad_fps in (23.5, 29.97, 0.0, -24.0, float("nan"), float("inf"), True):
+        for bad_fps in (23.5, 29.97, 23.9999999, 32768, 40000, 0.0, -24.0, float("nan"), float("inf"), True):
             with pytest.raises(ValueError, match="fps"):
                 ik_mod.configure_scene_fps(sc, bad_fps)
             with pytest.raises(ValueError, match="default_fps_out"):
                 cs.HumanoidSolverPolicy(default_fps_out=bad_fps)
+
+        # Never report success if Blender stores a different scene rate.
+        class ClampedRender:
+            fps = property(lambda self: 24, lambda self, value: None)
+
+        with pytest.raises(ValueError, match="fps"):
+            ik_mod.configure_scene_fps(types.SimpleNamespace(render=ClampedRender()), 60)
 
         # Mixed fps_out in one FBX batch fails closed in BOTH validate_config.py and retarget_fbx.py
         import retarget_fbx as rfbx

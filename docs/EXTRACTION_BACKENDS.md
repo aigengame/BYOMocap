@@ -27,17 +27,17 @@ BYOMocap itself ships **MIT-licensed code only** with zero bundled weights or bo
 - **22 Canonical Humanoid Joints (`CANONICAL_JOINT_NAMES`, strict parent-before-child order matching `BYORig` & FBX)**:
   `hips`, `spine.001`, `spine.002`, `spine.003`, `neck`, `head`, `clavicle.L`, `upper_arm.L`, `forearm.L`, `hand.L`, `clavicle.R`, `upper_arm.R`, `forearm.R`, `hand.R`, `thigh.L`, `shin.L`, `foot.L`, `toe.L`, `thigh.R`, `shin.R`, `foot.R`, `toe.R` (with T-pose `R_sp3.T @ R_clav == I`).
 - **Serialized `.npz` Keys (`schema_version = "3.0"`)**:
-  - `joint_names`: `(22,)` canonical joint names in fixed parent-before-child `CANONICAL_JOINT_NAMES` order for built-in producers (`source_skeleton` in `{"canonical22", "smplh", "somaskel77"}`; `validate_canonical_motion()` enforces exact ordering for those built-in skeletons and requires all 22 core joints—failing closed on legacy 20-joint clips missing `clavicle.L`/`clavicle.R`—while permitting additional custom `--plugin` skeleton joints indexed by name)
-  - `joint_rot_world`: `(T, 22, 3, 3)` proper world rotation matrices (`det = +1`) relative to canonical T-pose
-  - `joint_pos_world`: `(T, 22, 3)` world joint positions in meters
+  - `joint_names` has shape `(J,)`. For `source_skeleton` tags `canonical22`, `smplh` and `somaskel77`, `J = 22` and the order must match `CANONICAL_JOINT_NAMES`. Other plugin skeletons must include all 22 core joints with unique names and can include more joints. Each name identifies the corresponding column in both arrays below.
+  - `joint_rot_world` has shape `(T, J, 3, 3)` and contains proper world rotations (`det = +1`) relative to the canonical T-pose.
+  - `joint_pos_world` has shape `(T, J, 3)` and contains world joint positions in meters.
   - `root_transl`: `(T, 3)` root world translation in meters
-  - `fps`: scalar or `(1,)` finite positive non-boolean numeric clip frame rate
+  - `fps` is a finite positive numeric source rate, scalar or shape `(1,)`. Fractional source rates are valid. The writer stores one `float32` and rejects values that become zero or infinity.
   - `backend`, `source_skeleton`, `license_tier`, `native_sidecar_path`: provenance metadata (preserving lossless `*_gem_soma_raw.npz` for future SOMA-native tools such as MotionBricks / Kimodo)
   - Optional hand observations `[L, R]`: `palm_normal_world (T, 2, 3)` (outward palm normal), `thumb_axis_world (T, 2, 3)` (transverse metacarpal axis `unit(index_MCP - pinky_MCP)` orthogonal to `palm_normal_world`), `hand_fwd_world (T, 2, 3)` (`unit(middle_MCP - wrist)`), `hand_conf (T, 2)`, `finger_curl (T, 2, 5)`
   - Optional external video priors: `jump_z_m (T,)`, `weapon_pitch_deg (T,)`
   - Optional per-frame foot-contact probability: `foot_contact_prob (T, 2)` (`[L, R]` in `[0.0, 1.0]`, e.g., mapped via `max(sigmoid(ankle), sigmoid(foot))` from `GEM-X` static-joint confidence logits `static_conf_logits`)
   - Optional static virtual camera metadata (**all-or-none**, OpenCV pinhole convention `+X` right, `+Y` down, `+Z` forward): `cam_K (3, 3)` (zero-skew pinhole intrinsics, `fx, fy > 0`, bottom row `[0, 0, 1]`), `cam_R_w2c (3, 3)` (proper `SO(3)` world-to-camera rotation), `cam_t_w2c (3,)` (world-to-camera translation in meters), `cam_wh (2,)` (`[width, height]` positive integers)
-- **Strict `CanonicalMotion v3` & `RigProfile` Contracts**: `load_canonical_motion()` strictly loads native 22-joint `CanonicalMotion v3` `.npz` files with `allow_pickle=False` and fails closed on legacy `v2` SMPL-H or pickled files (raw SMPL-22 FK lives solely at the FlowHMR ingestion boundary inside `scripts/local/fuse_body_hands.py`). `RigProfile` enforces the 22-key canonical `ctrl_bones` + 17-key `def_bones` + optional bilateral `clavicle_auto_bones` contract (see [RETARGET_AND_IK.md](RETARGET_AND_IK.md)) and fails closed on legacy `smpl_to_ctrl`.
+- **Strict `CanonicalMotion v3` & `RigProfile` Contracts**: `load_canonical_motion()` loads `CanonicalMotion v3` with the 22 required joints `.npz` files with `allow_pickle=False` and fails closed on legacy `v2` SMPL-H or pickled files (raw SMPL-22 FK lives solely at the FlowHMR ingestion boundary inside `scripts/local/fuse_body_hands.py`). `RigProfile` enforces the 22-key canonical `ctrl_bones` + 17-key `def_bones` + optional bilateral `clavicle_auto_bones` contract (see [RETARGET_AND_IK.md](RETARGET_AND_IK.md)) and fails closed on legacy `smpl_to_ctrl`.
 
 ---
 

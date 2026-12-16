@@ -128,6 +128,11 @@ def test_fuse_body_hands_smpl22_fk_to_v3_and_v2_loader_fail_closed(tmp_path: Pat
         "mocap_framerate": np.array([30.0], dtype=np.float32),
     }
     m, yaw_diag = fbh.fuse_smpl_body_and_hands_to_v3(body_flat)
+    for invalid in (np.array([True]), np.array([24, 30]), "30"):
+        with pytest.raises(ValueError, match="fps"):
+            fbh.fuse_smpl_body_and_hands_to_v3({**body_flat, "mocap_framerate": invalid})
+        with pytest.raises(ValueError, match="fps"):
+            fbh.fuse_smpl_body_and_hands_to_v3(body_flat, {**body_flat, "fps": invalid})
     assert yaw_diag is None
     assert m.schema_version == mc.SCHEMA_VERSION
     assert m.backend == "flowhmr"
@@ -861,10 +866,17 @@ def test_cache_models_to_drive_preserves_unrelated_user_hf_cache(tmp_path: Path,
 
     drive_root = tmp_path / "drive"
     stage_dir = tmp_path / "stage"
-    # N1: sibling files inside a shared staging dir (including legacy <stage>/hf_cache/other-task/keep) must survive
-    sibling_stage_file = stage_dir / "hf_cache" / "other-task" / "keep"
-    sibling_stage_file.parent.mkdir(parents=True, exist_ok=True)
-    sibling_stage_file.write_text("other-task-keep", encoding="utf-8")
+    # Treat the entire staging root as borrowed, including names previously used for downloads.
+    for folder in ("hf_cache", "gem_soma_weights", "gem_soma_assets"):
+        sibling = stage_dir / folder / "other-task" / "keep"
+        sibling.parent.mkdir(parents=True, exist_ok=True)
+        sibling.write_bytes(b"keep")
+    (stage_dir / "gem_soma_drive_manifest.json").write_bytes(b"other run")
+
+    def staging_snapshot():
+        return {p.relative_to(stage_dir): p.read_bytes() if p.is_file() else None for p in stage_dir.rglob("*")}
+
+    before = staging_snapshot()
 
     def _seed_drive(skip_rel: str) -> None:
         if drive_root.exists():
@@ -907,7 +919,10 @@ def test_cache_models_to_drive_preserves_unrelated_user_hf_cache(tmp_path: Path,
     fake_hf_fail.__spec__ = importlib.machinery.ModuleSpec("huggingface_hub", None)
     fake_hf_fail.hf_hub_download = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("unexpected download on cache hit"))
     fake_hf_fail.snapshot_download = fake_hf_fail.hf_hub_download
-    hit_argv = [
+    manifest = drive_root / "01_models/gem_soma/gem_soma_drive_manifest.json"
+    existing_tmp = manifest.with_suffix(".json.tmp")
+    existing_tmp.write_bytes(b"other upload")
+    argv = [
         "--backend", "gem_soma",
         "--drive-root", str(drive_root),
         "--stage-dir", str(stage_dir),
@@ -915,9 +930,15 @@ def test_cache_models_to_drive_preserves_unrelated_user_hf_cache(tmp_path: Path,
         "--rclone-conf", str(tmp_path / "no_rclone"),
     ]
     with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf_fail}):
-        cmd_mod.main(hit_argv)
+        cmd_mod.main(argv)
     assert unrelated_file.is_file() and unrelated_file.read_text(encoding="utf-8") == "do-not-delete"
-    assert sibling_stage_file.is_file() and sibling_stage_file.read_text(encoding="utf-8") == "other-task-keep"
+    assert staging_snapshot() == before
+    assert manifest.is_file() and existing_tmp.read_bytes() == b"other upload"
+
+    with mock.patch.object(cmd_mod, "ensure_huggingface_hub", side_effect=RuntimeError("setup failed")):
+        with pytest.raises(RuntimeError, match="setup failed"):
+            cmd_mod.main(argv)
+    assert staging_snapshot() == before
 
     # 1 & 2. Cache misses for GEM weight and SOMA asset use per-invocation temp cache dirs and leave sibling/global intact
     for missing_rel in (
@@ -925,23 +946,21 @@ def test_cache_models_to_drive_preserves_unrelated_user_hf_cache(tmp_path: Path,
         f"01_models/gem_soma/soma_v0.3.3/{cmd_mod.SOMA_ASSET_SPECS[0][0]}",
     ):
         _seed_drive(missing_rel)
-        argv = [
-            "--backend", "gem_soma",
-            "--drive-root", str(drive_root),
-            "--stage-dir", str(stage_dir),
-            "--hf-token-file", str(tmp_path / "no_token"),
-            "--rclone-conf", str(tmp_path / "no_rclone"),
-        ]
         with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf}):
             cmd_mod.main(argv)
         assert unrelated_file.is_file(), f"Unrelated HF cache file was deleted during {missing_rel} upload!"
         assert unrelated_file.read_text(encoding="utf-8") == "do-not-delete"
-        assert sibling_stage_file.is_file() and sibling_stage_file.read_text(encoding="utf-8") == "other-task-keep"
+        assert staging_snapshot() == before
         assert (drive_root / missing_rel).is_file()
-        assert not list(stage_dir.glob("byomocap_hf_cache_*"))
     assert len(used_cache_dirs) == 2
     assert len(set(used_cache_dirs)) == 2, "Each invocation must use a distinct per-invocation cache dir"
     assert all(str(stage_dir) in d for d in used_cache_dirs)
+
+    _seed_drive("01_models/gem_soma/weights/gem_a.pt")
+    with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf_fail}):
+        with pytest.raises(AssertionError, match="unexpected download"):
+            cmd_mod.main(argv)
+    assert staging_snapshot() == before
 
 
 def test_resolve_gem_infer_cmd_respects_symlinked_venv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -978,6 +997,28 @@ def test_resolve_gem_infer_cmd_respects_symlinked_venv(tmp_path: Path, monkeypat
     monkeypatch.setenv("PATH", str(other_path_bin))
     resolved = gem_runner._resolve_gem_infer_cmd()
     assert resolved == [str(venv_gem)]
+
+
+def test_motion_fps_survives_adaptation_and_wire_conversion(tmp_path: Path) -> None:
+    R, P = _make_synthetic_soma77_clip(6)
+    for fps in (True, np.bool_(True), "30", np.array([30, 60])):
+        with pytest.raises(ValueError, match="fps"):
+            mc.soma77_to_canonical_v3(R, P, fps=fps)
+
+    path = tmp_path / "clip.npz"
+    motion = mc.soma77_to_canonical_v3(R, P, fps=29.97)
+    for fps in (29.97, np.array([29.97])):
+        motion.fps = fps
+        mc.save_canonical_motion_v3(motion, path)
+        assert mc.load_canonical_motion(path).fps == pytest.approx(29.97)
+
+    # Reject overflow and underflow before touching the last valid output.
+    saved = path.read_bytes()
+    for fps in (1e-48, 1e40):
+        motion.fps = fps
+        with pytest.raises(ValueError, match="fps"):
+            mc.save_canonical_motion_v3(motion, path)
+        assert path.read_bytes() == saved
 
 
 def test_canonical_motion_rejects_bad_fps_and_reordered_canonical22(tmp_path: Path) -> None:
