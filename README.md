@@ -126,7 +126,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 ## BYOMocap Pipeline
 
 <p>
-  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Dual-Mode Pipeline — Full ComfyUI E2E Custom Nodes (Steps 2–7) or Standalone Modular CLI across Synthetic Video Capture, Pluggable 3D HMR (GEM-SOMA or FlowHMR + WiLoR), and Retarget/Export" width="100%" />
+  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap Dual-Mode Pipeline — Full ComfyUI E2E Custom Nodes (Steps 2–7) or Standalone Modular CLI across Video Production Domain, Motion Recovery Domain (GEM-SOMA or FlowHMR + WiLoR), and Retargeting Domain" width="100%" />
 </p>
 
 - **Dual-Mode Orchestration (Full ComfyUI E2E Pipeline + Standalone Modular CLI)**:

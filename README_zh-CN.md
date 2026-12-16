@@ -126,7 +126,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 ## 端到端管线
 
 <p>
-  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap 双模式端到端管线 — Full ComfyUI E2E 自定义节点（第 2–7 步）与独立模块化 CLI，串联合成视频采集、可插拔 3D HMR（GEM-SOMA 或 FlowHMR + WiLoR）与重定向导出" width="100%" />
+  <img src="assets/byomocap-pipeline.svg" alt="BYOMocap 双模式端到端管线 — Full ComfyUI E2E 自定义节点（第 2–7 步）与独立模块化 CLI，串联视频生产域、动作恢复域（GEM-SOMA 或 FlowHMR + WiLoR）与重定向域" width="100%" />
 </p>
 
 - **双模式编排架构（Full ComfyUI E2E 全管线 + 独立模块化 CLI）**：
@@ -420,7 +420,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 ---
 
 ## 演进路线
-- [x] **ComfyUI 上游视频工作流（第 2–3 步）**：通用慢放视频节点接线契约（model-agnostic）+ `2xNomosUni SPAN` 1080p 无幻觉超分（[`workflows/comfyui/`](workflows/comfyui/README.md)）。
+- [x] **ComfyUI 视频生产域工作流（第 2–3 步）**：通用慢放视频节点接线契约（model-agnostic）+ `2xNomosUni SPAN` 1080p 无幻觉超分（[`workflows/comfyui/`](workflows/comfyui/README.md)）。
 - [x] **全链路 ComfyUI Custom Nodes 封装（第 2–7 步）**：双模式子进程隔离自定义节点（`comfyui_nodes/`）+ 开源 33B MiniMax-H3 Colab L4 单次 prompt 实测全链路工作流（[`workflows/comfyui/README.md`](workflows/comfyui/README.md)）。
 - [x] **双源动作闭环（AI 视频定制招式 + Mixamo 或商业光学动捕 FBX）**：项目无关的 headless 批量重定向器 `scripts/local/retarget_fbx.py` + 声明式 `configs/source_profiles/mixamo_humanoid.json`，补齐 30 骨手指、Root Motion、支撑脚 XY 防滑步锁与徒手/持械 IK（[`docs/RETARGET_AND_IK.md`](docs/RETARGET_AND_IK.md)）。
 - [x] **可插拔 3D HMR 后端与商用友好路径**：解耦的 `ExtractionBackendRegistry` + `CanonicalMotion v3` 契约，集成 Colab L4 实测通过的 `GEM-SOMA`（NVIDIA `GEM-X` + `SOMA-X 0.3.3`，零 SMPL/MANO/AGPL）、`BYOMocapExtract3D` ComfyUI 节点与跨帧率归一化 A/B 基准（[`docs/EXTRACTION_BACKENDS.md`](docs/EXTRACTION_BACKENDS.md)）。

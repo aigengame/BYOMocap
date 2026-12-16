@@ -15,7 +15,7 @@ The 3D pose-estimation and fusion stage that converts monocular performance vide
 _Avoid_: Domain 2, domain2
 
 **Retargeting Domain**:
-The downstream rigging, coupled IK, quality validation, and engine export stage that transfers `CanonicalMotion` or FBX source clips onto a target character rig and emits game-ready assets.
+The downstream rig retargeting, coupled IK, quality validation, and engine export stage that transfers `CanonicalMotion` or FBX source clips onto a target character rig and emits game-ready assets.
 _Avoid_: Domain 3, domain3
 
 ### Motion & Rig Contracts
@@ -47,7 +47,7 @@ _Avoid_: global defaults, solver constants
 ### Retargeting & Quality Gate
 
 **StrategyPlugin**:
-An external Python module supplying custom `ExtractionBackend`, weapon-solving strategy, posture modifier, weapon tracker, or quality-gate contract definitions without modifying BYOMocap core.
+An external module supplying custom `ExtractionBackend`, weapon-solving strategy, denoise strategy, posture modifier, weapon tracker, or quality-gate contract definitions without modifying BYOMocap core.
 _Avoid_: hook script, custom patch
 
 **Pure-LBS**:

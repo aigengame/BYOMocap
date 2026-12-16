@@ -79,7 +79,7 @@ See [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) §2 for full contract invar
 
 ## 4. Pure-Stdlib Contract SSOT, Numeric Change Boundaries & Pre-v1.0 Breaking Changes
 
-All typed configuration, policy, profile, and recipe schemas across Domains 2 and 3 live in a single pure-stdlib module — **`scripts/local/contract_schemas.py`** (`@dataclass(frozen=True, slots=True)` + `MappingProxyType`-frozen maps, verified with `python -S` to carry zero `bpy` / `numpy` / `yaml` runtime dependencies) — aligned with upstream `BYORig` PR #40. The runtime NumPy motion-array wire model (`CanonicalMotion`) and its `.npz` serialization/validation live separately in **`scripts/local/motion_contract.py`** so the pure-stdlib schema import boundary remains intact.
+All typed configuration, policy, profile, and recipe schemas across the Motion Recovery and Retargeting Domains live in a single pure-stdlib module — **`scripts/local/contract_schemas.py`** (`@dataclass(frozen=True, slots=True)` + `MappingProxyType`-frozen maps, verified with `python -S` to carry zero `bpy` / `numpy` / `yaml` runtime dependencies) — aligned with upstream `BYORig` PR #40. The runtime NumPy motion-array wire model (`CanonicalMotion`) and its `.npz` serialization/validation live separately in **`scripts/local/motion_contract.py`** so the pure-stdlib schema import boundary remains intact.
 
 ### Three-Category Numeric Change Boundaries
 1. **Asset & Clip Instance Parameters** (`RigProfile`, `WeaponSpec`, `SourceProfile`, clip `f_start`/`f_end`/`yaw_deg`/`timing_knots`): strictly data-driven from JSON/YAML or CLI with zero hardcoded weapon-instance fallbacks (fail closed).
