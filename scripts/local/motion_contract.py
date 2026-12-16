@@ -386,14 +386,19 @@ def validate_canonical_motion(motion: CanonicalMotion) -> None:
     missing_core = REQUIRED_CORE_JOINTS - set(motion.joint_names)
     if missing_core:
         raise ValueError(f"CanonicalMotion is missing required core joint(s): {sorted(missing_core)}.")
+    if motion.source_skeleton == "canonical22" and tuple(motion.joint_names) != CANONICAL_JOINT_NAMES:
+        raise ValueError(
+            "CanonicalMotion with source_skeleton='canonical22' must use exact canonical parent-before-child "
+            f"joint ordering {CANONICAL_JOINT_NAMES}, got {tuple(motion.joint_names)}."
+        )
     if motion.joint_rot_world.shape != (T, J, 3, 3):
         raise ValueError(f"Expected joint_rot_world shape {(T, J, 3, 3)}, got {motion.joint_rot_world.shape}.")
     if motion.joint_pos_world.shape != (T, J, 3):
         raise ValueError(f"Expected joint_pos_world shape {(T, J, 3)}, got {motion.joint_pos_world.shape}.")
     if motion.root_transl.shape != (T, 3):
         raise ValueError(f"Expected root_transl shape {(T, 3)}, got {motion.root_transl.shape}.")
-    if not math.isfinite(float(motion.fps)) or float(motion.fps) <= 0.0:
-        raise ValueError(f"CanonicalMotion fps must be finite and positive, got {motion.fps}.")
+    if isinstance(motion.fps, bool) or not math.isfinite(float(motion.fps)) or float(motion.fps) <= 0.0:
+        raise ValueError(f"CanonicalMotion fps must be finite and positive, got {motion.fps!r}.")
     if motion.license_tier != "unknown" and motion.license_tier not in VALID_LICENSE_TIERS:
         raise ValueError(
             f"CanonicalMotion license_tier={motion.license_tier!r} must be 'unknown' or one of "
@@ -564,12 +569,20 @@ def load_canonical_motion(npz_path: str | Path) -> CanonicalMotion:
     cam_wh_val = parse_cam_wh(data["cam_wh"], context=str(p)) if "cam_wh" in data else None
     raw_fc = np.asarray(data["foot_contact_prob"]) if "foot_contact_prob" in data else None
 
+    raw_fps = np.asarray(data["fps"])
+    if raw_fps.ndim > 1 or raw_fps.size != 1 or raw_fps.dtype.kind not in ("i", "u", "f"):
+        raise ValueError(
+            f"CanonicalMotion `fps` in {p} must be a single numeric scalar/length-1 array (non-boolean), "
+            f"got dtype={raw_fps.dtype}, shape={raw_fps.shape}."
+        )
+    fps_val = float(raw_fps.reshape(()))
+
     motion = CanonicalMotion(
         joint_names=joint_names,
         joint_rot_world=np.asarray(data["joint_rot_world"], dtype=np.float64),
         joint_pos_world=np.asarray(data["joint_pos_world"], dtype=np.float64),
         root_transl=np.asarray(data["root_transl"], dtype=np.float64),
-        fps=float(np.asarray(data["fps"]).ravel()[0]),
+        fps=fps_val,
         schema_version=schema_version,
         backend=_opt_str("backend", "unknown"),
         source_skeleton=_opt_str("source_skeleton", "canonical22"),

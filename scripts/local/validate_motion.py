@@ -385,6 +385,31 @@ def resolve_qa_render_quality(tile_res: int, samples: int) -> tuple[int, int]:
     return tile_res, samples
 
 
+def _collect_target_meshes(arm, profile: cs.RigProfile) -> list:
+    """Return only scene mesh objects belonging to the evaluated character rig or its weapon."""
+    prefix = (profile.character_mesh_prefix or "").strip()
+    footwear = set(profile.footwear_meshes or ())
+    targets: list = []
+    for o in bpy.data.objects:
+        if o.type != "MESH":
+            continue
+        cur = o.parent
+        is_descendant = False
+        while cur is not None:
+            if cur == arm:
+                is_descendant = True
+                break
+            cur = cur.parent
+        is_deformed = any(
+            getattr(m, "type", None) == "ARMATURE" and getattr(m, "object", None) == arm
+            for m in getattr(o, "modifiers", ())
+        )
+        is_named = (bool(prefix) and o.name.startswith(prefix)) or o.name in footwear
+        if is_descendant or is_deformed or is_named:
+            targets.append(o)
+    return targets
+
+
 def render_4view_contact_sheet(
     arm,
     action_name,
@@ -399,6 +424,7 @@ def render_4view_contact_sheet(
     """Render 4x4 grid: rows = [Front, Right-Side, Top-Down, Godot-3rd-Person-Behind], cols = 4 key frames."""
     res, taa = resolve_qa_render_quality(tile_res, samples)
     scene = bpy.context.scene
+    saved_res_pct = scene.render.resolution_percentage
     scene.render.engine = QA_RENDER_ENGINE
     scene.eevee.taa_render_samples = taa
     scene.render.image_settings.file_format = 'PNG'
@@ -408,6 +434,7 @@ def render_4view_contact_sheet(
     scene.view_settings.exposure = STUDIO_EXPOSURE_EV
     scene.render.resolution_x = res
     scene.render.resolution_y = res
+    scene.render.resolution_percentage = STUDIO_RESOLUTION_PCT
     scene.render.pixel_aspect_x = 1.0
     scene.render.pixel_aspect_y = 1.0
 
@@ -454,13 +481,13 @@ def render_4view_contact_sheet(
 
     arm.animation_data.use_nla = False
     arm.animation_data.action = bpy.data.actions[action_name]
-    for o in bpy.data.objects:
-        if o.type == 'MESH':
-            o.hide_viewport = False
-            o.hide_render = False
+    prof_r = cs.coerce_rig_profile(profile)
+    saved_mesh_vis = [(o, o.hide_viewport, o.hide_render) for o in _collect_target_meshes(arm, prof_r)]
+    for o, _, _ in saved_mesh_vis:
+        o.hide_viewport = False
+        o.hide_render = False
 
     os.makedirs(out_dir, exist_ok=True)
-    prof_r = cs.coerce_rig_profile(profile)
     focus_bone = next(
         (
             bn
@@ -474,22 +501,29 @@ def render_4view_contact_sheet(
         arm.pose.bones[0].name,
     )
     tiles = []
-    for vname, dx, dy, loc_z, tgt_dy, tgt_z, lens in STUDIO_VIEW_SPECS:
-        for fr in key_frames:
-            scene.frame_set(fr); bpy.context.view_layer.update()
-            p = arm.matrix_world @ arm.pose.bones[focus_bone].head
-            loc = Vector((p.x + dx, p.y + dy, loc_z))
-            tgt = Vector((p.x, p.y + tgt_dy, tgt_z))
-            cam_o.location = loc
-            if vname == "TopDown":
-                cam_o.rotation_euler = (0.0, 0.0, 0.0)
-            else:
-                cam_o.rotation_euler = (tgt - loc).to_track_quat('-Z', 'Y').to_euler()
-            cam_d.lens = lens
-            fn = f"{tag}_{action_name}_{vname}_f{fr:02d}.png"
-            scene.render.filepath = os.path.join(out_dir, fn)
-            bpy.ops.render.render(write_still=True)
-            tiles.append({"file": fn, "label": f"{tag} | {vname} f{fr:02d}"})
+    try:
+        for vname, dx, dy, loc_z, tgt_dy, tgt_z, lens in STUDIO_VIEW_SPECS:
+            for fr in key_frames:
+                scene.frame_set(fr); bpy.context.view_layer.update()
+                p = arm.matrix_world @ arm.pose.bones[focus_bone].head
+                loc = Vector((p.x + dx, p.y + dy, loc_z))
+                tgt = Vector((p.x, p.y + tgt_dy, tgt_z))
+                cam_o.location = loc
+                if vname == "TopDown":
+                    cam_o.rotation_euler = (0.0, 0.0, 0.0)
+                else:
+                    cam_o.rotation_euler = (tgt - loc).to_track_quat('-Z', 'Y').to_euler()
+                cam_d.lens = lens
+                fn = f"{tag}_{action_name}_{vname}_f{fr:02d}.png"
+                scene.render.filepath = os.path.join(out_dir, fn)
+                bpy.ops.render.render(write_still=True)
+                tiles.append({"file": fn, "label": f"{tag} | {vname} f{fr:02d}"})
+    finally:
+        scene.render.resolution_percentage = saved_res_pct
+        for o, hv, hr in saved_mesh_vis:
+            if o.name in bpy.data.objects:
+                o.hide_viewport = hv
+                o.hide_render = hr
 
     man_path = os.path.join(out_dir, f"{tag}_{action_name}_manifest.json")
     with open(man_path, "w", encoding="utf-8") as f:
@@ -702,12 +736,17 @@ def render_sourcecam_comparison_sheet(
         "exposure": scene.view_settings.exposure,
         "res_x": scene.render.resolution_x,
         "res_y": scene.render.resolution_y,
+        "res_pct": scene.render.resolution_percentage,
         "pa_x": scene.render.pixel_aspect_x,
         "pa_y": scene.render.pixel_aspect_y,
         "filepath": scene.render.filepath,
         "camera": scene.camera,
         "frame_current": scene.frame_current,
+        "use_nla": arm.animation_data.use_nla,
+        "action": arm.animation_data.action,
     }
+    prof_sc = cs.coerce_rig_profile(profile)
+    saved_mesh_vis = [(o, o.hide_viewport, o.hide_render) for o in _collect_target_meshes(arm, prof_sc)]
     created_light_obj = None
     created_light_data = None
     cam_o = None
@@ -726,6 +765,7 @@ def render_sourcecam_comparison_sheet(
         th = max(STUDIO_MIN_TILE_RES_PX, int(round(tw * float(H) / float(W)) // 2 * 2))
         scene.render.resolution_x = tw
         scene.render.resolution_y = th
+        scene.render.resolution_percentage = STUDIO_RESOLUTION_PCT
 
         # Ensure lighting exists if called independently of render_4view_contact_sheet
         if not any(o.type == "LIGHT" for o in bpy.data.objects):
@@ -738,15 +778,13 @@ def render_sourcecam_comparison_sheet(
 
         arm.animation_data.use_nla = False
         arm.animation_data.action = act
-        for o in bpy.data.objects:
-            if o.type == "MESH":
-                o.hide_viewport = False
-                o.hide_render = False
+        for o, _, _ in saved_mesh_vis:
+            o.hide_viewport = False
+            o.hide_render = False
 
         f_start = int(round(act.frame_range[0]))
         f_end = max(f_start + 1, int(round(act.frame_range[1])))
 
-        prof_sc = cs.coerce_rig_profile(profile)
         hips_def = prof_sc.resolve_def_bone("hips")
         foot_l_def = prof_sc.resolve_def_bone("foot.L")
         mw = arm.matrix_world
@@ -787,23 +825,22 @@ def render_sourcecam_comparison_sheet(
             scale=leg_ratio,
         )
 
-        # Fold any even-integer tile rounding (th vs tw*H/W) into pixel_aspect_y so vertical projection stays exact
+        # Fold any even-integer tile rounding (th vs tw*H/W) into pixel_aspect ratio.
+        # Blender clamps pixel_aspect_x/y >= 1.0, so normalize both components to preserve pa_y / pa_x == tile_pa_y.
         tile_pa_y = cam_pose.pixel_aspect_y * (float(H) * float(tw)) / (float(W) * float(th))
 
-        for old in list(bpy.data.objects):
-            if old.name == "G4_SourceCam":
-                old_data = old.data
-                bpy.data.objects.remove(old, do_unlink=True)
-                if old_data is not None and old_data.users == 0 and old_data.name in bpy.data.cameras:
-                    bpy.data.cameras.remove(old_data)
         cam_d = bpy.data.cameras.new("G4_SourceCam")
         cam_d.sensor_fit = "HORIZONTAL"
         cam_d.sensor_width = cam_pose.sensor_width_mm
         cam_d.lens = cam_pose.lens_mm
         cam_d.shift_x = cam_pose.shift_x
         cam_d.shift_y = cam_pose.shift_y
-        scene.render.pixel_aspect_x = 1.0
-        scene.render.pixel_aspect_y = tile_pa_y
+        if tile_pa_y >= 1.0:
+            scene.render.pixel_aspect_x = 1.0
+            scene.render.pixel_aspect_y = tile_pa_y
+        else:
+            scene.render.pixel_aspect_x = 1.0 / tile_pa_y
+            scene.render.pixel_aspect_y = 1.0
 
         cam_o = bpy.data.objects.new("G4_SourceCam", cam_d)
         scene.collection.objects.link(cam_o)
@@ -932,11 +969,18 @@ def render_sourcecam_comparison_sheet(
         scene.view_settings.exposure = saved_render["exposure"]
         scene.render.resolution_x = saved_render["res_x"]
         scene.render.resolution_y = saved_render["res_y"]
+        scene.render.resolution_percentage = saved_render["res_pct"]
         scene.render.pixel_aspect_x = saved_render["pa_x"]
         scene.render.pixel_aspect_y = saved_render["pa_y"]
         scene.render.filepath = saved_render["filepath"]
         scene.camera = saved_render["camera"]
         scene.frame_set(saved_render["frame_current"])
+        arm.animation_data.use_nla = saved_render["use_nla"]
+        arm.animation_data.action = saved_render["action"]
+        for o, hv, hr in saved_mesh_vis:
+            if o.name in bpy.data.objects:
+                o.hide_viewport = hv
+                o.hide_render = hr
 
 
 def main():

@@ -1200,8 +1200,7 @@ def main():
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
-    scene.render.fps = max(1, int(round(base_policy.solver.default_fps_out)))
-    scene.render.fps_base = 1.0
+    base.configure_scene_fps(scene, base_policy.solver.default_fps_out)
 
     arm = base.resolve_armature(profile)
     grip_r = grip_l = None

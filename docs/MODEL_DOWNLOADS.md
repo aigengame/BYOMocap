@@ -26,9 +26,10 @@ git clone https://github.com/aigengame/BYOMocap.git && cd BYOMocap
 # 1. Core cross-platform environment (splicing, fusion, CLI orchestration, tests & lint)
 uv sync
 
-# 2a. Commercial-clean GEM-SOMA GPU stack (zero SMPL-H / MANO / WiLoR / Ultralytics AGPL):
-#     `run_gem_soma_extract.py` auto-installs `NVlabs/GEM-X` + `soma` into this venv on first run.
-uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20" "huggingface_hub>=1.31.0,<3.0"
+# 2a. Commercial-clean GEM-SOMA GPU stack (zero SMPL-H / MANO / WiLoR / Ultralytics AGPL;
+#     upstream NVlabs/GEM-X requires PyTorch 2.10+ within 2.x;
+#     `run_gem_soma_extract.py` auto-installs `NVlabs/GEM-X` + `soma` into this venv on first run):
+uv pip install --python .venv --torch-backend=auto "torch>=2.10,<3.0" "torchvision>=0.25,<1.0" "huggingface_hub>=1.31.0,<3.0"
 
 # 2b. Optional research-default GPU stack for FlowHMR + WiLoR-mini (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini):
 uv sync --extra gpu --no-install-package torch --no-install-package torchvision
@@ -164,4 +165,7 @@ drive.flush_and_unmount()
 
 ## 5. Security Hygiene
 - **Never** commit `.hf_token`, `rclone.conf`, `client_secret_*.json`, API keys, or SMPL-H/MANO files to Git (`.gitignore` already excludes all of them).
-- `run_flowhmr_extract.py`, `run_gem_soma_extract.py`, and `cache_models_to_drive.py` automatically delete ephemeral `.hf_token` and `.rclone.conf` files placed inside `--work-dir` / `/content/` / `--stage-dir` once model loading finishes (and never delete persistent configs outside those ephemeral staging paths).
+- Per-script ephemeral credential cleanup (persistent configs outside these ephemeral paths are never deleted):
+  - `cache_models_to_drive.py`: deletes `.hf_token` and `.rclone.conf` only when located inside `--stage-dir` or `/content/` (and downloads Hugging Face files into a dedicated staging cache under `--stage-dir` without touching `~/.cache/huggingface/hub`).
+  - `run_flowhmr_extract.py`: deletes ephemeral `.hf_token` and `.rclone.conf` placed inside `--work-dir` or `/content/`.
+  - `run_gem_soma_extract.py`: does **not** read or delete `.hf_token`, and deletes `rclone.conf` only when its resolved parent directory matches `--work-dir`—if you place a temporary `/content/.rclone.conf` outside `--work-dir`, remove it manually after the run.

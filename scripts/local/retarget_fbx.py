@@ -2617,10 +2617,15 @@ def main() -> None:
     weapon_spec = rig_profile.weapon_spec
     default_src_profile = load_source_profile(args.source_profile or None)
 
+    first_fps = float(recipes[0].fps_out)
+    if any(abs(float(r.fps_out) - first_fps) > base.EPS_NORM for r in recipes[1:]):
+        raise ValueError(
+            "All FBX recipes in one batch must share the same fps_out (single Blender scene rate); "
+            f"got {sorted({float(r.fps_out) for r in recipes})}."
+        )
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     scene = bpy.context.scene
-    scene.render.fps = max(1, int(round(recipes[0].fps_out)))
-    scene.render.fps_base = 1.0
+    base.configure_scene_fps(scene, first_fps)
 
     arm = base.resolve_armature(rig_profile)
     sole_offsets = base.measure_rest_sole_offsets(

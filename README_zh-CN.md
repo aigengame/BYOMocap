@@ -236,8 +236,9 @@ uv sync
 # 可选本地无头 Blender 5.2+ 双源集成烟雾测试（若 Blender 不在 PATH 中可设置 BLENDER_BIN）：
 # BYOMOCAP_RUN_BLENDER_TESTS=1 uv run --no-sync pytest -v tests/test_blender_integration.py
 
-# 方案 A — 商用友好 GEM-SOMA GPU 依赖（零 SMPL-H / MANO / WiLoR / Ultralytics AGPL）：
-uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20" "huggingface_hub>=1.31.0,<3.0"
+# 方案 A — 商用友好 GEM-SOMA GPU 依赖（零 SMPL-H / MANO / WiLoR / Ultralytics AGPL；
+# 上游 NVlabs/GEM-X 要求 PyTorch 2.x 中的 2.10 及以上版本）：
+uv pip install --python .venv --torch-backend=auto "torch>=2.10,<3.0" "torchvision>=0.25,<1.0" "huggingface_hub>=1.31.0,<3.0"
 
 # 方案 B — 研究默认 FlowHMR + WiLoR-mini GPU 依赖（拉取 AGPL ultralytics 与 CC-BY-NC-ND wilor-mini）：
 # uv sync --extra gpu --no-install-package torch --no-install-package torchvision
@@ -339,11 +340,13 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # 还没有绑定角色 .blend？可先用 MIT 协议程序化脚本生成测试骨架：
 # blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json --out test_rig.blend
 
-# 推荐 SSOT 导出模式：仅导出纯骨骼动画库 .glb（0 网格、纯 DEF-* 60fps NLA 轨道），
+# 推荐 SSOT 导出模式：仅导出纯骨骼动画库 .glb（0 网格、纯 DEF-* NLA 轨道，按场景配置帧率导出，默认 60fps），
 # 不重复导出由 BYORig 维护的角色网格；如需同时导出模型与动画，改用 --export-glb-dir。
 # 传入 --strict-gate4 可在任意动作未过 Gate-4 时于写出 .glb/.blend 之前失败中止。
 # （生产级 64 骨 BYORig 骨架请改用 BYORig 自动产出的 rig_profile.json 或 biped_byorig_staff.example.json。）
 # （仓库内置长兵示例配方依赖 --plugin scripts/examples/polearm_combat_plugin.py 提供的 polearm:* 策略与姿态修饰器。）
+#
+# 方案 B（第 4–6 步 FlowHMR + WiLoR 路径 — `staff_light_thrust` 已在 TestRig54 上验证通过 --strict-gate4）：
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
@@ -355,6 +358,20 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   --save \
   --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_combat.glb
+
+# 方案 A（第 4 步 GEM-SOMA 路径，已跳过第 5–6 步）：
+# 注意：GEM-SOMA 示例配方与 FlowHMR Leap Slam 面向完整 BYORig64 生产骨架调优，在简化程序化 TestRig54 上会触发
+# G2 腕弯门禁；在 TestRig54 上试跑时请省略 --strict-gate4，或替换为完整 BYORig64 .blend 及对应 RigProfile。
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
+  --blend-in test_rig.blend \
+  --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
+  --plugin scripts/examples/polearm_combat_plugin.py \
+  --config configs/examples/thrust_leap_slam_gem_soma.json \
+  --action-filter staff_light_thrust_gemsoma \
+  --npz-override outputs/gem_soma/my_thrust_gem_soma_canonical_v3.npz \
+  --blend-out output_animated_gemsoma.blend \
+  --save \
+  --anims-out ./exported_glbs/anim_hero_combat_gemsoma.glb
 ```
 
 #### 7b（可选）. 通用 FBX / Mixamo 双源动作重定向（补齐基础移动与常规招式）

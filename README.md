@@ -236,8 +236,9 @@ uv sync
 # Optional local headless Blender 5.2+ dual-source integration smoke test (set BLENDER_BIN if Blender is not on PATH):
 # BYOMOCAP_RUN_BLENDER_TESTS=1 uv run --no-sync pytest -v tests/test_blender_integration.py
 
-# Option A — Commercial-friendly GEM-SOMA GPU stack (zero SMPL-H / MANO / WiLoR / Ultralytics AGPL):
-uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20" "huggingface_hub>=1.31.0,<3.0"
+# Option A — Commercial-friendly GEM-SOMA GPU stack (zero SMPL-H / MANO / WiLoR / Ultralytics AGPL;
+# upstream NVlabs/GEM-X requires PyTorch 2.10+ within 2.x):
+uv pip install --python .venv --torch-backend=auto "torch>=2.10,<3.0" "torchvision>=0.25,<1.0" "huggingface_hub>=1.31.0,<3.0"
 
 # Option B — Research-default FlowHMR + WiLoR-mini GPU stack (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini):
 # uv sync --extra gpu --no-install-package torch --no-install-package torchvision
@@ -339,11 +340,13 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # Don't have a rigged .blend yet? Generate an MIT-licensed procedural test rig first:
 # blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json --out test_rig.blend
 
-# Recommended SSOT export: animation-only .glb (0 meshes, pure DEF-* 60fps NLA clips).
+# Recommended SSOT export: animation-only .glb (0 meshes, pure DEF-* NLA clips at configured scene FPS, default 60fps).
 # Character geometry/materials stay owned by BYORig; pass --export-glb-dir instead if you need both files.
 # Add --strict-gate4 in CI to abort before overwriting .glb/.blend if any clip fails Gate-4.
 # (For a production 64-bone BYORig rig, pass its BYORig-emitted rig_profile.json or biped_byorig_staff.example.json.)
 # (Bundled polearm recipes use polearm:* strategies/modifiers via --plugin scripts/examples/polearm_combat_plugin.py.)
+#
+# Option B (FlowHMR + WiLoR from Steps 4–6 — `staff_light_thrust` is verified --strict-gate4 PASS on TestRig54):
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
@@ -355,6 +358,21 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   --save \
   --strict-gate4 \
   --anims-out ./exported_glbs/anim_hero_combat.glb
+
+# Option A (GEM-SOMA from Step 4, skipping Steps 5–6):
+# Note: GEM-SOMA example clips and FlowHMR Leap Slam are tuned for a full BYORig64 production rig and exceed
+# TestRig54's G2 wrist-bend threshold; omit --strict-gate4 when smoke-testing them on TestRig54, or swap in a
+# calibrated BYORig64 .blend + matching RigProfile.
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
+  --blend-in test_rig.blend \
+  --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
+  --plugin scripts/examples/polearm_combat_plugin.py \
+  --config configs/examples/thrust_leap_slam_gem_soma.json \
+  --action-filter staff_light_thrust_gemsoma \
+  --npz-override outputs/gem_soma/my_thrust_gem_soma_canonical_v3.npz \
+  --blend-out output_animated_gemsoma.blend \
+  --save \
+  --anims-out ./exported_glbs/anim_hero_combat_gemsoma.glb
 ```
 
 #### Step 7b (Optional) — Dual-Source FBX / Mixamo Retargeting (Base Locomotion & Routine Combat)

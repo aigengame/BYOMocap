@@ -1135,6 +1135,17 @@ def ground_both_feet_2bone_ik(arm, sole_offsets, floor_z=cs.DEFAULT_FLOOR_Z_M):
     return max_drop
 
 
+def configure_scene_fps(scene, fps_out: float) -> float:
+    """Configure Blender scene.render.fps and fps_base so effective rate (fps / fps_base) equals fps_out."""
+    rate = float(fps_out)
+    if not math.isfinite(rate) or rate <= 0.0:
+        raise ValueError(f"fps_out must be finite and positive, got {fps_out!r}.")
+    int_fps = max(1, int(math.ceil(rate - EPS_NORM)))
+    scene.render.fps = int_fps
+    scene.render.fps_base = float(int_fps) / rate
+    return float(scene.render.fps) / float(scene.render.fps_base)
+
+
 def ground_feet_weighted_2bone_ik(
     arm,
     sole_offsets,
@@ -1170,8 +1181,6 @@ def ground_feet_weighted_2bone_ik(
     air_quats: dict[str, Quaternion] = {}
     orig_modes: dict[str, str] = {}
     leg_info: dict[str, tuple] = {}
-    drop_full = 0.0
-    lift_full = 0.0
     drop_weighted = 0.0
     lift_weighted = 0.0
 
@@ -1186,19 +1195,17 @@ def ground_feet_weighted_2bone_ik(
         if w_s <= EPS_NORM:
             continue
         A_tgt, pole, fwd_xy, L1, L2, max_r, drop_s, lift_s = _measure_leg_ground_target(arm, side, sole_offsets, floor_z)
-        drop_full = max(drop_full, drop_s)
-        lift_full = max(lift_full, lift_s)
         drop_weighted = max(drop_weighted, drop_s * w_s)
         lift_weighted = max(lift_weighted, lift_s * w_s)
         leg_info[side] = (A_tgt, pole, fwd_xy, L1, L2, max_r)
 
     # Anti-singularity hip lift takes precedence over hip drop so a hovering leg cannot crush a planted leg
-    dz_full = lift_full if lift_full > EPS_NORM else -drop_full
     dz_hip = lift_weighted if lift_weighted > EPS_NORM else -drop_weighted
 
-    # Solve grounded leg IK at full reachable hip shift, then slerp rotations & apply weighted hip shift
-    if abs(dz_full) > EPS_NORM:
-        set_pose_bone_world_transform(arm, pb_h, air_hp + Vector((0.0, 0.0, dz_full)), air_hR)
+    # Move hips to the final shared height BEFORE solving leg IK so fully planted feet never drift
+    # when the opposite foot transitions across tiny non-zero weights (C1 support-foot continuity).
+    if abs(dz_hip) > EPS_NORM:
+        set_pose_bone_world_transform(arm, pb_h, air_hp + Vector((0.0, 0.0, dz_hip)), air_hR)
         bpy.context.view_layer.update()
 
     for side in ("L", "R"):
@@ -1220,8 +1227,6 @@ def ground_feet_weighted_2bone_ik(
                 if orig_modes[bn] != "XYZ":
                     _write_pose_bone_local_quat(pb, pb.matrix_basis.to_quaternion(), orig_modes[bn])
 
-    if abs(dz_hip - dz_full) > EPS_NORM or abs(dz_hip) > EPS_NORM:
-        set_pose_bone_world_transform(arm, pb_h, air_hp + Vector((0.0, 0.0, dz_hip)), air_hR)
     bpy.context.view_layer.update()
 
     # Prevent stance-driven hip drop from pushing an ungrounded/low-weight swing foot below floor

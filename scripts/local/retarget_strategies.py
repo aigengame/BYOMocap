@@ -968,8 +968,13 @@ class StrategyRegistry:
                 "(or pass a JSON contract file path / '<pack.json>#<name>' or load via --contract-pack)."
             )
         if isinstance(spec, Mapping):
-            if spec.get("preset"):
-                preset_spec = str(spec["preset"]).strip()
+            if "preset" in spec:
+                raw_preset = spec["preset"]
+                if not isinstance(raw_preset, str) or not raw_preset.strip():
+                    raise ValueError(
+                        f"gate4_contract['preset'] must be a non-empty string when present, got {raw_preset!r}."
+                    )
+                preset_spec = raw_preset.strip()
                 base_contract = self.resolve_gate4_contract(
                     preset_spec,
                     default_name=default_name,

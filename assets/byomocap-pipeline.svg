@@ -109,7 +109,7 @@
     <text x="66" y="18.6" text-anchor="middle" fill="#A7F3D0" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="7.6" font-weight="700">COMMERCIAL-FRIENDLY</text>
     <text x="10" y="38" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.5" font-weight="700">GEM-SOMA</text>
     <text x="10" y="53" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.8">SOMA-77 Whole-Body</text>
-    <text x="10" y="68" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.3" font-weight="600">No SMPL/MANO · 100% hands</text>
+    <text x="10" y="68" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.3" font-weight="600">No SMPL/MANO · SOMA-77 hands</text>
   </g>
 
   <!-- "OR" branch divider label -->

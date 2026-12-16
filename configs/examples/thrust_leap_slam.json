@@ -30,6 +30,7 @@
     "use_hand_obs": true,
     "use_finger_curl": true,
     "plant_both_feet": true,
+    "clavicle_mode": "source_2dof",
     "posture_modifiers": ["weapon_floor_clamp"],
     "gate4_contract": "configs/examples/action_presets/combat_gate4_contracts.example.json#linear_thrust"
   },

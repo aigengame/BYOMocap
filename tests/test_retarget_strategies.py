@@ -893,16 +893,31 @@ def test_clavicle_mode_recipe_validation() -> None:
                     registry=reg,
                 )
 
-    # Bundled example recipes validate cleanly with declarative clavicle_mode="ik_elevate" on Leap Slam
+    # Bundled example recipes validate cleanly with declarative clavicle_mode
     reg_polearm = strat.create_default_registry(
         plugins=[REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"]
     )
-    for ex_name in ("thrust_leap_slam.json", "thrust_leap_slam_gem_soma.json"):
+    expected_thrust_clav = {
+        "thrust_leap_slam.json": "source_2dof",
+        "thrust_leap_slam_gem_soma.json": "rig_auto",
+    }
+    for ex_name, exp_clav in expected_thrust_clav.items():
         entries = json.loads((REPO_ROOT / "configs" / "examples" / ex_name).read_text(encoding="utf-8"))
         validated = [strat.validate_action_recipe(e, solver="coupled_ik", registry=reg_polearm) for e in entries]
-        assert validated[0]["clavicle_mode"] == "rig_auto"
+        assert validated[0]["clavicle_mode"] == exp_clav
         assert validated[1]["clavicle_mode"] == "ik_elevate"
         assert "clavicle_shrug" not in validated[1]["posture_modifiers"]
+
+    # P2-6: gate4_contract={'preset': bad} must fail closed for false/0/null/blank in both validation and runtime
+    for bad_preset in (False, 0, None, "", "   "):
+        with pytest.raises(ValueError, match="preset"):
+            reg.resolve_gate4_contract({"preset": bad_preset}, default_name="weapon_2hand")
+        with pytest.raises(ValueError, match="preset"):
+            strat.validate_action_recipe(
+                {"action": "a", "npz": "x.npz", "gate4_contract": {"preset": bad_preset}},
+                solver="coupled_ik",
+                registry=reg,
+            )
 
 
 def _rot_axis_angle_np(axis: tuple[float, float, float], deg: float) -> np.ndarray:
