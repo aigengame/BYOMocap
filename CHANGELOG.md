@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.7.0](https://github.com/aigengame/BYOMocap/compare/v0.6.1...v0.7.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **hygiene:** full-repo zero bare literals, ComfyUI generic defaults, AST guard & EN/ZH docs (#49 Slice 4) ([#65](https://github.com/aigengame/BYOMocap/issues/65))
+* **core:** require --rig-profile on generate_test_rig and neutralize core staff naming ([#61](https://github.com/aigengame/BYOMocap/issues/61)) (#62)
+* **strategies:** extract 7 combat weapon strategies to polearm_combat_plugin and consolidate strategy_params ([#57](https://github.com/aigengame/BYOMocap/issues/57)) (#60)
+* **plugins:** Built-in posture_modifier 'overhead_torso_align' is removed from core; pass --plugin scripts/examples/polearm_combat_plugin.py and use 'polearm:overhead_torso_align'.
+* **configs:** configs/defaults/, core single_hand_carry, and core combat Gate-4 defaults (linear_thrust, horizontal_sweep, vertical_cleave, guard_stance) are removed; load external combat contracts via --contract-pack or '<pack.json>#<name>'.
+* **domain3:** typed Domain 3 contracts, Gate-4/policy defaults SSOT & zero bare literals (Issue #49 Slice 3) ([#54](https://github.com/aigengame/BYOMocap/issues/54))
+* **domain2:** CanonicalMotion v3 clean-cut, typed Domain 2 config SSOT & zero bare literals (#49 Slice 2) ([#53](https://github.com/aigengame/BYOMocap/issues/53))
+* **configs:** separate generic rig_profiles templates from concrete weapon examples ([#51](https://github.com/aigengame/BYOMocap/issues/51)) (#52)
+* **contracts:** pure-stdlib contract_schemas SSOT and data-driven TestRig54 (#49 Slice 1) ([#50](https://github.com/aigengame/BYOMocap/issues/50))
+* **contract:** upgrade CanonicalMotion v3 to 22-bone topology and align RigProfile contract (#42 Slice 1) ([#43](https://github.com/aigengame/BYOMocap/issues/43))
+
+### Features
+
+* **benchmark:** live Colab L4 2x2 E2E benchmark, real camera/contact fixtures, and promoted defaults ([#36](https://github.com/aigengame/BYOMocap/issues/36) Slice 5) ([#41](https://github.com/aigengame/BYOMocap/issues/41)) ([fdcc8da](https://github.com/aigengame/BYOMocap/commit/fdcc8da4ebc36a3d0535f44b43fb44f0c3ed7fa5))
+* **benchmark:** refresh 22-bone Colab L4 GEM-SOMA fixtures, enforce 22-joint contract & sync EN/ZH docs ([#42](https://github.com/aigengame/BYOMocap/issues/42) Slice 4) ([#47](https://github.com/aigengame/BYOMocap/issues/47)) ([6b33f11](https://github.com/aigengame/BYOMocap/commit/6b33f112af4beeba46c3d9bf5b4e8eca55c44321))
+* **comfyui:** add pluggable BYOMocapExtract3D node, 01_models/gem_soma cache, and docs ([#35](https://github.com/aigengame/BYOMocap/issues/35)) ([99b8607](https://github.com/aigengame/BYOMocap/commit/99b8607252ac6cc34e49fb7e176f05d68829d68b))
+* **contract:** upgrade CanonicalMotion v3 to 22-bone topology and align RigProfile contract ([#42](https://github.com/aigengame/BYOMocap/issues/42) Slice 1) ([#43](https://github.com/aigengame/BYOMocap/issues/43)) ([f176cd0](https://github.com/aigengame/BYOMocap/commit/f176cd0ad4b9007dc3e1cdb4d04961f00d45018e))
+* **extraction:** add GEM-SOMA GPU runner, A/B comparator, and Colab L4 benchmark ([#34](https://github.com/aigengame/BYOMocap/issues/34)) ([37f2c31](https://github.com/aigengame/BYOMocap/commit/37f2c310db31d2d55e1faa4d2d9f5a6fbcf749ca))
+* **extraction:** add pluggable ExtractionBackend registry and CanonicalMotion v3 contract ([#33](https://github.com/aigengame/BYOMocap/issues/33)) ([f2231a0](https://github.com/aigengame/BYOMocap/commit/f2231a0eb5d3c65398520c53f745976cc3a67fde))
+* **grounding:** add native foot_contact_prob contract, GEM-X extractor, and C1 weighted leg IK ([#36](https://github.com/aigengame/BYOMocap/issues/36) Slice 4) ([#40](https://github.com/aigengame/BYOMocap/issues/40)) ([6065d06](https://github.com/aigengame/BYOMocap/commit/6065d06f57357706500c6a6c6b7b199c26618811))
+* **ik:** declarative ActionRecipe clavicle_mode with twist-free 2-DOF swing & auto-clavicle compensation ([#42](https://github.com/aigengame/BYOMocap/issues/42) Slice 3) ([#46](https://github.com/aigengame/BYOMocap/issues/46)) ([4ba664b](https://github.com/aigengame/BYOMocap/commit/4ba664b26a658920bea8c67b91bbb8e6bc2df582))
+* **motion:** add FPS-invariant speed-adaptive zero-phase denoise strategy ([#36](https://github.com/aigengame/BYOMocap/issues/36) slice 1) ([#37](https://github.com/aigengame/BYOMocap/issues/37)) ([15a8103](https://github.com/aigengame/BYOMocap/commit/15a81038f950fd6880b5848cb84760390a234c49))
+* **motion:** add pluggable 2D weapon-axis prior extractor ([#36](https://github.com/aigengame/BYOMocap/issues/36) slice 2) ([#38](https://github.com/aigengame/BYOMocap/issues/38)) ([57899f0](https://github.com/aigengame/BYOMocap/commit/57899f0b2c85a60ada71e217a68453317a2f38c6))
+* **qa:** add virtual camera contract and SourceCam overlay QA ([#36](https://github.com/aigengame/BYOMocap/issues/36) slice 3) ([#39](https://github.com/aigengame/BYOMocap/issues/39)) ([fb37cd5](https://github.com/aigengame/BYOMocap/commit/fb37cd5b6a278fb2cf59fd77b24250dbd3beebbd))
+* **rig:** align TestRig54 to strict BYORig64 superset contract with automated Blender guard ([#42](https://github.com/aigengame/BYOMocap/issues/42) Slice 2) ([#44](https://github.com/aigengame/BYOMocap/issues/44)) ([7d8ef07](https://github.com/aigengame/BYOMocap/commit/7d8ef07a974b77c78ff0ee9787c6410c2183d255))
+
+
+### Bug Fixes
+
+* address PR [#66](https://github.com/aigengame/BYOMocap/issues/66) promotion review P1/P2 findings, wire validation, and docs ([#68](https://github.com/aigengame/BYOMocap/issues/68)) ([6eca2d4](https://github.com/aigengame/BYOMocap/commit/6eca2d492cc5e1d4845e714dcec24ed92c286c5c))
+* **ci:** fix cross-platform tests, headless Blender EGL/EEVEE QA controls, and dev CI ([#67](https://github.com/aigengame/BYOMocap/issues/67)) ([f434bc6](https://github.com/aigengame/BYOMocap/commit/f434bc61d33dc5305932af2d5c63a01a2cd89db0))
+
+
+### Documentation
+
+* **jet:** document 22-bone clavicle guardrail in JET_SPEC.md ([#48](https://github.com/aigengame/BYOMocap/issues/48)) ([6582568](https://github.com/aigengame/BYOMocap/commit/65825681dfc2c8960b00e9a85013b86f83fcdeb6))
+
+
+### Code Refactoring
+
+* **configs:** retire configs/defaults, split generic humanoid policy & topology Gate-4 baselines, and add runtime JSON layering ([#55](https://github.com/aigengame/BYOMocap/issues/55)) ([#58](https://github.com/aigengame/BYOMocap/issues/58)) ([e0356dd](https://github.com/aigengame/BYOMocap/commit/e0356dd11060d6ae8224336e5b1848d18cf71b55))
+* **configs:** separate generic rig_profiles templates from concrete weapon examples ([#51](https://github.com/aigengame/BYOMocap/issues/51)) ([#52](https://github.com/aigengame/BYOMocap/issues/52)) ([f9e316d](https://github.com/aigengame/BYOMocap/commit/f9e316db4b25ec53d904ca5243012e7770e94d8b))
+* **contracts:** pure-stdlib contract_schemas SSOT and data-driven TestRig54 ([#49](https://github.com/aigengame/BYOMocap/issues/49) Slice 1) ([#50](https://github.com/aigengame/BYOMocap/issues/50)) ([3d8bf6f](https://github.com/aigengame/BYOMocap/commit/3d8bf6f2b8d2760317cf6e7889d11c3232630326))
+* **core:** require --rig-profile on generate_test_rig and neutralize core staff naming ([#61](https://github.com/aigengame/BYOMocap/issues/61)) ([#62](https://github.com/aigengame/BYOMocap/issues/62)) ([33aac91](https://github.com/aigengame/BYOMocap/commit/33aac919bd325f4767fd6b15b07080748a6a1ed4))
+* **domain2:** CanonicalMotion v3 clean-cut, typed Domain 2 config SSOT & zero bare literals ([#49](https://github.com/aigengame/BYOMocap/issues/49) Slice 2) ([#53](https://github.com/aigengame/BYOMocap/issues/53)) ([89db0fb](https://github.com/aigengame/BYOMocap/commit/89db0fbf4aee95f758fcd78dbb516de38ae19b67))
+* **domain3:** typed Domain 3 contracts, Gate-4/policy defaults SSOT & zero bare literals (Issue [#49](https://github.com/aigengame/BYOMocap/issues/49) Slice 3) ([#54](https://github.com/aigengame/BYOMocap/issues/54)) ([36f86dd](https://github.com/aigengame/BYOMocap/commit/36f86ddbd7d3f8118cdd8dd568e8934a71b7de0e))
+* **hygiene:** full-repo zero bare literals, ComfyUI generic defaults, AST guard & EN/ZH docs ([#49](https://github.com/aigengame/BYOMocap/issues/49) Slice 4) ([#65](https://github.com/aigengame/BYOMocap/issues/65)) ([c7e9ff1](https://github.com/aigengame/BYOMocap/commit/c7e9ff1da453ebac40a3e8cc8ae1bb7accaff265))
+* **plugins:** expose generic pre_weapon_solve modifier hook and extract overhead_torso_align to polearm_combat_plugin ([#56](https://github.com/aigengame/BYOMocap/issues/56)) ([#59](https://github.com/aigengame/BYOMocap/issues/59)) ([6348d72](https://github.com/aigengame/BYOMocap/commit/6348d72b94795a47786fbd75929dc8623a0608d5))
+* **strategies:** extract 7 combat weapon strategies to polearm_combat_plugin and consolidate strategy_params ([#57](https://github.com/aigengame/BYOMocap/issues/57)) ([#60](https://github.com/aigengame/BYOMocap/issues/60)) ([fb68aa6](https://github.com/aigengame/BYOMocap/commit/fb68aa64bc742321d46be2ec32e51d669542a439))
+
 ## [0.6.1](https://github.com/aigengame/BYOMocap/compare/v0.6.0...v0.6.1) (2026-12-08)
 
 
