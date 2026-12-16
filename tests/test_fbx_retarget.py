@@ -36,10 +36,10 @@ def _rot_z(deg: float) -> np.ndarray:
 
 def test_source_profile_mixamo_resolves_prefixed_numbered_and_unprefixed_bones() -> None:
     prof = rfbx.load_source_profile(REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json")
-    assert prof["name"] == "mixamo_humanoid"
-    assert len(prof["finger_map"]) == 30
+    assert prof.name == "mixamo_humanoid"
+    assert len(prof.finger_map) == 30
 
-    bare_names = [v[0] for v in prof["body_map"].values()] + [v[0] for v in prof["finger_map"].values()]
+    bare_names = [v[0] for v in prof.body_map.values()] + [v[0] for v in prof.finger_map.values()]
     for prefix in ("", "mixamorig:", "mixamorig1:", "mixamorig12:"):
         avail = [f"{prefix}{bn}" for bn in bare_names]
         res = rfbx.resolve_source_bones(avail, prof, include_fingers=True)
@@ -54,7 +54,7 @@ def test_source_profile_mixamo_resolves_prefixed_numbered_and_unprefixed_bones()
 
 def test_rig_profiles_resolve_byorig_and_arp_native_ctrl_bones() -> None:
     byorig_prof = json.loads(
-        (REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig_staff.json").read_text(encoding="utf-8")
+        (REPO_ROOT / "configs" / "rig_profiles" / "biped_byorig.json").read_text(encoding="utf-8")
     )
     byorig_bones = [
         "CTRL-root",
@@ -83,6 +83,27 @@ def test_rig_profiles_resolve_byorig_and_arp_native_ctrl_bones() -> None:
     assert len(resolved_arp_fingers) == 30
     assert rfbx.resolve_target_ctrl_bone("index.01.L", arp_prof, arp_bones) == "c_index1.l"
     assert rfbx.resolve_target_ctrl_bone("thumb.03.R", arp_prof, arp_bones) == "c_thumb3.r"
+
+    # Canonical body key order matches motion_contract.CANONICAL_JOINT_NAMES SSOT
+    import motion_contract as mc
+    assert rfbx.CANONICAL_BODY_KEYS == mc.CANONICAL_JOINT_NAMES
+
+    # Mixamo template has no separate Root bone -> resolve_target_ctrl_bone("root") returns None
+    mixamo_prof = json.loads(
+        (REPO_ROOT / "configs" / "rig_profiles" / "biped_mixamo.json").read_text(encoding="utf-8")
+    )
+    assert rfbx.resolve_target_ctrl_bone("root", mixamo_prof, ["mixamorig:Hips", "mixamorig:Spine"]) is None
+    assert rfbx.resolve_target_ctrl_bone("hips", mixamo_prof, ["mixamorig:Hips"]) == "mixamorig:Hips"
+
+    # Whitespace stripping & explicit empty prefix preservation + fail-closed contract validation
+    assert rfbx.resolve_target_ctrl_bone("hips", {"ctrl_bones": {"hips": "  CTRL-hips  "}}, ["CTRL-hips"]) == "CTRL-hips"
+    assert rfbx.resolve_target_ctrl_bone("hips", {"ctrl_prefixes": {"body_ctrl": ""}}, ["hips"]) == "hips"
+    with pytest.raises(ValueError, match="smpl_to_ctrl"):
+        rfbx.resolve_target_ctrl_bone("hips", {"smpl_to_ctrl": {"0": "CTRL-hips"}}, ["CTRL-hips"])
+    with pytest.raises(ValueError, match="clavicle_auto_bones"):
+        rfbx.resolve_target_ctrl_bone("hips", {"clavicle_auto_bones": {"L": "MCH-auto.L"}}, ["CTRL-hips"])
+    with pytest.raises(ValueError, match="ctrl_bones"):
+        rfbx.resolve_target_ctrl_bone("hips", {"ctrl_bones": ["CTRL-hips"]}, ["CTRL-hips"])
 
 
 def test_compute_facing_yaw_deg_handles_all_cardinal_directions_and_toe_out() -> None:
@@ -131,10 +152,16 @@ def test_build_fbx_sample_times_resamples_30fps_to_60fps_cleanly() -> None:
         with pytest.raises(ValueError, match="timing_knots"):
             rfbx.build_fbx_sample_times(1.0, 31.0, src_fps=30.0, fps_out=60.0, target_frames=20, timing_knots=bad_knots)
 
-    # CLI parser exposes --strict-gate4
+    # CLI parser exposes --strict-gate4 and requires --rig-profile
     ap = rfbx.build_arg_parser()
-    parsed = ap.parse_args(["--blend-in", "a.blend", "--fbx", "clip.fbx", "--strict-gate4"])
+    with pytest.raises(SystemExit) as exc:
+        ap.parse_args(["--blend-in", "a.blend", "--fbx", "clip.fbx", "--strict-gate4"])
+    assert exc.value.code == 2
+    parsed = ap.parse_args(
+        ["--blend-in", "a.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--strict-gate4"]
+    )
     assert parsed.strict_gate4 is True
+    assert parsed.rig_profile == "prof.json"
 
 
 def test_compute_root_motion_split_invariants() -> None:
@@ -240,12 +267,17 @@ def test_parent_relative_finger_retarget_is_apose_and_roll_invariant() -> None:
 
 
 def test_validate_clip_config_and_example_recipe_schema() -> None:
+    import retarget_strategies as strat
+
+    reg_with_plugin = strat.create_default_registry(
+        plugins=[REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"]
+    )
     recipe_path = REPO_ROOT / "configs" / "examples" / "fbx_locomotion_combat.example.json"
     items = json.loads(recipe_path.read_text(encoding="utf-8"))
     assert len(items) == 4
     modes_seen = set()
     for item in items:
-        norm = rfbx.validate_clip_config(item)
+        norm = rfbx.validate_clip_config(item, registry=reg_with_plugin, recipe_dir=recipe_path.parent)
         modes_seen.add(norm["arm_mode"])
     assert modes_seen == set(rfbx.VALID_ARM_MODES)
 
@@ -287,16 +319,23 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
 
     # Single-FBX CLI --arm-mode weapon-2hand preserves mode-aware l_preset=Grip_ThumbSupport
     args_w2h = ap.parse_args(
-        ["--blend-in", "rig.blend", "--fbx", "slash.fbx", "--arm-mode", "weapon-2hand", "--finger-mode", "preset"]
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "prof.json",
+            "--fbx", "slash.fbx",
+            "--arm-mode", "weapon-2hand",
+            "--finger-mode", "preset",
+        ]
     )
     cfgs_w2h = rfbx._load_clip_configs_from_args(args_w2h, ap)
-    assert cfgs_w2h[0]["r_preset"] == "Grip_Tight"
-    assert cfgs_w2h[0]["l_preset"] == "Grip_ThumbSupport"
+    assert cfgs_w2h[0].r_preset == "Grip_Tight"
+    assert cfgs_w2h[0].l_preset == "Grip_ThumbSupport"
 
     # Single-FBX CLI 3-DOF weapon-carry flags propagate into validated clip config
     args_wc = ap.parse_args(
         [
             "--blend-in", "rig.blend",
+            "--rig-profile", "prof.json",
             "--fbx", "run.fbx",
             "--arm-mode", "weapon-carry",
             "--carry-hand", "R",
@@ -307,10 +346,10 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
         ]
     )
     cfgs_wc = rfbx._load_clip_configs_from_args(args_wc, ap)
-    assert cfgs_wc[0]["carry_yaw_deg"] == 0.0
-    assert cfgs_wc[0]["carry_pitch_deg"] == 22.0
-    assert cfgs_wc[0]["carry_roll_deg"] == 15.0
-    assert cfgs_wc[0]["carry_min_lateral_m"] == 0.33
+    assert cfgs_wc[0].carry_yaw_deg == 0.0
+    assert cfgs_wc[0].carry_pitch_deg == 22.0
+    assert cfgs_wc[0].carry_roll_deg == 15.0
+    assert cfgs_wc[0].carry_min_lateral_m == 0.33
 
     # Relative fbx inside --config resolves relative to config directory + --action-filter works
     rec_dir = tmp_path / "recipes"
@@ -327,15 +366,22 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
         ),
         encoding="utf-8",
     )
-    args_flt = ap.parse_args(["--blend-in", "rig.blend", "--config", str(cfg_file), "--action-filter", "loco"])
+    args_flt = ap.parse_args(
+        ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--config", str(cfg_file), "--action-filter", "loco"]
+    )
     cfgs_flt = rfbx._load_clip_configs_from_args(args_flt, ap)
     assert len(cfgs_flt) == 1
-    assert cfgs_flt[0]["action"] == "walk_a"
-    assert Path(cfgs_flt[0]["fbx"]) == rel_fbx.resolve()
+    assert cfgs_flt[0].action == "walk_a"
+    assert Path(cfgs_flt[0].fbx) == rel_fbx.resolve()
 
     # Mixed fps_out in a single batch GLB export is rejected cleanly
     args_mixed_fps = ap.parse_args(
-        ["--blend-in", "rig.blend", "--config", str(cfg_file), "--anims-out", str(tmp_path / "out.glb")]
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "prof.json",
+            "--config", str(cfg_file),
+            "--anims-out", str(tmp_path / "out.glb"),
+        ]
     )
     with pytest.raises(SystemExit) as exc:
         rfbx._load_clip_configs_from_args(args_mixed_fps, ap)
@@ -345,13 +391,15 @@ def test_cli_config_relative_paths_filtering_fps_guard_and_single_fbx_defaults(t
 def test_cli_mutual_exclusivity_rejects_bad_combinations(tmp_path: Path) -> None:
     ap = rfbx.build_arg_parser()
     # Neither --config nor --fbx
-    args_none = ap.parse_args(["--blend-in", "rig.blend"])
+    args_none = ap.parse_args(["--blend-in", "rig.blend", "--rig-profile", "prof.json"])
     with pytest.raises(SystemExit) as exc:
         rfbx._load_clip_configs_from_args(args_none, ap)
     assert exc.value.code == 2
 
     # Both --config and --fbx
-    args_both = ap.parse_args(["--blend-in", "rig.blend", "--fbx", "a.fbx", "--config", "c.json"])
+    args_both = ap.parse_args(
+        ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--fbx", "a.fbx", "--config", "c.json"]
+    )
     with pytest.raises(SystemExit) as exc:
         rfbx._load_clip_configs_from_args(args_both, ap)
     assert exc.value.code == 2
@@ -361,6 +409,8 @@ def test_cli_mutual_exclusivity_rejects_bad_combinations(tmp_path: Path) -> None
         [
             "--blend-in",
             "rig.blend",
+            "--rig-profile",
+            "prof.json",
             "--fbx",
             "a.fbx",
             "--anims-out",
@@ -372,3 +422,182 @@ def test_cli_mutual_exclusivity_rejects_bad_combinations(tmp_path: Path) -> None
     with pytest.raises(SystemExit) as exc:
         rfbx._load_clip_configs_from_args(args_exp, ap)
     assert exc.value.code == 2
+
+
+def test_cli_clavicle_mode_replaces_legacy_retarget_clavicles() -> None:
+    ap = rfbx.build_arg_parser()
+    for mode in ("rig_auto", "ik_elevate", "source_2dof"):
+        args = ap.parse_args(
+            ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--clavicle-mode", mode]
+        )
+        cfgs = rfbx._load_clip_configs_from_args(args, ap)
+        assert cfgs[0].clavicle.mode == mode
+
+    # Removed pre-v1.0 enum names fail closed in CLI parser
+    for old_mode in ("auto_rig", "shrug"):
+        with pytest.raises(SystemExit) as exc:
+            ap.parse_args(
+                ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--clavicle-mode", old_mode]
+            )
+        assert exc.value.code == 2
+
+    # Legacy CLI flag --retarget-clavicles is removed pre-v1.0
+    with pytest.raises(SystemExit) as exc:
+        ap.parse_args(
+            ["--blend-in", "rig.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--retarget-clavicles"]
+        )
+    assert exc.value.code == 2
+
+    # Legacy JSON keys fail closed in validate_clip_config
+    with pytest.raises(ValueError, match="Deprecated legacy"):
+        rfbx.validate_clip_config({"fbx": "clip.fbx", "retarget_clavicles": True})
+    with pytest.raises(ValueError, match="clavicle_mode"):
+        rfbx.validate_clip_config({"fbx": "clip.fbx", "posture_modifiers": ["clavicle_shrug"]})
+
+
+def test_fbx_cli_policy_and_contract_pack_precedence(tmp_path: Path) -> None:
+    """Issue #55 precedence: SSOT -> --policy -> ActionRecipe -> explicit CLI flags + --contract-pack."""
+    import contract_schemas as cs
+    import retarget_strategies as strat
+
+    pol_path = tmp_path / "project_policy.json"
+    pol_path.write_text(
+        json.dumps(
+            {
+                "clavicle": {"mode": "source_2dof", "gain": 0.65},
+                "foot_contact": {"floor_z": 0.005},
+                "solver": {"default_fps_out": 30.0, "max_wrist_bend_deg": 34.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    ap = rfbx.build_arg_parser()
+
+    # 1. Single-FBX CLI mode: omitted --fps-out / --clavicle-mode inherit from --policy
+    args_inherit = ap.parse_args(
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "rig.json",
+            "--policy", str(pol_path),
+            "--fbx", "walk.fbx",
+        ]
+    )
+    pol = cs.load_humanoid_policy_json(args_inherit.policy)
+    reg = strat.create_default_registry(plugins=args_inherit.plugin, contract_packs=args_inherit.contract_pack)
+    recs_inherit = rfbx._load_clip_configs_from_args(args_inherit, ap, registry=reg, base_policy=pol)
+    assert recs_inherit[0].fps_out == 30.0
+    assert recs_inherit[0].clavicle.mode == "source_2dof"
+    assert recs_inherit[0].clavicle.gain == 0.65
+    assert recs_inherit[0].floor_z == 0.005
+    assert recs_inherit[0].max_wrist_bend_deg == 34.0
+
+    # 2. Explicit CLI flags override --policy
+    args_cli = ap.parse_args(
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "rig.json",
+            "--policy", str(pol_path),
+            "--fbx", "walk.fbx",
+            "--fps-out", "48",
+            "--clavicle-mode", "ik_elevate",
+        ]
+    )
+    recs_cli = rfbx._load_clip_configs_from_args(args_cli, ap, registry=reg, base_policy=pol)
+    assert recs_cli[0].fps_out == 48.0
+    assert recs_cli[0].clavicle.mode == "ik_elevate"
+
+    # 3. Batch --config with --policy and --contract-pack: ActionRecipe overrides --policy
+    cfg_path = tmp_path / "batch.json"
+    cfg_path.write_text(
+        json.dumps(
+            [
+                {
+                    "action": "slash_a",
+                    "fbx": "slash.fbx",
+                    "arm_mode": "weapon-2hand",
+                    "gate4_contract": "horizontal_sweep",
+                    "max_wrist_bend_deg": 31.0,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    pack_path = REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_gate4_contracts.example.json"
+    args_batch = ap.parse_args(
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "rig.json",
+            "--policy", str(pol_path),
+            "--contract-pack", str(pack_path),
+            "--config", str(cfg_path),
+        ]
+    )
+    reg_pack = strat.create_default_registry(plugins=args_batch.plugin, contract_packs=args_batch.contract_pack)
+    recs_batch = rfbx._load_clip_configs_from_args(args_batch, ap, registry=reg_pack, base_policy=pol)
+    assert recs_batch[0].fps_out == 30.0  # inherited from --policy
+    assert recs_batch[0].max_wrist_bend_deg == 31.0  # overridden by ActionRecipe
+    assert recs_batch[0].gate4_contract == "horizontal_sweep"
+    assert reg_pack.resolve_gate4_contract(recs_batch[0].gate4_contract).min_sweep_az_deg == 140.0
+
+    # 4. P1-1: explicit CLI --fps-out / --clavicle-mode override BOTH --policy AND batch --config ActionRecipe
+    cfg_override = tmp_path / "batch_override.json"
+    cfg_override.write_text(
+        json.dumps(
+            [
+                {
+                    "action": "walk_a",
+                    "fbx": "walk.fbx",
+                    "fps_out": 60.0,
+                    "clavicle_mode": "source_2dof",
+                    "clavicle_gain": 0.7,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    args_batch_cli = ap.parse_args(
+        [
+            "--blend-in", "rig.blend",
+            "--rig-profile", "rig.json",
+            "--policy", str(pol_path),
+            "--config", str(cfg_override),
+            "--fps-out", "24",
+            "--clavicle-mode", "ik_elevate",
+        ]
+    )
+    recs_batch_cli = rfbx._load_clip_configs_from_args(args_batch_cli, ap, registry=reg, base_policy=pol)
+    assert recs_batch_cli[0].fps_out == 24.0
+    assert recs_batch_cli[0].clavicle.mode == "ik_elevate"
+
+    # 5. P0-1: config-relative gate4_contract survives both _load_clip_configs_from_args and retarget_fbx_action config_dir
+    import inspect
+
+    assert "config_dir" in inspect.signature(rfbx.retarget_fbx_action).parameters
+    game_dir = tmp_path / "downstream_game"
+    (game_dir / "contracts").mkdir(parents=True)
+    (game_dir / "recipes").mkdir(parents=True)
+    (game_dir / "contracts" / "boss.json").write_text(
+        json.dumps({"boss_slash": {"require_weapon": True, "weapon_hands": "both", "max_wb_deg": 38.0}}),
+        encoding="utf-8",
+    )
+    rel_cfg = game_dir / "recipes" / "combat.json"
+    rel_cfg.write_text(
+        json.dumps(
+            [
+                {
+                    "action": "boss_a",
+                    "fbx": "boss.fbx",
+                    "arm_mode": "weapon-2hand",
+                    "gate4_contract": "../contracts/boss.json#boss_slash",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    args_rel = ap.parse_args(["--blend-in", "rig.blend", "--rig-profile", "rig.json", "--config", str(rel_cfg)])
+    recs_rel = rfbx._load_clip_configs_from_args(args_rel, ap, registry=reg, base_policy=pol)
+    # Re-parsing with recipe_dir=rel_cfg.parent (exactly what retarget_fbx_action does) must resolve cleanly
+    reparsed = strat.parse_action_recipe(recs_rel[0], solver="fbx", registry=reg, base_policy=pol, recipe_dir=rel_cfg.parent)
+    assert reparsed.action == "boss_a"
+
+

@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from comfyui_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS  # noqa: E402
 from comfyui_nodes.nodes import (  # noqa: E402
     BYOMocapBlenderCoupledIK,
+    BYOMocapExtract3D,
     BYOMocapFlowHMR,
     BYOMocapFuseBodyHands,
     BYOMocapSpanSR,
@@ -28,6 +29,7 @@ class TestComfyUINodeRegistry(unittest.TestCase):
             "BYOMocapSaveVideo",
             "BYOMocapSpliceVideos",
             "BYOMocapSpanSR",
+            "BYOMocapExtract3D",
             "BYOMocapFlowHMR",
             "BYOMocapWiLoRHands",
             "BYOMocapFuseBodyHands",
@@ -49,7 +51,7 @@ class TestComfyUINodeRegistry(unittest.TestCase):
         sys.modules["BYOMocap_test_pkg"] = pkg_mod
         try:
             pkg_spec.loader.exec_module(pkg_mod)
-            self.assertEqual(len(pkg_mod.NODE_CLASS_MAPPINGS), 7)
+            self.assertEqual(len(pkg_mod.NODE_CLASS_MAPPINGS), 8)
             self.assertTrue(pkg_mod.__version__ and pkg_mod.__version__ != "0.0.0+unknown")
         finally:
             for k in [m for m in sys.modules if m == "BYOMocap_test_pkg" or m.startswith("BYOMocap_test_pkg.")]:
@@ -60,7 +62,7 @@ class TestComfyUINodeRegistry(unittest.TestCase):
         assert direct_spec and direct_spec.loader
         direct_mod = importlib.util.module_from_spec(direct_spec)
         direct_spec.loader.exec_module(direct_mod)
-        self.assertEqual(len(direct_mod.NODE_CLASS_MAPPINGS), 7)
+        self.assertEqual(len(direct_mod.NODE_CLASS_MAPPINGS), 8)
         self.assertEqual(direct_mod.__version__, pkg_mod.__version__)
 
     def test_comfyui_node_schema_attributes(self):
@@ -72,6 +74,34 @@ class TestComfyUINodeRegistry(unittest.TestCase):
             self.assertEqual(len(cls.RETURN_TYPES), len(cls.RETURN_NAMES), name)
             self.assertTrue(hasattr(cls, cls.FUNCTION), f"{name} missing FUNCTION {cls.FUNCTION}")
             self.assertTrue(cls.CATEGORY.startswith("BYOMocap/"), name)
+
+    def test_comfyui_node_defaults_contain_zero_example_paths(self):
+        """Issue #49 Slice 4 / #61 boundary: ComfyUI node widget & method defaults never hardcode examples/ or showcase/."""
+        import inspect
+
+        forbidden_tokens = ("configs/examples", "scripts/examples", "pipeline.example.yaml", "showcase", "staff_light_thrust")
+        for name, cls in NODE_CLASS_MAPPINGS.items():
+            inp = cls.INPUT_TYPES()
+            for section in ("required", "optional"):
+                for field, spec in inp.get(section, {}).items():
+                    if len(spec) >= 2 and isinstance(spec[1], dict):
+                        default_val = spec[1].get("default")
+                        if isinstance(default_val, str):
+                            for tok in forbidden_tokens:
+                                self.assertNotIn(
+                                    tok,
+                                    default_val,
+                                    f"{name}.{section}.{field} default must not embed example token {tok!r}: {default_val!r}",
+                                )
+            sig = inspect.signature(getattr(cls, cls.FUNCTION))
+            for pname, param in sig.parameters.items():
+                if isinstance(param.default, str):
+                    for tok in forbidden_tokens:
+                        self.assertNotIn(
+                            tok,
+                            param.default,
+                            f"{name}.{cls.FUNCTION}({pname}=...) default must not embed example token {tok!r}: {param.default!r}",
+                        )
 
 
 class TestThinWrapperDelegation(unittest.TestCase):
@@ -139,6 +169,10 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 out_npz, log = node.run_fuse("/tmp/fh.npz", "/tmp/wl.npz", "demo", td)
                 cmd = m_cli.call_args[0][0]
                 self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/local/fuse_body_hands.py"))
+                self.assertIn("--body-npz", cmd)
+                self.assertIn("--hands-npz", cmd)
+                self.assertNotIn("--flowhmr-fk", cmd)
+                self.assertNotIn("--wilor-fullbody", cmd)
                 self.assertTrue(out_npz.endswith("demo_fullbody.npz"))
                 self.assertEqual(log, "FUSED OK")
 
@@ -161,7 +195,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 node = BYOMocapBlenderCoupledIK()
                 m_glb, a_glb, b_out, qa = node.run_retarget(
                     fullbody_npz="/tmp/demo_fullbody.npz",
-                    rig_profile="configs/rig_profiles/biped_arp_staff.json",
+                    rig_profile="configs/examples/rig_profiles/testrig54_staff.example.json",
                     action_config="configs/examples/thrust_leap_slam.json",
                     action_filter="staff_light_thrust",
                     tag="demo",
@@ -174,13 +208,85 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 cmd_gen = m_cli.call_args_list[0][0][0]
                 cmd_ret = m_cli.call_args_list[1][0][0]
                 self.assertTrue(any(x.endswith("generate_test_rig.py") for x in cmd_gen))
+                self.assertIn("--rig-profile", cmd_gen)
+                self.assertTrue(
+                    cmd_gen[cmd_gen.index("--rig-profile") + 1].endswith("testrig54_staff.example.json")
+                )
                 self.assertTrue(any(x.endswith("retarget_coupled_ik.py") for x in cmd_ret))
                 self.assertIn("--npz-override", cmd_ret)
                 self.assertIn("--action-filter", cmd_ret)
+                self.assertNotIn("--plugin", cmd_ret)
                 self.assertTrue(m_glb.endswith("character_model.glb"))
                 self.assertTrue(a_glb.endswith("character_anims.glb"))
                 self.assertTrue(b_out.endswith("demo_animated.blend"))
                 self.assertEqual(json.loads(qa), {"OVERALL_HARD_PASS": True})
+
+                # PR #65 P1-1: fail fast before any CLI spawn or scorecard unlink when required paths are empty
+                sentinel_sc = eval_dir / "demo_keep_scorecard.json"
+                sentinel_sc.write_text('{"keep": true}', encoding="utf-8")
+                m_cli.reset_mock()
+                for kwargs in (
+                    {"fullbody_npz": "", "rig_profile": "configs/rig_profiles/biped_byorig.json", "action_config": "a.json"},
+                    {"fullbody_npz": "/tmp/in.npz", "rig_profile": "   ", "action_config": "a.json"},
+                    {"fullbody_npz": "/tmp/in.npz", "rig_profile": "configs/rig_profiles/biped_byorig.json", "action_config": ""},
+                ):
+                    with self.assertRaises(ValueError):
+                        node.run_retarget(
+                            action_filter="",
+                            tag="demo",
+                            out_dir=str(od),
+                            **kwargs,
+                        )
+                m_cli.assert_not_called()
+                self.assertTrue(sentinel_sc.is_file())
+
+                # P2-3: AUTO_TEST_RIG regenerates even when an old auto-rig file exists or rig_profile changes
+                stale_rig = od / "byomocap_auto_test_rig.blend"
+                stale_rig.write_bytes(b"OLD_TPOSE_RIG")
+                m_cli.reset_mock()
+                node.run_retarget(
+                    fullbody_npz="/tmp/demo_fullbody.npz",
+                    rig_profile="configs/examples/rig_profiles/biped_byorig_staff.example.json",
+                    action_config="configs/examples/thrust_leap_slam.json",
+                    action_filter="staff_light_thrust",
+                    tag="demo",
+                    out_dir=str(od),
+                    blend_in="AUTO_TEST_RIG",
+                    blender_exe="/usr/bin/blender",
+                )
+                self.assertEqual(m_cli.call_count, 2)
+                cmd_regen = m_cli.call_args_list[0][0][0]
+                self.assertTrue(any(x.endswith("generate_test_rig.py") for x in cmd_regen))
+                self.assertTrue(
+                    cmd_regen[cmd_regen.index("--rig-profile") + 1].endswith("biped_byorig_staff.example.json")
+                )
+
+                # P0-1: plugin_path forwards one or multiple --plugin flags resolved against REPO_ROOT
+                m_cli.reset_mock()
+                extra_plugin = (od / "extra_plugin.py").resolve()
+                node.run_retarget(
+                    fullbody_npz="/tmp/demo_fullbody.npz",
+                    rig_profile="configs/examples/rig_profiles/testrig54_staff.example.json",
+                    action_config="configs/examples/thrust_leap_slam.json",
+                    action_filter="staff_skill_leap_slam",
+                    tag="demo",
+                    out_dir=str(od),
+                    blend_in="AUTO_TEST_RIG",
+                    blender_exe="/usr/bin/blender",
+                    plugin_path=f"scripts/examples/polearm_combat_plugin.py, {extra_plugin}",
+                )
+                cmd_ret_plugin = m_cli.call_args_list[-1][0][0]
+                plugin_flags = [
+                    cmd_ret_plugin[i + 1]
+                    for i, tok in enumerate(cmd_ret_plugin)
+                    if tok == "--plugin"
+                ]
+                self.assertEqual(len(plugin_flags), 2)
+                self.assertEqual(
+                    Path(plugin_flags[0]),
+                    (REPO_ROOT / "scripts/examples/polearm_combat_plugin.py").resolve(),
+                )
+                self.assertEqual(plugin_flags[1], str(extra_plugin))
 
     def test_span_sr_node_calls_cli(self):
         with tempfile.TemporaryDirectory() as td:
@@ -239,6 +345,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
         for name in (
             "byomocap_full_e2e_minimax_h3_api.json",
             "byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json",
+            "byomocap_gem_soma_extract.json",
             "byomocap_steps3_to_7_api.json",
         ):
             wf = json.loads((wf_dir / name).read_text(encoding="utf-8"))
@@ -261,6 +368,95 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 given_keys = set(spec["inputs"].keys())
                 self.assertTrue(req_keys.issubset(given_keys), f"{name} node {nid} ({cls_name}) missing {req_keys - given_keys}")
                 self.assertTrue(given_keys.issubset(all_keys), f"{name} node {nid} ({cls_name}) unknown {given_keys - all_keys}")
+
+    def test_shipped_workflows_and_colab_verifier_validate_recipes_with_declared_plugins(self):
+        """P0-1 regression: every BYOMocapBlenderCoupledIK workflow & Colab E2E mode must pass recipe validation."""
+        import importlib.util
+        import re
+
+        sys.path.insert(0, str(REPO_ROOT / "scripts" / "local"))
+        import retarget_strategies as strat
+
+        def _validate_node_inputs(label: str, inputs: dict) -> None:
+            cfg_path = REPO_ROOT / str(inputs["action_config"])
+            self.assertTrue(cfg_path.is_file(), f"{label}: missing action_config {cfg_path}")
+            action_filter = str(inputs.get("action_filter", "")).strip()
+            plugin_raw = str(inputs.get("plugin_path", ""))
+            plugins = [
+                REPO_ROOT / p.strip()
+                for p in re.split(r"[\n,]+", plugin_raw)
+                if p.strip()
+            ]
+            reg = strat.create_default_registry(plugins=plugins)
+            raw_list = json.loads(cfg_path.read_text(encoding="utf-8"))
+            selected = [
+                r for r in raw_list
+                if not action_filter or r.get("action") == action_filter or r.get("tag") == action_filter
+            ]
+            self.assertTrue(selected, f"{label}: action_filter={action_filter!r} matched no recipes")
+            for rec in selected:
+                parsed = strat.parse_action_recipe(
+                    rec,
+                    solver="coupled_ik",
+                    registry=reg,
+                    recipe_dir=cfg_path.parent,
+                )
+                self.assertTrue(parsed.action)
+
+        wf_dir = REPO_ROOT / "workflows" / "comfyui"
+        for name in (
+            "byomocap_full_e2e_minimax_h3_api.json",
+            "byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json",
+            "byomocap_gem_soma_extract.json",
+            "byomocap_steps3_to_7_api.json",
+        ):
+            wf = json.loads((wf_dir / name).read_text(encoding="utf-8"))
+            for nid, spec in wf.items():
+                if spec.get("class_type") == "BYOMocapBlenderCoupledIK":
+                    _validate_node_inputs(f"{name}#node{nid}", spec["inputs"])
+
+        # Issue #49 Slice 4 / #61: core ComfyUI node INPUT_TYPES() keep empty generic defaults (workflows pass examples explicitly)
+        it_bl = BYOMocapBlenderCoupledIK.INPUT_TYPES()
+        self.assertEqual(it_bl["required"]["rig_profile"][1]["default"], "")
+        self.assertEqual(it_bl["required"]["action_config"][1]["default"], "")
+        self.assertEqual(it_bl["required"]["action_filter"][1]["default"], "")
+        self.assertEqual(it_bl["optional"]["plugin_path"][1]["default"], "")
+
+        spec = importlib.util.spec_from_file_location(
+            "run_comfyui_e2e_verify", REPO_ROOT / "scripts/colab/run_comfyui_e2e_verify.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fake_obj_info = {name: {} for name in NODE_CLASS_MAPPINGS}
+        with mock.patch.object(mod, "http_json", return_value=fake_obj_info):
+            for mode in ("single_i2v", "flf2v_2stage"):
+                af, length, tag = mod.resolve_mode_defaults(mode, None, None, None)
+                wf = mod.build_full_e2e_graph(
+                    "http://127.0.0.1:8188",
+                    mode=mode,
+                    models=None,
+                    comfy_dir=Path("/tmp/comfy"),
+                    span_model_name="span.safetensors",
+                    start_img_name="a.png",
+                    prompt_text="p1",
+                    width=1280,
+                    height=720,
+                    length=length,
+                    steps=4,
+                    seed=42,
+                    tag=tag,
+                    out_root=Path("/tmp/byomocap_test"),
+                    work_dir=Path("/tmp/work"),
+                    drive_root=Path("/tmp/drive"),
+                    remote_root="",
+                    smplh_npz="",
+                    blender_exe=Path("/usr/bin/blender"),
+                    blend_in="AUTO_TEST_RIG",
+                    action_filter=af,
+                    skip_h3_video="/tmp/input.mp4",
+                )
+                _validate_node_inputs(f"run_comfyui_e2e_verify:{mode}", wf["24"]["inputs"])
 
     def test_flowhmr_tar_archiving_excludes_self_and_tars(self):
         import tarfile
@@ -622,6 +818,123 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 self.assertEqual(Path(cmod.resolve_blender_exe("")), win_bl_52)
             with mock.patch.dict("os.environ", {"BLENDER_BIN": "~/custom_blender"}, clear=False):
                 self.assertEqual(Path(cmod.resolve_blender_exe("")), Path("~/custom_blender").expanduser())
+
+    def test_extract3d_node_delegates_to_run_extract_cli_and_workflow_valid(self):
+        wf_path = REPO_ROOT / "workflows/comfyui/byomocap_gem_soma_extract.json"
+        wf = json.loads(wf_path.read_text(encoding="utf-8"))
+        self.assertEqual(wf["110"]["class_type"], "BYOMocapExtract3D")
+        self.assertEqual(wf["110"]["inputs"]["backend"], "gem_soma")
+        self.assertTrue(wf["110"]["inputs"]["commercial_only"])
+        self.assertEqual(wf["110"]["inputs"]["postprocess"], "on")
+        self.assertEqual(wf["120"]["class_type"], "BYOMocapBlenderCoupledIK")
+
+        with tempfile.TemporaryDirectory() as td:
+            od = Path(td)
+            meta_file = od / "demo_gem_soma_meta.json"
+            meta_file.write_text('{"T": 91, "fps": 30.0}\n', encoding="utf-8")
+            result_payload = {
+                "backend": "gem_soma",
+                "license_tier": "commercial_clean",
+                "canonical_npz": str(od / "demo_gem_soma_canonical_v3.npz"),
+                "native_sidecar_path": str(od / "demo_gem_soma_raw.npz"),
+                "meta_json_path": str(meta_file),
+            }
+            # REV-1 regression: realistic merged stdout+stderr containing multiple earlier JSON objects
+            noisy_stdout = (
+                '[SOMA-COORD-CHECK] {"hips_xyz": [0.0, 0.0, 0.0]}\n'
+                '[GEM-SOMA-OK] demo.npz | {"T": 91}\n'
+                + json.dumps(result_payload, indent=2)
+                + "\n"
+            )
+
+            def _fake_cli_with_result_json(cmd, label=""):
+                rj = Path(cmd[cmd.index("--result-json") + 1])
+                rj.write_text(json.dumps(result_payload), encoding="utf-8")
+                return noisy_stdout
+
+            with (
+                mock.patch("comfyui_nodes.nodes.release_comfy_vram") as m_vram,
+                mock.patch("comfyui_nodes.nodes.run_cli", side_effect=_fake_cli_with_result_json) as m_cli,
+            ):
+                node = BYOMocapExtract3D()
+                canon, sidecar, tier, tele = node.run_extract(
+                    video_path="showcase/videos/input_thrust_1080p.mp4",
+                    tag="demo",
+                    backend="gem_soma",
+                    commercial_only=True,
+                    camera_mode="static",
+                    postprocess="auto",
+                    out_dir=str(od),
+                    python_exe="/custom/py",
+                    dry_run=False,
+                    free_comfy_vram=True,
+                )
+                m_vram.assert_called_once()
+                cmd = m_cli.call_args[0][0]
+                self.assertEqual(cmd[0], "/custom/py")
+                self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/local/run_extract.py"))
+                self.assertIn("--commercial-only", cmd)
+                self.assertIn("--result-json", cmd)
+                # REV-5: postprocess="auto" must NOT emit --postprocess/--no-postprocess
+                self.assertNotIn("--postprocess", cmd)
+                self.assertNotIn("--no-postprocess", cmd)
+                self.assertTrue(canon.endswith("demo_gem_soma_canonical_v3.npz"))
+                self.assertTrue(sidecar.endswith("demo_gem_soma_raw.npz"))
+                self.assertEqual(tier, "commercial_clean")
+                self.assertEqual(json.loads(tele)["meta"]["T"], 91)
+
+            # REV-1 fallback: trailing JSON scanner still succeeds on multi-JSON noisy output if file absent
+            with (
+                mock.patch("comfyui_nodes.nodes.release_comfy_vram"),
+                mock.patch("comfyui_nodes.nodes.run_cli", return_value=noisy_stdout),
+            ):
+                canon2, _, tier2, _ = BYOMocapExtract3D().run_extract(
+                    video_path="showcase/videos/input_thrust_1080p.mp4",
+                    tag="demo2",
+                    backend="gem_soma",
+                    commercial_only=True,
+                    camera_mode="static",
+                    postprocess="on",
+                    out_dir=str(od),
+                    dry_run=True,
+                )
+                self.assertTrue(canon2.endswith("demo_gem_soma_canonical_v3.npz"))
+                self.assertEqual(tier2, "commercial_clean")
+
+            # REV-1 fail-closed: unparseable output without result JSON must raise RuntimeError
+            with (
+                mock.patch("comfyui_nodes.nodes.release_comfy_vram"),
+                mock.patch("comfyui_nodes.nodes.run_cli", return_value='[SOMA-COORD-CHECK] {"hips": [0,0,0]}\n'),
+            ):
+                with self.assertRaises(RuntimeError):
+                    BYOMocapExtract3D().run_extract(
+                        video_path="showcase/videos/input_thrust_1080p.mp4",
+                        tag="demo_fail",
+                        backend="gem_soma",
+                        commercial_only=True,
+                        camera_mode="static",
+                        postprocess="auto",
+                        out_dir=str(od),
+                        dry_run=True,
+                    )
+
+    def test_cache_models_to_drive_backend_cli_options(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "cache_models_to_drive_cli", REPO_ROOT / "scripts/colab/cache_models_to_drive.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        ap = mod.build_arg_parser()
+        self.assertEqual(ap.parse_args([]).backend, "flowhmr")
+        self.assertEqual(ap.parse_args(["--backend", "gem_soma"]).backend, "gem_soma")
+        self.assertEqual(ap.parse_args(["--backend", "all"]).backend, "all")
+        # REV-4: persistent user ~/.rclone.conf must NEVER be treated as ephemeral
+        self.assertFalse(mod._is_ephemeral_secret_path(Path.home() / ".rclone.conf", Path("/tmp/stage")))
+        self.assertTrue(mod._is_ephemeral_secret_path(Path("/content/.rclone.conf"), Path("/tmp/stage")))
 
 
 if __name__ == "__main__":

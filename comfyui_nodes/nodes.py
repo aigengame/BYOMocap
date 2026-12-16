@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 import ntpath
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 from .common import (
     REPO_ROOT,
+    UINT8_MAX_F,
     load_image_tensor,
     release_comfy_vram,
     resolve_blender_exe,
@@ -24,6 +26,10 @@ from .common import (
     resolve_repo_path,
     run_cli,
 )
+
+UINT8_MAX_I = 255
+FFMPEG_STDERR_TAIL_CHARS = 1000
+CLI_OUTPUT_TAIL_CHARS = 1200
 
 
 class BYOMocapSaveVideo:
@@ -74,7 +80,7 @@ class BYOMocapSaveVideo:
         arr = images.detach().cpu().numpy() if hasattr(images, "detach") else np.asarray(images)
         if arr.ndim == 3:
             arr = arr[None, ...]
-        arr_u8 = np.clip(np.round(arr * 255.0), 0, 255).astype(np.uint8)
+        arr_u8 = np.clip(np.round(arr * UINT8_MAX_F), 0, UINT8_MAX_I).astype(np.uint8)
         n_frames, h, w = arr_u8.shape[:3]
         # Ensure even dimensions for yuv420p
         if w % 2 != 0:
@@ -110,7 +116,7 @@ class BYOMocapSaveVideo:
         err = proc.stderr.read().decode(errors="replace") if proc.stderr else ""
         rc = proc.wait()
         if rc != 0 or not out_mp4.exists():
-            raise RuntimeError(f"ffmpeg failed (rc={rc}): {err[-1000:]}")
+            raise RuntimeError(f"ffmpeg failed (rc={rc}): {err[-FFMPEG_STDERR_TAIL_CHARS:]}")
         del arr, arr_u8
         if free_comfy_vram:
             release_comfy_vram()
@@ -357,7 +363,7 @@ class BYOMocapWiLoRHands:
                 "wrist_roi": (["fallback", "always", "off"], {"default": "fallback"}),
             },
             "optional": {
-                "config_path": ("STRING", {"default": "configs/pipeline.example.yaml"}),
+                "config_path": ("STRING", {"default": ""}),
                 "python_exe": ("STRING", {"default": ""}),
                 "free_comfy_vram": ("BOOLEAN", {"default": True}),
             },
@@ -376,7 +382,7 @@ class BYOMocapWiLoRHands:
         out_dir: str,
         det_imgsz_max: int,
         wrist_roi: str,
-        config_path: str = "configs/pipeline.example.yaml",
+        config_path: str = "",
         python_exe: str = "",
         free_comfy_vram: bool = True,
     ):
@@ -454,8 +460,8 @@ class BYOMocapFuseBodyHands:
         cmd = [
             resolve_python_exe(python_exe),
             script,
-            "--flowhmr-fk", fk,
-            "--wilor-fullbody", wl,
+            "--body-npz", fk,
+            "--hands-npz", wl,
             "--out-npz", str(out_npz),
         ]
         log_txt = run_cli(cmd, label="BYOMocapFuseBodyHands")
@@ -504,9 +510,9 @@ class BYOMocapBlenderCoupledIK:
         return {
             "required": {
                 "fullbody_npz": ("STRING", {"default": ""}),
-                "rig_profile": ("STRING", {"default": "configs/rig_profiles/biped_arp_staff.json"}),
-                "action_config": ("STRING", {"default": "configs/examples/thrust_leap_slam.json"}),
-                "action_filter": ("STRING", {"default": "staff_light_thrust"}),
+                "rig_profile": ("STRING", {"default": ""}),
+                "action_config": ("STRING", {"default": ""}),
+                "action_filter": ("STRING", {"default": ""}),
                 "tag": ("STRING", {"default": "clip"}),
                 "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/export"}),
             },
@@ -514,6 +520,7 @@ class BYOMocapBlenderCoupledIK:
                 "blend_in": ("STRING", {"default": "AUTO_TEST_RIG"}),
                 "blender_exe": ("STRING", {"default": ""}),
                 "render_qc": ("BOOLEAN", {"default": False}),
+                "plugin_path": ("STRING", {"default": ""}),
             },
         }
 
@@ -534,7 +541,18 @@ class BYOMocapBlenderCoupledIK:
         blend_in: str = "AUTO_TEST_RIG",
         blender_exe: str = "",
         render_qc: bool = False,
+        plugin_path: str = "",
     ):
+        resolved_fullbody_npz = resolve_repo_path(fullbody_npz)
+        if not resolved_fullbody_npz:
+            raise ValueError("BYOMocapBlenderCoupledIK requires a non-empty `fullbody_npz` path.")
+        resolved_rig_profile = resolve_repo_path(rig_profile)
+        if not resolved_rig_profile:
+            raise ValueError("BYOMocapBlenderCoupledIK requires a non-empty `rig_profile` path.")
+        resolved_action_config = resolve_repo_path(action_config)
+        if not resolved_action_config:
+            raise ValueError("BYOMocapBlenderCoupledIK requires a non-empty `action_config` path.")
+
         blender = resolve_blender_exe(blender_exe)
         od = Path(out_dir).expanduser()
         if not od.is_absolute():
@@ -548,25 +566,35 @@ class BYOMocapBlenderCoupledIK:
         raw_blend_in = (blend_in or "").strip()
         if not raw_blend_in or raw_blend_in.upper() == "AUTO_TEST_RIG":
             auto_rig = (od / "byomocap_auto_test_rig.blend").resolve()
-            if not auto_rig.exists():
-                gen_script = str(REPO_ROOT / "scripts/local/generate_test_rig.py")
-                run_cli(
-                    [blender, "-b", "--python-exit-code", "1", "--python", gen_script, "--", "--out", str(auto_rig)],
-                    label="BYOMocapAutoRig",
-                )
+            gen_script = str(REPO_ROOT / "scripts/local/generate_test_rig.py")
+            run_cli(
+                [
+                    blender,
+                    "-b",
+                    "--python-exit-code",
+                    "1",
+                    "--python",
+                    gen_script,
+                    "--",
+                    "--rig-profile",
+                    resolved_rig_profile,
+                    "--out",
+                    str(auto_rig),
+                ],
+                label="BYOMocapAutoRig",
+            )
             resolved_blend_in = str(auto_rig)
         else:
             resolved_blend_in = resolve_repo_path(raw_blend_in)
 
-        resolved_rig_profile = resolve_repo_path(rig_profile)
         retarget_script = str(REPO_ROOT / "scripts/local/retarget_coupled_ik.py")
         cmd = [
             blender, "-b", "--python-exit-code", "1",
             "--python", retarget_script, "--",
             "--blend-in", resolved_blend_in,
             "--rig-profile", resolved_rig_profile,
-            "--config", resolve_repo_path(action_config),
-            "--npz-override", resolve_repo_path(fullbody_npz),
+            "--config", resolved_action_config,
+            "--npz-override", resolved_fullbody_npz,
             "--blend-out", str(blend_out),
             "--export-glb-dir", str(glb_dir),
             "--eval-dir", str(eval_dir),
@@ -582,6 +610,10 @@ class BYOMocapBlenderCoupledIK:
                 old_sc.unlink(missing_ok=True)
         if render_qc:
             cmd.append("--render")
+        for raw_plugin in re.split(r"[\n,]+", plugin_path or ""):
+            p_clean = raw_plugin.strip()
+            if p_clean:
+                cmd.extend(["--plugin", resolve_repo_path(p_clean)])
 
         run_cli(cmd, label="BYOMocapBlenderCoupledIK")
 
@@ -604,10 +636,164 @@ class BYOMocapBlenderCoupledIK:
         )
 
 
+class BYOMocapExtract3D:
+    """Unified pluggable Domain 2 extractor wrapping `scripts/local/run_extract.py`.
+
+    Supports both commercial-clean SMPL-free extraction (`gem_soma`) and research baseline
+    (`flowhmr_wilor`) as well as third-party `--plugin` extractors, isolated from ComfyUI's
+    Python environment via subprocess + optional `python_exe`.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video_path": ("STRING", {"default": ""}),
+                "tag": ("STRING", {"default": "clip"}),
+                "backend": (["gem_soma", "flowhmr_wilor"], {"default": "gem_soma"}),
+                "commercial_only": ("BOOLEAN", {"default": True}),
+                "camera_mode": (["static", "dynamic"], {"default": "static"}),
+                "postprocess": (["auto", "on", "off"], {"default": "auto"}),
+                "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/extract"}),
+            },
+            "optional": {
+                "config_path": ("STRING", {"default": ""}),
+                "plugin_path": ("STRING", {"default": ""}),
+                "custom_backend": ("STRING", {"default": ""}),
+                "work_dir": ("STRING", {"default": ""}),
+                "python_exe": ("STRING", {"default": ""}),
+                "dry_run": ("BOOLEAN", {"default": False}),
+                "free_comfy_vram": ("BOOLEAN", {"default": True}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING")
+    RETURN_NAMES = ("canonical_npz", "native_sidecar_npz", "license_tier", "telemetry_json")
+    FUNCTION = "run_extract"
+    OUTPUT_NODE = True
+    CATEGORY = "BYOMocap/3D Recovery"
+
+    @staticmethod
+    def _parse_trailing_json_object(raw_out: str) -> dict | None:
+        """Scan backwards for the last valid JSON dict in merged stdout/stderr logs."""
+        decoder = json.JSONDecoder()
+        pos = len(raw_out)
+        while pos > 0:
+            idx = raw_out.rfind("{", 0, pos)
+            if idx == -1:
+                return None
+            try:
+                obj, _ = decoder.raw_decode(raw_out[idx:])
+                if isinstance(obj, dict) and "canonical_npz" in obj:
+                    return obj
+            except json.JSONDecodeError:
+                pass
+            pos = idx
+        return None
+
+    def run_extract(
+        self,
+        video_path: str,
+        tag: str,
+        backend: str,
+        commercial_only: bool,
+        camera_mode: str,
+        postprocess: str,
+        out_dir: str,
+        config_path: str = "",
+        plugin_path: str = "",
+        custom_backend: str = "",
+        work_dir: str = "",
+        python_exe: str = "",
+        dry_run: bool = False,
+        free_comfy_vram: bool = True,
+    ):
+        if free_comfy_vram and not dry_run:
+            release_comfy_vram()
+
+        od = Path(out_dir).expanduser()
+        if not od.is_absolute():
+            od = REPO_ROOT / od
+        od.mkdir(parents=True, exist_ok=True)
+
+        selected_backend = custom_backend.strip() or backend
+        result_json_path = (od / f"{tag}_extract_result.json").resolve()
+        result_json_path.unlink(missing_ok=True)
+
+        py = resolve_python_exe(python_exe)
+        script = str(REPO_ROOT / "scripts/local/run_extract.py")
+        cmd = [
+            py,
+            script,
+            "--video", resolve_repo_path(video_path),
+            "--out-dir", str(od.resolve()),
+            "--tag", tag,
+            "--backend", selected_backend,
+            "--camera-mode", camera_mode,
+            "--result-json", str(result_json_path),
+        ]
+        pp_mode = str(postprocess).strip().lower()
+        if pp_mode == "on":
+            cmd.append("--postprocess")
+        elif pp_mode == "off":
+            cmd.append("--no-postprocess")
+        elif pp_mode != "auto":
+            raise ValueError(f"Invalid postprocess={postprocess!r}; expected 'auto', 'on', or 'off'.")
+        if commercial_only:
+            cmd.append("--commercial-only")
+        if config_path.strip():
+            cmd.extend(["--config", resolve_repo_path(config_path)])
+        if plugin_path.strip():
+            cmd.extend(["--plugin", resolve_repo_path(plugin_path)])
+        if work_dir.strip():
+            cmd.extend(["--work-dir", resolve_repo_path(work_dir)])
+        if python_exe.strip():
+            cmd.extend(["--python-exe", py])
+        if dry_run:
+            cmd.append("--dry-run")
+
+        raw_out = run_cli(cmd, label="BYOMocapExtract3D")
+        parsed: dict | None = None
+        if result_json_path.is_file():
+            try:
+                loaded = json.loads(result_json_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    parsed = loaded
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(f"BYOMocapExtract3D result JSON at {result_json_path} is malformed: {exc}") from exc
+        if parsed is None:
+            parsed = self._parse_trailing_json_object(raw_out)
+        if not parsed or not str(parsed.get("canonical_npz", "")).strip():
+            raise RuntimeError(
+                "BYOMocapExtract3D failed to obtain a valid `canonical_npz` path from `run_extract.py`.\n"
+                f"Output tail:\n{raw_out[-CLI_OUTPUT_TAIL_CHARS:]}"
+            )
+
+        canonical_npz = str(parsed["canonical_npz"])
+        sidecar_npz = str(parsed.get("native_sidecar_path", ""))
+        license_tier = str(parsed.get("license_tier", "unknown"))
+
+        telemetry_payload: dict = dict(parsed)
+        meta_p = str(parsed.get("meta_json_path", "")).strip()
+        if meta_p and Path(meta_p).is_file():
+            try:
+                telemetry_payload["meta"] = json.loads(Path(meta_p).read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                pass
+
+        return (
+            canonical_npz,
+            sidecar_npz,
+            license_tier,
+            json.dumps(telemetry_payload, indent=2),
+        )
+
+
 NODE_CLASS_MAPPINGS = {
     "BYOMocapSaveVideo": BYOMocapSaveVideo,
     "BYOMocapSpliceVideos": BYOMocapSpliceVideos,
     "BYOMocapSpanSR": BYOMocapSpanSR,
+    "BYOMocapExtract3D": BYOMocapExtract3D,
     "BYOMocapFlowHMR": BYOMocapFlowHMR,
     "BYOMocapWiLoRHands": BYOMocapWiLoRHands,
     "BYOMocapFuseBodyHands": BYOMocapFuseBodyHands,
@@ -618,6 +804,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "BYOMocapSaveVideo": "BYOMocap · Save Video (MP4)",
     "BYOMocapSpliceVideos": "BYOMocap · Splice Video Segments (FLF2V)",
     "BYOMocapSpanSR": "BYOMocap · 1080p SPAN SR (CLI)",
+    "BYOMocapExtract3D": "BYOMocap · Extract 3D Motion (Pluggable)",
     "BYOMocapFlowHMR": "BYOMocap · FlowHMR Body 3D",
     "BYOMocapWiLoRHands": "BYOMocap · WiLoR-mini Hands 3D",
     "BYOMocapFuseBodyHands": "BYOMocap · Fuse Body + Hands",

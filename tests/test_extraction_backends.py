@@ -1,0 +1,1087 @@
+"""Unit tests for CanonicalMotion v3 contract, SOMA-77 adapter, and pluggable ExtractionBackendRegistry."""
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import types
+
+import numpy as np
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
+if str(SCRIPTS_LOCAL) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_LOCAL))
+
+import extraction_backends as eb  # noqa: E402
+import motion_contract as mc  # noqa: E402
+
+
+def _make_synthetic_soma77_clip(num_frames: int = 16, *, straight_fingers: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """Build a valid canonical Y-up T-pose SOMA-77 motion sequence with realistic hand geometry."""
+    J = len(mc.SOMA77_JOINT_NAMES)
+    idx = mc.SOMA77_JOINT_INDEX
+
+    R = np.broadcast_to(np.eye(3, dtype=np.float64), (num_frames, J, 3, 3)).copy()
+    P = np.zeros((num_frames, J, 3), dtype=np.float64)
+
+    # Canonical Y-up humanoid T-pose (+Y up, +Z facing, +X character-left)
+    base_pos = {
+        "Hips": (0.0, 0.95, 0.0),
+        "Spine1": (0.0, 1.08, 0.0),
+        "Spine2": (0.0, 1.22, 0.0),
+        "Chest": (0.0, 1.38, 0.0),
+        "Neck1": (0.0, 1.50, 0.0),
+        "Head": (0.0, 1.65, 0.0),
+        "LeftLeg": (0.10, 0.92, 0.0),
+        "LeftShin": (0.10, 0.50, 0.0),
+        "LeftFoot": (0.10, 0.08, 0.0),
+        "LeftToeBase": (0.10, 0.02, 0.14),
+        "RightLeg": (-0.10, 0.92, 0.0),
+        "RightShin": (-0.10, 0.50, 0.0),
+        "RightFoot": (-0.10, 0.08, 0.0),
+        "RightToeBase": (-0.10, 0.02, 0.14),
+        "LeftArm": (0.18, 1.42, 0.0),
+        "LeftForeArm": (0.46, 1.42, 0.0),
+        "LeftHand": (0.72, 1.42, 0.0),
+        "RightArm": (-0.18, 1.42, 0.0),
+        "RightForeArm": (-0.46, 1.42, 0.0),
+        "RightHand": (-0.72, 1.42, 0.0),
+    }
+    for name, xyz in base_pos.items():
+        P[:, idx[name], :] = np.asarray(xyz, dtype=np.float64)
+
+    # Populate Left/Right hand landmarks with palms facing -Y (down) and index->pinky along +Z -> -Z
+    for side, sgn in (("Left", +1.0), ("Right", -1.0)):
+        wx = 0.72 * sgn
+        wy = 1.42
+        if straight_fingers:
+            P[:, idx[f"{side}HandThumb1"]] = (wx + 0.02 * sgn, wy, 0.03)
+            P[:, idx[f"{side}HandThumb2"]] = (wx + 0.04 * sgn, wy, 0.05)
+            P[:, idx[f"{side}HandThumb3"]] = (wx + 0.06 * sgn, wy, 0.07)
+            P[:, idx[f"{side}HandThumbEnd"]] = (wx + 0.08 * sgn, wy, 0.09)
+        else:
+            P[:, idx[f"{side}HandThumb1"]] = (wx + 0.02 * sgn, wy, 0.03)
+            P[:, idx[f"{side}HandThumb2"]] = (wx + 0.05 * sgn, wy, 0.05)
+            P[:, idx[f"{side}HandThumb3"]] = (wx + 0.05 * sgn, wy - 0.03, 0.05)
+            P[:, idx[f"{side}HandThumbEnd"]] = (wx + 0.03 * sgn, wy - 0.05, 0.03)
+
+        for fname, z_off in (("Index", 0.035), ("Middle", 0.000), ("Ring", -0.018), ("Pinky", -0.035)):
+            P[:, idx[f"{side}Hand{fname}1"]] = (wx + 0.04 * sgn, wy, z_off)
+            P[:, idx[f"{side}Hand{fname}2"]] = (wx + 0.08 * sgn, wy, z_off)
+            if straight_fingers:
+                P[:, idx[f"{side}Hand{fname}3"]] = (wx + 0.11 * sgn, wy, z_off)
+                P[:, idx[f"{side}Hand{fname}4"]] = (wx + 0.14 * sgn, wy, z_off)
+                P[:, idx[f"{side}Hand{fname}End"]] = (wx + 0.16 * sgn, wy, z_off)
+            else:
+                P[:, idx[f"{side}Hand{fname}3"]] = (wx + 0.11 * sgn, wy, z_off)
+                P[:, idx[f"{side}Hand{fname}4"]] = (wx + 0.11 * sgn, wy - 0.03, z_off)
+                P[:, idx[f"{side}Hand{fname}End"]] = (wx + 0.08 * sgn, wy - 0.04, z_off)
+
+    for t in range(num_frames):
+        u = t / max(1, num_frames - 1)
+        P[t, :, 2] += 0.20 * u
+        yaw = 0.25 * math.sin(math.pi * u)
+        c, s = math.cos(yaw), math.sin(yaw)
+        Ry = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+        R[t, idx["Hips"]] = Ry
+        R[t, idx["Spine1"]] = Ry
+
+    return R, P
+
+
+def test_load_bundled_showcase_v3_npz() -> None:
+    for fname in ("thrust_flowhmr_wilor_fullbody.npz", "leap_slam_flowhmr_wilor_fullbody.npz"):
+        sample = REPO_ROOT / "showcase" / "data" / fname
+        assert sample.is_file(), f"Missing bundled showcase sample: {sample}"
+
+        motion = mc.load_canonical_motion(sample)
+        assert motion.schema_version == mc.SCHEMA_VERSION
+        assert motion.source_skeleton == "smplh"
+        assert motion.license_tier == "research_noncommercial"
+        assert motion.joint_names == mc.CANONICAL_JOINT_NAMES
+        assert motion.num_joints == 22
+        assert "clavicle.L" in motion.joint_names and "clavicle.R" in motion.joint_names
+        assert motion.joint_names.index("clavicle.L") < motion.joint_names.index("upper_arm.L")
+        assert motion.joint_names.index("clavicle.R") < motion.joint_names.index("upper_arm.R")
+        assert motion.num_frames > 10
+        assert motion.palm_normal_world is not None and motion.palm_normal_world.shape == (motion.num_frames, 2, 3)
+        assert motion.thumb_axis_world is not None and motion.thumb_axis_world.shape == (motion.num_frames, 2, 3)
+        assert motion.hand_conf is not None and motion.hand_conf.shape == (motion.num_frames, 2)
+
+
+def test_fuse_body_hands_smpl22_fk_to_v3_and_v2_loader_fail_closed(tmp_path: Path) -> None:
+    import fuse_body_hands as fbh
+
+    T = 5
+    # 1. Flattened (T, 63) body_pose + neutral T-pose guarantees R_sp3.T @ R_clav == I
+    body_flat = {
+        "global_orient": np.zeros((T, 3), dtype=np.float32),
+        "body_pose": np.zeros((T, 63), dtype=np.float32),
+        "trans": np.zeros((T, 3), dtype=np.float32),
+        "joints_3d": np.zeros((T, 24, 3), dtype=np.float32),
+        "mocap_framerate": np.array([30.0], dtype=np.float32),
+    }
+    m, yaw_diag = fbh.fuse_smpl_body_and_hands_to_v3(body_flat)
+    for invalid in (np.array([True]), np.array([24, 30]), "30"):
+        with pytest.raises(ValueError, match="fps"):
+            fbh.fuse_smpl_body_and_hands_to_v3({**body_flat, "mocap_framerate": invalid})
+        with pytest.raises(ValueError, match="fps"):
+            fbh.fuse_smpl_body_and_hands_to_v3(body_flat, {**body_flat, "fps": invalid})
+    assert yaw_diag is None
+    assert m.schema_version == mc.SCHEMA_VERSION
+    assert m.backend == "flowhmr"
+    assert m.num_frames == T and m.num_joints == 22
+    idx_sp3 = m.joint_index("spine.003")
+    for cj in ("clavicle.L", "clavicle.R"):
+        idx_c = m.joint_index(cj)
+        rel = np.matmul(np.swapaxes(m.joint_rot_world[:, idx_sp3], -1, -2), m.joint_rot_world[:, idx_c])
+        assert np.allclose(rel, np.eye(3)[None, :, :], atol=1e-6)
+
+    # 2. Non-zero asymmetric SMPL-22 L/R collar rotations verify exact index 13/14 mapping & chirality
+    aa_l = np.array([0.12, -0.25, 0.30], dtype=np.float64)
+    aa_r = np.array([-0.18, 0.22, -0.35], dtype=np.float64)
+    bp_asym = np.zeros((T, 21, 3), dtype=np.float64)
+    bp_asym[:, 8] = np.array([0.10, 0.05, -0.04])  # spine.003 (SMPL idx 9 -> body_pose[8])
+    bp_asym[:, 12] = aa_l  # clavicle.L (SMPL idx 13 -> body_pose[12])
+    bp_asym[:, 13] = aa_r  # clavicle.R (SMPL idx 14 -> body_pose[13])
+    p_body = tmp_path / "raw_flowhmr_asym.npz"
+    p_hands = tmp_path / "raw_wilor_hands.npz"
+    p_out = tmp_path / "fused_v3.npz"
+    np.savez(
+        p_body,
+        global_orient=np.zeros((T, 3), dtype=np.float32),
+        body_pose=bp_asym.astype(np.float32),
+        transl=np.zeros((T, 3), dtype=np.float32),
+        joints_3d=np.zeros((T, 24, 3), dtype=np.float32),
+        fps=np.array([30.0], dtype=np.float32),
+    )
+    np.savez(
+        p_hands,
+        global_orient=np.tile(np.array([[0.0, 0.5, 0.0]], dtype=np.float32), (T, 1)),
+        palm_normal_world=np.tile(np.array([[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]]], dtype=np.float32), (T, 1, 1)),
+        thumb_axis_world=np.tile(np.array([[[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]], dtype=np.float32), (T, 1, 1)),
+        hand_fwd_world=np.tile(np.array([[[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]], dtype=np.float32), (T, 1, 1)),
+        hand_conf=np.ones((T, 2), dtype=np.float32),
+        finger_curl=np.full((T, 2, 5), 0.7, dtype=np.float32),
+        jump_z_m=np.linspace(0.0, 0.4, T, dtype=np.float32),
+        weapon_pitch_deg=np.linspace(-10.0, 40.0, T, dtype=np.float32),
+        fps=np.array([24.0], dtype=np.float32),
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "fuse_body_hands.py"),
+            "--body-npz", str(p_body),
+            "--hands-npz", str(p_hands),
+            "--out-npz", str(p_out),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    m_asym = mc.load_canonical_motion(p_out)
+    assert m_asym.schema_version == mc.SCHEMA_VERSION
+    assert m_asym.backend == "flowhmr_wilor"
+    assert m_asym.fps == pytest.approx(24.0)
+    assert m_asym.jump_z_m is not None and m_asym.weapon_pitch_deg is not None
+    idx_sp3 = m_asym.joint_index("spine.003")
+    R_sp3_T = np.swapaxes(m_asym.joint_rot_world[:, idx_sp3], -1, -2)
+    rel_l = np.matmul(R_sp3_T, m_asym.joint_rot_world[:, m_asym.joint_index("clavicle.L")])
+    rel_r = np.matmul(R_sp3_T, m_asym.joint_rot_world[:, m_asym.joint_index("clavicle.R")])
+    assert np.allclose(rel_l, mc.rodrigues_batch(aa_l)[None, :, :], atol=1e-5)
+    assert np.allclose(rel_r, mc.rodrigues_batch(aa_r)[None, :, :], atol=1e-5)
+    assert not np.allclose(rel_l, rel_r, atol=1e-2)
+
+    # 3. Missing transl/trans fails closed in fuse_body_hands
+    with pytest.raises(ValueError, match="missing both `transl` and `trans`"):
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            {
+                "global_orient": np.zeros((T, 3), dtype=np.float32),
+                "body_pose": np.zeros((T, 21, 3), dtype=np.float32),
+                "joints_3d": np.zeros((T, 24, 3), dtype=np.float32),
+                "fps": np.array([30.0], dtype=np.float32),
+            }
+        )
+
+    # 4. REV-5: fuse_body_hands fails closed on legacy prior keys, partial cam_* metadata, and bool foot_contact_prob
+    with pytest.raises(ValueError, match="legacy prior key"):
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            body_flat,
+            {"global_orient": np.zeros((T, 3), dtype=np.float32), "video_staff_pitch_deg": np.zeros(T)},
+        )
+    with pytest.raises(ValueError, match="Incomplete virtual camera metadata"):
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            body_flat,
+            {"global_orient": np.zeros((T, 3), dtype=np.float32), "cam_K": np.eye(3, dtype=np.float32)},
+        )
+    with pytest.raises(ValueError, match="non-boolean"):
+        fbh.fuse_smpl_body_and_hands_to_v3(
+            body_flat,
+            {"global_orient": np.zeros((T, 3), dtype=np.float32), "foot_contact_prob": np.ones((T, 2), dtype=np.bool_)},
+        )
+
+    # 5. REV-2: motion_contract.load_canonical_motion() strictly rejects legacy v2, pickled arrays,
+    #    missing/float schema_version, and bool foot_contact_prob in .npz
+    with pytest.raises(ValueError, match="Only native CanonicalMotion v3 is supported"):
+        mc.load_canonical_motion(p_body)
+
+    p_pickle = tmp_path / "pickled_obj.npz"
+    np.savez(p_pickle, bad_obj=np.array([{"x": 1}], dtype=object))
+    with pytest.raises(ValueError, match="Object arrays cannot be loaded"):
+        mc.load_canonical_motion(p_pickle)
+
+    with np.load(p_out, allow_pickle=False) as z_ok:
+        ok_payload = {k: z_ok[k] for k in z_ok.files}
+
+    p_bad_ver = tmp_path / "bad_schema_version.npz"
+    np.savez_compressed(p_bad_ver, **{**ok_payload, "schema_version": np.asarray("2.0-lifted")})
+    with pytest.raises(ValueError, match="schema_version"):
+        mc.load_canonical_motion(p_bad_ver)
+
+    p_missing_ver = tmp_path / "missing_schema_version.npz"
+    no_sv_payload = {k: v for k, v in ok_payload.items() if k != "schema_version"}
+    np.savez_compressed(p_missing_ver, **no_sv_payload)
+    with pytest.raises(ValueError, match="schema_version"):
+        mc.load_canonical_motion(p_missing_ver)
+
+    p_float_ver = tmp_path / "float_schema_version.npz"
+    np.savez_compressed(p_float_ver, **{**ok_payload, "schema_version": np.asarray(3.0, dtype=np.float32)})
+    with pytest.raises(ValueError, match="scalar string"):
+        mc.load_canonical_motion(p_float_ver)
+
+    p_bool_fc = tmp_path / "bool_foot_contact.npz"
+    np.savez_compressed(p_bool_fc, **{**ok_payload, "foot_contact_prob": np.ones((T, 2), dtype=np.bool_)})
+    with pytest.raises(ValueError, match="non-boolean"):
+        mc.load_canonical_motion(p_bool_fc)
+
+
+def test_soma77_hand_contract_orthogonality_and_curl(tmp_path: Path) -> None:
+    R_curled, P_curled = _make_synthetic_soma77_clip(14, straight_fingers=False)
+    m_curled = mc.soma77_to_canonical_v3(
+        R_curled,
+        P_curled,
+        fps=30.0,
+        backend="gem_soma",
+        license_tier="commercial_clean",
+        native_sidecar_path="clip_gem_soma_raw.npz",
+    )
+
+    assert m_curled.palm_normal_world is not None
+    assert m_curled.thumb_axis_world is not None
+    assert m_curled.finger_curl is not None
+
+    # Exact WiLoR contract parity: thumb_axis = unit(index_MCP - pinky_MCP) = (0, 0, +1),
+    # palm_normal = (0, -1, 0), and |dot(palm_normal, thumb_axis)| == 0
+    assert np.allclose(m_curled.thumb_axis_world, np.array([0.0, 0.0, 1.0]), atol=1e-3)
+    assert np.allclose(m_curled.palm_normal_world, np.array([0.0, -1.0, 0.0]), atol=1e-3)
+    dots = np.abs(np.sum(m_curled.palm_normal_world * m_curled.thumb_axis_world, axis=-1))
+    assert float(dots.max()) < 1e-6
+
+    # Curled 2-joint bend vs straight fingers
+    R_str, P_str = _make_synthetic_soma77_clip(6, straight_fingers=True)
+    m_str = mc.soma77_to_canonical_v3(R_str, P_str, fps=30.0)
+    assert m_str.finger_curl is not None
+    assert float(m_str.finger_curl.max()) == 0.0
+    assert float(m_curled.finger_curl[:, :, 1:].mean()) > 0.7
+
+    out_npz = tmp_path / "gem_soma_v3.npz"
+    mc.save_canonical_motion_v3(m_curled, out_npz)
+    reloaded = mc.load_canonical_motion(out_npz)
+    assert reloaded.schema_version == mc.SCHEMA_VERSION
+    assert reloaded.backend == "gem_soma"
+    assert reloaded.source_skeleton == "somaskel77"
+    assert reloaded.license_tier == "commercial_clean"
+    assert reloaded.native_sidecar_path == "clip_gem_soma_raw.npz"
+    assert reloaded.num_joints == 22
+    assert reloaded.joint_names == mc.CANONICAL_JOINT_NAMES
+    assert np.allclose(reloaded.joint_rot_world, m_curled.joint_rot_world, atol=1e-5)
+    assert np.allclose(reloaded.joint_pos_world, m_curled.joint_pos_world, atol=1e-5)
+    assert np.allclose(reloaded.root_transl, m_curled.root_transl, atol=1e-5)
+
+    # SOMA-77 with non-identity clavicle rest ribcage offset must still yield neutral T-pose R_sp3.T @ R_clav == I
+    R_rest = np.broadcast_to(np.eye(3, dtype=np.float64), (len(mc.SOMA77_JOINT_NAMES), 3, 3)).copy()
+    R_rest[mc.SOMA77_JOINT_INDEX["LeftShoulder"]] = mc.rodrigues_batch(np.array([0.2, -0.35, 0.15]))
+    R_rest[mc.SOMA77_JOINT_INDEX["RightShoulder"]] = mc.rodrigues_batch(np.array([0.2, +0.35, -0.15]))
+    R_tpose = np.broadcast_to(R_rest[None, :, :, :], (4, len(mc.SOMA77_JOINT_NAMES), 3, 3)).copy()
+    _, P_tpose = _make_synthetic_soma77_clip(4, straight_fingers=True)
+    m_tpose = mc.soma77_to_canonical_v3(R_tpose, P_tpose, fps=30.0, soma_rest_rot_world=R_rest)
+    assert m_tpose.num_joints == 22
+    idx_sp3 = m_tpose.joint_index("spine.003")
+    for cj in ("clavicle.L", "clavicle.R"):
+        idx_c = m_tpose.joint_index(cj)
+        rel = np.matmul(np.swapaxes(m_tpose.joint_rot_world[:, idx_sp3], -1, -2), m_tpose.joint_rot_world[:, idx_c])
+        assert np.allclose(rel, np.eye(3)[None, :, :], atol=1e-6)
+
+    # Non-zero asymmetric SOMA-77 L/R clavicle deltas on top of non-identity rest ribcage offset
+    R_dl = mc.rodrigues_batch(np.array([0.14, 0.0, 0.28]))
+    R_dr = mc.rodrigues_batch(np.array([-0.10, 0.0, -0.32]))
+    R_pose_soma = R_tpose.copy()
+    R_pose_soma[:, mc.SOMA77_JOINT_INDEX["LeftShoulder"]] = R_dl @ R_rest[mc.SOMA77_JOINT_INDEX["LeftShoulder"]]
+    R_pose_soma[:, mc.SOMA77_JOINT_INDEX["RightShoulder"]] = R_dr @ R_rest[mc.SOMA77_JOINT_INDEX["RightShoulder"]]
+    m_soma_asym = mc.soma77_to_canonical_v3(R_pose_soma, P_tpose, fps=30.0, soma_rest_rot_world=R_rest)
+    R_sp3_sT = np.swapaxes(m_soma_asym.joint_rot_world[:, m_soma_asym.joint_index("spine.003")], -1, -2)
+    assert np.allclose(
+        np.matmul(R_sp3_sT, m_soma_asym.joint_rot_world[:, m_soma_asym.joint_index("clavicle.L")]),
+        R_dl[None, :, :],
+        atol=1e-6,
+    )
+    assert np.allclose(
+        np.matmul(R_sp3_sT, m_soma_asym.joint_rot_world[:, m_soma_asym.joint_index("clavicle.R")]),
+        R_dr[None, :, :],
+        atol=1e-6,
+    )
+
+
+def test_validate_canonical_motion_strict_guards() -> None:
+    R_soma, P_soma = _make_synthetic_soma77_clip(50)
+    m = mc.soma77_to_canonical_v3(R_soma, P_soma, fps=30.0)
+
+    # Non-finite fps rejected
+    for bad_fps in (float("nan"), float("inf"), -1.0):
+        m_bad = mc.CanonicalMotion(**{**m.__dict__, "fps": bad_fps})
+        with pytest.raises(ValueError, match="finite and positive"):
+            mc.validate_canonical_motion(m_bad)
+
+    # Missing required core joints rejected (including legacy 20-joint clips lacking clavicle.L/R)
+    m_missing = mc.CanonicalMotion(
+        joint_names=("hips",),
+        joint_rot_world=m.joint_rot_world[:, :1],
+        joint_pos_world=m.joint_pos_world[:, :1],
+        root_transl=m.root_transl,
+        fps=30.0,
+    )
+    with pytest.raises(ValueError, match="missing required core joint"):
+        mc.validate_canonical_motion(m_missing)
+
+    keep_20 = [i for i, jn in enumerate(m.joint_names) if jn not in ("clavicle.L", "clavicle.R")]
+    m_legacy20 = mc.CanonicalMotion(
+        joint_names=tuple(m.joint_names[i] for i in keep_20),
+        joint_rot_world=m.joint_rot_world[:, keep_20],
+        joint_pos_world=m.joint_pos_world[:, keep_20],
+        root_transl=m.root_transl,
+        fps=m.fps,
+    )
+    with pytest.raises(ValueError, match="clavicle.L"):
+        mc.validate_canonical_motion(m_legacy20)
+
+    # Duplicate joint names rejected
+    m_dup = mc.CanonicalMotion(**{**m.__dict__, "joint_names": ("hips",) * m.num_joints})
+    with pytest.raises(ValueError, match="duplicate joint_names"):
+        mc.validate_canonical_motion(m_dup)
+
+    # Optional array shape & NaN guards
+    m_bad_opt = mc.CanonicalMotion(**{**m.__dict__, "palm_normal_world": np.zeros((3, 2, 3))})
+    with pytest.raises(ValueError, match="palm_normal_world"):
+        mc.validate_canonical_motion(m_bad_opt)
+
+    bad_conf = m.hand_conf.copy()
+    bad_conf[4, 0] = float("nan")
+    m_nan_opt = mc.CanonicalMotion(**{**m.__dict__, "hand_conf": bad_conf})
+    with pytest.raises(ValueError, match="NaN or Inf"):
+        mc.validate_canonical_motion(m_nan_opt)
+
+    # Reflection matrix on a non-sampled interior frame (frame 5 of 50) must still be caught!
+    bad_rot = m.joint_rot_world.copy()
+    bad_rot[5, 0] = np.diag([1.0, 1.0, -1.0])
+    m_refl = mc.CanonicalMotion(**{**m.__dict__, "joint_rot_world": bad_rot})
+    with pytest.raises(ValueError, match="improper reflection"):
+        mc.validate_canonical_motion(m_refl)
+
+
+def test_soma77_rest_rotation_normalization_and_shape_guards() -> None:
+    R_soma, P_soma = _make_synthetic_soma77_clip(6)
+    R_rest_single = mc.rodrigues_batch(np.array([0.4, -0.7, 0.3]))
+    R_rest_all = np.broadcast_to(R_rest_single, (len(mc.SOMA77_JOINT_NAMES), 3, 3)).copy()
+    R_world_with_rest = np.matmul(R_soma, R_rest_all[None, :, :, :])
+
+    m_norm = mc.soma77_to_canonical_v3(R_world_with_rest, P_soma, soma_rest_rot_world=R_rest_all)
+    m_ref = mc.soma77_to_canonical_v3(R_soma, P_soma)
+    assert np.allclose(m_norm.joint_rot_world, m_ref.joint_rot_world, atol=1e-6)
+
+    with pytest.raises(ValueError, match="joint_names length"):
+        mc.soma77_to_canonical_v3(R_soma, P_soma, joint_names=("Hips",))
+    with pytest.raises(ValueError, match="soma_rest_rot_world"):
+        mc.soma77_to_canonical_v3(R_soma, P_soma, soma_rest_rot_world=np.eye(3)[None, :, :])
+
+
+def test_smooth_and_resample_rotations_preserves_so3_across_wrap() -> None:
+    T = 12
+    angles = np.linspace(0.0, 1.8 * math.pi, T)
+    aa = np.zeros((T, 2, 3), dtype=np.float64)
+    aa[:, 0, 1] = angles
+    aa[:, 1, 0] = 0.5 * np.sin(angles)
+    R = mc.rodrigues_batch(aa)
+
+    grid = np.linspace(0.0, T - 1, 20)
+    R_out = mc.smooth_and_resample_rotations(R, grid, sigma=1.0)
+    assert R_out.shape == (20, 2, 3, 3)
+    eye = np.broadcast_to(np.eye(3), R_out.shape)
+    assert float(np.max(np.abs(np.matmul(np.swapaxes(R_out, -1, -2), R_out) - eye))) < 1e-6
+    assert float(np.min(np.linalg.det(R_out))) > 0.999
+
+
+def test_extraction_backend_registry_and_flowhmr_config_preservation(tmp_path: Path) -> None:
+    reg = eb.create_default_registry()
+    assert [c.name for c in reg.list_backends()] == ["flowhmr_wilor", "gem_soma"]
+    assert [c.name for c in reg.list_backends(commercial_only=True)] == ["gem_soma"]
+
+    with pytest.raises(PermissionError, match="commercial-only"):
+        reg.get("flowhmr_wilor", commercial_only=True)
+
+    # FlowHMRWiLoRBackend must reject dynamic camera_mode
+    fh = reg.get("flowhmr_wilor")
+    with pytest.raises(ValueError, match="only supports camera_mode='static'"):
+        fh.build_commands(eb.ExtractionRequest(video_path=tmp_path / "v.mp4", out_dir=tmp_path, camera_mode="dynamic"))
+
+    # When --config is provided and extra_options does not override WiLoR flags, do NOT emit CLI overrides!
+    cmds_cfg = fh.build_commands(
+        eb.ExtractionRequest(
+            video_path=tmp_path / "v.mp4",
+            out_dir=tmp_path / "out",
+            tag="thrust",
+            config_path=str(REPO_ROOT / "configs" / "pipeline.example.yaml"),
+            extra_options={"use_latest": True},
+        )
+    )
+    assert "--also-latest" in cmds_cfg[0]
+    assert "--config" in cmds_cfg[1]
+    assert "--det-imgsz-max" not in cmds_cfg[1]
+    assert "--wrist-roi" not in cmds_cfg[1]
+    assert cmds_cfg[1][cmds_cfg[1].index("--gvhmr-npz") + 1].endswith("thrust_flowhmr_latest_static_fk.npz")
+
+    # REV-4: FlowHMRWiLoRBackend validates extra_options through FlowHMRWiLoROptions
+    for bad_fh_opts in (
+        {"det_imgsz_max": True},
+        {"wrist_roi": "INVALID"},
+        {"bogus_opt": 123},
+    ):
+        with pytest.raises(ValueError):
+            fh.build_commands(
+                eb.ExtractionRequest(
+                    video_path=tmp_path / "v.mp4",
+                    out_dir=tmp_path / "out",
+                    extra_options=bad_fh_opts,
+                )
+            )
+
+    # GemSomaBackend validates extra_options through GemSomaOptions & emits --device consistently
+    gem = reg.get("gem_soma", commercial_only=True)
+    cmds_gem = gem.build_commands(eb.ExtractionRequest(video_path=tmp_path / "v.mp4", out_dir=tmp_path / "out"))
+    assert "--device" in cmds_gem[0] and cmds_gem[0][cmds_gem[0].index("--device") + 1] == "cuda"
+    with pytest.raises(ValueError, match="Expected boolean"):
+        gem.build_commands(
+            eb.ExtractionRequest(
+                video_path=tmp_path / "v.mp4",
+                out_dir=tmp_path / "out",
+                extra_options={"postprocess": "false"},
+            )
+        )
+    with pytest.raises(ValueError, match="Unknown"):
+        gem.build_commands(
+            eb.ExtractionRequest(
+                video_path=tmp_path / "v.mp4",
+                out_dir=tmp_path / "out",
+                extra_options={"bogus_gem": 1},
+            )
+        )
+
+
+def test_dataclass_plugin_loading_idempotency_and_cli_validation(tmp_path: Path) -> None:
+    plugin_file = tmp_path / "custom_mhr_plugin.py"
+    plugin_file.write_text(
+        """from __future__ import annotations
+from dataclasses import dataclass
+from extraction_backends import BackendCapabilities, ExtractionRequest, ExtractionResult
+
+@dataclass
+class CustomMHRBackend:
+    capabilities: BackendCapabilities = BackendCapabilities(
+        name="custom_mhr",
+        display_name="Custom MHR Test Plugin",
+        license_tier="commercial_clean",
+        source_skeleton="mhr",
+        includes_native_hands=True,
+        supports_static_camera=True,
+        summary="Test dataclass plugin",
+        upstream_license_notes="Apache-2.0",
+    )
+    def build_commands(self, request: ExtractionRequest) -> list[list[str]]:
+        return [["echo", str(request.video_path)]]
+    def extract(self, request: ExtractionRequest, *, dry_run: bool = False) -> ExtractionResult:
+        return ExtractionResult(
+            backend=self.capabilities.name,
+            license_tier=self.capabilities.license_tier,
+            canonical_npz=request.out_dir / f"{request.tag}_mhr_v3.npz",
+        )
+
+def register(registry):
+    registry.register_backend(CustomMHRBackend())
+""",
+        encoding="utf-8",
+    )
+
+    # Idempotent loading of @dataclass + `from __future__ import annotations` plugin
+    reg = eb.create_default_registry()
+    reg.load_plugin(plugin_file)
+    reg.load_plugin(plugin_file)  # Second call is a clean no-op
+    assert "custom_mhr" in [c.name for c in reg.list_backends(commercial_only=True)]
+
+    dummy_video = tmp_path / "clip.mp4"
+    dummy_video.write_bytes(b"")
+
+    p_list = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "run_extract.py"),
+            "--plugin", str(plugin_file),
+            "--list-backends", "--commercial-only",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert [item["name"] for item in json.loads(p_list.stdout)] == ["custom_mhr", "gem_soma"]
+
+    # CLI --dry-run using pipeline.example.yaml + --backend gem_soma + --commercial-only
+    p_dry = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "run_extract.py"),
+            "--config", str(REPO_ROOT / "configs" / "pipeline.example.yaml"),
+            "--backend", "gem_soma",
+            "--commercial-only",
+            "--dry-run",
+            "--video", str(dummy_video),
+            "--out-dir", str(tmp_path / "out_gem"),
+            "--tag", "thrust",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    dry_info = json.loads(p_dry.stdout)
+    assert dry_info["backend"] == "gem_soma"
+    assert dry_info["license_tier"] == "commercial_clean"
+    assert dry_info["canonical_npz"].endswith("thrust_gem_soma_canonical_v3.npz")
+
+    # Malformed YAML configs fail cleanly with ValueError instead of AttributeError
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("extraction:\n  backends: not_a_dict\n", encoding="utf-8")
+    p_bad = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "run_extract.py"),
+            "--config", str(bad_yaml),
+            "--dry-run",
+            "--video", str(dummy_video),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_bad.returncode != 0
+    assert "Expected YAML mapping under `extraction.backends:`" in (p_bad.stderr + p_bad.stdout)
+
+    # REV-3: Falsy non-mapping YAML roots (`[]`, `false`, `0`) fail closed in load_extraction_config()
+    import run_extract as re_cli
+
+    for bad_root in ("[]\n", "false\n", "0\n"):
+        falsy_yaml = tmp_path / "falsy.yaml"
+        falsy_yaml.write_text(bad_root, encoding="utf-8")
+        with pytest.raises(ValueError, match="Expected YAML mapping"):
+            re_cli.load_extraction_config(str(falsy_yaml))
+
+    # CLI --commercial-only blocks default flowhmr_wilor
+    p_blocked = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "run_extract.py"),
+            "--config", str(REPO_ROOT / "configs" / "pipeline.example.yaml"),
+            "--commercial-only",
+            "--dry-run",
+            "--video", str(dummy_video),
+            "--out-dir", str(tmp_path / "out_blocked"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_blocked.returncode != 0
+    assert "commercial-only" in (p_blocked.stderr + p_blocked.stdout)
+
+
+def test_gem_soma_runner_cli_and_fk_alignment_guard(tmp_path: Path) -> None:
+    colab_dir = REPO_ROOT / "scripts" / "colab"
+    if str(colab_dir) not in sys.path:
+        sys.path.insert(0, str(colab_dir))
+    import run_gem_soma_extract as gem_runner  # noqa: E402
+
+    # REV-8: default local work dir must live inside excluded ./work/ tree
+    assert gem_runner.default_work_dir().as_posix().endswith("work/gem_soma") or gem_runner.default_work_dir().as_posix() == "/content/work_gem_soma"
+
+    ap = gem_runner.build_arg_parser()
+    args_def = ap.parse_args(["--video", "clip.mp4"])
+    assert args_def.camera_mode == "static"
+    assert args_def.postprocess is True
+    args_raw = ap.parse_args(["--video", "clip.mp4", "--no-postprocess", "--camera-mode", "static"])
+    assert args_raw.camera_mode == "static"
+    assert args_raw.postprocess is False
+    # P2-1: unsupported camera_mode='dynamic' fails closed (upstream gem-infer expects static|vipe|background|provided)
+    with pytest.raises(SystemExit):
+        ap.parse_args(["--video", "clip.mp4", "--camera-mode", "dynamic"])
+
+    # GemSomaBackend forwards drive_root, remote, rclone_conf, rejects dynamic, and exposes native_fps == 30.0
+    gem = eb.create_default_registry().get("gem_soma", commercial_only=True)
+    assert gem.capabilities.native_fps == 30.0
+    assert eb.create_default_registry().get("flowhmr_wilor").capabilities.native_fps is None
+    with pytest.raises(ValueError, match="camera_mode='static'"):
+        gem.build_commands(
+            eb.ExtractionRequest(
+                video_path=tmp_path / "v.mp4",
+                out_dir=tmp_path / "out",
+                camera_mode="dynamic",
+            )
+        )
+    cmds_stat = gem.build_commands(
+        eb.ExtractionRequest(
+            video_path=tmp_path / "v.mp4",
+            out_dir=tmp_path / "out",
+            camera_mode="static",
+            extra_options={
+                "drive_root": str(tmp_path / "drive"),
+                "remote": "gdrive:byomocap",
+                "rclone_conf": str(tmp_path / ".rclone.conf"),
+            },
+        )
+    )
+    assert "--camera-mode" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--camera-mode") + 1] == "static"
+    assert "--drive-root" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--drive-root") + 1] == str(tmp_path / "drive")
+    assert "--remote" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--remote") + 1] == "gdrive:byomocap"
+    assert "--rclone-conf" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--rclone-conf") + 1] == str(tmp_path / ".rclone.conf")
+
+    # Verify run_extract.py emits non-blocking FPS advisory (without contradicting optical-flow ban),
+    # supports --result-json & --no-postprocess, and warns when --postprocess is passed to flowhmr_wilor
+    thrust_mp4 = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
+    if thrust_mp4.is_file():
+        res_json = tmp_path / "extract_res.json"
+        p_adv = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_LOCAL / "run_extract.py"),
+                "--backend", "gem_soma",
+                "--commercial-only",
+                "--no-postprocess",
+                "--dry-run",
+                "--result-json", str(res_json),
+                "--video", str(thrust_mp4),
+                "--out-dir", str(tmp_path / "out_adv"),
+                "--tag", "thrust",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "[FPS-ADVISORY]" in p_adv.stderr
+        assert "avoid pixel-space optical-flow" in p_adv.stderr
+        assert "--no-postprocess" in json.loads(p_adv.stdout)["commands"][0]
+        assert json.loads(res_json.read_text(encoding="utf-8"))["backend"] == "gem_soma"
+
+        p_warn = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_LOCAL / "run_extract.py"),
+                "--backend", "flowhmr_wilor",
+                "--postprocess",
+                "--dry-run",
+                "--video", str(thrust_mp4),
+                "--out-dir", str(tmp_path / "out_fh"),
+                "--tag", "thrust",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "[WARN]" in p_warn.stderr and "flowhmr_wilor" in p_warn.stderr
+
+    # REV-6: _link_or_copy cleans up broken symlinks without raising FileExistsError
+    src_f = tmp_path / "src.bin"
+    src_f.write_bytes(b"ok")
+    dst_f = tmp_path / "dst.bin"
+    if hasattr(os, "symlink"):
+        try:
+            dst_f.symlink_to(tmp_path / "nonexistent_target.bin")
+        except OSError:
+            pass
+    gem_runner._link_or_copy(src_f, dst_f)
+    assert dst_f.read_bytes() == b"ok"
+
+    # Verify SOMA-X 0.3.3 78->77 alignment (index 0 = internal root, 1..77 = public SOMA joints)
+    T, J = 5, 77
+    rng = np.random.default_rng(42)
+    joints = rng.normal(size=(T, J, 3))
+    rest_pos = rng.normal(size=(J, 3))
+    tf78 = np.broadcast_to(np.eye(4), (T, J + 1, 4, 4)).copy()
+    tf78[:, 0, :3, 3] = np.array([9.0, -9.0, 9.0])
+    tf78[:, 1:, :3, 3] = joints
+    rest78 = np.broadcast_to(np.eye(4), (J + 1, 4, 4)).copy()
+    rest78[1:, :3, 3] = rest_pos
+
+    tf_al, rest_al, err = gem_runner.align_soma_fk_transforms(tf78, rest78, joints, rest_pos_w=rest_pos)
+    assert tf_al.shape == (T, J, 4, 4)
+    assert rest_al.shape == (J, 4, 4)
+    assert err < 1e-12
+
+    # Direct 77-joint input also passes
+    tf_al77, rest_al77, err77 = gem_runner.align_soma_fk_transforms(tf78[:, 1:], rest78[1:], joints, rest_pos_w=rest_pos)
+    assert tf_al77.shape == (T, J, 4, 4)
+    assert rest_al77.shape == (J, 4, 4)
+    assert err77 < 1e-12
+
+    # REV-9: frame-count broadcasting mismatch and rest-position mismatch must fail loudly
+    with pytest.raises(ValueError, match="Frame count mismatch"):
+        gem_runner.align_soma_fk_transforms(tf78, rest78, joints[:1])
+    with pytest.raises(RuntimeError, match="rest_transforms"):
+        gem_runner.align_soma_fk_transforms(tf78, rest78, joints, rest_pos_w=rest_pos + 0.05)
+
+    # Shifted / corrupted joint order must fail loudly
+    tf_bad = tf78.copy()
+    tf_bad[:, 1:, :3, 3] += 0.05
+    with pytest.raises(RuntimeError, match="does not match"):
+        gem_runner.align_soma_fk_transforms(tf_bad, rest78, joints)
+
+
+def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -> None:
+    import compare_extractions as ce  # noqa: E402
+
+    thrust_gem = REPO_ROOT / "showcase" / "data" / "thrust_gem_soma_canonical_v3.npz"
+    leap_gem = REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz"
+    thrust_fh = REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"
+    assert thrust_gem.is_file() and leap_gem.is_file() and thrust_fh.is_file()
+
+    for p, expected_t in ((thrust_gem, 91), (leap_gem, 116)):
+        m = mc.load_canonical_motion(p)
+        assert m.schema_version == mc.SCHEMA_VERSION
+        assert m.backend == "gem_soma"
+        assert m.source_skeleton == "somaskel77"
+        assert m.license_tier == "commercial_clean"
+        assert m.num_frames == expected_t
+        assert m.num_joints == 22
+        assert m.joint_names == mc.CANONICAL_JOINT_NAMES
+        assert m.has_camera is True
+        assert m.has_foot_contact is True
+        assert m.hand_conf is not None and float(np.mean(m.hand_conf > 0.5)) == 1.0
+
+    # REV-5: explicit nonexistent meta/scorecard must fail closed with FileNotFoundError
+    with pytest.raises(FileNotFoundError, match="metadata JSON"):
+        ce.compute_domain2_metrics(thrust_gem, meta_path=tmp_path / "missing_meta.json")
+    with pytest.raises(FileNotFoundError, match="scorecard JSON"):
+        ce.compute_domain2_metrics(thrust_gem, scorecard_path=tmp_path / "missing_sc.json")
+
+    # REV-5 & REV-3: mixed Gate-4 table renders '—' (never false 'FAIL') for unevaluated rows and includes Min Chest
+    sc_file = tmp_path / "sc.json"
+    sc_file.write_text(
+        json.dumps(
+            {
+                "OVERALL_HARD_PASS": True,
+                "G1_gameplay_contract": {"pass": True},
+                "G2_biomechanics": {"pass": True, "max_wb_R_deg": 20.0, "max_wb_L_deg": 22.0, "min_chest_cm": 31.0, "min_sole_cm": 0.2},
+                "G3_weapon_lock": {"pass": True, "max_ge_R_cm": 0.0, "max_ge_L_cm": None},
+            }
+        ),
+        encoding="utf-8",
+    )
+    row_with_sc = ce.compute_domain2_metrics(thrust_fh, label="fh", scorecard_path=sc_file)
+    row_no_sc = ce.compute_domain2_metrics(thrust_gem, label="gem")
+    md_mixed = ce.format_markdown_table([row_with_sc, row_no_sc], clip_name="Mixed")
+    assert "Min Chest (cm)" in md_mixed
+    assert "0.0 / —" in md_mixed
+    gem_line = next(line for line in md_mixed.splitlines() if "`gem`" in line)
+    assert "| FAIL |" not in gem_line and gem_line.endswith("| — |")
+
+    # Run compare_extractions.py end-to-end CLI on real bundled clips (REV-1 FPS-normalized assertions)
+    out_json = tmp_path / "ab_report.json"
+    out_md = tmp_path / "ab_report.md"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "compare_extractions.py"),
+            "--clip-name", "Staff Thrust (1080p)",
+            "--entry", f"flowhmr_wilor={thrust_fh}",
+            "--entry", f"gem_soma={thrust_gem}",
+            "--out-json", str(out_json),
+            "--out-md", str(out_md),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Foot Skate P95 (cm/s)" in proc.stdout and "Body Accel RMS (m/s²)" in proc.stdout
+    rep = json.loads(out_json.read_text(encoding="utf-8"))
+    assert len(rep["rows"]) == 2
+    assert rep["rows"][0]["license_tier"] == "research_noncommercial"
+    assert rep["rows"][1]["license_tier"] == "commercial_clean"
+    assert rep["rows"][1]["planted_skate_p95_cm_s"] < rep["rows"][0]["planted_skate_p95_cm_s"]
+    assert rep["rows"][1]["body_jitter_mps2"] > rep["rows"][0]["body_jitter_mps2"]
+    assert out_md.is_file() and "| `gem_soma`" in out_md.read_text(encoding="utf-8")
+
+    # Verify bundled summary JSON (including ART-2 Domain 3 peak fields) and GEM-SOMA example recipes
+    ab_summary = json.loads((REPO_ROOT / "showcase" / "data" / "extraction_ab_summary.json").read_text(encoding="utf-8"))
+    assert "staff_thrust_1080p" in ab_summary["clips"]
+    leap_rows = ab_summary["clips"]["leap_slam_1080p_pure3d"]["rows"]
+    assert leap_rows[0]["domain3_retargeted_foot_peak_z_m"] == 0.317
+    assert leap_rows[1]["domain3_retargeted_foot_peak_z_m"] == 0.319
+    gem_recipes = json.loads((REPO_ROOT / "configs" / "examples" / "thrust_leap_slam_gem_soma.json").read_text(encoding="utf-8"))
+    assert len(gem_recipes) == 2
+    assert "polearm:overhead_torso_align" in gem_recipes[1]["posture_modifiers"]
+    for rec in gem_recipes:
+        assert (REPO_ROOT / rec["npz"]).is_file()
+
+
+def test_cache_models_to_drive_preserves_unrelated_user_hf_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1-2: GEM-SOMA cache misses must only clean staging HF cache and never delete ~/.cache/huggingface/hub."""
+    from unittest import mock
+
+    colab_dir = REPO_ROOT / "scripts" / "colab"
+    if str(colab_dir) not in sys.path:
+        sys.path.insert(0, str(colab_dir))
+    import cache_models_to_drive as cmd_mod  # noqa: E402
+
+    fake_home = tmp_path / "home"
+    unrelated_file = fake_home / ".cache" / "huggingface" / "hub" / "unrelated-model" / "keep"
+    unrelated_file.parent.mkdir(parents=True, exist_ok=True)
+    unrelated_file.write_text("do-not-delete", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    monkeypatch.setattr(cmd_mod, "SPAN_SR_SPEC", ("http://stub/span", "01_models/span/span.safetensors", 16))
+    monkeypatch.setattr(cmd_mod, "YOLOX_MIN_BYTES", 16)
+    monkeypatch.setattr(cmd_mod, "GEM_WEIGHT_SPECS", (("gem_a.pt", 16), ("gem_b.pt", 16)))
+    monkeypatch.setattr(cmd_mod, "SOMA_ASSET_SPECS", (("soma_a.npz", 16), ("soma_b.npz", 16)))
+
+    drive_root = tmp_path / "drive"
+    stage_dir = tmp_path / "stage"
+    # Treat the entire staging root as borrowed, including names previously used for downloads.
+    for folder in ("hf_cache", "gem_soma_weights", "gem_soma_assets"):
+        sibling = stage_dir / folder / "other-task" / "keep"
+        sibling.parent.mkdir(parents=True, exist_ok=True)
+        sibling.write_bytes(b"keep")
+    (stage_dir / "gem_soma_drive_manifest.json").write_bytes(b"other run")
+
+    def staging_snapshot():
+        return {p.relative_to(stage_dir): p.read_bytes() if p.is_file() else None for p in stage_dir.rglob("*")}
+
+    before = staging_snapshot()
+
+    def _seed_drive(skip_rel: str) -> None:
+        if drive_root.exists():
+            shutil.rmtree(drive_root)
+        all_specs = [
+            (cmd_mod.SPAN_SR_SPEC[1], cmd_mod.SPAN_SR_SPEC[2]),
+            ("01_models/gem_soma/weights/yolox_humanart.onnx", cmd_mod.YOLOX_MIN_BYTES),
+            *[(f"01_models/gem_soma/weights/{fn}", mb) for fn, mb in cmd_mod.GEM_WEIGHT_SPECS],
+            *[(f"01_models/gem_soma/soma_v0.3.3/{fn}", mb) for fn, mb in cmd_mod.SOMA_ASSET_SPECS],
+        ]
+        for rel, min_b in all_specs:
+            if rel == skip_rel:
+                continue
+            dst = drive_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(b"x" * (min_b + 8))
+
+    used_cache_dirs: list[str] = []
+
+    def _fake_hf_download(repo_id: str, filename: str, *, local_dir: str, cache_dir: str | None = None, **kw) -> str:
+        assert cache_dir is not None, "hf_hub_download must receive dedicated staging cache_dir"
+        used_cache_dirs.append(cache_dir)
+        Path(cache_dir).mkdir(parents=True, exist_ok=True)
+        (Path(cache_dir) / "temp_blob").write_bytes(b"tmp")
+        out = Path(local_dir) / filename
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"x" * 32)
+        return str(out)
+
+    import importlib.machinery
+
+    fake_hf = types.ModuleType("huggingface_hub")
+    fake_hf.__spec__ = importlib.machinery.ModuleSpec("huggingface_hub", None)
+    fake_hf.hf_hub_download = _fake_hf_download
+    fake_hf.snapshot_download = lambda *a, **kw: None
+
+    # 0. All-hit cache run (zero downloads) must preserve both global HF cache AND shared staging files
+    _seed_drive(skip_rel="__NONE__")
+    fake_hf_fail = types.ModuleType("huggingface_hub")
+    fake_hf_fail.__spec__ = importlib.machinery.ModuleSpec("huggingface_hub", None)
+    fake_hf_fail.hf_hub_download = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("unexpected download on cache hit"))
+    fake_hf_fail.snapshot_download = fake_hf_fail.hf_hub_download
+    manifest = drive_root / "01_models/gem_soma/gem_soma_drive_manifest.json"
+    existing_tmp = manifest.with_suffix(".json.tmp")
+    existing_tmp.write_bytes(b"other upload")
+    argv = [
+        "--backend", "gem_soma",
+        "--drive-root", str(drive_root),
+        "--stage-dir", str(stage_dir),
+        "--hf-token-file", str(tmp_path / "no_token"),
+        "--rclone-conf", str(tmp_path / "no_rclone"),
+    ]
+    with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf_fail}):
+        cmd_mod.main(argv)
+    assert unrelated_file.is_file() and unrelated_file.read_text(encoding="utf-8") == "do-not-delete"
+    assert staging_snapshot() == before
+    assert manifest.is_file() and existing_tmp.read_bytes() == b"other upload"
+
+    with mock.patch.object(cmd_mod, "ensure_huggingface_hub", side_effect=RuntimeError("setup failed")):
+        with pytest.raises(RuntimeError, match="setup failed"):
+            cmd_mod.main(argv)
+    assert staging_snapshot() == before
+
+    # 1 & 2. Cache misses for GEM weight and SOMA asset use per-invocation temp cache dirs and leave sibling/global intact
+    for missing_rel in (
+        f"01_models/gem_soma/weights/{cmd_mod.GEM_WEIGHT_SPECS[0][0]}",
+        f"01_models/gem_soma/soma_v0.3.3/{cmd_mod.SOMA_ASSET_SPECS[0][0]}",
+    ):
+        _seed_drive(missing_rel)
+        with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf}):
+            cmd_mod.main(argv)
+        assert unrelated_file.is_file(), f"Unrelated HF cache file was deleted during {missing_rel} upload!"
+        assert unrelated_file.read_text(encoding="utf-8") == "do-not-delete"
+        assert staging_snapshot() == before
+        assert (drive_root / missing_rel).is_file()
+    assert len(used_cache_dirs) == 2
+    assert len(set(used_cache_dirs)) == 2, "Each invocation must use a distinct per-invocation cache dir"
+    assert all(str(stage_dir) in d for d in used_cache_dirs)
+
+    _seed_drive("01_models/gem_soma/weights/gem_a.pt")
+    with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf_fail}):
+        with pytest.raises(AssertionError, match="unexpected download"):
+            cmd_mod.main(argv)
+    assert staging_snapshot() == before
+
+
+def test_resolve_gem_infer_cmd_respects_symlinked_venv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P2-2: Symlinked venv python must resolve gem-infer from the venv scripts dir before PATH."""
+    colab_dir = REPO_ROOT / "scripts" / "colab"
+    if str(colab_dir) not in sys.path:
+        sys.path.insert(0, str(colab_dir))
+    import run_gem_soma_extract as gem_runner  # noqa: E402
+
+    base_bin = tmp_path / "base_python_bin"
+    venv_bin = tmp_path / "my_venv" / "bin"
+    other_path_bin = tmp_path / "other_path"
+    for d in (base_bin, venv_bin, other_path_bin):
+        d.mkdir(parents=True)
+
+    real_py = base_bin / "python3.12"
+    real_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    venv_py = venv_bin / "python"
+    try:
+        venv_py.symlink_to(real_py)
+    except OSError:
+        pytest.skip("Symlinks unsupported in this test environment")
+
+    exe_name = "gem-infer.exe" if os.name == "nt" else "gem-infer"
+    venv_gem = venv_bin / exe_name
+    path_gem = other_path_bin / exe_name
+    venv_gem.write_text("#!/bin/sh\necho venv\n", encoding="utf-8")
+    path_gem.write_text("#!/bin/sh\necho path\n", encoding="utf-8")
+    venv_gem.chmod(0o755)
+    path_gem.chmod(0o755)
+
+    monkeypatch.setattr(sys, "executable", str(venv_py))
+    monkeypatch.setattr(gem_runner.sysconfig, "get_path", lambda name: str(venv_bin) if name == "scripts" else "")
+    monkeypatch.setenv("PATH", str(other_path_bin))
+    resolved = gem_runner._resolve_gem_infer_cmd()
+    assert resolved == [str(venv_gem)]
+
+
+def test_motion_fps_survives_adaptation_and_wire_conversion(tmp_path: Path) -> None:
+    R, P = _make_synthetic_soma77_clip(6)
+    for fps in (True, np.bool_(True), "30", np.array([30, 60])):
+        with pytest.raises(ValueError, match="fps"):
+            mc.soma77_to_canonical_v3(R, P, fps=fps)
+
+    path = tmp_path / "clip.npz"
+    motion = mc.soma77_to_canonical_v3(R, P, fps=29.97)
+    for fps in (29.97, np.array([29.97])):
+        motion.fps = fps
+        mc.save_canonical_motion_v3(motion, path)
+        assert mc.load_canonical_motion(path).fps == pytest.approx(29.97)
+
+    # Reject overflow and underflow before touching the last valid output.
+    saved = path.read_bytes()
+    for fps in (1e-48, 1e40):
+        motion.fps = fps
+        with pytest.raises(ValueError, match="fps"):
+            mc.save_canonical_motion_v3(motion, path)
+        assert path.read_bytes() == saved
+
+
+def test_canonical_motion_rejects_bad_fps_and_reordered_canonical22(tmp_path: Path) -> None:
+    """S1: CanonicalMotion rejects non-scalar/boolean/string fps on read+write and enforces order for all built-in producers."""
+    R, P = _make_synthetic_soma77_clip(6)
+    m = mc.soma77_to_canonical_v3(R, P, fps=30.0)
+    good_npz = tmp_path / "good_v3.npz"
+    mc.save_canonical_motion_v3(m, good_npz)
+    base_data = dict(np.load(good_npz, allow_pickle=False))
+
+    # Writer rejects np.bool_(True) and string "30"
+    for bad_write_fps in (np.bool_(True), True, "30"):
+        m_bad = mc.soma77_to_canonical_v3(R, P, fps=30.0)
+        m_bad.fps = bad_write_fps  # type: ignore[assignment]
+        with pytest.raises(ValueError, match="fps"):
+            mc.save_canonical_motion_v3(m_bad, tmp_path / "bad_write.npz")
+
+    # Reader rejects multi-element [30, 60] and boolean [True] fps
+    for bad_fps in (np.array([30.0, 60.0], dtype=np.float64), np.array([True], dtype=bool)):
+        bad_p = tmp_path / f"bad_fps_{bad_fps.dtype}_{bad_fps.size}.npz"
+        payload = dict(base_data)
+        payload["fps"] = bad_fps
+        np.savez(bad_p, **payload)
+        with pytest.raises(ValueError, match="fps"):
+            mc.load_canonical_motion(bad_p)
+
+    # Reordered joint_names fails closed for ALL built-in source_skeleton identities (canonical22, smplh, somaskel77)
+    reordered = list(mc.CANONICAL_JOINT_NAMES)
+    reordered[1], reordered[2] = reordered[2], reordered[1]
+    for builtin_skel in ("canonical22", "smplh", "somaskel77"):
+        bad_order_p = tmp_path / f"bad_order_{builtin_skel}.npz"
+        payload_ord = dict(base_data)
+        payload_ord["source_skeleton"] = np.asarray(builtin_skel)
+        payload_ord["joint_names"] = np.asarray(reordered)
+        np.savez(bad_order_p, **payload_ord)
+        with pytest.raises(ValueError, match="canonical parent-before-child"):
+            mc.load_canonical_motion(bad_order_p)
+
+    # Actual shipped showcase NPZs also fail closed if spine.001/spine.002 are swapped in a temporary copy
+    for npz_name in (
+        "thrust_flowhmr_wilor_fullbody.npz",
+        "leap_slam_flowhmr_wilor_fullbody.npz",
+        "thrust_gem_soma_canonical_v3.npz",
+        "leap_slam_gem_soma_canonical_v3.npz",
+    ):
+        shipped = REPO_ROOT / "showcase" / "data" / npz_name
+        if not shipped.is_file():
+            continue
+        raw = dict(np.load(shipped, allow_pickle=False))
+        names = list(raw["joint_names"].tolist())
+        names[1], names[2] = names[2], names[1]
+        raw["joint_names"] = np.asarray(names)
+        corrupted = tmp_path / f"swapped_{npz_name}"
+        np.savez(corrupted, **raw)
+        with pytest.raises(ValueError, match="canonical parent-before-child"):
+            mc.load_canonical_motion(corrupted)
+
+    # Custom plugin skeleton with explicit source_skeleton not in BUILTIN_CANONICAL_SKELETONS remains name-indexed
+    custom_p = tmp_path / "custom_skel.npz"
+    payload_custom = dict(base_data)
+    payload_custom["joint_names"] = np.asarray(reordered)
+    payload_custom["source_skeleton"] = np.asarray("custom_plugin_skel")
+    np.savez(custom_p, **payload_custom)
+    loaded_custom = mc.load_canonical_motion(custom_p)
+    assert loaded_custom.joint_names[1] == "spine.002"
+

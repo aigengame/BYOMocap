@@ -1,0 +1,218 @@
+{
+  "hardware": {
+    "gem_soma_gpu": "Google Colab NVIDIA L4 (23 GB VRAM)",
+    "gem_soma_stack": "NVlabs/GEM-X + SOMA-X 0.3.3 (IEEE FP32 FK, --camera-mode static --postprocess)",
+    "domain3_blender": "Headless Blender 5.2.1 LTS (Coupled Weapon-Hand IK + Gate-4 QA on external showcase rig matching biped_byorig_staff.example.json)",
+    "telemetry_notes": "Preserves the Issue #32 baseline Colab L4 capture (129.82s infer / 136.05s total; planted_skate_p95 26.33 cm/s). All four bundled showcase/data/*_{flowhmr_wilor_fullbody,gem_soma_canonical_v3}.npz fixtures are native 22-bone CanonicalMotion v3 clips (gem_soma refreshed in Issue #42 Slice 4 on Colab L4; flowhmr_wilor deterministically upgraded via SMPL-22 FK in Issue #49 Slice 2), and body_jitter_* metrics below reflect live 22-joint RMS acceleration from compare_extractions.py (2 clavicles lower RMS slightly vs historical 20-joint captures; see docs/EXTRACTION_BACKENDS.md §6). Pre-bundled flowhmr_wilor showcase NPZs do not include matched-L4 runtime or peak_vram_gb logs."
+  },
+  "postprocess_ablation_gem_soma": {
+    "staff_thrust_floor_drift_cm": {
+      "raw": 11.04,
+      "postprocess": 1.65,
+      "delta_pct": -85.1
+    },
+    "leap_slam_floor_drift_cm": {
+      "raw": 14.95,
+      "postprocess": 7.64,
+      "delta_pct": -48.9
+    }
+  },
+  "clips": {
+    "staff_thrust_1080p": {
+      "chart": "showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png",
+      "rows": [
+        {
+          "label": "flowhmr_wilor",
+          "backend": "flowhmr_wilor",
+          "source_skeleton": "smplh",
+          "license_tier": "research_noncommercial",
+          "schema_version": "3.0",
+          "T": 73,
+          "fps": 24.0,
+          "floor_drift_cm": 1.33,
+          "floor_span_cm": 1.91,
+          "planted_skate_p95_cm_s": 12.55,
+          "planted_skate_p95_cm_f": 0.523,
+          "pelvis_lunge_span_m": 0.2533,
+          "body_jitter_mps2": 4.45,
+          "body_jitter_mm_f2": 7.73,
+          "wrist_speed_p95_mps": 2.67,
+          "hand_valid_ratio_L": 0.9726,
+          "hand_valid_ratio_R": 1.0,
+          "palm_thumb_orth_max": 0.0289,
+          "gate4": {
+            "OVERALL_HARD_PASS": false,
+            "G1_pass": true,
+            "G2_pass": false,
+            "G3_pass": true,
+            "max_ge_R_cm": 0.0,
+            "max_ge_L_cm": 0.33,
+            "max_wb_R_deg": 35.5,
+            "max_wb_L_deg": 36.0,
+            "min_sole_cm": 0.2,
+            "min_chest_cm": 37.6
+          }
+        },
+        {
+          "label": "gem_soma",
+          "backend": "gem_soma",
+          "source_skeleton": "somaskel77",
+          "license_tier": "commercial_clean",
+          "schema_version": "3.0",
+          "T": 91,
+          "fps": 30.0,
+          "floor_drift_cm": 1.65,
+          "floor_span_cm": 4.3,
+          "planted_skate_p95_cm_s": 10.44,
+          "planted_skate_p95_cm_f": 0.348,
+          "pelvis_lunge_span_m": 0.2972,
+          "body_jitter_mps2": 9.01,
+          "body_jitter_mm_f2": 10.01,
+          "wrist_speed_p95_mps": 2.7,
+          "hand_valid_ratio_L": 1.0,
+          "hand_valid_ratio_R": 1.0,
+          "palm_thumb_orth_max": 0.0,
+          "postprocessed": true,
+          "gate4": {
+            "OVERALL_HARD_PASS": false,
+            "G1_pass": true,
+            "G2_pass": false,
+            "G3_pass": true,
+            "max_ge_R_cm": 0.0,
+            "max_ge_L_cm": 0.26,
+            "max_wb_R_deg": 43.7,
+            "max_wb_L_deg": 58.3,
+            "min_sole_cm": 0.2,
+            "min_chest_cm": 7.2
+          }
+        }
+      ]
+    },
+    "leap_slam_1080p_pure3d": {
+      "chart": "showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png",
+      "note": "Both backends evaluated strictly on pure 3D outputs (use_video_jump=false, use_video_pitch=false, plant_both_feet=false). Domain 2 raw ankle-Y lift (floor_span_cm) is 14.88 cm (flowhmr_wilor) vs 15.16 cm (gem_soma); Domain 3 retargeted 60-frame foot Z peaks are 0.317 m @ f13 vs 0.319 m @ f14.",
+      "rows": [
+        {
+          "label": "flowhmr_wilor",
+          "backend": "flowhmr_wilor",
+          "source_skeleton": "smplh",
+          "license_tier": "research_noncommercial",
+          "schema_version": "3.0",
+          "T": 93,
+          "fps": 24.0,
+          "floor_drift_cm": 0.13,
+          "floor_span_cm": 14.88,
+          "planted_skate_p95_cm_s": 37.98,
+          "planted_skate_p95_cm_f": 1.582,
+          "pelvis_lunge_span_m": 0.2548,
+          "body_jitter_mps2": 5.73,
+          "body_jitter_mm_f2": 9.96,
+          "wrist_speed_p95_mps": 3.1,
+          "hand_valid_ratio_L": 0.5806,
+          "hand_valid_ratio_R": 0.6559,
+          "palm_thumb_orth_max": 0.6007,
+          "gate4": {
+            "OVERALL_HARD_PASS": true,
+            "G1_pass": true,
+            "G2_pass": true,
+            "G3_pass": true,
+            "max_ge_R_cm": 0.0,
+            "max_ge_L_cm": 0.0,
+            "max_wb_R_deg": 22.8,
+            "max_wb_L_deg": 32.5,
+            "min_sole_cm": -1.7,
+            "min_chest_cm": 19.2
+          },
+          "domain3_retargeted_foot_peak_z_m": 0.317,
+          "domain3_retargeted_foot_peak_frame": 13
+        },
+        {
+          "label": "gem_soma",
+          "backend": "gem_soma",
+          "source_skeleton": "somaskel77",
+          "license_tier": "commercial_clean",
+          "schema_version": "3.0",
+          "T": 116,
+          "fps": 30.0,
+          "floor_drift_cm": 7.64,
+          "floor_span_cm": 15.16,
+          "planted_skate_p95_cm_s": 26.33,
+          "planted_skate_p95_cm_f": 0.878,
+          "pelvis_lunge_span_m": 0.2523,
+          "body_jitter_mps2": 10.14,
+          "body_jitter_mm_f2": 11.27,
+          "wrist_speed_p95_mps": 2.89,
+          "hand_valid_ratio_L": 1.0,
+          "hand_valid_ratio_R": 1.0,
+          "palm_thumb_orth_max": 0.0,
+          "infer_runtime_s": 129.82,
+          "total_runtime_s": 136.05,
+          "postprocessed": true,
+          "gate4": {
+            "OVERALL_HARD_PASS": false,
+            "G1_pass": true,
+            "G2_pass": false,
+            "G3_pass": true,
+            "max_ge_R_cm": 0.0,
+            "max_ge_L_cm": 0.0,
+            "max_wb_R_deg": 85.3,
+            "max_wb_L_deg": 30.5,
+            "min_sole_cm": -3.8,
+            "min_chest_cm": 24.2
+          },
+          "domain3_retargeted_foot_peak_z_m": 0.319,
+          "domain3_retargeted_foot_peak_frame": 14
+        }
+      ]
+    }
+  },
+  "issue42_clavicle_mode_2x2_benchmark": {
+    "notes": "22-bone CanonicalMotion v3 E2E benchmark in Headless Blender 5.2.1 LTS comparing ActionRecipe.clavicle_mode (rig_auto | ik_elevate | source_2dof) on aligned TestRig54 (TestRig54 <= BYORig64 superset) and external 64-bone BYORig64.",
+    "TestRig54": {
+      "flowhmr_wilor_thrust": {
+        "rig_auto": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 27.2, "wb_L_deg": 43.2, "chest_cm": 33.9, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "ik_elevate": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 27.2, "wb_L_deg": 43.2, "chest_cm": 33.9, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "source_2dof": {"pass": true, "elev_deg": 1.5, "wb_R_deg": 22.1, "wb_L_deg": 26.5, "chest_cm": 34.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
+      },
+      "gem_soma_thrust": {
+        "rig_auto": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 29.4, "wb_L_deg": 92.2, "chest_cm": 11.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "ik_elevate": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 29.4, "wb_L_deg": 92.2, "chest_cm": 11.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "source_2dof": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 26.2, "wb_L_deg": 91.7, "chest_cm": 11.0, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
+      },
+      "flowhmr_wilor_leap_slam": {
+        "rig_auto": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 69.3, "wb_L_deg": 102.0, "chest_cm": 15.4, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.57},
+        "ik_elevate": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 69.3, "wb_L_deg": 102.0, "chest_cm": 15.4, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.57},
+        "source_2dof": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 73.6, "wb_L_deg": 106.1, "chest_cm": 16.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.19}
+      },
+      "gem_soma_leap_slam_pure3d": {
+        "rig_auto": {"pass": false, "elev_deg": 41.5, "wb_R_deg": 19.7, "wb_L_deg": 43.2, "chest_cm": 29.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "ik_elevate": {"pass": false, "elev_deg": 41.5, "wb_R_deg": 19.7, "wb_L_deg": 38.2, "chest_cm": 29.3, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "source_2dof": {"pass": false, "elev_deg": 41.5, "wb_R_deg": 21.7, "wb_L_deg": 36.5, "chest_cm": 29.2, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
+      }
+    },
+    "BYORig64": {
+      "flowhmr_wilor_thrust": {
+        "rig_auto": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 37.2, "wb_L_deg": 36.4, "chest_cm": 37.2, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.33},
+        "ik_elevate": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 38.7, "wb_L_deg": 54.0, "chest_cm": 24.6, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "source_2dof": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 31.9, "wb_L_deg": 40.9, "chest_cm": 28.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
+      },
+      "gem_soma_thrust": {
+        "rig_auto": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 45.2, "wb_L_deg": 58.2, "chest_cm": 7.1, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.08},
+        "ik_elevate": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 46.2, "wb_L_deg": 59.7, "chest_cm": 6.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "source_2dof": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 47.8, "wb_L_deg": 59.3, "chest_cm": 6.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "wrist_midpoint_rig_auto": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 37.6, "wb_L_deg": 25.2, "chest_cm": 23.4, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.47},
+        "wrist_midpoint_source_2dof": {"pass": false, "elev_deg": 1.5, "wb_R_deg": 37.5, "wb_L_deg": 88.8, "chest_cm": 7.8, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
+      },
+      "flowhmr_wilor_leap_slam": {
+        "rig_auto": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 73.8, "wb_L_deg": 97.7, "chest_cm": 13.1, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 12.9},
+        "ik_elevate": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 56.9, "wb_L_deg": 116.0, "chest_cm": 11.6, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 1.06},
+        "source_2dof": {"pass": false, "elev_deg": 85.6, "wb_R_deg": 60.3, "wb_L_deg": 134.4, "chest_cm": 9.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 3.22}
+      },
+      "gem_soma_leap_slam_pure3d": {
+        "rig_auto": {"pass": false, "elev_deg": 32.6, "wb_R_deg": 76.3, "wb_L_deg": 20.9, "chest_cm": 22.9, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.36},
+        "ik_elevate": {"pass": false, "elev_deg": 32.6, "wb_R_deg": 85.4, "wb_L_deg": 30.6, "chest_cm": 24.1, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0},
+        "source_2dof": {"pass": false, "elev_deg": 32.6, "wb_R_deg": 81.9, "wb_L_deg": 8.8, "chest_cm": 22.7, "sole_cm": 0.2, "lock_R_cm": 0.0, "lock_L_cm": 0.0}
+      }
+    }
+  }
+}

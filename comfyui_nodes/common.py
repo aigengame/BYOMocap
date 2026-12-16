@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+CLI_ERROR_TAIL_LINES = 40
+UINT8_MAX_F = 255.0
 
 
 def resolve_repo_path(raw: str) -> str:
@@ -167,7 +169,7 @@ def run_cli(
     rc = proc.wait()
     output = "".join(lines)
     if rc != 0:
-        tail = "".join(lines[-40:])
+        tail = "".join(lines[-CLI_ERROR_TAIL_LINES:])
         raise RuntimeError(f"[{label}] Command exited with code {rc}:\n{' '.join(cmd)}\n--- tail ---\n{tail}")
     return output
 
@@ -179,5 +181,5 @@ def load_image_tensor(path: str | Path):
     from PIL import Image
 
     img = Image.open(path).convert("RGB")
-    arr = np.asarray(img, dtype=np.float32) / 255.0
+    arr = np.asarray(img, dtype=np.float32) / UINT8_MAX_F
     return torch.from_numpy(arr)[None, ...]

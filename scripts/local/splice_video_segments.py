@@ -24,6 +24,13 @@ import shutil
 import subprocess
 from pathlib import Path
 
+DEFAULT_VIDEO_FPS = 24.0
+DEFAULT_DROP_SEAM_FRAMES = 1
+DEFAULT_H264_CRF = 15
+FPS_MATCH_TOL = 1e-3
+FPS_REPORT_DECIMALS = 4
+FFMPEG_STDERR_TAIL_CHARS = 1500
+
 
 def resolve_ffmpeg_binaries() -> tuple[str, str | None]:
     """Locate ffmpeg (system PATH or imageio_ffmpeg fallback) and optional ffprobe."""
@@ -43,7 +50,7 @@ def resolve_ffmpeg_binaries() -> tuple[str, str | None]:
     return ffmpeg, ffprobe
 
 
-def _parse_ffprobe_fps(*candidates: str | None, default: float = 24.0) -> float:
+def _parse_ffprobe_fps(*candidates: str | None, default: float = DEFAULT_VIDEO_FPS) -> float:
     for raw in candidates:
         if not raw:
             continue
@@ -94,7 +101,7 @@ def probe_video_info(video: Path, ffmpeg: str, ffprobe: str | None) -> dict:
         if not streams:
             raise RuntimeError(f"No video stream found in {video}")
         s = streams[0]
-        fps = _parse_ffprobe_fps(s.get("avg_frame_rate"), s.get("r_frame_rate"), default=24.0)
+        fps = _parse_ffprobe_fps(s.get("avg_frame_rate"), s.get("r_frame_rate"), default=DEFAULT_VIDEO_FPS)
         frames = _parse_positive_int(s.get("nb_read_frames"), s.get("nb_frames"))
         return {
             "width": int(s["width"]),
@@ -117,7 +124,7 @@ def probe_video_info(video: Path, ffmpeg: str, ffprobe: str | None) -> dict:
         return {
             "width": int(w),
             "height": int(h),
-            "fps": float(meta.get("fps", 24.0)),
+            "fps": float(meta.get("fps", DEFAULT_VIDEO_FPS)),
             "frames": int(n_frames),
         }
     except Exception:
@@ -130,7 +137,7 @@ def probe_video_info(video: Path, ffmpeg: str, ffprobe: str | None) -> dict:
         if not cap.isOpened():
             cap.release()
             raise RuntimeError(f"OpenCV failed to open video: {video}")
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or DEFAULT_VIDEO_FPS)
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         n_frames = 0
@@ -148,8 +155,8 @@ def splice_videos(
     videos: list[Path],
     out_mp4: Path,
     *,
-    drop_seam_frames: int = 1,
-    crf: int = 15,
+    drop_seam_frames: int = DEFAULT_DROP_SEAM_FRAMES,
+    crf: int = DEFAULT_H264_CRF,
     fps_override: float = 0.0,
 ) -> dict:
     """Splice >=2 video segments frame-accurately, dropping leading seam frames on segments 2..N."""
@@ -168,9 +175,9 @@ def splice_videos(
 
     ref_w, ref_h = infos[0]["width"], infos[0]["height"]
     ref_fps = float(fps_override) if fps_override > 0 else float(infos[0]["fps"])
-    fps_mismatch = any(abs(float(inf["fps"]) - ref_fps) > 1e-3 for inf in infos)
+    fps_mismatch = any(abs(float(inf["fps"]) - ref_fps) > FPS_MATCH_TOL for inf in infos)
     if fps_mismatch and fps_override <= 0:
-        fps_list = [round(float(inf["fps"]), 4) for inf in infos]
+        fps_list = [round(float(inf["fps"]), FPS_REPORT_DECIMALS) for inf in infos]
         raise ValueError(
             f"Input segments have mismatched FPS ({fps_list}); pass --fps explicitly to resample."
         )
@@ -222,7 +229,7 @@ def splice_videos(
 
     res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if res.returncode != 0 or not out_mp4.exists():
-        raise RuntimeError(f"ffmpeg splice failed (rc={res.returncode}): {res.stderr[-1500:]}")
+        raise RuntimeError(f"ffmpeg splice failed (rc={res.returncode}): {res.stderr[-FFMPEG_STDERR_TAIL_CHARS:]}")
 
     out_info = probe_video_info(out_mp4, ffmpeg, ffprobe)
     if out_info["frames"] <= 0:
@@ -247,7 +254,7 @@ def splice_videos(
         "actual_frames": int(out_info["frames"]),
         "width": int(out_info["width"]),
         "height": int(out_info["height"]),
-        "fps": round(float(out_info["fps"]), 4),
+        "fps": round(float(out_info["fps"]), FPS_REPORT_DECIMALS),
         "output": str(out_mp4),
         "size_bytes": int(out_mp4.stat().st_size),
     }
@@ -270,10 +277,10 @@ def main() -> None:
     ap.add_argument(
         "--drop-seam-frames",
         type=int,
-        default=1,
+        default=DEFAULT_DROP_SEAM_FRAMES,
         help="Leading frames to drop from segments 2..N to remove duplicated boundary keyframes (default: 1)",
     )
-    ap.add_argument("--crf", type=int, default=15, help="H.264 CRF quality (default: 15)")
+    ap.add_argument("--crf", type=int, default=DEFAULT_H264_CRF, help="H.264 CRF quality (default: 15)")
     ap.add_argument("--fps", type=float, default=0.0, help="Optional output FPS override (default: match segment 1)")
     ap.add_argument("--out-meta", default="", help="Optional JSON metadata output path")
     args = ap.parse_args()

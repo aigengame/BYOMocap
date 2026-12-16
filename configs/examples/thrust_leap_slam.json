@@ -9,16 +9,18 @@
     "target_frames": 38,
     "yaw_deg": 84.5,
     "arm_mode": "weapon-2hand",
-    "weapon_strategy": "linear_thrust",
+    "weapon_strategy": "polearm:linear_thrust",
     "front_hand": "R",
     "s_l_rail_fixed": -0.74,
     "min_sep": 0.24,
     "max_sep": 0.62,
-    "thrust_pitch_deg": -1.5,
+    "strategy_params": {
+      "thrust_pitch_deg": -1.5
+    },
     "plane_z": 0.92,
     "plane_z_blend": 0.45,
     "xy_motion_scale": 0.65,
-    "smooth_sigma": 0.9,
+    "denoise_mode": "adaptive",
     "palm_weight": 70.0,
     "conf_gate_palm": true,
     "tw_free_deg": 155.0,
@@ -28,8 +30,9 @@
     "use_hand_obs": true,
     "use_finger_curl": true,
     "plant_both_feet": true,
+    "clavicle_mode": "source_2dof",
     "posture_modifiers": ["weapon_floor_clamp"],
-    "gate4_contract": "linear_thrust"
+    "gate4_contract": "configs/examples/action_presets/combat_gate4_contracts.example.json#linear_thrust"
   },
   {
     "tag": "showcase_leap_slam",
@@ -41,13 +44,13 @@
     "target_frames": 60,
     "yaw_deg": 98.9,
     "arm_mode": "weapon-2hand",
-    "weapon_strategy": "sagittal_cleave",
+    "weapon_strategy": "polearm:sagittal_cleave",
     "front_hand": "R",
     "s_l_rail_fixed": -0.82,
     "min_sep": 0.22,
     "max_sep": 0.58,
     "xy_motion_scale": 0.55,
-    "smooth_sigma": 0.8,
+    "denoise_mode": "adaptive",
     "palm_weight": 80.0,
     "conf_gate_palm": true,
     "tw_free_deg": 155.0,
@@ -61,7 +64,8 @@
     "jump_scale": 2.1,
     "airborne_thresh_m": 0.018,
     "plant_both_feet": true,
-    "posture_modifiers": ["clavicle_shrug", "overhead_torso_align", "weapon_floor_clamp"],
-    "gate4_contract": "vertical_cleave"
+    "clavicle_mode": "ik_elevate",
+    "posture_modifiers": ["polearm:overhead_torso_align", "weapon_floor_clamp"],
+    "gate4_contract": "configs/examples/action_presets/combat_gate4_contracts.example.json#vertical_cleave"
   }
 ]

@@ -24,6 +24,13 @@ SPAN_URL = (
     "https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl/resolve/main/"
     "2xNomosUni_span_multijpg_ldl.safetensors"
 )
+DEFAULT_TARGET_WIDTH = 1920
+DEFAULT_TARGET_HEIGHT = 1080
+DEFAULT_H264_CRF = 15
+DEFAULT_VIDEO_FPS = 24.0
+UINT8_MAX_F = 255.0
+PROGRESS_LOG_INTERVAL_FRAMES = 25
+BYTES_PER_MB = 1e6
 
 
 def default_model_path() -> str:
@@ -50,9 +57,9 @@ def main() -> None:
     ap.add_argument("--video", required=True, help="Input MP4 (e.g. 720p or 544p)")
     ap.add_argument("--out", required=True, help="Output 1920x1080 MP4")
     ap.add_argument("--model", default=default_model_path(), help="Path to 2xNomosUni SPAN weights (auto-downloaded if absent)")
-    ap.add_argument("--target-width", type=int, default=1920)
-    ap.add_argument("--target-height", type=int, default=1080)
-    ap.add_argument("--crf", type=int, default=15)
+    ap.add_argument("--target-width", type=int, default=DEFAULT_TARGET_WIDTH)
+    ap.add_argument("--target-height", type=int, default=DEFAULT_TARGET_HEIGHT)
+    ap.add_argument("--crf", type=int, default=DEFAULT_H264_CRF)
     args = ap.parse_args()
 
     ensure_deps()
@@ -75,7 +82,7 @@ def main() -> None:
         model = model.half()
 
     cap = cv2.VideoCapture(str(video))
-    fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    fps = cap.get(cv2.CAP_PROP_FPS) or DEFAULT_VIDEO_FPS
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     in_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     in_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -103,10 +110,10 @@ def main() -> None:
             if not ok:
                 break
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            ten = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).float().div(255.0).to(device)
+            ten = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).float().div(UINT8_MAX_F).to(device)
             if use_fp16:
                 ten = ten.half()
-            sr = model(ten).clamp(0.0, 1.0).float().squeeze(0).permute(1, 2, 0).mul(255.0).byte().cpu().numpy()
+            sr = model(ten).clamp(0.0, 1.0).float().squeeze(0).permute(1, 2, 0).mul(UINT8_MAX_F).byte().cpu().numpy()
             sr_bgr = cv2.cvtColor(sr, cv2.COLOR_RGB2BGR)
 
             sh, sw = sr_bgr.shape[:2]
@@ -120,14 +127,14 @@ def main() -> None:
 
             proc.stdin.write(sr_bgr.tobytes())
             n += 1
-            if n % 25 == 0 or n == total:
+            if n % PROGRESS_LOG_INTERVAL_FRAMES == 0 or n == total:
                 print(f"  [SPAN-SR] {n}/{total} ({time.time() - t0:.1f}s)", flush=True)
 
     cap.release()
     proc.stdin.close()
     rc = proc.wait()
     assert rc == 0, f"ffmpeg exited with {rc}"
-    print(f"[SPAN-SR-OK] Saved {out_mp4} ({out_mp4.stat().st_size/1e6:.2f} MB in {time.time() - t0:.1f}s)", flush=True)
+    print(f"[SPAN-SR-OK] Saved {out_mp4} ({out_mp4.stat().st_size / BYTES_PER_MB:.2f} MB in {time.time() - t0:.1f}s)", flush=True)
 
 
 if __name__ == "__main__":

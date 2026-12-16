@@ -1,6 +1,8 @@
 # BYOMocap Pipeline Configuration Template
-# NOTE: `scripts/local/extract_wilor_hands.py --config` parses the `wilor_hands` section below.
-# All other sections serve as pipeline reference metadata documenting canonical parameters and paths.
+# NOTE:
+#   - `scripts/local/run_extract.py --config` parses the `extraction:` section below.
+#   - `scripts/local/extract_wilor_hands.py --config` parses the `wilor_hands:` section below.
+#   - All other sections serve as pipeline reference metadata documenting canonical parameters and paths.
 
 drive_cache:
   mount_root: "/content/drive/MyDrive/byomocap"
@@ -13,11 +15,14 @@ drive_cache:
     checkpoints_dir: "01_models/flowhmr/checkpoints"
     dinov3_hub_zip: "01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip"
     span_sr_model: "01_models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors"
+    gem_soma_weights_dir: "01_models/gem_soma/weights"
+    gem_soma_assets_dir: "01_models/gem_soma/soma_v0.3.3"
 
 orchestrator:
   framework: "comfyui"
   workflows:
     span_sr_1080p: "workflows/comfyui/span_1080p_upscale.json"
+    gem_soma_extract: "workflows/comfyui/byomocap_gem_soma_extract.json"
 
 video_generation:
   actor_reference_dir: "showcase/actor_ref"
@@ -39,6 +44,20 @@ super_resolution:
   model: "2xNomosUni_span_multijpg_ldl.safetensors"
   target_resolution: "1920x1080"
   crf: 15
+
+# Pluggable Domain 2 3D extraction configuration (`scripts/local/run_extract.py --config`)
+# - "flowhmr_wilor": research_noncommercial default (SMPL-H + WiLoR-mini/MANO; WiLoR knobs owned by `wilor_hands:` below)
+# - "gem_soma": commercial_clean SMPL-free backend (NVIDIA GEM-X SOMA-77 whole-body)
+extraction:
+  backend: "flowhmr_wilor"
+  camera_mode: "static"
+  backends:
+    flowhmr_wilor:
+      also_latest: false
+      use_latest: false
+    gem_soma:
+      postprocess: true
+      device: "cuda"
 
 body_mocap:
   engine: "FlowHMR"
@@ -68,7 +87,9 @@ wilor_hands:
   roi_direct_vit_fallback: false
 
 retarget:
-  rig_profile: "configs/rig_profiles/biped_arp_staff.json"
+  rig_profile: "configs/examples/rig_profiles/testrig54_staff.example.json"
+  # Bundled polearm example recipes require `--plugin scripts/examples/polearm_combat_plugin.py`
+  plugin: "scripts/examples/polearm_combat_plugin.py"
   fps: 60
   gltf_export:
     export_def_bones_only: true

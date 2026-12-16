@@ -1,0 +1,72 @@
+{
+  "name": "biped_mixamo",
+  "archetype": "biped_unarmed",
+  "description": "Generic unarmed 22-bone skeleton mapping template for standard Adobe Mixamo humanoid rigs (`mixamorig:*`, no separate root bone). For weapon-coupled modes on custom weapon-extended Mixamo rigs, copy this template to an asset-specific profile with explicit `weapon_spec` geometry and rail bones.",
+  "armature_name": "Armature",
+  "weapon_mesh_name": "",
+  "character_mesh_prefix": "",
+  "root_ctrl": "",
+  "footwear_meshes": {
+    "L": "",
+    "R": ""
+  },
+  "ctrl_prefixes": {
+    "body_ctrl": "mixamorig:",
+    "finger_ctrl": "mixamorig:",
+    "finger_def": "mixamorig:"
+  },
+  "weapon_spec": {
+    "enabled": false
+  },
+  "ctrl_bones": {
+    "hips": "mixamorig:Hips",
+    "spine.001": "mixamorig:Spine",
+    "spine.002": "mixamorig:Spine1",
+    "spine.003": "mixamorig:Spine2",
+    "neck": "mixamorig:Neck",
+    "head": "mixamorig:Head",
+    "clavicle.L": "mixamorig:LeftShoulder",
+    "upper_arm.L": "mixamorig:LeftArm",
+    "forearm.L": "mixamorig:LeftForeArm",
+    "hand.L": "mixamorig:LeftHand",
+    "clavicle.R": "mixamorig:RightShoulder",
+    "upper_arm.R": "mixamorig:RightArm",
+    "forearm.R": "mixamorig:RightForeArm",
+    "hand.R": "mixamorig:RightHand",
+    "thigh.L": "mixamorig:LeftUpLeg",
+    "shin.L": "mixamorig:LeftLeg",
+    "foot.L": "mixamorig:LeftFoot",
+    "toe.L": "mixamorig:LeftToeBase",
+    "thigh.R": "mixamorig:RightUpLeg",
+    "shin.R": "mixamorig:RightLeg",
+    "foot.R": "mixamorig:RightFoot",
+    "toe.R": "mixamorig:RightToeBase"
+  },
+  "def_bones": {
+    "root": "mixamorig:Hips",
+    "hips": "mixamorig:Hips",
+    "chest": "mixamorig:Spine1",
+    "clavicle.L": "mixamorig:LeftShoulder",
+    "upper_arm.L": "mixamorig:LeftArm",
+    "forearm.L": "mixamorig:LeftForeArm",
+    "hand.L": "mixamorig:LeftHand",
+    "clavicle.R": "mixamorig:RightShoulder",
+    "upper_arm.R": "mixamorig:RightArm",
+    "forearm.R": "mixamorig:RightForeArm",
+    "hand.R": "mixamorig:RightHand",
+    "thigh.L": "mixamorig:LeftUpLeg",
+    "shin.L": "mixamorig:LeftLeg",
+    "foot.L": "mixamorig:LeftFoot",
+    "thigh.R": "mixamorig:RightUpLeg",
+    "shin.R": "mixamorig:RightLeg",
+    "foot.R": "mixamorig:RightFoot"
+  },
+  "engine_contract": {
+    "def_prefix": "mixamorig:",
+    "pure_lbs_preserve_volume": false,
+    "pure_lbs_max_weights": 4,
+    "weapon_socket": "",
+    "animations_importer": "animation_library",
+    "godot_humanoid_retarget": false
+  }
+}

@@ -10,8 +10,13 @@ from unittest import mock
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-IK_CORE_PATH = REPO_ROOT / "scripts" / "local" / "ik_core.py"
-RETARGET_PATH = REPO_ROOT / "scripts" / "local" / "retarget_coupled_ik.py"
+SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
+if str(SCRIPTS_LOCAL) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_LOCAL))
+IK_CORE_PATH = SCRIPTS_LOCAL / "ik_core.py"
+RETARGET_PATH = SCRIPTS_LOCAL / "retarget_coupled_ik.py"
+
+import contract_schemas as cs  # noqa: E402
 
 
 class _FakeArmature:
@@ -182,7 +187,7 @@ def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: P
     m_default, a_default = ik_core.export_decoupled_gltf_files(
         arm,
         str(tmp_path / "default"),
-        profile={"character_mesh_prefix": "Hero_", "weapon_mesh_name": "Weapon_Staff"},
+        profile=cs.RigProfile(character_mesh_prefix="Hero_", weapon_mesh_name="Weapon_Staff"),
     )
     assert Path(m_default).is_absolute() and Path(a_default).is_absolute()
     assert Path(m_default).name == "character_model.glb"
@@ -197,17 +202,17 @@ def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: P
     m_custom, a_custom = ik_core.export_decoupled_gltf_files(
         arm,
         str(tmp_path / "custom"),
-        profile={
-            "character_mesh_prefix": "Hero_",
-            "weapon_mesh_name": "Weapon_Staff",
-            "export_names": {"model": "chr_hero_base", "anims": "anim_hero_combat.glb"},
-        },
+        profile=cs.RigProfile(
+            character_mesh_prefix="Hero_",
+            weapon_mesh_name="Weapon_Staff",
+            export_names={"model": "chr_hero_base", "anims": "anim_hero_combat.glb"},
+        ),
     )
     assert Path(m_custom).name == "chr_hero_base.glb"
     assert Path(a_custom).name == "anim_hero_combat.glb"
     assert Path(m_custom).is_file() and Path(a_custom).is_file()
 
-    # 3. Path traversal, absolute paths, and malformed types must be rejected
+    # 3. Path traversal, absolute paths, and malformed types must be rejected fail-closed at schema boundary
     for bad_export_names in (
         ["not", "a", "dict"],
         {"model": "../escape.glb"},
@@ -220,11 +225,15 @@ def test_export_decoupled_gltf_files_defaults_overrides_and_security(tmp_path: P
         {"model": 123},
     ):
         with pytest.raises(ValueError):
-            ik_core.export_decoupled_gltf_files(
-                arm,
-                str(tmp_path / "bad"),
-                profile={"export_names": bad_export_names},
-            )
+            cs.RigProfile.from_dict({"export_names": bad_export_names})
+
+    # 4. Raw dict is rejected (typed RigProfile required)
+    with pytest.raises(TypeError, match="RigProfile"):
+        ik_core.export_decoupled_gltf_files(
+            arm,
+            str(tmp_path / "raw_dict"),
+            profile={"character_mesh_prefix": "Hero_"},
+        )
 
 
 def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, capsys) -> None:
@@ -245,11 +254,14 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
     fake_mathutils = _make_fake_mathutils()
 
     fake_ik = types.ModuleType("ik_core")
-    fake_ik.load_rig_profile = lambda p: {"character_mesh_prefix": "Hero_"}
+    fake_ik.EPS_NORM = 1e-8
+    fake_ik.configure_scene_fps = lambda sc, fps: (setattr(sc.render, "fps", max(1, int(round(fps)))) or setattr(sc.render, "fps_base", 1.0) or float(fps))
+    fake_ik.load_rig_profile = lambda p: cs.RigProfile(character_mesh_prefix="Hero_")
     fake_ik.resolve_armature = lambda p: arm
-    fake_ik.measure_curled_grip_data = lambda a, s, **kw: {}
+    grip_measured: list[str] = []
+    fake_ik.measure_curled_grip_data = lambda a, s, **kw: (grip_measured.append(s) or {})
     fake_ik.measure_rest_sole_offsets = lambda a, f, **kw: {}
-    fake_ik.compute_rest_alignment = lambda a: None
+    fake_ik.compute_rest_alignment = lambda a, **kw: None
     fake_ik.push_all_actions_to_nla = lambda a, acts: None
     anims_exported: list[str] = []
     decoupled_exported: list[str] = []
@@ -257,10 +269,12 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
     fake_ik.export_decoupled_gltf_files = lambda a, d, profile=None: decoupled_exported.append(d)
 
     fake_vm = types.ModuleType("validate_motion")
+    fake_vm.QA_ACTIVE_RENDER_MODES = ("all", "4view", "sourcecam")
     fake_vm.evaluate_action = lambda a, name, **kw: {"action": name, "key_frames": []}
 
     cfg_path = tmp_path / "cfg.json"
     cfg_path.write_text(json.dumps([{"action": "staff_light_thrust", "npz": "dummy.npz"}]), encoding="utf-8")
+    prof_arg = str(tmp_path / "hero_prof.json")
 
     spec = importlib.util.spec_from_file_location("retarget_cli_test_mod", RETARGET_PATH)
     assert spec and spec.loader
@@ -272,12 +286,22 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
         spec.loader.exec_module(mod)
         mod.retarget_decoupled_action = lambda *a, **kw: None
 
-        # 1. --anims-out alone exports ONLY animations, skips .blend save, prints EXPORTED_ANIMS_GLB
+        # 0. Omitting --rig-profile fails closed with argparse exit code 2
+        with mock.patch.object(
+            sys,
+            "argv",
+            ["blender", "--", "--config", str(cfg_path), "--blend-in", str(tmp_path / "rig.blend")],
+        ), pytest.raises(SystemExit) as exc:
+            mod.main()
+        assert exc.value.code == 2
+
+        # 1. --anims-out alone exports ONLY animations, skips .blend save, skips grip measurement for unarmed profile
         out_glb = tmp_path / "anim_hero_combat.glb"
         argv = [
             "blender", "--",
             "--config", str(cfg_path),
             "--blend-in", str(tmp_path / "rig.blend"),
+            "--rig-profile", prof_arg,
             "--eval-dir", str(tmp_path / "eval"),
             "--anims-out", str(out_glb),
         ]
@@ -288,6 +312,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
         assert anims_exported == [str(out_glb)]
         assert decoupled_exported == []
         assert saved_blends == []
+        assert grip_measured == []
 
         # 2. Combining --anims-out and --export-glb-dir is rejected cleanly
         argv_both = argv + ["--export-glb-dir", str(tmp_path / "both")]
@@ -311,6 +336,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
             "blender", "--",
             "--config", str(cfg_path),
             "--blend-in", str(tmp_path / "rig.blend"),
+            "--rig-profile", prof_arg,
             "--blend-out", str(strict_blend),
             "--save",
             "--eval-dir", str(strict_eval),
@@ -335,10 +361,13 @@ def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(
     fake_mathutils = _make_fake_mathutils()
 
     fake_ik = types.ModuleType("ik_core")
-    fake_ik.load_rig_profile = lambda p: {"name": "hero", "character_mesh_prefix": "Hero_"}
+    fake_ik.EPS_NORM = 1e-8
+    fake_ik.configure_scene_fps = lambda sc, fps: (setattr(sc.render, "fps", max(1, int(round(fps)))) or setattr(sc.render, "fps_base", 1.0) or float(fps))
+    fake_ik.load_rig_profile = lambda p: cs.RigProfile(name="hero", character_mesh_prefix="Hero_")
     fake_ik.resolve_armature = lambda p: arm
     fake_ik.measure_rest_sole_offsets = lambda a, f, **kw: {}
-    fake_ik.measure_curled_grip_data = lambda a, s, **kw: {}
+    grip_measured: list[str] = []
+    fake_ik.measure_curled_grip_data = lambda a, s, **kw: (grip_measured.append(s) or {})
     fake_ik.push_all_actions_to_nla = lambda a, acts: None
     anims_exported: list[str] = []
     fake_ik.export_anims_only_glb = lambda a, p: (anims_exported.append(p) or p)
@@ -353,17 +382,17 @@ def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(
 
     fake_vm.evaluate_action = _fail_eval
 
-    scripts_local = str(REPO_ROOT / "scripts" / "local")
-    if scripts_local not in sys.path:
-        sys.path.insert(0, scripts_local)
     import retarget_fbx as rfbx
 
     eval_dir = tmp_path / "fbx_eval"
     out_glb = tmp_path / "fbx_blocked.glb"
     out_blend = tmp_path / "fbx_blocked.blend"
+    hero_prof = tmp_path / "hero_prof.json"
+    hero_prof.write_text(json.dumps({"name": "hero"}), encoding="utf-8")
     argv = [
         "blender", "--",
         "--blend-in", str(tmp_path / "rig.blend"),
+        "--rig-profile", str(hero_prof),
         "--fbx", str(tmp_path / "clip.fbx"),
         "--action-name", "walk_bad",
         "--eval-dir", str(eval_dir),
@@ -386,6 +415,7 @@ def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(
     assert (eval_dir / "fbx_walk_bad_report.json").is_file()
     assert anims_exported == []
     assert saved_blends == []
+    assert grip_measured == []
 
 
 def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrough(tmp_path: Path) -> None:
@@ -393,7 +423,7 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
     fake_bpy = _make_fake_bpy([arm], [], [])
     fake_mathutils = _make_fake_mathutils()
 
-    expected_profile = {"name": "custom_hero", "def_bones": {"chest": "DEF-custom_chest"}}
+    expected_profile = cs.RigProfile(name="custom_hero", def_bones={"chest": "DEF-custom_chest"})
     fake_ik = types.ModuleType("ik_core")
     fake_ik.load_rig_profile = lambda p: expected_profile
     fake_ik.resolve_armature = lambda p: arm
@@ -404,21 +434,31 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
     vm_mod = importlib.util.module_from_spec(spec)
     with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik}):
         spec.loader.exec_module(vm_mod)
-        render_profiles: list[dict | None] = []
+        render_profiles: list[cs.RigProfile | None] = []
         vm_mod.evaluate_action = lambda a, act, **kw: {
             "action": act,
             "key_frames": [1, 10],
             "OVERALL_HARD_PASS": False,
         }
-        vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, profile=None: (
+        vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, profile=None, **kw: (
             render_profiles.append(profile) or str(tmp_path / "manifest.json")
         )
 
-        # 1. Default fail-closed exits 1 AND passes loaded profile to render_4view_contact_sheet
+        # 0. Omitting --rig-profile fails closed with argparse exit code 2
+        with mock.patch.object(
+            sys,
+            "argv",
+            ["blender", "--", "--action", "bad_clip", "--contract", "weapon_2hand", "--out-dir", str(tmp_path / "x")],
+        ), pytest.raises(SystemExit) as exc:
+            vm_mod.main()
+        assert exc.value.code == 2
+
+        # 1. Default fail-closed exits 1 AND passes loaded typed RigProfile to render_4view_contact_sheet
         argv_strict = [
             "blender", "--",
             "--action", "bad_clip",
-            "--contract", "linear_thrust",
+            "--contract", "weapon_2hand",
+            "--rig-profile", str(tmp_path / "hero_prof.json"),
             "--out-dir", str(tmp_path / "vm_strict"),
             "--tag", "t1",
         ]
@@ -432,6 +472,306 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
         argv_nostrict = argv_strict + ["--no-strict", "--no-render"]
         with mock.patch.object(sys, "argv", argv_nostrict):
             vm_mod.main()
+
+
+def test_validate_motion_render_mode_and_quality_cli(tmp_path: Path) -> None:
+    arm = _FakeArmature("Hero_Rig")
+    fake_bpy = _make_fake_bpy([arm], [], [])
+    fake_mathutils = _make_fake_mathutils()
+    expected_profile = cs.RigProfile(name="custom_hero", def_bones={"chest": "DEF-custom_chest"})
+    fake_ik = types.ModuleType("ik_core")
+    fake_ik.load_rig_profile = lambda p: expected_profile
+    fake_ik.resolve_armature = lambda p: arm
+
+    vm_path = REPO_ROOT / "scripts" / "local" / "validate_motion.py"
+    spec = importlib.util.spec_from_file_location("validate_motion_quality_test_mod", vm_path)
+    assert spec and spec.loader
+    vm_mod = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik}):
+        spec.loader.exec_module(vm_mod)
+
+        # Quality validation helper bounds (including bool rejection)
+        assert vm_mod.resolve_qa_render_quality(480, 12) == (480, 12)
+        assert vm_mod.resolve_qa_render_quality(64, 1) == (64, 1)
+        with pytest.raises(ValueError, match="tile resolution"):
+            vm_mod.resolve_qa_render_quality(63, 1)
+        with pytest.raises(ValueError, match="tile resolution"):
+            vm_mod.resolve_qa_render_quality(True, 1)
+        with pytest.raises(ValueError, match="samples"):
+            vm_mod.resolve_qa_render_quality(64, 0)
+        with pytest.raises(ValueError, match="samples"):
+            vm_mod.resolve_qa_render_quality(64, False)
+
+        calls_4v: list[dict] = []
+        calls_sc: list[dict] = []
+        vm_mod.evaluate_action = lambda a, act, **kw: {
+            "action": act,
+            "key_frames": [1, 10],
+            "OVERALL_HARD_PASS": True,
+        }
+        vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, **kw: (
+            calls_4v.append(kw) or str(tmp_path / "m4.json")
+        )
+        vm_mod.render_sourcecam_comparison_sheet = lambda a, act, kf, od, tag, **kw: (
+            calls_sc.append(kw) or {"manifest_path": str(tmp_path / "sc.json"), "sheets": {}}
+        )
+
+        base_argv = [
+            "blender", "--",
+            "--action", "ok_clip",
+            "--contract", "weapon_2hand",
+            "--rig-profile", str(tmp_path / "hero_prof.json"),
+            "--motion-npz", str(tmp_path / "clip.npz"),
+            "--out-dir", str(tmp_path / "out_q"),
+            "--tag", "tq",
+        ]
+
+        # --render-mode sourcecam skips 4-view and forwards tile-res & render-samples
+        with mock.patch.object(
+            sys, "argv", base_argv + ["--render-mode", "sourcecam", "--tile-res", "128", "--render-samples", "2"]
+        ):
+            vm_mod.main()
+        assert calls_4v == []
+        assert len(calls_sc) == 1
+        assert calls_sc[0]["tile_width"] == 128
+        assert calls_sc[0]["samples"] == 2
+
+        # --render-mode 4view skips SourceCam and forwards tile-res & render-samples
+        calls_4v.clear()
+        calls_sc.clear()
+        with mock.patch.object(
+            sys, "argv", base_argv + ["--render-mode", "4view", "--tile-res", "160", "--render-samples", "3"]
+        ):
+            vm_mod.main()
+        assert len(calls_4v) == 1
+        assert calls_4v[0]["tile_res"] == 160
+        assert calls_4v[0]["samples"] == 3
+        assert calls_sc == []
+
+        # --render-mode none skips both
+        calls_4v.clear()
+        calls_sc.clear()
+        with mock.patch.object(sys, "argv", base_argv + ["--render-mode", "none"]):
+            vm_mod.main()
+        assert calls_4v == [] and calls_sc == []
+
+        # --no-render + ANY explicit --render-mode (including "all") fails closed with exit code 2
+        for explicit_mode in ("all", "sourcecam"):
+            with mock.patch.object(
+                sys, "argv", base_argv + ["--no-render", "--render-mode", explicit_mode]
+            ), pytest.raises(SystemExit) as exc:
+                vm_mod.main()
+            assert exc.value.code == 2
+
+        # --render-mode sourcecam without --motion-npz fails closed with exit code 2
+        argv_no_npz = [
+            "blender", "--",
+            "--action", "ok_clip",
+            "--contract", "weapon_2hand",
+            "--rig-profile", str(tmp_path / "hero_prof.json"),
+            "--out-dir", str(tmp_path / "out_q"),
+            "--tag", "tq",
+            "--render-mode", "sourcecam",
+        ]
+        with mock.patch.object(sys, "argv", argv_no_npz), pytest.raises(SystemExit) as exc:
+            vm_mod.main()
+        assert exc.value.code == 2
+
+        # Out-of-bounds --tile-res / --render-samples fail closed even under --render-mode none
+        for bad_flags in (["--tile-res", "32"], ["--render-samples", "0"], ["--render-mode", "none", "--tile-res", "0"]):
+            with mock.patch.object(sys, "argv", base_argv + bad_flags), pytest.raises(SystemExit) as exc:
+                vm_mod.main()
+            assert exc.value.code == 2
+
+
+def test_retarget_cli_render_mode_and_quality_flags(tmp_path: Path) -> None:
+    arm = _FakeArmature("Hero_Rig")
+    body = _FakeMesh("Hero_Body")
+    fake_bpy = _make_fake_bpy([arm, body], [], [], [])
+
+    class _FakeAction:
+        def __init__(self, name: str):
+            self.name = name
+
+        def get(self, _k: str, default=None):
+            return default
+
+    class _FakeActions:
+        def __iter__(self):
+            return iter([_FakeAction("staff_light_thrust")])
+
+        def __getitem__(self, k: str):
+            return _FakeAction(k)
+
+    fake_bpy.data.actions = _FakeActions()
+    fake_mathutils = _make_fake_mathutils()
+
+    fake_ik = types.ModuleType("ik_core")
+    fake_ik.EPS_NORM = 1e-8
+    fake_ik.configure_scene_fps = lambda sc, fps: (setattr(sc.render, "fps", max(1, int(round(fps)))) or setattr(sc.render, "fps_base", 1.0) or float(fps))
+    fake_ik.load_rig_profile = lambda p: cs.RigProfile(character_mesh_prefix="Hero_")
+    fake_ik.resolve_armature = lambda p: arm
+    fake_ik.measure_curled_grip_data = lambda a, s, **kw: {}
+    fake_ik.measure_rest_sole_offsets = lambda a, f, **kw: {}
+    fake_ik.compute_rest_alignment = lambda a, **kw: None
+    fake_ik.push_all_actions_to_nla = lambda a, acts: None
+
+    # Load real validate_motion quality helper and constants so SSOT is tested end-to-end
+    vm_path = REPO_ROOT / "scripts" / "local" / "validate_motion.py"
+    vm_spec = importlib.util.spec_from_file_location("vm_for_retarget_render_test", vm_path)
+    assert vm_spec and vm_spec.loader
+    real_vm = importlib.util.module_from_spec(vm_spec)
+
+    calls_4v: list[dict] = []
+    calls_sc: list[dict] = []
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps([{"action": "staff_light_thrust", "npz": "dummy.npz"}]), encoding="utf-8")
+    prof_arg = str(tmp_path / "hero_prof.json")
+
+    rt_spec = importlib.util.spec_from_file_location("retarget_render_cli_test_mod", RETARGET_PATH)
+    assert rt_spec and rt_spec.loader
+    mod = importlib.util.module_from_spec(rt_spec)
+
+    with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik}):
+        vm_spec.loader.exec_module(real_vm)
+        real_vm.evaluate_action = lambda a, name, **kw: {"action": name, "key_frames": [1, 10], "OVERALL_HARD_PASS": True}
+        real_vm.render_4view_contact_sheet = lambda a, act, kf, od, tag, **kw: (
+            calls_4v.append(kw) or str(tmp_path / "m4.json")
+        )
+        real_vm.render_sourcecam_comparison_sheet = lambda a, act, kf, od, tag, **kw: (
+            calls_sc.append(kw) or {"manifest_path": str(tmp_path / "sc.json"), "sheets": {}}
+        )
+        with mock.patch.dict(sys.modules, {"validate_motion": real_vm}):
+            rt_spec.loader.exec_module(mod)
+            mod.retarget_decoupled_action = lambda *a, **kw: _FakeAction("staff_light_thrust")
+
+            base_argv = [
+                "blender", "--",
+                "--config", str(cfg_path),
+                "--blend-in", str(tmp_path / "rig.blend"),
+                "--rig-profile", prof_arg,
+                "--eval-dir", str(tmp_path / "eval_rt"),
+            ]
+
+            # 1. Render flags without --render fail closed with exit code 2
+            for stray in (
+                ["--render-mode", "4view"],
+                ["--tile-res", "128"],
+                ["--tile-res", "0"],
+                ["--render-samples", "1"],
+                ["--render-samples", "-1"],
+            ):
+                with mock.patch.object(sys, "argv", base_argv + stray), pytest.raises(SystemExit) as exc:
+                    mod.main()
+                assert exc.value.code == 2
+
+            # 2. Invalid quality bounds with --render fail closed with exit code 2
+            for bad in (["--render", "--tile-res", "32"], ["--render", "--render-samples", "0"]):
+                with mock.patch.object(sys, "argv", base_argv + bad), pytest.raises(SystemExit) as exc:
+                    mod.main()
+                assert exc.value.code == 2
+
+            # 3. --render default dispatches both 4view and sourcecam at SSOT defaults (480, 12)
+            with mock.patch.object(sys, "argv", base_argv + ["--render"]):
+                mod.main()
+            assert len(calls_4v) == 1 and calls_4v[0]["tile_res"] == 480 and calls_4v[0]["samples"] == 12
+            assert len(calls_sc) == 1 and calls_sc[0]["tile_width"] == 480 and calls_sc[0]["samples"] == 12
+
+            # 4. --render --render-mode 4view dispatches only 4-view with forwarded quality
+            calls_4v.clear()
+            calls_sc.clear()
+            with mock.patch.object(
+                sys, "argv", base_argv + ["--render", "--render-mode", "4view", "--tile-res", "160", "--render-samples", "2"]
+            ):
+                mod.main()
+            assert len(calls_4v) == 1 and calls_4v[0]["tile_res"] == 160 and calls_4v[0]["samples"] == 2
+            assert calls_sc == []
+
+            # 5. --render --render-mode sourcecam dispatches only SourceCam with forwarded quality
+            calls_4v.clear()
+            calls_sc.clear()
+            with mock.patch.object(
+                sys, "argv", base_argv + ["--render", "--render-mode", "sourcecam", "--tile-res", "128", "--render-samples", "1"]
+            ):
+                mod.main()
+            assert calls_4v == []
+            assert len(calls_sc) == 1 and calls_sc[0]["tile_width"] == 128 and calls_sc[0]["samples"] == 1
+
+
+def test_configure_scene_fps_fractional_and_fbx_mixed_fps_guard(tmp_path: Path) -> None:
+    fake_bpy = _make_fake_bpy([], [], [], [])
+    fake_mathutils = _make_fake_mathutils()
+    ik_path = REPO_ROOT / "scripts" / "local" / "ik_core.py"
+    spec = importlib.util.spec_from_file_location("ik_core_fps_test_mod", ik_path)
+    assert spec and spec.loader
+    ik_mod = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils}):
+        spec.loader.exec_module(ik_mod)
+        sc = types.SimpleNamespace(render=types.SimpleNamespace(fps=24, fps_base=1.0))
+
+        # Positive whole-number FPS sets exact integer fps with fps_base == 1.0
+        for rate in (1, 24, 30.0, 60.0, 32767):
+            eff = ik_mod.configure_scene_fps(sc, rate)
+            assert sc.render.fps == int(rate)
+            assert sc.render.fps_base == pytest.approx(1.0)
+            assert eff == pytest.approx(float(rate))
+
+        # Fractional rates (23.5, 29.97) and invalid rates fail closed before export
+        for bad_fps in (23.5, 29.97, 23.9999999, 32768, 40000, 0.0, -24.0, float("nan"), float("inf"), True):
+            with pytest.raises(ValueError, match="fps"):
+                ik_mod.configure_scene_fps(sc, bad_fps)
+            with pytest.raises(ValueError, match="default_fps_out"):
+                cs.HumanoidSolverPolicy(default_fps_out=bad_fps)
+
+        # Never report success if Blender stores a different scene rate.
+        class ClampedRender:
+            fps = property(lambda self: 24, lambda self, value: None)
+
+        with pytest.raises(ValueError, match="fps"):
+            ik_mod.configure_scene_fps(types.SimpleNamespace(render=ClampedRender()), 60)
+
+        # Mixed fps_out in one FBX batch fails closed in BOTH validate_config.py and retarget_fbx.py
+        import retarget_fbx as rfbx
+        import validate_config as vcfg
+
+        cfg = tmp_path / "fbx_mixed_fps.json"
+        cfg.write_text(
+            json.dumps(
+                [
+                    {"action": "clip_a", "fbx": str(tmp_path / "a.fbx"), "fps_out": 24.0},
+                    {"action": "clip_b", "fbx": str(tmp_path / "b.fbx"), "fps_out": 60.0},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="same fps_out"):
+            vcfg.validate_configs(recipes=[str(cfg)], solver="fbx")
+
+        # Fractional fps_out in policy or FBX recipe also fails closed in validate_config.py
+        cfg_frac = tmp_path / "fbx_frac_fps.json"
+        cfg_frac.write_text(
+            json.dumps([{"action": "clip_a", "fbx": str(tmp_path / "a.fbx"), "fps_out": 23.5}]),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="whole-number"):
+            vcfg.validate_configs(recipes=[str(cfg_frac)], solver="fbx")
+
+        prof = tmp_path / "prof.json"
+        prof.write_text(json.dumps({"name": "hero"}), encoding="utf-8")
+        argv = [
+            "blender", "--",
+            "--blend-in", str(tmp_path / "rig.blend"),
+            "--rig-profile", str(prof),
+            "--config", str(cfg),
+        ]
+        with (
+            mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": ik_mod}),
+            mock.patch.object(rfbx, "_import_blender_deps", return_value=(fake_bpy, None, None, None, None, ik_mod)),
+            mock.patch.object(sys, "argv", argv),
+            pytest.raises(SystemExit) as exc,
+        ):
+            rfbx.main()
+        assert exc.value.code == 2
 
 
 def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:
@@ -451,3 +791,74 @@ def test_comfyui_node_resolves_profile_export_names(tmp_path: Path) -> None:
         bad_prof_p.write_text(json.dumps({"export_names": {"anims": bad_anims}}), encoding="utf-8")
         with pytest.raises(ValueError):
             nmod._resolve_profile_export_names(str(bad_prof_p))
+
+
+def test_ik_core_load_rig_profile_validates_fail_closed_and_strips_ctrl_bones(tmp_path: Path) -> None:
+    ik_mod, _ = _load_ik_core_with_mock_bpy([], [])
+
+    # Mutable global CANONICAL_BODY_MAP and hardcoded DEFAULT_GRIP_RADIUS_M are removed pre-v1.0
+    assert not hasattr(ik_mod, "CANONICAL_BODY_MAP")
+    assert not hasattr(ik_mod, "DEFAULT_GRIP_RADIUS_M")
+
+    # Missing / empty path fails closed (no fabricated 2.14 m staff profile)
+    for bad_path in (None, "", "   "):
+        with pytest.raises(ValueError, match="RigProfile path is required"):
+            ik_mod.load_rig_profile(bad_path)
+    with pytest.raises(FileNotFoundError):
+        ik_mod.load_rig_profile(tmp_path / "nonexistent_profile.json")
+
+    # Valid profile returns frozen RigProfile, strips bone names, and preserves topological parent-before-child order
+    good_p = tmp_path / "good_prof.json"
+    good_p.write_text(
+        json.dumps(
+            {
+                "name": "good",
+                "ctrl_bones": {"upper_arm.L": " CTRL-upper_arm.L ", "clavicle.L": " CTRL-clavicle.L ", "hips": " CTRL-hips "},
+            }
+        ),
+        encoding="utf-8",
+    )
+    prof = ik_mod.load_rig_profile(str(good_p))
+    assert isinstance(prof, cs.RigProfile)
+    assert prof.resolve_body_map() == [
+        ("hips", "CTRL-hips"),
+        ("clavicle.L", "CTRL-clavicle.L"),
+        ("upper_arm.L", "CTRL-upper_arm.L"),
+    ]
+    # Mapping fields are immutable (MappingProxyType)
+    assert prof.ctrl_bones is not None
+    with pytest.raises(TypeError):
+        prof.ctrl_bones["hips"] = "MUTATED"  # type: ignore[index]
+
+    # Fail-closed rejections: legacy smpl_to_ctrl, partial clavicle_auto_bones, non-string/empty ctrl_bones
+    for idx, bad_payload in enumerate(
+        (
+            {"smpl_to_ctrl": {"0": "CTRL-hips"}},
+            {"clavicle_auto_bones": {"L": "MCH-clavicle_auto.L"}},
+            {"ctrl_bones": {"hips": None}},
+            {"ctrl_bones": {"hips": "   "}},
+            {"ctrl_prefixes": {"body_ctrl": 42}},
+        )
+    ):
+        bad_p = tmp_path / f"bad_prof_{idx}.json"
+        bad_p.write_text(json.dumps(bad_payload), encoding="utf-8")
+        with pytest.raises(ValueError):
+            ik_mod.load_rig_profile(str(bad_p))
+
+    # REV-7: required keyword-only grip_radius_m & grip_l_rest_offset_y guards fail closed
+    arm = _FakeArmature("Hero_Rig")
+    with pytest.raises(TypeError):
+        ik_mod.measure_curled_grip_data(arm, "R")  # type: ignore[call-arg]
+    for bad_rad in (None, True, 0.0, -0.02, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="grip_radius_m"):
+            ik_mod.measure_curled_grip_data(arm, "R", grip_radius_m=bad_rad)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        ik_mod.place_weapon_and_solve_hands(
+            arm, None, None, 0.3, None, None, None, None, None, None  # type: ignore[call-arg]
+        )
+    for bad_off in (None, False, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="grip_l_rest_offset_y"):
+            ik_mod.place_weapon_and_solve_hands(
+                arm, None, None, 0.3, None, None, None, None, None, None, grip_l_rest_offset_y=bad_off  # type: ignore[arg-type]
+            )

@@ -1,0 +1,79 @@
+{
+  "polearm:hand_faithful": {
+    "dir_smooth_sigma": 1.6,
+    "max_pitch_deg": 14.0,
+    "sep_smooth_sigma": 1.8,
+    "pole_smooth_sigma": 2.0,
+    "chest_fwd_smooth_sigma": 1.8,
+    "l_reach_ratio": 0.96,
+    "plane_z_blend": 0.35
+  },
+  "polearm:linear_thrust": {
+    "thrust_pitch_deg": -1.5,
+    "sep_smooth_sigma": 2.2,
+    "pole_smooth_sigma": 2.4,
+    "chest_fwd_smooth_sigma": 1.8,
+    "l_reach_ratio": 0.89,
+    "plane_z_blend": 0.35
+  },
+  "polearm:torso_whip": {
+    "hand_sep": 0.38,
+    "whip_gain": 0.5,
+    "whip_max_deg": 22.0,
+    "weapon_chest_angle_abs_deg": 65.0,
+    "weapon_elev_deg": -2.5,
+    "dir_smooth_sigma": 2.0,
+    "pole_smooth_sigma": 2.2,
+    "chest_fwd_smooth_sigma": 1.8,
+    "whip_pole_r": [-0.65, 0.4, -0.65],
+    "whip_pole_l": [0.65, 0.4, -0.65],
+    "arc_radius": 0.41,
+    "plane_z_blend": 0.6,
+    "l_reach_ratio": 0.89
+  },
+  "polearm:body_radial_sweep": {
+    "radial_sweep_z_weight": 0.25,
+    "dir_smooth_sigma": 1.8,
+    "sep_smooth_sigma": 1.8,
+    "pole_smooth_sigma": 2.0,
+    "chest_fwd_smooth_sigma": 1.8,
+    "l_reach_ratio": 0.89
+  },
+  "polearm:diagonal_guard": {
+    "sep_scale": 0.84,
+    "dir_smooth_sigma": 2.0,
+    "sep_smooth_sigma": 2.2,
+    "pole_smooth_sigma": 2.4,
+    "chest_fwd_smooth_sigma": 1.8,
+    "fallback_dir": [0.85, 0.0, 0.52],
+    "guard_dist_m": 0.33,
+    "guard_x_offset_m": 0.0,
+    "l_reach_ratio": 0.89
+  },
+  "polearm:sagittal_cleave": {
+    "dir_smooth_sigma": 1.8,
+    "sep_smooth_sigma": 2.2,
+    "pole_smooth_sigma": 2.4,
+    "chest_fwd_smooth_sigma": 1.8,
+    "l_reach_ratio": 0.95
+  },
+  "polearm:parametric_arc": {
+    "az_start_deg": -100.0,
+    "az_end_deg": 80.0,
+    "elev_start_deg": -4.0,
+    "elev_end_deg": 4.0,
+    "body_lag_deg": 60.0,
+    "pelvis_share": 0.45,
+    "arc_radius": 0.41,
+    "hand_sep": 0.36,
+    "phase_start_u": 0.14,
+    "phase_span_u": 0.64,
+    "windup_amp": 0.06,
+    "windup_end_u": 0.25,
+    "max_body_yaw_deg": 105.0,
+    "whip_pole_r": [-0.65, 0.4, -0.65],
+    "whip_pole_l": [0.65, 0.4, -0.65],
+    "plane_z_blend": 1.0,
+    "l_reach_ratio": 0.89
+  }
+}

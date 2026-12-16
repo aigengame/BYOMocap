@@ -8,15 +8,15 @@ To avoid coupling pipeline responsibilities to specific hardware or cloud hosts,
 
 1. **Functional Domains (Data-Contract Partition)**:
    - **Domain 1 — Synthetic Video Capture (Steps 2–3)**: **Jet** (`Proxy Actor v2`) → `Pluggable AI Video Gen` → `1080p SPAN SR` → outputs **`clip_1080p.mp4`** (`1920×1080`, native generator FPS).
-   - **Domain 2 — 3D Motion Recovery & Fusion (Steps 4–6)**: `FlowHMR (Body)` → `WiLoR-mini (Hands, 3D-wrist guided)` → `Circular-Mean World Fusion` → outputs **`motion_fullbody_v2.npz`** (unified Y-up world skeleton + hand vectors).
+   - **Domain 2 — Pluggable 3D Motion Recovery & Fusion (Steps 4–6)**: Dispatched via `ExtractionBackendRegistry` (`scripts/local/run_extract.py`), supporting both the **Research Default (`flowhmr_wilor`)** (`FlowHMR` + `WiLoR-mini` → `fuse_body_hands.py`) and the **Commercial-Clean SMPL-Free backend (`gem_soma`)** (`NVlabs/GEM-X` + `SOMA-X 0.3.3` 77-joint whole-body via `run_gem_soma_extract.py`) plus custom `--plugin` extractors → outputs **`CanonicalMotion v3`** (`*_canonical_v3.npz`, strict native 22-joint skeleton-agnostic Y-up world rotations, positions, and hand vectors; legacy `v2` inputs fail closed). See [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md).
    - **Domain 3 — Rig Retargeting, QA & Engine Export (Step 7)**: `Two-Pass Coupled Weapon-Hand IK` + `Gate-4 Biomechanical QA` → outputs **animation-only (`--anims-out`) or decoupled (`--export-glb-dir`) `glTF 2.0 (.glb)`** for Godot / Unreal / Unity (see `docs/RETARGET_AND_IK.md`).
 2. **Orchestration Plane (Dual-Mode: Standalone Modular CLI + Full ComfyUI E2E Pipeline)**:
-   - **Standalone Modular CLI Mode (Single Source of Truth)**: Every step (`run_minimax_h3_video.py`, `splice_video_segments.py`, `run_span_sr_1080p.py`, `run_flowhmr_extract.py`, `extract_wilor_hands.py`, `fuse_body_hands.py`, `retarget_coupled_ik.py`, `generate_test_rig.py`) is an independent, decoupled CLI script communicating strictly through `.mp4` / `.npz` / `.glb` file contracts. Users can invoke or re-run any single stage independently.
-   - **Full ComfyUI E2E Pipeline Mode (Thin Subprocess-Isolated Custom Nodes)**: Root `__init__.py` + `comfyui_nodes/` exposes 7 thin ComfyUI Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`) that delegate directly to the CLI scripts with zero duplicated CV/IK math. Simply `git clone` BYOMocap into `ComfyUI/custom_nodes/BYOMocap` to run Steps 2–7 in a single ComfyUI graph (both Pattern A single-stage I2V and Pattern B multi-stage FLF2V + seam-deduplicated splice); each node supports optional `python_exe` / `blender_exe` isolation and flushes ComfyUI VRAM/RAM pins (`unload_all_models` + `free_pins` + `cleanup_models_gc` + `malloc_trim(0)`) before handing off to downstream subprocesses.
+   - **Standalone Modular CLI Mode (Single Source of Truth)**: Every step (`run_minimax_h3_video.py`, `splice_video_segments.py`, `run_span_sr_1080p.py`, `run_extract.py`, `run_gem_soma_extract.py`, `run_flowhmr_extract.py`, `extract_wilor_hands.py`, `fuse_body_hands.py`, `retarget_coupled_ik.py`, `generate_test_rig.py`) is an independent, decoupled CLI script communicating strictly through `.mp4` / `.npz` / `.glb` file contracts. Users can invoke or re-run any single stage independently.
+   - **Full ComfyUI E2E Pipeline Mode (Thin Subprocess-Isolated Custom Nodes)**: Root `__init__.py` + `comfyui_nodes/` exposes 8 thin ComfyUI Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapExtract3D`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`) that delegate directly to the CLI scripts with zero duplicated CV/IK math. Simply `git clone` BYOMocap into `ComfyUI/custom_nodes/BYOMocap` to run Pattern A (single-stage I2V) or Pattern B (multi-stage FLF2V + seam-deduplicated splice) across Steps 2–7 in a single ComfyUI graph, or run Steps 3–7 starting from an existing video via declared `commercial_clean` `workflows/comfyui/byomocap_gem_soma_extract.json` or declared `research_noncommercial` `workflows/comfyui/byomocap_steps3_to_7_api.json` (`FlowHMR + WiLoR`); each node supports optional `python_exe` / `blender_exe` isolation and flushes ComfyUI VRAM/RAM pins (`unload_all_models` + `free_pins` + `cleanup_models_gc` + `malloc_trim(0)`) before handing off to downstream subprocesses.
 3. **Compute & Deployment Topology (Compute-Agnostic)**:
-   - Downstream 3D extraction (`SPAN SR + FlowHMR + WiLoR-mini`) runs in **`~3.5 min/clip` on a 16 GB GPU** (Local CUDA or Colab T4/L4). Video generation resource requirements depend on the user's chosen model.
+   - Downstream 3D extraction runs on a single consumer/cloud GPU: `SPAN SR + FlowHMR + WiLoR-mini` takes `~2 min/clip` on L4 / `~3.5 min/clip` on a 16 GB T4 (Local CUDA or Colab); `GEM-SOMA` runs in `~2.3 min/clip` on Colab L4 (23 GB). Video generation resource requirements depend on the user's chosen model.
 
-| Topology | GPU Workloads (ComfyUI / SPAN / FlowHMR / WiLoR) | Blender IK & glTF Export | Best For |
+| Topology | GPU Workloads (ComfyUI / SPAN / GEM-SOMA or FlowHMR+WiLoR) | Blender IK & glTF Export | Best For |
 |---|---|---|---|
 | **All-Local Workstation** | Local CUDA GPU (`16 GB+` for downstream 3D extraction; video gen VRAM varies by model) | Same machine (Headless Blender) | Offline studios, zero cloud transfer |
 | **Colab / Hybrid** | Google Colab T4/L4 | Any local machine (macOS / Linux / Windows) | Developers without a dedicated local CUDA GPU |
@@ -35,8 +35,9 @@ To avoid coupling pipeline responsibilities to specific hardware or cloud hosts,
 3. **Zero-Hallucination 1080p Super-Resolution (`2xNomosUni SPAN`, Domain 1 / Step 3)**
    - Diffusion upscalers hallucinate distorted fingers when hands occupy `< 40px`.
    - `2xNomosUni_span_multijpg_ldl.safetensors` (CC BY 4.0) runs via `BYOMocapSpanSR` (ComfyUI streaming FP16 subprocess node, `~14 s/clip` on L4, `< 200 MB` RAM), `workflows/comfyui/span_1080p_upscale.json`, or standalone CLI (`scripts/colab/run_span_sr_1080p.py`, `~30 s/clip` on T4), restoring razor-sharp finger edges with zero hallucination.
-4. **Full-Body 3D Recovery (`FlowHMR base_static [+ optional --also-latest]`, Domain 2 / Step 4)**
-   - **Static camera (`--static_camera`) vs `pi4`**: On a fixed 35° studio rig, trajectory delta between `--static_camera` and `--camera pi4` is `< 0.2 cm`. `--static_camera` skips Pi4 SLAM, saving VRAM and fitting cleanly on 16 GB GPUs (`--sam_chunk_size 16`) and 24 GB GPUs (`--sam_chunk_size 32`).
+4. **Full-Body 3D Recovery (Pluggable Domain 2: `gem_soma` Commercial-Clean or `FlowHMR base_static` Research Default)**
+   - **Commercial-Clean SMPL-Free (`--backend gem_soma --commercial-only`)**: Single-pass 77-joint NVIDIA `GEM-X` + `SOMA-X 0.3.3` whole-body recovery (`--camera-mode static --postprocess`) emitting `CanonicalMotion v3` + lossless `*_gem_soma_raw.npz` sidecar with zero SMPL/MANO/AGPL dependencies (see [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) §4).
+   - **Research Default (`--backend flowhmr_wilor`, `--static_camera` vs `pi4`)**: On a fixed 35° studio rig, trajectory delta between `--static_camera` and `--camera pi4` is `< 0.2 cm`. `--static_camera` skips Pi4 SLAM, saving VRAM and fitting cleanly on 16 GB GPUs (`--sam_chunk_size 16`) and 24 GB GPUs (`--sam_chunk_size 32`).
    - **`flowhmr_base` vs `flowhmr_latest` vs `GVHMR`**:
      - `flowhmr_base` preserves full dynamic range (airborne scissor-tuck leaps, deep bow-stance lunges) while reducing raw floor drift by **-80%** (`9.72 cm -> 1.91 cm` on thrust; `4.39 cm -> 0.13 cm` on leap slam).
      - `flowhmr_latest` applies PHC+ RL physics smoothing (`-26%` lower jitter) but slightly damps extreme acrobatic poses. Use `--also-latest` (`+1.3 s`, reusing FlowHMR's cached detection & SAM features) on smooth flat-ground moves (blocks, idles, transitions) and pick the better clip.
@@ -44,24 +45,53 @@ To avoid coupling pipeline responsibilities to specific hardware or cloud hosts,
    - FlowHMR's native SMPL-H hands fail on heavily occluded hands (palm-Y correlation `-0.30..+0.04`).
    - **Sequential Dependency**: `extract_wilor_hands.py` requires Step 4's body `.npz` (`--gvhmr-npz`) for 3D wrist positions (`joints_3d[t, 20/21]`) used in camera PnP and Pass-2 native-resolution wrist ROI cropping.
    - **Detector sweet spot**: Default YOLO `imgsz=640` downscales 1080p back to 360p; `imgsz=1920` triggers shoe/foot false positives. Capping adaptive `det_imgsz <= 1280` + two-pass **3D wrist-projected native-resolution ROI** raises hard-frame hand detection from `52.1% -> 100%` (thrust R) and `11.8% -> 78.5%` (leap slam).
-   - **Coordinate Alignment**: `fuse_body_hands.py` (pure NumPy, zero Blender dependency) unwraps axis-angles, resamples FlowHMR frames to match the WiLoR clip length `T`, and solves the exact world Y-yaw offset via circular mean `atan2(mean(sin), mean(cos))` (immune to `±180°` wrap flips) to rotate WiLoR palm/thumb/hand vectors into FlowHMR world coordinates, producing the standardized `motion_fullbody_v2.npz` contract.
+   - **Coordinate Alignment**: `fuse_body_hands.py` (pure NumPy, zero Blender dependency) unwraps axis-angles, resamples FlowHMR frames to match the WiLoR clip length `T`, runs exact SMPL-22 FK at the FlowHMR raw input boundary, and solves the exact world Y-yaw offset via circular mean `atan2(mean(sin), mean(cos))` (immune to `±180°` wrap flips) to rotate WiLoR palm/thumb/hand vectors and virtual camera metadata into FlowHMR world coordinates, emitting a native 22-joint `CanonicalMotion v3` `.npz` via `motion_contract.save_canonical_motion_v3()`.
 6. **Two-Pass Coupled Weapon-Hand IK + Automated Biomechanical QA (Gate-4) (`docs/RETARGET_AND_IK.md`, Domain 3 / Step 7)**
    - Breaks monocular weapon lever-arm amplification (`~2.1m weapon / 0.3m hand spacing`) by stabilizing the weapon rail on the action's gameplay plane while solving closed-loop 2-bone arm IK + 2-bone leg grounding IK + automated `G1/G2/G3` validation and animation-only (`--anims-out`) or decoupled (`--export-glb-dir`) `glTF 2.0` export in headless Blender.
 
-## 3. Unified Full-Body Motion Contract (`motion_fullbody_v2.npz`)
+## 3. Unified Motion Contract (`CanonicalMotion v3`)
 
-`scripts/local/fuse_body_hands.py` outputs a standardized `.npz` (`motion_fullbody_v2.npz` schema) consumed by Blender retargeting:
+Domain 3 (`scripts/local/retarget_coupled_ik.py`) loads `CanonicalMotion v3` through `motion_contract.load_canonical_motion()` with `allow_pickle=False`. It requires schema version `"3.0"` and all 22 core joints.
+
+The two built-in extractors and custom `--plugin` extractors share this skeleton-independent `.npz` schema. `T` counts frames and `J` counts joints.
 
 | Key | Shape | Coordinate System & Meaning |
 |---|---|---|
-| `global_orient` | `(T, 3)` | SMPL root axis-angle (Y-up, `+Y` up, `+Z` forward, `+X` left) |
-| `body_pose` | `(T, 21, 3)` | SMPL 21 body joint local axis-angles |
-| `transl` | `(T, 3)` | Root translation in meters (Y-up) |
-| `betas` | `(T, 10)` | SMPL shape parameters |
-| `joints_3d` | `(T, 24, 3)` | World 3D joint positions via exact SMPL-H FK |
-| `fps` | `(1,)` | Clip framerate propagated from the fused inputs |
-| `palm_normal_world` | `(T, 2, 3)` | WiLoR `[L, R]` unit palm normals rotated into FlowHMR world |
-| `thumb_axis_world` | `(T, 2, 3)` | WiLoR `[L, R]` unit thumb axes rotated into FlowHMR world |
-| `hand_fwd_world` | `(T, 2, 3)` | WiLoR `[L, R]` unit wrist-to-MCP vectors rotated into FlowHMR world |
-| `hand_conf` | `(T, 2)` | Per-frame `[L, R]` detection confidence `[0..1]` |
+| `schema_version` | scalar `str` | Fixed `"3.0"` (`contract_schemas.CANONICAL_MOTION_SCHEMA_VERSION`) |
+| `joint_names` | `(J,)` | The built-in skeleton tags `canonical22`, `smplh` and `somaskel77` require the exact 22 names in `CANONICAL_JOINT_NAMES` order. Other skeletons use unique names and may include extra joints. |
+| `joint_rot_world` | `(T, J, 3, 3)` | Proper `SO(3)` world rotation matrices (`det = +1`) relative to neutral T-pose |
+| `joint_pos_world` | `(T, J, 3)` | World 3D joint positions in meters (canonical Y-up: `+Y` up, `+Z` forward, `+X` left) |
+| `root_transl` | `(T, 3)` | Root translation in meters (Y-up) |
+| `fps` | scalar or `(1,)` | Finite positive numeric source frame rate. The writer stores one `float32` value. |
+| `backend` / `source_skeleton` / `license_tier` | scalar `str` | Extraction provenance & compliance tier metadata |
+| `palm_normal_world` | `(T, 2, 3)` | Optional `[L, R]` outward unit palm normals in canonical world space |
+| `thumb_axis_world` | `(T, 2, 3)` | Optional `[L, R]` transverse metacarpal unit axes (`pinky_MCP -> index_MCP`) |
+| `hand_fwd_world` | `(T, 2, 3)` | Optional `[L, R]` unit wrist-to-middle-MCP vectors |
+| `hand_conf` | `(T, 2)` | Optional per-frame `[L, R]` hand scores in `[0, 1]`. GEM-SOMA records binary geometry validity. WiLoR records detection confidence. |
 | `finger_curl` | `(T, 2, 5)` | Optional per-finger curl observations `[0..1]` |
+| `jump_z_m` / `weapon_pitch_deg` | `(T,)` | Optional external video height / 2D weapon-axis priors |
+| `foot_contact_prob` | `(T, 2)` | Optional `[L, R]` foot-ground contact probability `[0.0, 1.0]` |
+| `cam_K` / `cam_R_w2c` / `cam_t_w2c` / `cam_wh` | all-or-none | Optional static OpenCV pinhole virtual camera metadata |
+
+See [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) §2 for full contract invariants and §4–§6 for live Colab L4 `flowhmr_wilor` vs. `gem_soma` benchmarks.
+
+---
+
+## 4. Pure-Stdlib Contract SSOT, Numeric Change Boundaries & Pre-v1.0 Breaking Changes
+
+All typed configuration, policy, profile, and recipe schemas across Domains 2 and 3 live in a single pure-stdlib module — **`scripts/local/contract_schemas.py`** (`@dataclass(frozen=True, slots=True)` + `MappingProxyType`-frozen maps, verified with `python -S` to carry zero `bpy` / `numpy` / `yaml` runtime dependencies) — aligned with upstream `BYORig` PR #40. The runtime NumPy motion-array wire model (`CanonicalMotion`) and its `.npz` serialization/validation live separately in **`scripts/local/motion_contract.py`** so the pure-stdlib schema import boundary remains intact.
+
+### Three-Category Numeric Change Boundaries
+1. **Asset & Clip Instance Parameters** (`RigProfile`, `WeaponSpec`, `SourceProfile`, clip `f_start`/`f_end`/`yaw_deg`/`timing_knots`): strictly data-driven from JSON/YAML or CLI with zero hardcoded weapon-instance fallbacks (fail closed).
+2. **Policy Parameters**: governed by `contract_schemas.py` — `HumanoidRetargetPolicy` (`ClaviclePolicy`, `DenoisePolicy`, `FootContactPolicy`, `HumanoidSolverPolicy`) is bidirectionally locked via unit tests to `configs/retarget_policies/humanoid_base.json`; `ExtractionConfig` and `WiLoRHandsConfig` are bidirectionally locked to `configs/pipeline.example.yaml`; and `WeaponPriorConfig` plus `CORE_GATE4_CONTRACTS` (`Gate4Contract`) are governed as pure-stdlib SSOT defaults directly in `contract_schemas.py`.
+3. **Engine, Biomechanical & Math Constants**: documented module-level `UPPER_SNAKE_CASE` constants enforced across all production modules under `scripts/` and `comfyui_nodes/` by an auto-discovering AST guard in `tests/test_contract_schemas.py`.
+
+### Generic Core vs. Concrete Example Boundary
+- **Generic core**: `scripts/local/`, `configs/rig_profiles/*.json` (strictly unarmed templates), `configs/retarget_policies/humanoid_base.json`, `CORE_GATE4_CONTRACTS` (`unarmed`, `weapon_carry`, `weapon_2hand`), `BUILTIN_WEAPON_STRATEGIES` (`wrist_diff`, `planar_fit`), `BUILTIN_POSTURE_MODIFIERS` (`head_forward_gaze`, `weapon_floor_clamp`), and `comfyui_nodes/` (empty `""` optional/example defaults). An AST guard enforces zero core → `examples/` or `showcase/` runtime reverse dependencies.
+- **Concrete examples**: `configs/examples/rig_profiles/*.example.json`, `configs/examples/action_presets/*.example.json`, and `scripts/examples/polearm_combat_plugin.py` (7 `polearm:*` combat strategies + `polearm:overhead_torso_align` loaded via `--plugin`).
+
+### Pre-v1.0 Breaking Changes Summary (Issues #49–#64)
+- **Strict `--rig-profile` required**: `retarget_coupled_ik.py`, `retarget_fbx.py`, `validate_motion.py`, and `generate_test_rig.py` all require an explicit `--rig-profile` JSON (removed fabricated 2.14 m staff fallback and legacy `smpl_to_ctrl` / `weapon_spec.weapon_bone` keys).
+- **`CanonicalMotion v3` with 22 required joints**. The loader rejects legacy v2 and pickled motion arrays. `fuse_body_hands.py` accepts `--body-npz` and `--hands-npz` and emits the 22-joint v3 layout.
+- **Combat presets extracted out of core**: `configs/defaults/` retired; combat `Gate4Contract` presets live in `configs/examples/action_presets/combat_gate4_contracts.example.json`, and 7 combat weapon strategies + `polearm:overhead_torso_align` live in `scripts/examples/polearm_combat_plugin.py` configured via validated `strategy_params`.
+- **45° A-pose `TestRig54`**: `generate_test_rig.py` generates a 45° A-pose procedural mannequin matching `BYORig64` (with ~8.5° posterior elbow micro-bend and 30 fingers in the 45° hand-local frame), exercising non-identity T-pose → A-pose calibration across Headless Blender E2E tests.

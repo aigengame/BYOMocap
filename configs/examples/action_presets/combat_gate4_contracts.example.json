@@ -1,0 +1,50 @@
+{
+  "horizontal_sweep": {
+    "name": "horizontal_sweep",
+    "require_weapon": true,
+    "weapon_hands": "both",
+    "min_sweep_az_deg": 140.0,
+    "max_active_elev_deg": 20.0,
+    "min_peak_angvel_dps": 220.0,
+    "max_wb_deg": 32.0,
+    "max_ge_cm": 1.2,
+    "min_chest_cm": 22.0,
+    "min_sole_cm": -2.0
+  },
+  "linear_thrust": {
+    "name": "linear_thrust",
+    "require_weapon": true,
+    "weapon_hands": "both",
+    "min_sweep_az_deg": 0.0,
+    "max_active_elev_deg": 25.0,
+    "min_peak_angvel_dps": 0.0,
+    "max_wb_deg": 32.0,
+    "max_ge_cm": 1.2,
+    "min_chest_cm": 22.0,
+    "min_sole_cm": -2.0
+  },
+  "vertical_cleave": {
+    "name": "vertical_cleave",
+    "require_weapon": true,
+    "weapon_hands": "both",
+    "min_sweep_az_deg": 0.0,
+    "max_active_elev_deg": 90.0,
+    "min_peak_angvel_dps": 0.0,
+    "max_wb_deg": 36.0,
+    "max_ge_cm": 1.5,
+    "min_chest_cm": 18.0,
+    "min_sole_cm": -2.0
+  },
+  "guard_stance": {
+    "name": "guard_stance",
+    "require_weapon": true,
+    "weapon_hands": "both",
+    "min_sweep_az_deg": 0.0,
+    "max_active_elev_deg": 60.0,
+    "min_peak_angvel_dps": 0.0,
+    "max_wb_deg": 32.0,
+    "max_ge_cm": 1.2,
+    "min_chest_cm": 20.0,
+    "min_sole_cm": -2.0
+  }
+}
