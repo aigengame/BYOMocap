@@ -132,7 +132,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 - **Dual-Mode Orchestration (Full ComfyUI E2E Pipeline + Standalone Modular CLI)**:
   - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 8 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapExtract3D`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`). Pattern A single-stage I2V (`13m55s` graph) and Pattern B two-stage FLF2V + seam-deduplicated splice (`26m01s` graph) are live-verified on Colab L4 (`--fast-disk --cache-none`); `workflows/comfyui/byomocap_gem_soma_extract.json` provides a schema- and CLI-verified commercial-friendly graph over the L4-verified `run_gem_soma_extract.py` + Blender Coupled IK pipeline — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
   - **Mode B — Standalone Modular CLI (Single Source of Truth)**: Every Custom Node is a thin wrapper over the decoupled atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, so you can invoke, script, or re-run any individual step without ComfyUI.
-- **Pluggable 3D HMR Backends (Commercial-Friendly vs. Research Default)**: Domain 2 dispatches through `scripts/local/run_extract.py` (`ExtractionBackendRegistry` + native `CanonicalMotion v3` contract, extensible via `--plugin`):
+- **Pluggable 3D HMR Backends (Commercial-Friendly vs. Research Default)**: The Motion Recovery Domain dispatches through `scripts/local/run_extract.py` (`ExtractionBackendRegistry` + native `CanonicalMotion v3` contract, extensible via `--plugin`):
   - **Commercial-Friendly (`--backend gem_soma --commercial-only`)** uses NVIDIA GEM-X and SOMA-X 0.3.3 for 77-joint whole-body extraction without SMPL-H, MANO or AGPL dependencies. Commercial use is conditional on NVIDIA Open Model License, Apache-2.0 and Meta SAM/DINOv3 terms. See the [license audit and benchmark](docs/EXTRACTION_BACKENDS.md) for the ankle-speed proxy, hand geometry checks and Gate-4 results on the two Jet clips.
   - **Research Default (`--backend flowhmr_wilor`)**: `flowhmr_base` + `--static_camera` + `WiLoR-mini` (`1.33 cm` end-to-end drift / `1.91 cm` ankle-Y span on Thrust; `0.13 cm` drift on Leap Slam; best untuned airborne stability & wrist biomechanics; upstream uses non-commercial SMPL-H / MANO / WiLoR / Ultralytics AGPL).
 - **Dual-Source Motion Loop (AI Video Custom Skills + Mixamo / Commercial Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_coupled_ik.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative `SourceProfile` configs (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, unarmed 2-bone arm IK, single-hand weapon carry, and two-handed Coupled IK. Both paths share a unified `ActionRecipe` schema, `StrategyRegistry` (extensible via `--plugin`), `RigProfile`, and `--anims-out` export contract with zero Auto-Rig Pro runtime dependency.
@@ -158,7 +158,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 <details>
 <summary>Expand Metric Definitions &amp; Provenance</summary>
 
-- **Bundled 22-joint `CanonicalMotion v3` fixtures (`showcase/data/`)**: live Domain 2 extraction metrics (`flowhmr_wilor` 24 fps, `gem_soma` 30 fps) and both telemetry charts below.
+- **Bundled 22-joint `CanonicalMotion v3` fixtures (`showcase/data/`)**: live Motion Recovery extraction metrics (`flowhmr_wilor` 24 fps, `gem_soma` 30 fps) and both telemetry charts below.
 - **Historical Colab L4 20-joint capture + external `BYORig64` scorecards**: untuned `BYORig64` Gate-4 / grip-lock cells for `flowhmr_wilor` and `gem_soma` plus the embedded keyframe sheets below (whose Thrust header displays the pre-22-joint `4.61 vs 9.22 m/s²` RMS; reproduction scope in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)).
 - **Initial-release `GVHMR (-s)` baseline (`showcase/data/benchmark_summary.json`)**: historical SMPL-22 reference (`9.72 cm` span, `4.39 cm` drift, `9.44 / 9.06 mm/f²`, `1.04 cm/f @ 24 fps`, and initial `0.00 / 0.83 cm` grip lock paired with FlowHMR's initial `0.00 / 0.39 cm`).
 - **Definitions**: `floor_drift_cm` is the absolute difference between start and end edge medians of the lower ankle's height (`floor_span_cm` is the full range); the slower-ankle speed proxy takes the 95th percentile across frame intervals without classifying foot contact; hand validity counts binary geometry validity (`geom`) for `gem_soma` vs. detection confidence (`conf > 0.5`) for `WiLoR-mini`.
@@ -423,7 +423,7 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 ---
 
 ## Roadmap
-- [x] **ComfyUI Domain 1 Workflows (Steps 2–3)**: Generator-agnostic video wiring contract + deterministic `2xNomosUni SPAN` 1080p super-resolution ([`workflows/comfyui/`](workflows/comfyui/README.md)).
+- [x] **ComfyUI Video Production Workflows (Steps 2–3)**: Generator-agnostic video wiring contract + deterministic `2xNomosUni SPAN` 1080p super-resolution ([`workflows/comfyui/`](workflows/comfyui/README.md)).
 - [x] **End-to-End ComfyUI Custom Node Wrapper (Steps 2–7)**: Dual-mode subprocess-isolated `BYOMocap` Custom Nodes (`comfyui_nodes/`) + live-verified Colab L4 E2E workflows with open-source 33B MiniMax-H3 ([`workflows/comfyui/README.md`](workflows/comfyui/README.md)).
 - [x] **Dual-Source Motion Loop (AI Video + Mixamo / Commercial Optical-Mocap FBX)**: Headless project-agnostic `scripts/local/retarget_fbx.py` + declarative `configs/source_profiles/mixamo_humanoid.json` with 30-bone fingers, Root Motion extraction, stance-foot plant lock, and unarmed/armed IK ([`docs/RETARGET_AND_IK.md`](docs/RETARGET_AND_IK.md)).
 - [x] **Pluggable 3D HMR Backends & Commercial-Friendly Path**: Decoupled `ExtractionBackendRegistry` + `CanonicalMotion v3` contract with live Colab L4-verified `GEM-SOMA` (NVIDIA `GEM-X` + `SOMA-X 0.3.3`, zero SMPL/MANO/AGPL), `BYOMocapExtract3D` ComfyUI node, and FPS-normalized A/B benchmarks ([`docs/EXTRACTION_BACKENDS.md`](docs/EXTRACTION_BACKENDS.md)).
@@ -433,6 +433,7 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 ---
 
 ## Documentation
+- [Domain Glossary & Ubiquitous Language](CONTEXT.md)
 - [Pipeline Architecture & Empirical A/B Findings](docs/ARCHITECTURE.md)
 - [Pluggable 3D Extraction Backends & Commercial Licensing Audit](docs/EXTRACTION_BACKENDS.md)
 - [Environment Setup & Model Downloads (Step 1)](docs/MODEL_DOWNLOADS.md)

@@ -505,7 +505,7 @@ def build_full_e2e_graph(
                 wf["2b"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt_text, "clip": ["2", 0]}}
         video_1080p_ref = ["13", 0]
 
-    # Domain 2 & 3 (Steps 4-7): FlowHMR -> WiLoR-mini -> Fuse -> Headless Blender Coupled IK -> glTF 2.0
+    # Motion Recovery & Retargeting Domains (Steps 4-7): FlowHMR -> WiLoR-mini -> Fuse -> Headless Blender Coupled IK -> glTF 2.0
     wf.update({
         "20": {
             "class_type": "BYOMocapFlowHMR",

@@ -1,4 +1,4 @@
-"""Pluggable Domain 2 3D Motion Extraction Backend Registry for BYOMocap.
+"""Pluggable Motion Recovery 3D Extraction Backend Registry for BYOMocap.
 
 Mirrors the `StrategyRegistry` pattern in `retarget_strategies.py`:
   - Tier 1 (Config): Select `extraction.backend` in YAML or `--backend <name>` on CLI.
@@ -82,7 +82,7 @@ class ExtractionResult:
 
 @runtime_checkable
 class ExtractionBackend(Protocol):
-    """Protocol implemented by all built-in and third-party Domain 2 extractors."""
+    """Protocol implemented by all built-in and third-party Motion Recovery extractors."""
 
     capabilities: BackendCapabilities
 
@@ -319,7 +319,7 @@ class GemSomaBackend:
 
 
 class ExtractionBackendRegistry:
-    """Registry for built-in and `--plugin` Domain 2 extraction backends."""
+    """Registry for built-in and `--plugin` Motion Recovery extraction backends."""
 
     def __init__(self) -> None:
         self._backends: dict[str, ExtractionBackend] = {}
@@ -386,7 +386,7 @@ class ExtractionBackendRegistry:
 
 
 def create_default_registry() -> ExtractionBackendRegistry:
-    """Create the default registry containing built-in Domain 2 extractors."""
+    """Create the default registry containing built-in Motion Recovery extractors."""
     reg = ExtractionBackendRegistry()
     reg.register_backend(FlowHMRWiLoRBackend())
     reg.register_backend(GemSomaBackend())

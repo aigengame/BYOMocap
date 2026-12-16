@@ -1,4 +1,4 @@
-# Layer-2 Coupled Weapon-Hand IK, Rig Profiles & Gate-4 Validation
+# Coupled Weapon-Hand IK, Rig Profiles & Gate-4 Validation
 
 ## 1. Why Naive FK Retargeting Fails for Armed Combat
 In monocular 3D human recovery, even a small `2–3 cm` relative Z-depth error between left and right wrists (`~30 cm` apart) is amplified by a **~7× lever arm** on a `2.1 m` staff or polearm — causing the weapon tip to whip `15–20 cm` off-plane, hands to detach from the shaft, or wrists to snap past anatomical limits.
@@ -254,27 +254,9 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
    ```
 3. **Tier 3 — Solver Primitives SDK**: Highly bespoke state-machine timelines (e.g., single-hand carry transitioning into a two-handed guard loop) can import `ik_core.py` and `retarget_strategies.py` primitives directly without duplicating IK or glTF export logic.
 
-### DDD Ubiquitous Language & Per-Retargeter `ActionRecipe` Support Matrix
+### Per-Retargeter `ActionRecipe` Field & Support Matrix
 
-| Canonical Term | Meaning & Single Source of Truth |
-|---|---|
-| `RigProfile` | Target skeleton contract (`scripts/local/contract_schemas.py` pure-stdlib frozen `@dataclass` SSOT: 22-key canonical `ctrl_bones`, 17-key `def_bones`, optional bilateral `clavicle_auto_bones`, `finger_bones`, `weapon_spec`, `footwear_meshes`, `export_names`, `engine_contract`; fails closed on legacy `smpl_to_ctrl`). The bundled MIT procedural rig (`TestRig54`, 45° A-pose in `scripts/local/generate_test_rig.py`) is a strict contract-compatible subset of production `BYORig64` (`TestRig54 ⊆ BYORig64`). |
-| `SourceProfile` | External FBX/mocap skeleton mapping (`body_map`, `finger_map`, prefix rules, facing/leg reference bones). |
-| `HumanoidRetargetPolicy` | Generic weapon-agnostic humanoid retargeting & biomechanics baseline (`clavicle`, `denoise`, `foot_contact`, `solver`; locked 1:1 to `configs/retarget_policies/humanoid_base.json` and layered via `--policy`). |
-| `ActionRecipe` | Unified per-clip JSON recipe (`arm_mode`, `clavicle_mode`, `weapon_strategy`, `anchor_mode`, `denoise_mode`, `finger_mode`, `root_motion`, `foot_ik`, `posture_modifiers`, `gate4_contract`). |
-| `arm_mode` | `fk` · `ik-hand` · `weapon-carry` · `weapon-2hand`. |
-| `clavicle_mode` | Declarative clavicle control across all `arm_mode`s using `<driver>_<mechanism>` grammar (`rig_auto` [default] · `ik_elevate` · `source_2dof`). `ik_elevate` applies 0°–20° 1-DOF elevation from pre-IK hand target height (evaluated prior to `pre_weapon_solve` modifiers such as `polearm:overhead_torso_align` on `weapon-2hand`). Optional `clavicle_gain` (`0.5`), `clavicle_elev_limits_deg` (`[-6, 22]`), and `clavicle_protract_limits_deg` (`[-15, 20]`) are valid only under `source_2dof` (fail closed otherwise); `ik_elevate` and `source_2dof` automatically mute and post-IK counter-compensate `RigProfile["clavicle_auto_bones"]`. |
-| `weapon_strategy` | `StrategyRegistry` key for `weapon-2hand`: generic core built-ins (`wrist_diff`, `planar_fit`) or `--plugin` keys (e.g. `polearm:*` from [`scripts/examples/polearm_combat_plugin.py`](../scripts/examples/polearm_combat_plugin.py), backed by [`configs/examples/action_presets/polearm_weapon_strategies.example.json`](../configs/examples/action_presets/polearm_weapon_strategies.example.json)). |
-| `strategy_params` | Optional JSON object on `weapon-2hand` `ActionRecipe`s carrying strictly strategy-private parameters (validated fail-closed by the target strategy's optional `params_validator` during `parse_action_recipe()` and `validate_config.py`; fails closed if non-empty outside `weapon-2hand` or if generic top-level keys are duplicated inside `strategy_params`). |
-| `anchor_mode` | Optional per-recipe JSON override for `arm_mode="weapon-2hand"` (`wrist_r`, `wrist_midpoint`, `chest_arc`, `chest_guard`; defaults to the selected `weapon_strategy`'s native anchor mode; fails closed if set outside `weapon-2hand`). Both `wrist_r` and `wrist_midpoint` honor optional `plane_z` / `plane_z_blend`; core built-ins (`wrist_diff`, `planar_fit`) use `WeaponStrategyPolicyDefaults` when overriding `anchor_mode` to `chest_arc`/`chest_guard`, while custom chest-anchor geometry offsets are configured via `--plugin` strategies (`plan.defaults`). |
-| `denoise_mode` | `StrategyRegistry` temporal filter for canonical motion: `adaptive` (default, `denoise_tau_still_s`, `denoise_tau_fast_s`, `denoise_v_ref_mps`), `fixed` (`smooth_sigma`), or a `--plugin` key (`register_denoise_strategy`). Setting `smooth_sigma` under `adaptive` or `denoise_tau_*`/`denoise_v_ref_mps` under `fixed` fails closed. |
-| `finger_mode` | `retarget` (30-bone source retarget) · `preset` (`Grip_Tight`, `Grip_Slide`, `Grip_ThumbSupport`, `Grip_Open`). |
-| `root_motion` | `in-place` · `root-xy` · `root-xyz` · `hips`. |
-| `foot_ik` | `none` · `ground` · `plant-lock`. |
-| `posture_modifiers` | Composable ordered list of generic core modifiers (`head_forward_gaze`, `weapon_floor_clamp`) or `--plugin` keys (`pre_arm` / `pre_weapon_solve` / `post_arm`, e.g., `polearm:overhead_torso_align` from [`scripts/examples/polearm_combat_plugin.py`](../scripts/examples/polearm_combat_plugin.py); legacy `clavicle_shrug` fails closed in favor of `clavicle_mode: "ik_elevate"`). `pre_arm` runs `head_forward_gaze` and plugin hooks in exact recipe order; `weapon_floor_clamp` runs as a fixed post-`pre_weapon_solve` floor-safety clamp inside weapon placement. |
-| `Gate4Contract` | Core physical contact-topology baselines (`unarmed`, `weapon_carry`, `weapon_2hand`) + external JSON contracts/packs (`--contract-pack`, `<pack.json>#<name>`) + optional per-field overrides. |
-| `StrategyPlugin` | External `.py` module exposing `register(registry)` loaded via `--plugin`. |
-| `FrameSolverState` | Explicit per-action transient continuity state (`prev_palms`, `prev_eul`). |
+Canonical domain terms (`RigProfile`, `SourceProfile`, `HumanoidRetargetPolicy`, `ActionRecipe`, `StrategyPlugin`, `Pure-LBS`, `TestRig54`, `Motion Quality Gate`) are defined in [CONTEXT.md](../CONTEXT.md). The matrix below details the exact `ActionRecipe` fields supported by each retargeter:
 
 | `ActionRecipe` Field | `retarget_coupled_ik.py` (`CanonicalMotion v3` `.npz`) | `retarget_fbx.py` (FBX / Mixamo) |
 |---|---|---|

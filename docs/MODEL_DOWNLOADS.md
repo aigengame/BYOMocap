@@ -12,7 +12,7 @@ Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably o
 |---|---|---|---|
 | **Full ComfyUI E2E Pipeline (Steps 2–7)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** + built-in **BYOMocap Custom Nodes** | Local CUDA GPU or Colab L4/A100 | `git clone` BYOMocap directly into `ComfyUI/custom_nodes/BYOMocap` (zero external ComfyUI extensions required; on 24 GB VRAM / 52 GB RAM GPUs such as Colab L4, launch ComfyUI with `--fast-disk --cache-none`) |
 | **Standalone Modular CLI (Steps 2–6)** | **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA GPU or Colab T4/L4 (identical setup) | Core declared in `pyproject.toml` and locked in `uv.lock` (`numpy`, `scipy`, `pillow`, `pyyaml`, `imageio`, `imageio-ffmpeg`); on-demand `--extra gpu` + `--torch-backend=auto` + `wilor-mini` covers Steps 3 (SPAN), 4 (FlowHMR), and 5 (WiLoR) |
-| **IK Retargeting & glTF Export (Domain 3)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
+| **IK Retargeting & glTF Export (Retargeting Domain)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
 
 ### Python Environment Setup with `uv` (Identical on Local GPU & Colab)
 
@@ -61,7 +61,7 @@ BYOMocap ships with a live-verified default configuration using the **open-sourc
 
 ## 3. Required Downstream 3D Vision & Body Models
 
-Choose your **Domain 2 extraction backend** based on your licensing requirements (see [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) for the full upstream license audit and FPS-normalized A/B benchmark):
+Choose your **Motion Recovery Domain extraction backend** based on your licensing requirements (see [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) for the full upstream license audit and FPS-normalized A/B benchmark):
 
 ### Option A — Commercial-Clean SMPL-Free Stack (`--backend gem_soma --commercial-only`)
 
