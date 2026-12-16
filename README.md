@@ -140,45 +140,33 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 ---
 
-## Pose Telemetry & Quantitative Benchmarks (FlowHMR + WiLoR vs. GVHMR + WiLoR)
+## 3D Extraction & Pose Benchmarks (`flowhmr_wilor` vs. `gem_soma` vs. `GVHMR`)
 
-| Metric (Same 1080p Input Video) | GVHMR (`-s`) + WiLoR | **BYOMocap (`FlowHMR base_static` + WiLoR)** | Gain |
-|---|---:|---:|---|
-| **Thrust** — Raw SMPL Floor Drift (min ankle Y span) | `9.72 cm` | **`1.91 cm`** | **-80% floor drift** |
-| **Thrust** — Planted Foot Skating (P95) | `1.04 cm/f` | **`0.52 cm/f`** | **-50% foot skating** |
-| **Thrust** — Pelvis Forward Lunge / Staff Tip Reach | `18.5 cm` / `2.04 m` | **`28.7 cm` / `2.21 m`** | **+55% lunge drive, +17 cm reach** |
-| **Thrust** — Body / Staff Peak Synchronization | `f26` vs `f18` (8f lag) | **`f19` vs `f20` (in sync)** | **Synced strike impact** |
-| **Thrust** — Body / Wrist Acceleration Jitter RMS | `9.44 / 17.11 mm` | **`7.73 / 14.66 mm`** | **-18% / -14% jitter** |
-| **Thrust** — Weapon Grip Lock Error (R / L) | `0.00 / 0.83 cm` | **`0.00 / 0.39 cm`** | **< 4 mm two-handed lock** |
-| **Leap Slam** — Landing Floor Drift (start vs. end) | `4.39 cm` | **`0.13 cm`** | **-97% landing drift** |
-| **Leap Slam** — Peak Overhead Reach Above Head | `+31.0 cm` | **`+38.1 cm`** | **Full overhead airborne reach** |
+| Metric (Same 1080p Input Videos) | `GVHMR (-s)` + WiLoR *(Historical Baseline)* | **`flowhmr_wilor`** *(Research Default)* | **`gem_soma`** *(Commercial-Friendly)* |
+|---|---|---|---|
+| **License Tier** | `research_noncommercial` | `research_noncommercial` | **`commercial_clean`** *(conditional on NVIDIA Open Model + Meta SAM/DINOv3 terms)* |
+| **Thrust** — Floor Drift (`floor_drift_cm`) / Span (`floor_span_cm`) | `—` / `9.72 cm` | **`1.33 cm`** / **`1.91 cm`** | `1.65 cm` / `4.30 cm` |
+| **Thrust** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `24.96 cm/s` *(1.04 cm/f @ 24 fps)* | `12.55 cm/s` | **`10.44 cm/s`** *(-16.8% vs. FlowHMR)* |
+| **Thrust** — 22-Joint Body Accel RMS (Pre-Denoise) | `—` *(9.44 mm/f² hist.)* | **`4.45 m/s²`** *(7.73 mm/f²)* | `9.01 m/s²` *(10.01 mm/f²)* |
+| **Thrust** — Hand Validity (L / R) | `—` *(same WiLoR)* | `97.3% / 100.0%` | **`100.0% / 100.0%`** |
+| **Thrust** — Weapon Grip Lock Error (R / L, BYORig64 hist.) | `0.00 / 0.83 cm` | `0.00 / 0.33 cm` | **`0.00 / 0.26 cm`** |
+| **Leap Slam** — Landing Floor Drift (`floor_drift_cm`) | `4.39 cm` | **`0.13 cm`** | `7.64 cm` |
+| **Leap Slam** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `—` | `37.98 cm/s` | **`26.33 cm/s`** *(-30.7% vs. FlowHMR)* |
+| **Leap Slam** — 22-Joint Body Accel RMS (Pre-Denoise) | `—` *(9.06 mm/f² hist.)* | **`5.73 m/s²`** *(9.96 mm/f²)* | `10.14 m/s²` *(11.27 mm/f²)* |
+| **Leap Slam** — Hand Validity (L / R) | `—` *(same WiLoR)* | `58.1% / 65.6%` | **`100.0% / 100.0%`** |
+| **Untuned Gate-4 & Recommended Use** | Superseded baseline (not bundled) | **Research / prototyping default**: pure-3D Leap Slam Gate-4 **PASS** on BYORig64; Thrust misses wrist bound by `4°` | **Commercial shipping** (`--backend gem_soma --commercial-only`): untuned clips fail Gate-4 G2 on Thrust (`min_chest=7.2 cm`) & Leap (`wb_R=85.3°`, `min_sole=-3.8 cm`) and benefit from per-clip tuning |
 
-> **Hand Detection Recall (`544p` baseline vs. `1080p SPAN + det_imgsz<=1280 + 3D Wrist ROI`)**: WiLoR-mini right-hand recall jumps from `52.1% → 100.0%` (`+47.9 pp`) on Thrust and dual-hand recall from `11.8% → 78.5%` (`+66.7 pp`) on Leap Slam with zero finger hallucination.
+> **Metric Definitions & Provenance**: Domain 2 extraction metrics (`flowhmr_wilor` 24 fps vs. `gem_soma` 30 fps) are computed directly from the bundled 22-joint `CanonicalMotion v3` fixtures (`showcase/data/`), whereas `GVHMR (-s)` columns and untuned `BYORig64` Gate-4 / grip-lock rows reflect historical Colab L4 20-joint captures (reproduction scope in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)). `floor_drift_cm` is the absolute difference between the start and end edge medians of the lower ankle's height (`floor_span_cm` is the full height range); the slower-ankle speed proxy takes the 95th percentile across frame intervals without classifying foot contact; hand validity counts binary geometry validity for `gem_soma` and `hand_conf > 0.5` detection confidence for `WiLoR-mini`.
 
-| Extracted 3D World Pose (FlowHMR + WiLoR, Pre-IK) — Thrust | Extracted 3D World Pose (FlowHMR + WiLoR, Pre-IK) — Leap Slam |
+| Retargeted Keyframe Comparison (`FlowHMR + WiLoR` vs. `GEM-SOMA`) — Thrust | Retargeted Keyframe Comparison (`FlowHMR + WiLoR` vs. `GEM-SOMA`) — Leap Slam |
 | :---: | :---: |
-| ![Thrust 3D World Pose](showcase/charts/pose3d_skeleton_thrust.png) | ![Leap Slam 3D World Pose](showcase/charts/pose3d_skeleton_leap_slam.png) |
+| ![Thrust Keyframe Comparison FlowHMR vs GEM-SOMA](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png) | ![Leap Slam Keyframe Comparison FlowHMR vs GEM-SOMA](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png) |
 
-| Thrust Pose Telemetry (FlowHMR vs. GVHMR) | Leap Slam Pose Telemetry (FlowHMR vs. GVHMR) |
+| Backend Pose Telemetry (`FlowHMR + WiLoR` vs. `GEM-SOMA`) — Thrust | Backend Pose Telemetry (`FlowHMR + WiLoR` vs. `GEM-SOMA`) — Leap Slam |
 | :---: | :---: |
-| ![Thrust Telemetry](showcase/charts/telemetry_thrust_ab.png) | ![Leap Slam Telemetry](showcase/charts/telemetry_leap_slam_ab.png) |
+| ![Thrust Backend Telemetry](showcase/charts/telemetry_thrust_backends.png) | ![Leap Slam Backend Telemetry](showcase/charts/telemetry_leap_slam_backends.png) |
 
-### Commercial-Friendly vs. Research Default (`gem_soma` vs. `flowhmr_wilor`, Live Colab L4)
-
-This historical Colab L4 comparison used 20-joint extraction and the BYORig64 character for Gate-4. The [current 22-joint fixtures and historical scorecards](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips) have different reproduction requirements.
-
-Drift (`floor_drift_cm`) measures the absolute difference between the start and end medians of the lower ankle’s height. The earlier 1.91 cm figure measures the full height range (`floor_span_cm`). The ankle-speed proxy takes the slower ankle’s horizontal speed for each frame interval and reports the 95th percentile across intervals, without classifying foot contact. Hand validity counts frames with valid hand geometry for GEM-SOMA and detection confidence `hand_conf > 0.5` for WiLoR.
-
-| Backend | License Tier | Thrust Drift / Ankle P95 / Accel | Thrust Lock R/L | Leap Slam Drift / Ankle P95 | Leap Slam Hand Valid L/R | Untuned Gate-4 & Trade-offs |
-|---|---|---|---|---|---|---|
-| **`gem_soma`** (`somaskel77`) | **`commercial_clean`** *(conditional on NVIDIA Open Model + Meta SAM/DINOv3 terms)* | `1.65 cm` / **`10.44 cm/s (-16.8%)`** / `9.22 m/s²` | **`0.00 / 0.26 cm`** | `7.64 cm` / **`26.33 cm/s (-30.7%)`** | **`100.0% / 100.0%`** | Commercial game shipping (`--backend gem_soma --commercial-only`; untuned clips fail Gate-4 G2 on Thrust `min_chest=7.2 cm` & Leap `wb_R=85.3°` / `min_sole=-3.8 cm` and benefit from per-clip tuning) |
-| **`flowhmr_wilor`** (`smplh`) | `research_noncommercial` | **`1.33 cm`** / `12.55 cm/s` / **`4.61 m/s²`** | `0.00 / 0.33 cm` | **`0.13 cm`** / `37.98 cm/s` | `58.1% / 65.6%` | Research default: pure-3D Leap Slam Gate-4 **PASS**; Thrust misses wrist bound by `4°` |
-
-> **Empirically Validated Pipeline Optimizations ([Issue #36](https://github.com/aigengame/BYOMocap/issues/36) & [Issue #42](https://github.com/aigengame/BYOMocap/issues/42), [§5](docs/EXTRACTION_BACKENDS.md#5-issue-36-live-22-e2e-optimization-benchmark--promoted-defaults) & [§6](docs/EXTRACTION_BACKENDS.md#6-issue-42--22-bone-topology-testrig54--byorig64-superset-parity--clavicle_mode-22-e2e-benchmark))**:
-> - **Speed-Adaptive Zero-Phase Denoise (`denoise_mode: "adaptive"`)**: Promoted as the default denoise mode (`DEFAULT_DENOISE_MODE = "adaptive"` and `configs/examples/thrust_leap_slam*.json`)—cuts low-speed hips jitter by **`23–71%`** across 24 fps `flowhmr_wilor` and 30 fps `gem_soma` while raising peak right-wrist velocity retention by **`+7.1 to +13.7 pp`** (`"fixed"` remains available on opt-in).
-> - **Native Foot-Contact Grounding (`use_foot_contact_grounding: true`)**: Promoted in the airborne `gem_soma` Leap Slam example recipe—real Colab L4 `GEM-X` `foot_contact_prob` paired with Domain 3's C1 floor-proximity gate (`[0.05 m, 0.11 m]`) brings pure-3D `min_sole_cm` from `-4.9 cm` (FAIL) to **`+0.2 cm`** (Gate-4 PASS on the pre-#42 procedural test rig) while preserving the **`+22.0 cm`** mid-air apex, whereas grounded lunges (`Thrust`) retain `plant_both_feet: true` (`+0.2 cm`).
-> - **Standalone 2D Weapon Prior, `SourceCam` Overlay QA & Declarative `anchor_mode`**: `extract_weapon_prior.py` restores `gem_soma` overhead cleave elevation (`39.5° → 87.2°`); bundled `showcase/data/*_gem_soma_canonical_v3.npz` carry live Colab L4 `cam_*` metadata for out-of-the-box matched-camera `SourceCam` overlay QA when `--source-video` is supplied; and `ActionRecipe["anchor_mode"]` (`wrist_r` / `wrist_midpoint` / `chest_arc` / `chest_guard`, for `weapon-2hand`) allows data-driven per-rig anchor selection (e.g. on the `adaptive`-denoised 64-bone showcase rig, `"wrist_midpoint"` lifts `gem_soma` Thrust chest clearance from `7.1 cm` to **`23.4 cm`** and cuts left-wrist bend `58.2° → 25.2°` with zero backend branching).
-> - **22-Bone `CanonicalMotion v3`, `TestRig54 ⊆ BYORig64` Superset Parity & Declarative `clavicle_mode` ([§6 benchmark](docs/EXTRACTION_BACKENDS.md#6-issue-42--22-bone-topology-testrig54--byorig64-superset-parity--clavicle_mode-22-e2e-benchmark))**: Both `flowhmr_wilor` and live Colab L4 `gem_soma` emit a strict 22-joint humanoid topology (`+clavicle.L/R`, matching `BYORig` & FBX), and the bundled MIT procedural rig (`TestRig54`, upgraded in [Issue #63](https://github.com/aigengame/BYOMocap/issues/63) to 45° A-pose with ~8.5° posterior elbow micro-bend) is contract-aligned as a strict subset of production `BYORig64` (`DEF-weapon_root -> DEF-spine.001`, `MCH-grip.L/R` rail limits, `BYORig64` limb roll polarity, Pure-LBS). Declarative `ActionRecipe["clavicle_mode"]` (`rig_auto` | `ik_elevate` | `source_2dof`, shared across `retarget_coupled_ik.py` & `retarget_fbx.py` with automatic `RigProfile["clavicle_auto_bones"]` counter-compensation) selects the optimal shoulder control law per rig/clip with zero backend branching—for example, in the Issue #42 §6 benchmark, twist-free `"source_2dof"` flips aligned `TestRig54` `flowhmr_wilor` Thrust to Gate-4 **PASS** (`22.1°/26.5°`), cuts `BYORig64` `flowhmr_wilor` Thrust grip slip (`0.33 → 0.00 cm`) & right wrist (`37.2° → 31.9°`), and cuts `BYORig64` pure-3D `gem_soma` Leap Slam left wrist (`20.9° → 8.8°`), while `"ik_elevate"` holds overhead `BYORig64` `flowhmr_wilor` Leap Slam lock at `1.06 cm` vs `12.90 cm`.
+> **Built-in Quality & Retargeting Controls**: The retargeting pipeline ships with FPS-invariant speed-adaptive zero-phase denoising (`denoise_mode: "adaptive"`), opt-in native foot-contact grounding (`use_foot_contact_grounding`), optional 2D weapon-axis priors (`extract_weapon_prior.py`), matched-camera `SourceCam` overlay QA, and declarative per-recipe `anchor_mode` / `clavicle_mode` over the 22-joint `CanonicalMotion v3` contract. See [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) and [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md) for full ablation benchmarks, per-rig Gate-4 matrices, and reproduction commands.
 
 ---
 
