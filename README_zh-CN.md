@@ -142,23 +142,27 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 ## 3D 动作提取与量化基准（`flowhmr_wilor` vs. `gem_soma` vs. `GVHMR`）
 
-| 量化指标（同一 1080p 输入视频同口径对比） | `GVHMR (-s)` + WiLoR *（历史基线）* | **`flowhmr_wilor`** *（研究默认）* | **`gem_soma`** *（商用友好）* |
+| 量化指标（同一 1080p 输入视频） | `GVHMR (-s)` + WiLoR *（历史基线）* | **`flowhmr_wilor`** *（研究默认）* | **`gem_soma`** *（商用友好）* |
 |---|---|---|---|
-| **授权层级** | `research_noncommercial` | `research_noncommercial` | **`commercial_clean`** *（遵循 NVIDIA Open Model + Meta SAM/DINOv3 条款）* |
+| **授权层级** | `research_noncommercial` | `research_noncommercial` | `commercial_clean` *（声明层级；商业使用须遵循 NVIDIA Open Model、Apache-2.0 及 Meta SAM/DINOv3 条款）* |
 | **直刺 Thrust** — 地面高度漂移（`floor_drift_cm`）/ 全程极差（`floor_span_cm`） | `—` / `9.72 cm` | **`1.33 cm`** / **`1.91 cm`** | `1.65 cm` / `4.30 cm` |
-| **直刺 Thrust** — 脚踝速度代理 P95（FPS 归一化） | `24.96 cm/s` *（24 fps 下 1.04 cm/f）* | `12.55 cm/s` | **`10.44 cm/s`** *（较 FlowHMR -16.8%）* |
+| **直刺 Thrust** — 慢侧脚踝速度代理 P95（FPS 归一化） | `~25.0 cm/s` *（24 fps 下 1.04 cm/f）* | `12.55 cm/s` | **`10.44 cm/s`** *（较 FlowHMR -16.8%）* |
 | **直刺 Thrust** — 22 骨全身加速度 RMS（去噪前） | `—` *（历史 9.44 mm/f²）* | **`4.45 m/s²`** *（7.73 mm/f²）* | `9.01 m/s²` *（10.01 mm/f²）* |
-| **直刺 Thrust** — 手部有效率（L / R） | `—` *（同 WiLoR）* | `97.3% / 100.0%` | **`100.0% / 100.0%`** |
+| **直刺 Thrust** — 手部有效率（L / R） | `—` *（WiLoR，未在 v3 复测）* | `97.3% / 100.0%` *（conf > 0.5）* | `100.0% / 100.0%` *（几何）* |
 | **直刺 Thrust** — 武器握持锁定误差（R / L，历史 BYORig64） | `0.00 / 0.83 cm` | `0.00 / 0.33 cm` | **`0.00 / 0.26 cm`** |
 | **腾空下劈 Leap Slam** — 落地地面漂移（`floor_drift_cm`） | `4.39 cm` | **`0.13 cm`** | `7.64 cm` |
-| **腾空下劈 Leap Slam** — 脚踝速度代理 P95（FPS 归一化） | `—` | `37.98 cm/s` | **`26.33 cm/s`** *（较 FlowHMR -30.7%）* |
+| **腾空下劈 Leap Slam** — 慢侧脚踝速度代理 P95（FPS 归一化） | `—` | `37.98 cm/s` | **`26.33 cm/s`** *（较 FlowHMR -30.7%）* |
 | **腾空下劈 Leap Slam** — 22 骨全身加速度 RMS（去噪前） | `—` *（历史 9.06 mm/f²）* | **`5.73 m/s²`** *（9.96 mm/f²）* | `10.14 m/s²` *（11.27 mm/f²）* |
-| **腾空下劈 Leap Slam** — 手部有效率（L / R） | `—` *（同 WiLoR）* | `58.1% / 65.6%` | **`100.0% / 100.0%`** |
+| **腾空下劈 Leap Slam** — 手部有效率（L / R） | `—` *（WiLoR，未在 v3 复测）* | `58.1% / 65.6%` *（conf > 0.5）* | `100.0% / 100.0%` *（几何）* |
 | **未调参 Gate-4 与适用场景** | 已被替代的外部基线（未随仓内置） | **研究 / 原型默认**：BYORig64 纯 3D 腾空下劈 Gate-4 **PASS**；直刺手腕略超 `4°` | **商业游戏发行**（`--backend gem_soma --commercial-only`）：未调参直刺胸距 `7.2 cm`、腾空右腕 `85.3°` / 脚底 `-3.8 cm` 未过 Gate-4 G2，建议按条微调配方 |
 
-> **指标口径与数据来源**：Domain 2 提取指标（`flowhmr_wilor` 24 fps vs. `gem_soma` 30 fps）均由随仓 22 骨 `CanonicalMotion v3` 样例（`showcase/data/`）实算得出；`GVHMR (-s)` 列与未调参 `BYORig64` Gate-4 / 握持锁定行对应 Colab L4 历史 20 关节测试记录（复现条件见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)）。`floor_drift_cm` 取每帧较低一侧脚踝高度起止中位数之差的绝对值（`floor_span_cm` 为全程极差）；脚踝速度代理取各帧间隔内较慢一侧脚踝水平速度的第 95 百分位数，不判断脚是否着地；手部有效率按帧统计，`gem_soma` 采用二值几何有效性，`WiLoR-mini` 采用检测置信度 `hand_conf > 0.5`。
+> **指标口径与数据来源**：
+> - **随仓 22 骨 `CanonicalMotion v3` 样例（`showcase/data/`）**：Domain 2 实算提取指标（`flowhmr_wilor` 24 fps、`gem_soma` 30 fps）及下方两张双后端遥测曲线图。
+> - **Colab L4 历史 20 关节测试 + 外部 `BYORig64` 评分卡**：`flowhmr_wilor` / `gem_soma` 未调参 `BYORig64` Gate-4 与握持锁定行，以及下方嵌入的关键帧对比图（直刺图眉显示的是 22 骨锁骨升级前的 20 关节 `4.61 vs 9.22 m/s²`；复现条件见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)）。
+> - **初版 `GVHMR (-s)` 基线（`showcase/data/benchmark_summary.json`）**：历史 SMPL-22 对照记录（`9.72 cm` 极差、`4.39 cm` 漂移、`9.44 / 9.06 mm/f²`、`24 fps` 下 `1.04 cm/f`，以及初版 `0.00 / 0.83 cm` 握持锁定误差，对应同批 FlowHMR 初版 `0.00 / 0.39 cm`）。
+> - **指标定义**：`floor_drift_cm` 取每帧较低一侧脚踝高度起止中位数之差的绝对值（`floor_span_cm` 为全程极差）；慢侧脚踝速度代理取各帧间隔内较慢一侧脚踝水平速度的第 95 百分位数，不判断脚是否着地；手部有效率按帧统计，`gem_soma` 采用二值几何有效性（几何），`WiLoR-mini` 采用检测置信度（`conf > 0.5`）。
 
-| 重定向关键帧对比（`FlowHMR + WiLoR` vs. `GEM-SOMA`）— 弓步直刺 | 重定向关键帧对比（`FlowHMR + WiLoR` vs. `GEM-SOMA`）— 腾空下劈 |
+| 重定向关键帧对比（`FlowHMR + WiLoR` vs. `GEM-SOMA`，历史 20 关节 `BYORig64`）— 弓步直刺 | 重定向关键帧对比（`FlowHMR + WiLoR` vs. `GEM-SOMA`，历史 20 关节 `BYORig64`）— 腾空下劈 |
 | :---: | :---: |
 | ![弓步直刺双后端关键帧对比](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png) | ![腾空下劈双后端关键帧对比](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png) |
 

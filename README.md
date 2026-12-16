@@ -144,21 +144,25 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 | Metric (Same 1080p Input Videos) | `GVHMR (-s)` + WiLoR *(Historical Baseline)* | **`flowhmr_wilor`** *(Research Default)* | **`gem_soma`** *(Commercial-Friendly)* |
 |---|---|---|---|
-| **License Tier** | `research_noncommercial` | `research_noncommercial` | **`commercial_clean`** *(conditional on NVIDIA Open Model + Meta SAM/DINOv3 terms)* |
+| **License Tier** | `research_noncommercial` | `research_noncommercial` | `commercial_clean` *(declared; conditional on NVIDIA Open Model, Apache-2.0 & Meta SAM/DINOv3 terms)* |
 | **Thrust** — Floor Drift (`floor_drift_cm`) / Span (`floor_span_cm`) | `—` / `9.72 cm` | **`1.33 cm`** / **`1.91 cm`** | `1.65 cm` / `4.30 cm` |
-| **Thrust** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `24.96 cm/s` *(1.04 cm/f @ 24 fps)* | `12.55 cm/s` | **`10.44 cm/s`** *(-16.8% vs. FlowHMR)* |
+| **Thrust** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `~25.0 cm/s` *(1.04 cm/f @ 24 fps)* | `12.55 cm/s` | **`10.44 cm/s`** *(-16.8% vs. FlowHMR)* |
 | **Thrust** — 22-Joint Body Accel RMS (Pre-Denoise) | `—` *(9.44 mm/f² hist.)* | **`4.45 m/s²`** *(7.73 mm/f²)* | `9.01 m/s²` *(10.01 mm/f²)* |
-| **Thrust** — Hand Validity (L / R) | `—` *(same WiLoR)* | `97.3% / 100.0%` | **`100.0% / 100.0%`** |
-| **Thrust** — Weapon Grip Lock Error (R / L, BYORig64 hist.) | `0.00 / 0.83 cm` | `0.00 / 0.33 cm` | **`0.00 / 0.26 cm`** |
+| **Thrust** — Hand Validity (L / R) | `—` *(WiLoR, not re-logged on v3)* | `97.3% / 100.0%` *(conf > 0.5)* | `100.0% / 100.0%` *(geom)* |
+| **Thrust** — Weapon Grip Lock Error (R / L, hist. BYORig64) | `0.00 / 0.83 cm` | `0.00 / 0.33 cm` | **`0.00 / 0.26 cm`** |
 | **Leap Slam** — Landing Floor Drift (`floor_drift_cm`) | `4.39 cm` | **`0.13 cm`** | `7.64 cm` |
 | **Leap Slam** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `—` | `37.98 cm/s` | **`26.33 cm/s`** *(-30.7% vs. FlowHMR)* |
 | **Leap Slam** — 22-Joint Body Accel RMS (Pre-Denoise) | `—` *(9.06 mm/f² hist.)* | **`5.73 m/s²`** *(9.96 mm/f²)* | `10.14 m/s²` *(11.27 mm/f²)* |
-| **Leap Slam** — Hand Validity (L / R) | `—` *(same WiLoR)* | `58.1% / 65.6%` | **`100.0% / 100.0%`** |
+| **Leap Slam** — Hand Validity (L / R) | `—` *(WiLoR, not re-logged on v3)* | `58.1% / 65.6%` *(conf > 0.5)* | `100.0% / 100.0%` *(geom)* |
 | **Untuned Gate-4 & Recommended Use** | Superseded baseline (not bundled) | **Research / prototyping default**: pure-3D Leap Slam Gate-4 **PASS** on BYORig64; Thrust misses wrist bound by `4°` | **Commercial shipping** (`--backend gem_soma --commercial-only`): untuned clips fail Gate-4 G2 on Thrust (`min_chest=7.2 cm`) & Leap (`wb_R=85.3°`, `min_sole=-3.8 cm`) and benefit from per-clip tuning |
 
-> **Metric Definitions & Provenance**: Domain 2 extraction metrics (`flowhmr_wilor` 24 fps vs. `gem_soma` 30 fps) are computed directly from the bundled 22-joint `CanonicalMotion v3` fixtures (`showcase/data/`), whereas `GVHMR (-s)` columns and untuned `BYORig64` Gate-4 / grip-lock rows reflect historical Colab L4 20-joint captures (reproduction scope in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)). `floor_drift_cm` is the absolute difference between the start and end edge medians of the lower ankle's height (`floor_span_cm` is the full height range); the slower-ankle speed proxy takes the 95th percentile across frame intervals without classifying foot contact; hand validity counts binary geometry validity for `gem_soma` and `hand_conf > 0.5` detection confidence for `WiLoR-mini`.
+> **Metric Definitions & Provenance**:
+> - **Bundled 22-joint `CanonicalMotion v3` fixtures (`showcase/data/`)**: live Domain 2 extraction metrics (`flowhmr_wilor` 24 fps, `gem_soma` 30 fps) and both telemetry charts below.
+> - **Historical Colab L4 20-joint capture + external `BYORig64` scorecards**: untuned `BYORig64` Gate-4 / grip-lock cells for `flowhmr_wilor` and `gem_soma` plus the embedded keyframe sheets below (whose Thrust header displays the pre-22-joint `4.61 vs 9.22 m/s²` RMS; reproduction scope in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)).
+> - **Initial-release `GVHMR (-s)` baseline (`showcase/data/benchmark_summary.json`)**: historical SMPL-22 reference (`9.72 cm` span, `4.39 cm` drift, `9.44 / 9.06 mm/f²`, `1.04 cm/f @ 24 fps`, and initial `0.00 / 0.83 cm` grip lock paired with FlowHMR's initial `0.00 / 0.39 cm`).
+> - **Definitions**: `floor_drift_cm` is the absolute difference between start and end edge medians of the lower ankle's height (`floor_span_cm` is the full range); the slower-ankle speed proxy takes the 95th percentile across frame intervals without classifying foot contact; hand validity counts binary geometry validity (`geom`) for `gem_soma` vs. detection confidence (`conf > 0.5`) for `WiLoR-mini`.
 
-| Retargeted Keyframe Comparison (`FlowHMR + WiLoR` vs. `GEM-SOMA`) — Thrust | Retargeted Keyframe Comparison (`FlowHMR + WiLoR` vs. `GEM-SOMA`) — Leap Slam |
+| Retargeted Keyframe Comparison (`FlowHMR + WiLoR` vs. `GEM-SOMA`, historical 20-joint `BYORig64`) — Thrust | Retargeted Keyframe Comparison (`FlowHMR + WiLoR` vs. `GEM-SOMA`, historical 20-joint `BYORig64`) — Leap Slam |
 | :---: | :---: |
 | ![Thrust Keyframe Comparison FlowHMR vs GEM-SOMA](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png) | ![Leap Slam Keyframe Comparison FlowHMR vs GEM-SOMA](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png) |
 
