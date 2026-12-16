@@ -135,50 +135,52 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 - **可插拔 3D HMR 后端（商用友好 vs. 研究默认）**：Domain 2 经 `scripts/local/run_extract.py`（`ExtractionBackendRegistry` + 原生 `CanonicalMotion v3` 契约，支持 `--plugin` 扩展）统一分发：
   - **商用友好（`--backend gem_soma --commercial-only`）** 使用 NVIDIA GEM-X 和 SOMA-X 0.3.3 提取 77 关节全身动作，无需 SMPL-H、MANO 或 AGPL 依赖。商业使用须遵循 NVIDIA Open Model License、Apache-2.0 和 Meta SAM/DINOv3 条款。两段 Jet 样片的脚踝速度代理指标、手部几何有效性和 Gate-4 结果见[授权审计与基准测试](docs/EXTRACTION_BACKENDS.md)。
   - **研究默认（`--backend flowhmr_wilor`）**：`flowhmr_base` + `--static_camera` + `WiLoR-mini`（直刺端到端漂移 `1.33 cm` / 极差 `1.91 cm`，腾空下劈漂移 `0.13 cm`；未调参腾空稳定性与手腕自然度最佳；上游依赖非商用 SMPL-H / MANO / WiLoR / Ultralytics AGPL）。
-- **平地稳态平滑招式（附加 `--also-latest`）**：格挡、起手/收势、待机转换等平地招式可在执行 `scripts/colab/run_flowhmr_extract.py` 时附加 `--also-latest`（复用 FlowHMR 缓存的前序检测与 SAM 特征，仅多花约 `+1.3 s`，全身抖动再降约 `26%`），按动作幅度与顺滑度择优使用。
 - **双源动作闭环（AI 视频定制招式 + Mixamo 或商业光学动捕 FBX）**：用第 2–7 步（`retarget_coupled_ik.py`）从 AI 视频生产高辨识度定制招式，用 `scripts/local/retarget_fbx.py` 与声明式 `SourceProfile`（`configs/source_profiles/mixamo_humanoid.json`）批量接入 Mixamo 或商业光学动捕 FBX 补齐基础移动与常规招式——原生支持 30 骨手指重定向、`CTRL-root → DEF-root` 根运动（Root Motion）提取、支撑脚 XY 防滑步锁、徒手 2-Bone 臂部 IK、单手持械与双手耦合 IK。双源共享统一 `ActionRecipe`、`StrategyRegistry`（支持 `--plugin` 扩展）、`RigProfile` 与 `--anims-out` 导出契约，且零 Auto-Rig Pro 运行时依赖。
 
 ---
 
-## 姿态遥测图表与量化对比（FlowHMR + WiLoR vs. GVHMR + WiLoR）
+## 3D 动作提取与量化基准（`flowhmr_wilor` vs. `gem_soma` vs. `GVHMR`）
 
-| 量化指标（同一 1080p 输入视频同口径对比） | GVHMR (`-s`) + WiLoR | **BYOMocap (`FlowHMR base_static` + WiLoR)** | 提升幅度 |
-|---|---:|---:|---|
-| **直刺 Thrust** — 原始 SMPL 地面高度漂移（最低脚踝极差） | `9.72 cm` | **`1.91 cm`** | **漂移降低 80%** |
-| **直刺 Thrust** — 支撑脚滑步 P95 | `1.04 cm/f` | **`0.52 cm/f`** | **滑步减半** |
-| **直刺 Thrust** — 骨盆前冲位移 / 棍尖前探距离 | `18.5 cm` / `2.04 m` | **`28.7 cm` / `2.21 m`** | **前冲 +55%，前探 +17 cm** |
-| **直刺 Thrust** — 身棍峰值同步帧 | `f26` vs `f18`（滞后 8 帧） | **`f19` vs `f20`（身棍合一）** | **打击峰值完全同步** |
-| **直刺 Thrust** — 全身 / 手腕加速度抖动 RMS | `9.44 / 17.11 mm` | **`7.73 / 14.66 mm`** | **抖动降低 18% / 14%** |
-| **直刺 Thrust** — 武器握持锁定误差（R / L） | `0.00 / 0.83 cm` | **`0.00 / 0.39 cm`** | **`< 4 mm` 双手持械锁定** |
-| **腾空下劈 Leap Slam** — 落地前后地面高度漂移 | `4.39 cm` | **`0.13 cm`** | **漂移降低 97%** |
-| **腾空下劈 Leap Slam** — 过顶手高（相对头顶） | `+31.0 cm` | **`+38.1 cm`** | **完整还原腾空过顶爆发幅度** |
+| 量化指标（同一 1080p 输入视频） | `GVHMR (-s)` + WiLoR *（历史基线）* | **`flowhmr_wilor`** *（研究默认）* | **`gem_soma`** *（商用友好）* |
+|---|---|---|---|
+| **授权层级** | `research_noncommercial` | `research_noncommercial` | `commercial_clean` *（声明层级；商业使用须遵循 NVIDIA Open Model、Apache-2.0 及 Meta SAM/DINOv3 条款）* |
+| **直刺 Thrust** — 地面高度漂移（`floor_drift_cm`）/ 全程极差（`floor_span_cm`） | `—` / `9.72 cm` | **`1.33 cm`** / **`1.91 cm`** | `1.65 cm` / `4.30 cm` |
+| **直刺 Thrust** — 慢侧脚踝速度代理 P95（FPS 归一化） | `~25.0 cm/s` *（24 fps 下 1.04 cm/f）* | `12.55 cm/s` | **`10.44 cm/s`** *（较 FlowHMR -16.8%）* |
+| **直刺 Thrust** — 22 骨全身加速度 RMS（去噪前） | `—` *（历史 9.44 mm/f²）* | **`4.45 m/s²`** *（7.73 mm/f²）* | `9.01 m/s²` *（10.01 mm/f²）* |
+| **直刺 Thrust** — 手部有效率（L / R） | `—` *（WiLoR，未在 v3 复测）* | `97.3% / 100.0%` *（conf > 0.5）* | `100.0% / 100.0%` *（几何）* |
+| **直刺 Thrust** — 武器握持锁定误差（R / L，历史 BYORig64） | `0.00 / 0.83 cm` | `0.00 / 0.33 cm` | **`0.00 / 0.26 cm`** |
+| **腾空下劈 Leap Slam** — 落地地面漂移（`floor_drift_cm`） | `4.39 cm` | **`0.13 cm`** | `7.64 cm` |
+| **腾空下劈 Leap Slam** — 慢侧脚踝速度代理 P95（FPS 归一化） | `—` | `37.98 cm/s` | **`26.33 cm/s`** *（较 FlowHMR -30.7%）* |
+| **腾空下劈 Leap Slam** — 22 骨全身加速度 RMS（去噪前） | `—` *（历史 9.06 mm/f²）* | **`5.73 m/s²`** *（9.96 mm/f²）* | `10.14 m/s²` *（11.27 mm/f²）* |
+| **腾空下劈 Leap Slam** — 手部有效率（L / R） | `—` *（WiLoR，未在 v3 复测）* | `58.1% / 65.6%` *（conf > 0.5）* | `100.0% / 100.0%` *（几何）* |
+| **未调参 Gate-4 与适用场景** | 已被替代的外部基线（未随仓内置） | **研究 / 原型默认**：BYORig64 纯 3D 腾空下劈 Gate-4 **PASS**；直刺手腕略超 `4°` | **商业游戏发行**（`--backend gem_soma --commercial-only`）：未调参直刺胸距 `7.2 cm`、腾空右腕 `85.3°` / 脚底 `-3.8 cm` 未过 Gate-4 G2，建议按条微调配方 |
 
-> **手部检测召回率（`544p` 基线 vs. `1080p SPAN + det_imgsz<=1280 + 3D 腕点 ROI`）**：WiLoR-mini 在直刺动作上的右手召回率由 `52.1%` 提升至 **`100.0%`**（`+47.9%`），在腾空下劈上的双手召回率由 `11.8%` 提升至 **`78.5%`**（`+66.7%`），且无伪造手指畸变（零幻觉）。
+<details>
+<summary>展开指标口径与数据来源</summary>
 
-| 原始 3D 骨架提取结果（FlowHMR + WiLoR，重定向前）— 弓步直刺 | 原始 3D 骨架提取结果（FlowHMR + WiLoR，重定向前）— 腾空下劈 |
+- **随仓 22 骨 `CanonicalMotion v3` 样例（`showcase/data/`）**：Domain 2 实算提取指标（`flowhmr_wilor` 24 fps、`gem_soma` 30 fps）及下方两张双后端遥测曲线图。
+- **Colab L4 历史 20 关节测试 + 外部 `BYORig64` 评分卡**：`flowhmr_wilor` / `gem_soma` 未调参 `BYORig64` Gate-4 与握持锁定行，以及下方嵌入的关键帧对比图（直刺图眉显示的是 22 骨锁骨升级前的 20 关节 `4.61 vs 9.22 m/s²`；复现条件见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)）。
+- **初版 `GVHMR (-s)` 基线（`showcase/data/benchmark_summary.json`）**：历史 SMPL-22 对照记录（`9.72 cm` 极差、`4.39 cm` 漂移、`9.44 / 9.06 mm/f²`、`24 fps` 下 `1.04 cm/f`，以及初版 `0.00 / 0.83 cm` 握持锁定误差，对应同批 FlowHMR 初版 `0.00 / 0.39 cm`）。
+- **指标定义**：`floor_drift_cm` 取每帧较低一侧脚踝高度起止中位数之差的绝对值（`floor_span_cm` 为全程极差）；慢侧脚踝速度代理取各帧间隔内较慢一侧脚踝水平速度的第 95 百分位数，不判断脚是否着地；手部有效率按帧统计，`gem_soma` 采用二值几何有效性（几何），`WiLoR-mini` 采用检测置信度（`conf > 0.5`）。
+
+</details>
+
+<br />
+
+| 弓步直刺 · 关键帧对比（`20 关节 BYORig64`） | 腾空下劈 · 关键帧对比（`20 关节 BYORig64`） |
 | :---: | :---: |
-| ![弓步直刺原始 3D 骨架提取结果](showcase/charts/pose3d_skeleton_thrust.png) | ![腾空下劈原始 3D 骨架提取结果](showcase/charts/pose3d_skeleton_leap_slam.png) |
+| ![弓步直刺双后端关键帧对比](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png) | ![腾空下劈双后端关键帧对比](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png) |
 
-| 弓步直刺姿态遥测曲线（FlowHMR vs. GVHMR） | 腾空下劈姿态遥测曲线（FlowHMR vs. GVHMR） |
+| 弓步直刺 · 双后端遥测（`22 骨 v3`） | 腾空下劈 · 双后端遥测（`22 骨 v3`） |
 | :---: | :---: |
-| ![弓步直刺姿态遥测曲线](showcase/charts/telemetry_thrust_ab.png) | ![腾空下劈姿态遥测曲线](showcase/charts/telemetry_leap_slam_ab.png) |
+| ![弓步直刺双后端遥测曲线](showcase/charts/telemetry_thrust_backends.png) | ![腾空下劈双后端遥测曲线](showcase/charts/telemetry_leap_slam_backends.png) |
 
-### 商用友好 vs. 研究默认（`gem_soma` vs. `flowhmr_wilor`，Colab L4 实测）
+<details>
+<summary>展开内置质量优化与重定向控制</summary>
 
-下表记录 Colab L4 上的历史测试，提取阶段使用 20 关节数据，Gate-4 使用 BYORig64 角色。复现[当前 22 关节样例和历史评分卡](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)所需的输入不同。
+重定向管线内置跨帧率速度自适应零相位去噪（`denoise_mode: "adaptive"`）、可选原生足部接触门控接地（`use_foot_contact_grounding`）、可选 2D 武器轴先验（`extract_weapon_prior.py`）、原机位对齐 `SourceCam` 叠画质检，以及基于 22 骨 `CanonicalMotion v3` 契约的声明式 `anchor_mode` / `clavicle_mode`。完整消融基准、多骨架 Gate-4 矩阵与复现命令见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) 与 [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md)。
 
-漂移（`floor_drift_cm`）按每帧较低一侧的脚踝高度计算，取起止时段中位数之差的绝对值。上文的 1.91 cm 指全程高度极差（`floor_span_cm`）。脚踝速度代理指标取每个帧间隔内较慢一侧脚踝的水平速度，再计算所有间隔的第 95 百分位数，不判断脚是否着地。手部有效率按帧统计，GEM-SOMA 采用手部几何有效性，WiLoR 采用检测置信度 `hand_conf > 0.5`。
-
-| 后端 | 授权层级 | 直刺 漂移 / 脚踝速度 P95 / 加速度 | 直刺 握持锁定 R/L | 腾空下劈 漂移 / 脚踝速度 P95 | 腾空下劈 手部有效率 L/R | 未调参 Gate-4 与权衡 |
-|---|---|---|---|---|---|---|
-| **`gem_soma`**（`somaskel77`） | **`commercial_clean`** *（遵循 NVIDIA Open Model + Meta SAM/DINOv3 条款）* | `1.65 cm` / **`10.44 cm/s (-16.8%)`** / `9.22 m/s²` | **`0.00 / 0.26 cm`** | `7.64 cm` / **`26.33 cm/s (-30.7%)`** | **`100.0% / 100.0%`** | 商业游戏发行（`--backend gem_soma --commercial-only`；未调参直刺胸距 `7.2 cm` 及腾空右腕 `85.3°` / 脚底 `-3.8 cm` 未过 Gate-4 G2，需按条微调） |
-| **`flowhmr_wilor`**（`smplh`） | `research_noncommercial` | **`1.33 cm`** / `12.55 cm/s` / **`4.61 m/s²`** | `0.00 / 0.33 cm` | **`0.13 cm`** / `37.98 cm/s` | `58.1% / 65.6%` | 研究/原型默认：纯 3D 腾空下劈 Gate-4 **PASS**；直刺手腕略超 `4°` |
-
-> **基于实测固化的管线优化（[Issue #36](https://github.com/aigengame/BYOMocap/issues/36) & [Issue #42](https://github.com/aigengame/BYOMocap/issues/42)，[§5](docs/EXTRACTION_BACKENDS.md#5-issue-36-live-22-e2e-optimization-benchmark--promoted-defaults) & [§6](docs/EXTRACTION_BACKENDS.md#6-issue-42--22-bone-topology-testrig54--byorig64-superset-parity--clavicle_mode-22-e2e-benchmark)）**：
-> - **速度自适应零相位去噪（`denoise_mode: "adaptive"`）**：已直接提升为默认去噪模式（`DEFAULT_DENOISE_MODE = "adaptive"` 与 `configs/examples/thrust_leap_slam*.json`）——在 24 fps `flowhmr_wilor` 与 30 fps `gem_soma` 上同时将低速髋部抖动降低 **`23–71%`** 并提升爆发段右手腕峰值速度保留率 **`+7.1 ~ +13.7 pp`**（仍支持显式指定 `"fixed"`）。
-> - **原生足部接触门控接地（`use_foot_contact_grounding: true`）**：已固化至 `gem_soma` 腾空下劈示例配方——真机 Colab L4 导出的 `GEM-X` `foot_contact_prob` 结合 Domain 3 C1 离地高度门控（`[0.05 m, 0.11 m]`），在完整保留 **`+22.0 cm`** 腾空顶点高度的同时将 #42 对齐前测试骨架纯 3D `min_sole_cm` 由 `-4.9 cm`（未通过）提升至 **`+0.2 cm`（Gate-4 PASS）**；全程贴地弓步直刺（`Thrust`）按实测最优继续保持 `plant_both_feet: true`（`+0.2 cm`）。
-> - **独立 2D 武器轴先验、`SourceCam` 叠画质检与声明式 `anchor_mode`**：`extract_weapon_prior.py` 将 `gem_soma` 过顶劈砍仰角由 `39.5°` 恢复至 **`87.2°`**；随仓 `showcase/data/*_gem_soma_canonical_v3.npz` 已内置真机 Colab L4 `cam_*` 参数，传入 `--source-video` 即可开箱支持对齐原视频机位的 `SourceCam` 叠画质检；`ActionRecipe["anchor_mode"]`（`weapon-2hand` 专用，`wrist_r` / `wrist_midpoint` / `chest_arc` / `chest_guard`）支持数据驱动按骨架/动作选配武器锚点（例如在启用 `adaptive` 去噪的 64 骨展示骨架直刺上，`"wrist_midpoint"` 可在零后端特判下将 `gem_soma` 胸距由 `7.1 cm` 提升至 **`23.4 cm`**、左腕弯角由 `58.2°` 降至 **`25.2°`**）。
-> - **22 骨 `CanonicalMotion v3`、`TestRig54 ⊆ BYORig64` 超集对齐与声明式 `clavicle_mode`（[§6 实测基准](docs/EXTRACTION_BACKENDS.md#6-issue-42--22-bone-topology-testrig54--byorig64-superset-parity--clavicle_mode-22-e2e-benchmark)）**：`flowhmr_wilor` 与 Colab L4 真机刷新后的 `gem_soma` 统一强制输出 22 骨人形拓扑（含 `clavicle.L/R`，与 `BYORig` / FBX 对齐），内置 MIT 程序化测试骨架（`TestRig54`，已在 [Issue #63](https://github.com/aigengame/BYOMocap/issues/63) 升级为 45° A-pose 配 ~8.5° 肘后微屈）已按严格子集契约对齐生产级 `BYORig64`（`DEF-weapon_root -> DEF-spine.001`、`MCH-grip.L/R` 滑轨限位、`BYORig64` 肢体 roll 极性、Pure-LBS）。声明式 `ActionRecipe["clavicle_mode"]`（`rig_auto` | `ik_elevate` | `source_2dof`，双求解器共享并自动对 `RigProfile["clavicle_auto_bones"]` 静音与反补偿）实现零后端特判的数据驱动锁骨控制——例如在 Issue #42 §6 基准测试中，无扭转 `"source_2dof"` 使对齐后 `TestRig54` `flowhmr_wilor` 直刺由未通过转为 Gate-4 **PASS**（`22.1°/26.5°`），将 `BYORig64` `flowhmr_wilor` 直刺滑脱由 `0.33 cm` 降至 **`0.00 cm`**、右腕弯角由 `37.2°` 降至 **`31.9°`**，并将 `BYORig64` 纯 3D `gem_soma` 腾空下劈左腕弯角由 `20.9°` 降至 **`8.8°`**；`"ik_elevate"` 则将过顶 `BYORig64` `flowhmr_wilor` 腾空下劈握持误差由 `12.90 cm` 压回 **`1.06 cm`**。
+</details>
 
 ---
 
