@@ -157,7 +157,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | **未调参 Gate-4 与适用场景** | 已被替代的外部基线（未随仓内置） | **研究 / 原型默认**：BYORig64 纯 3D 腾空下劈 Gate-4 **PASS**；直刺手腕略超 `4°` | **商业游戏发行**（`--backend gem_soma --commercial-only`）：未调参直刺胸距 `7.2 cm`、腾空右腕 `85.3°` / 脚底 `-3.8 cm` 未过 Gate-4 G2，建议按条微调配方 |
 
 <details>
-<summary><strong>展开指标口径与数据来源</strong></summary>
+<summary>展开指标口径与数据来源</summary>
 
 - **随仓 22 骨 `CanonicalMotion v3` 样例（`showcase/data/`）**：Domain 2 实算提取指标（`flowhmr_wilor` 24 fps、`gem_soma` 30 fps）及下方两张双后端遥测曲线图。
 - **Colab L4 历史 20 关节测试 + 外部 `BYORig64` 评分卡**：`flowhmr_wilor` / `gem_soma` 未调参 `BYORig64` Gate-4 与握持锁定行，以及下方嵌入的关键帧对比图（直刺图眉显示的是 22 骨锁骨升级前的 20 关节 `4.61 vs 9.22 m/s²`；复现条件见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)）。
@@ -166,11 +166,13 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 </details>
 
-| 重定向关键帧对比（`FlowHMR + WiLoR` vs. `GEM-SOMA`，历史 20 关节 `BYORig64`）— 弓步直刺 | 重定向关键帧对比（`FlowHMR + WiLoR` vs. `GEM-SOMA`，历史 20 关节 `BYORig64`）— 腾空下劈 |
+<br />
+
+| 弓步直刺 · 关键帧对比（`20 关节 BYORig64`） | 腾空下劈 · 关键帧对比（`20 关节 BYORig64`） |
 | :---: | :---: |
 | ![弓步直刺双后端关键帧对比](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png) | ![腾空下劈双后端关键帧对比](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png) |
 
-| 双后端姿态遥测曲线（`FlowHMR + WiLoR` vs. `GEM-SOMA`）— 弓步直刺 | 双后端姿态遥测曲线（`FlowHMR + WiLoR` vs. `GEM-SOMA`）— 腾空下劈 |
+| 弓步直刺 · 双后端遥测（`22 骨 v3`） | 腾空下劈 · 双后端遥测（`22 骨 v3`） |
 | :---: | :---: |
 | ![弓步直刺双后端遥测曲线](showcase/charts/telemetry_thrust_backends.png) | ![腾空下劈双后端遥测曲线](showcase/charts/telemetry_leap_slam_backends.png) |
 

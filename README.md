@@ -157,7 +157,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | **Untuned Gate-4 & Recommended Use** | Superseded baseline (not bundled) | **Research / prototyping default**: pure-3D Leap Slam Gate-4 **PASS** on BYORig64; Thrust misses wrist bound by `4°` | **Commercial shipping** (`--backend gem_soma --commercial-only`): untuned clips fail Gate-4 G2 on Thrust (`min_chest=7.2 cm`) & Leap (`wb_R=85.3°`, `min_sole=-3.8 cm`) and benefit from per-clip tuning |
 
 <details>
-<summary><strong>Expand Metric Definitions &amp; Provenance</strong></summary>
+<summary>Expand Metric Definitions &amp; Provenance</summary>
 
 - **Bundled 22-joint `CanonicalMotion v3` fixtures (`showcase/data/`)**: live Domain 2 extraction metrics (`flowhmr_wilor` 24 fps, `gem_soma` 30 fps) and both telemetry charts below.
 - **Historical Colab L4 20-joint capture + external `BYORig64` scorecards**: untuned `BYORig64` Gate-4 / grip-lock cells for `flowhmr_wilor` and `gem_soma` plus the embedded keyframe sheets below (whose Thrust header displays the pre-22-joint `4.61 vs 9.22 m/s²` RMS; reproduction scope in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)).
@@ -166,11 +166,13 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 </details>
 
-| Retargeted Keyframe Comparison (`FlowHMR + WiLoR` vs. `GEM-SOMA`, historical 20-joint `BYORig64`) — Thrust | Retargeted Keyframe Comparison (`FlowHMR + WiLoR` vs. `GEM-SOMA`, historical 20-joint `BYORig64`) — Leap Slam |
+<br />
+
+| Thrust · Keyframe A/B (`20-joint BYORig64`) | Leap Slam · Keyframe A/B (`20-joint BYORig64`) |
 | :---: | :---: |
 | ![Thrust Keyframe Comparison FlowHMR vs GEM-SOMA](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png) | ![Leap Slam Keyframe Comparison FlowHMR vs GEM-SOMA](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png) |
 
-| Backend Pose Telemetry (`FlowHMR + WiLoR` vs. `GEM-SOMA`) — Thrust | Backend Pose Telemetry (`FlowHMR + WiLoR` vs. `GEM-SOMA`) — Leap Slam |
+| Thrust · Backend Telemetry (`22-bone v3`) | Leap Slam · Backend Telemetry (`22-bone v3`) |
 | :---: | :---: |
 | ![Thrust Backend Telemetry](showcase/charts/telemetry_thrust_backends.png) | ![Leap Slam Backend Telemetry](showcase/charts/telemetry_leap_slam_backends.png) |
 
