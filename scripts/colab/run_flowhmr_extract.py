@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import importlib.util
 import json
 import os
@@ -23,7 +24,14 @@ import subprocess
 import sys
 import tarfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
+
+_SCRIPTS_LOCAL_DIR = Path(__file__).resolve().parents[1] / "local"
+if str(_SCRIPTS_LOCAL_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_LOCAL_DIR))
+
+import contract_schemas as cs  # noqa: E402
 
 SMPLH_JOINT_COUNT = 52
 SMPLH_FULL_POSE_DIM = 156  # 52 joints x 3 axis-angle
@@ -41,6 +49,8 @@ BYTES_PER_MB = 1e6
 HIGH_VRAM_THRESHOLD_MIB = 20000
 SAM_CHUNK_HIGH_VRAM = "32"
 SAM_CHUNK_LOW_VRAM = "16"
+FLOWHMR_SOURCE_HASH_PREFIX_LEN = 12
+SHA256_READ_CHUNK_BYTES = 1024 * 1024
 
 
 def default_work_dir() -> Path:
@@ -164,11 +174,115 @@ def export_smplh_fk(raw_npz: Path, smplh_npz: Path, out_fk_npz: Path) -> dict:
 
 # Upstream HuggingFace (`fafsaf1/flowhmr-0.46B`) checkpoint directory/filename mapping.
 # Isolates upstream's "flowhmr_latest" filename quirk at the model-loader boundary.
-FLOWHMR_CHECKPOINT_CHOICES: tuple[str, ...] = ("base", "rl_smooth", "both")
 FLOWHMR_CHECKPOINT_UPSTREAM_IDS: dict[str, str] = {
     "base": "flowhmr_base",
     "rl_smooth": "flowhmr_latest",
 }
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(SHA256_READ_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def resolve_flowhmr_output_npz(repo: Path, video: Path, upstream_id: str) -> Path:
+    """Resolve the upstream FlowHMR `.npz` from the directory cryptographically bound to `video`.
+
+    Matches upstream `flowhmr.utils.video_cache.video_output_name` (`.source.sha256` marker in
+    `output/<stem>-<sha256[:12]>` or `output/<stem>`). Fails closed if zero or multiple candidate
+    directories match `video`'s SHA-256 (never falls back to unverified bare stem or mtime).
+    """
+    output_root = repo / "output"
+    video_sha = _sha256_file(video)
+    sha_prefix = video_sha[:FLOWHMR_SOURCE_HASH_PREFIX_LEN]
+    expected_marker = video_sha.encode("ascii")
+    candidates = (
+        output_root / f"{video.stem}-{sha_prefix}",
+        output_root / video.stem,
+    )
+    matched_dirs: list[Path] = []
+    for folder in candidates:
+        marker = folder / ".source.sha256"
+        if marker.is_file() and marker.read_bytes().strip() == expected_marker:
+            matched_dirs.append(folder)
+    if not matched_dirs:
+        raise RuntimeError(
+            f"Cannot verify upstream FlowHMR output directory for {video} (sha256={sha_prefix}): "
+            f"no candidate under {output_root} carries a matching .source.sha256 marker."
+        )
+    if len(matched_dirs) > 1:
+        raise RuntimeError(
+            f"Ambiguous upstream FlowHMR output directories matching {video} (sha256={sha_prefix}): "
+            f"{[str(d) for d in matched_dirs]}"
+        )
+    cand_npz = matched_dirs[0] / f"{upstream_id}.npz"
+    if not cand_npz.is_file():
+        raise FileNotFoundError(f"Missing verified FlowHMR output NPZ: {cand_npz}")
+    return cand_npz
+
+
+def pack_flowhmr_archive(out_tar: Path, out_dir: Path, produced_files: Sequence[Path]) -> Path:
+    """Archive ONLY the explicit artifacts produced by the current FlowHMR invocation."""
+    out_tar.parent.mkdir(parents=True, exist_ok=True)
+    out_tar_resolved = out_tar.resolve()
+    out_dir_resolved = out_dir.resolve()
+    with tarfile.open(out_tar, "w") as tf:
+        for p in produced_files:
+            rp = p.resolve()
+            if rp == out_tar_resolved or rp.suffix == ".tar":
+                continue
+            if not rp.is_file():
+                raise FileNotFoundError(f"Missing FlowHMR output to archive: {p}")
+            tf.add(rp, arcname=rp.relative_to(out_dir_resolved).as_posix())
+    return out_tar
+
+
+def export_flowhmr_variants(
+    *,
+    repo: Path,
+    video: Path,
+    tag: str,
+    selected_variants: Sequence[str],
+    smplh_dst: Path,
+    out_dir: Path,
+    out_tar: Path,
+    vram_mb: int,
+    chunk_sz: str,
+    env: dict[str, str],
+) -> tuple[dict, list[Path]]:
+    """Run upstream FlowHMR for `selected_variants`, verify source-bound NPZs, export FK, and pack TAR."""
+    all_meta: dict = {"tag": tag, "vram_mb": vram_mb, "sam_chunk_size": int(chunk_sz), "variants": {}}
+    produced_files: list[Path] = []
+
+    for idx, variant in enumerate(selected_variants):
+        upstream_id = FLOWHMR_CHECKPOINT_UPSTREAM_IDS[variant]
+        tr = time.time()
+        cmd = [
+            sys.executable, "run_v2m_demo_generation.py", str(video),
+            "--ckpt", f"checkpoints/{upstream_id}/{upstream_id}.ckpt",
+            "--static_camera", "--sam_chunk_size", chunk_sz,
+        ]
+        if idx == 0:
+            cmd.append("--overwrite")
+        run(cmd, cwd=repo, env=env)
+
+        cand_npz = resolve_flowhmr_output_npz(repo, video, upstream_id)
+        dst_raw = out_dir / f"{tag}_flowhmr_{variant}_static.npz"
+        dst_fk = out_dir / f"{tag}_flowhmr_{variant}_static_fk.npz"
+        shutil.copy2(cand_npz, dst_raw)
+        m = export_smplh_fk(dst_raw, smplh_dst, dst_fk)
+        m["elapsed_s"] = round(time.time() - tr, 2)
+        all_meta["variants"][f"{variant}_static"] = m
+        produced_files.extend((dst_raw, dst_fk))
+
+    meta_path = out_dir / f"{tag}_flowhmr_meta.json"
+    meta_path.write_text(json.dumps(all_meta, indent=2) + "\n", encoding="utf-8")
+    produced_files.append(meta_path)
+    pack_flowhmr_archive(out_tar, out_dir, produced_files)
+    return all_meta, produced_files
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -181,12 +295,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--tag", default="clip")
     ap.add_argument(
         "--checkpoint",
-        choices=FLOWHMR_CHECKPOINT_CHOICES,
-        default="base",
+        choices=cs.VALID_FLOWHMR_CHECKPOINTS,
+        default=cs.DEFAULT_FLOWHMR_CHECKPOINT,
         help=(
             "FlowHMR checkpoint variant: 'base' (full dynamic range, default), "
-            "'rl_smooth' (PHC+ RL physics-smoothed, -26%% jitter), or "
-            "'both' (run base + rl_smooth reusing cached SAM features, ~+1.3s)"
+            "'rl_smooth' (GRPO post-trained with PHC+ physical reward, lower jitter), or "
+            "'both' (run base + rl_smooth reusing cached SAM features)"
         ),
     )
     ap.add_argument("--work-dir", default=str(d_work), help="Working directory for FlowHMR checkout and markers (defaults to /content on Colab, ./work_flowhmr locally)")
@@ -260,7 +374,7 @@ def main(argv: list[str] | None = None) -> None:
     if env.get("MPLBACKEND", "").startswith("module://"):
         env["MPLBACKEND"] = "Agg"
 
-    selected_variants = ("base", "rl_smooth") if args.checkpoint == "both" else (args.checkpoint,)
+    selected_variants = cs.resolve_flowhmr_selected_variants(args.checkpoint)
     try:
         if not repo.exists():
             run(["git", "clone", "--depth", "1", "https://github.com/flowhmr/flowhmr.git", str(repo)])
@@ -368,38 +482,18 @@ def main(argv: list[str] | None = None) -> None:
     ).splitlines()[0].strip())
     chunk_sz = SAM_CHUNK_HIGH_VRAM if vram_mb >= HIGH_VRAM_THRESHOLD_MIB else SAM_CHUNK_LOW_VRAM
 
-    all_meta: dict = {"tag": args.tag, "vram_mb": vram_mb, "sam_chunk_size": int(chunk_sz), "variants": {}}
-    out_raw_dir = repo / "output" / video.stem
-
-    for idx, variant in enumerate(selected_variants):
-        upstream_id = FLOWHMR_CHECKPOINT_UPSTREAM_IDS[variant]
-        tr = time.time()
-        cmd = [
-            sys.executable, "run_v2m_demo_generation.py", str(video),
-            "--ckpt", f"checkpoints/{upstream_id}/{upstream_id}.ckpt",
-            "--static_camera", "--sam_chunk_size", chunk_sz,
-        ]
-        if idx == 0:
-            cmd.append("--overwrite")
-        run(cmd, cwd=repo, env=env)
-
-        cand_npz = out_raw_dir / f"{upstream_id}.npz"
-        assert cand_npz.exists(), f"Missing {cand_npz}"
-        dst_raw = out_dir / f"{args.tag}_flowhmr_{variant}_static.npz"
-        dst_fk = out_dir / f"{args.tag}_flowhmr_{variant}_static_fk.npz"
-        shutil.copy2(cand_npz, dst_raw)
-        m = export_smplh_fk(dst_raw, smplh_dst, dst_fk)
-        m["elapsed_s"] = round(time.time() - tr, 2)
-        all_meta["variants"][f"{variant}_static"] = m
-
-    (out_dir / f"{args.tag}_flowhmr_meta.json").write_text(json.dumps(all_meta, indent=2) + "\n")
-
-    out_tar.parent.mkdir(parents=True, exist_ok=True)
-    out_tar_resolved = out_tar.resolve()
-    with tarfile.open(out_tar, "w") as tf:
-        for p in sorted(out_dir.rglob("*")):
-            if p.is_file() and p.resolve() != out_tar_resolved and p.suffix != ".tar":
-                tf.add(p, arcname=str(p.relative_to(out_dir)))
+    export_flowhmr_variants(
+        repo=repo,
+        video=video,
+        tag=args.tag,
+        selected_variants=selected_variants,
+        smplh_dst=smplh_dst,
+        out_dir=out_dir,
+        out_tar=out_tar,
+        vram_mb=vram_mb,
+        chunk_sz=chunk_sz,
+        env=env,
+    )
     print(f"[ARCHIVE] Packed {out_tar} ({out_tar.stat().st_size / BYTES_PER_MB:.2f} MB)", flush=True)
     print(f"FLOWHMR_EXTRACT_DONE=OK in {time.time() - t0:.1f}s", flush=True)
 

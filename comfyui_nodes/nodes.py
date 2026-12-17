@@ -14,6 +14,7 @@ import ntpath
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from .common import (
@@ -26,6 +27,12 @@ from .common import (
     resolve_repo_path,
     run_cli,
 )
+
+_SCRIPTS_LOCAL_DIR = str(REPO_ROOT / "scripts" / "local")
+if _SCRIPTS_LOCAL_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_LOCAL_DIR)
+
+import contract_schemas as cs  # noqa: E402
 
 UINT8_MAX_I = 255
 FFMPEG_STDERR_TAIL_CHARS = 1000
@@ -274,7 +281,7 @@ class BYOMocapFlowHMR:
             "required": {
                 "video_path": ("STRING", {"default": ""}),
                 "tag": ("STRING", {"default": "clip"}),
-                "checkpoint": (["base", "rl_smooth", "both"], {"default": "base"}),
+                "checkpoint": (list(cs.VALID_FLOWHMR_CHECKPOINTS), {"default": cs.DEFAULT_FLOWHMR_CHECKPOINT}),
                 "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/flowhmr"}),
             },
             "optional": {
@@ -305,8 +312,7 @@ class BYOMocapFlowHMR:
         python_exe: str = "",
         free_comfy_vram: bool = True,
     ):
-        if checkpoint not in ("base", "rl_smooth", "both"):
-            raise ValueError(f"BYOMocapFlowHMR checkpoint must be one of ('base', 'rl_smooth', 'both'), got {checkpoint!r}")
+        primary_variant = cs.resolve_flowhmr_primary_variant(checkpoint)
         if free_comfy_vram:
             release_comfy_vram()
 
@@ -338,9 +344,8 @@ class BYOMocapFlowHMR:
 
         run_cli(cmd, label="BYOMocapFlowHMR")
 
-        base_fk = (od / f"{tag}_flowhmr_base_static_fk.npz").resolve()
+        primary_fk = (od / f"{tag}_flowhmr_{primary_variant}_static_fk.npz").resolve()
         rl_smooth_fk = (od / f"{tag}_flowhmr_rl_smooth_static_fk.npz").resolve()
-        primary_fk = rl_smooth_fk if checkpoint == "rl_smooth" else base_fk
         meta_path = (od / f"{tag}_flowhmr_meta.json").resolve()
         meta_text = meta_path.read_text(encoding="utf-8") if meta_path.exists() else "{}"
         return (

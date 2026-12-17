@@ -1317,3 +1317,238 @@ def test_canonical_motion_rejects_bad_fps_and_reordered_canonical22(tmp_path: Pa
     loaded_custom = mc.load_canonical_motion(custom_p)
     assert loaded_custom.joint_names[1] == "spine.002"
 
+
+def test_flowhmr_source_bound_output_resolution_and_archive_isolation(tmp_path: Path) -> None:
+    """PR #78 S1/S2/S3: bind FlowHMR exports cryptographically to input video SHA-256 and archive only current-run files."""
+    import hashlib
+    import tarfile
+    from unittest import mock
+
+    import contract_schemas as cs
+
+    # S3: SSOT checkpoint helpers validate and map all modes consistently
+    assert cs.resolve_flowhmr_selected_variants("base") == ("base",)
+    assert cs.resolve_flowhmr_selected_variants("rl_smooth") == ("rl_smooth",)
+    assert cs.resolve_flowhmr_selected_variants("both") == ("base", "rl_smooth")
+    assert cs.resolve_flowhmr_primary_variant("base") == "base"
+    assert cs.resolve_flowhmr_primary_variant("rl_smooth") == "rl_smooth"
+    assert cs.resolve_flowhmr_primary_variant("both") == "base"
+    with pytest.raises(ValueError):
+        cs.resolve_flowhmr_primary_variant("latest")
+
+    rf_spec = importlib.util.spec_from_file_location(
+        "run_flowhmr_extract_s1_s2_mod",
+        REPO_ROOT / "scripts" / "colab" / "run_flowhmr_extract.py",
+    )
+    assert rf_spec and rf_spec.loader
+    rf = importlib.util.module_from_spec(rf_spec)
+    rf_spec.loader.exec_module(rf)
+
+    # Minimal synthetic 52-joint SMPL-H body model for real NumPy export_smplh_fk execution
+    smplh_npz = tmp_path / "smplh_neutral.npz"
+    v_count = 52
+    j_count = 52
+    parents = np.array([-1] + [0] * (j_count - 1), dtype=np.int64)
+    np.savez(
+        smplh_npz,
+        v_template=np.zeros((v_count, 3), dtype=np.float32),
+        shapedirs=np.zeros((v_count, 3, 10), dtype=np.float32),
+        J_regressor=np.eye(j_count, v_count, dtype=np.float32),
+        kintree_table=np.vstack([parents, np.arange(j_count, dtype=np.int64)]),
+    )
+
+    # Exact upstream flowhmr.utils.video_cache.video_output_name directory allocator semantics
+    def upstream_video_output_name(video: Path, output_root: Path) -> str:
+        stem = video.stem
+        key = hashlib.sha256(video.read_bytes()).hexdigest()
+
+        def matches(folder: Path) -> bool:
+            marker = folder / ".source.sha256"
+            return marker.is_file() and marker.read_bytes().strip() == key.encode("ascii")
+
+        alternate = f"{stem}-{key[:12]}"
+        if matches(output_root / alternate):
+            return alternate
+        for name in (stem, alternate):
+            folder = output_root / name
+            try:
+                folder.mkdir(parents=True)
+            except FileExistsError:
+                if not matches(folder):
+                    continue
+            else:
+                (folder / ".source.sha256").write_text(key + "\n", encoding="ascii")
+            return name
+        raise FileExistsError(f"Cannot allocate output dir for {video}")
+
+    # Two distinct videos sharing the exact same stem `clip.mp4`
+    vid_a = tmp_path / "A" / "clip.mp4"
+    vid_b = tmp_path / "B" / "clip.mp4"
+    vid_a.parent.mkdir(parents=True)
+    vid_b.parent.mkdir(parents=True)
+    src_thrust = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
+    src_leap = REPO_ROOT / "showcase" / "videos" / "input_leap_slam_1080p.mp4"
+    if src_thrust.is_file() and src_leap.is_file():
+        shutil.copy2(src_thrust, vid_a)
+        shutil.copy2(src_leap, vid_b)
+    else:
+        vid_a.write_bytes(b"video-A-payload")
+        vid_b.write_bytes(b"video-B-payload")
+
+    markers_by_video = {vid_a.resolve(): 1.0, vid_b.resolve(): 2.0}
+
+    def _make_fake_upstream_run(repo_dir: Path):
+        def _fake_run(cmd: list[str], *, cwd: Path | None = None, env: dict | None = None, check: bool = True) -> None:
+            video_p = Path(cmd[2]).resolve()
+            ckpt_arg = cmd[cmd.index("--ckpt") + 1]
+            upstream_id = Path(ckpt_arg).stem
+            out_name = upstream_video_output_name(video_p, repo_dir / "output")
+            marker_val = markers_by_video[video_p]
+            raw_out = repo_dir / "output" / out_name / f"{upstream_id}.npz"
+            np.savez(
+                raw_out,
+                poses=np.zeros((10, 52, 3), dtype=np.float32),
+                trans=np.full((10, 3), marker_val, dtype=np.float32),
+                betas=np.zeros((10,), dtype=np.float32),
+                mocap_framerate=np.asarray(30.0, dtype=np.float32),
+            )
+
+        return _fake_run
+
+    # S1 Sequence 1: A (--tag a --checkpoint both) then B (--tag b --checkpoint rl_smooth) in shared work-dir
+    repo1 = tmp_path / "work1" / "FlowHMR"
+    repo1.mkdir(parents=True)
+    out_dir1 = tmp_path / "exports1"
+    out_dir1.mkdir(parents=True)
+    with mock.patch.object(rf, "run", side_effect=_make_fake_upstream_run(repo1)):
+        rf.export_flowhmr_variants(
+            repo=repo1,
+            video=vid_a,
+            tag="a",
+            selected_variants=cs.resolve_flowhmr_selected_variants("both"),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir1,
+            out_tar=tmp_path / "tar_a_both.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+        rf.export_flowhmr_variants(
+            repo=repo1,
+            video=vid_b,
+            tag="b",
+            selected_variants=cs.resolve_flowhmr_selected_variants("rl_smooth"),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir1,
+            out_tar=tmp_path / "tar_b_rl.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+    b_raw = np.load(out_dir1 / "b_flowhmr_rl_smooth_static.npz")
+    b_fk = np.load(out_dir1 / "b_flowhmr_rl_smooth_static_fk.npz")
+    assert np.allclose(b_raw["trans"], 2.0)
+    assert np.allclose(b_fk["trans"], 2.0)
+    assert np.allclose(b_fk["joints_3d"][:, 0, :], 2.0)
+
+    # S1 Sequence 2: fresh work-dir, A (--checkpoint base only) then B (--checkpoint rl_smooth)
+    repo2 = tmp_path / "work2" / "FlowHMR"
+    repo2.mkdir(parents=True)
+    out_dir2 = tmp_path / "exports2"
+    out_dir2.mkdir(parents=True)
+    with mock.patch.object(rf, "run", side_effect=_make_fake_upstream_run(repo2)):
+        rf.export_flowhmr_variants(
+            repo=repo2,
+            video=vid_a,
+            tag="a",
+            selected_variants=cs.resolve_flowhmr_selected_variants("base"),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir2,
+            out_tar=tmp_path / "tar2_a_base.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+        rf.export_flowhmr_variants(
+            repo=repo2,
+            video=vid_b,
+            tag="b",
+            selected_variants=cs.resolve_flowhmr_selected_variants("rl_smooth"),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir2,
+            out_tar=tmp_path / "tar2_b_rl.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+    assert np.allclose(np.load(out_dir2 / "b_flowhmr_rl_smooth_static.npz")["trans"], 2.0)
+    assert np.allclose(np.load(out_dir2 / "b_flowhmr_rl_smooth_static_fk.npz")["trans"], 2.0)
+
+    # S1 fail-closed: unmarked bare stem output directory is rejected (never silently reused)
+    repo3 = tmp_path / "work3" / "FlowHMR"
+    bare = repo3 / "output" / "clip"
+    bare.mkdir(parents=True)
+    (bare / "flowhmr_latest.npz").write_bytes(b"stale")
+    with pytest.raises(RuntimeError, match=r"\.source\.sha256"):
+        rf.resolve_flowhmr_output_npz(repo3, vid_b, "flowhmr_latest")
+
+    # S2: TAR contains ONLY current-run artifacts (same tag successive runs AND different tags in shared out_dir)
+    shared_out = tmp_path / "shared_exports"
+    shared_out.mkdir(parents=True)
+    tar_1 = tmp_path / "s2_a_both.tar"
+    tar_2 = tmp_path / "s2_a_rl.tar"
+    tar_3 = tmp_path / "s2_b_base.tar"
+    with mock.patch.object(rf, "run", side_effect=_make_fake_upstream_run(repo1)):
+        rf.export_flowhmr_variants(
+            repo=repo1,
+            video=vid_a,
+            tag="a",
+            selected_variants=cs.resolve_flowhmr_selected_variants("both"),
+            smplh_dst=smplh_npz,
+            out_dir=shared_out,
+            out_tar=tar_1,
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+        rf.export_flowhmr_variants(
+            repo=repo1,
+            video=vid_a,
+            tag="a",
+            selected_variants=cs.resolve_flowhmr_selected_variants("rl_smooth"),
+            smplh_dst=smplh_npz,
+            out_dir=shared_out,
+            out_tar=tar_2,
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+        rf.export_flowhmr_variants(
+            repo=repo1,
+            video=vid_b,
+            tag="b",
+            selected_variants=cs.resolve_flowhmr_selected_variants("base"),
+            smplh_dst=smplh_npz,
+            out_dir=shared_out,
+            out_tar=tar_3,
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+    with tarfile.open(tar_2, "r") as tf2:
+        assert sorted(tf2.getnames()) == [
+            "a_flowhmr_meta.json",
+            "a_flowhmr_rl_smooth_static.npz",
+            "a_flowhmr_rl_smooth_static_fk.npz",
+        ]
+    # Earlier base files remain untouched on disk even though excluded from tar_2
+    assert (shared_out / "a_flowhmr_base_static.npz").is_file()
+    assert (shared_out / "a_flowhmr_base_static_fk.npz").is_file()
+    with tarfile.open(tar_3, "r") as tf3:
+        assert sorted(tf3.getnames()) == [
+            "b_flowhmr_base_static.npz",
+            "b_flowhmr_base_static_fk.npz",
+            "b_flowhmr_meta.json",
+        ]
+
+

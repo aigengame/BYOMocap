@@ -126,7 +126,7 @@ class FlowHMRWiLoRBackend:
     def _artifact_paths(self, req: ExtractionRequest) -> dict[str, Path]:
         od = req.out_dir.resolve()
         opts = cs.FlowHMRWiLoROptions.from_dict(req.extra_options)
-        body_variant = "rl_smooth" if opts.checkpoint == "rl_smooth" else "base"
+        body_variant = cs.resolve_flowhmr_primary_variant(opts.checkpoint)
         return {
             "flowhmr_dir": od / "flowhmr",
             "body_fk_npz": od / "flowhmr" / f"{req.tag}_flowhmr_{body_variant}_static_fk.npz",

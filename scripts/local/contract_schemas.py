@@ -940,6 +940,26 @@ VALID_FLOWHMR_CHECKPOINTS: tuple[str, ...] = ("base", "rl_smooth", "both")
 DEFAULT_FLOWHMR_CHECKPOINT = "base"
 
 
+def resolve_flowhmr_selected_variants(checkpoint: str) -> tuple[str, ...]:
+    """Validate `checkpoint` against `VALID_FLOWHMR_CHECKPOINTS` and return ordered variants to run."""
+    ckpt = _require_nonempty_str(checkpoint, "flowhmr.checkpoint").lower()
+    if ckpt not in VALID_FLOWHMR_CHECKPOINTS:
+        raise ValueError(
+            f"FlowHMR checkpoint must be one of {list(VALID_FLOWHMR_CHECKPOINTS)}, got {checkpoint!r}"
+        )
+    return ("base", "rl_smooth") if ckpt == "both" else (ckpt,)
+
+
+def resolve_flowhmr_primary_variant(checkpoint: str) -> str:
+    """Validate `checkpoint` and return the primary body variant routed to downstream stages."""
+    ckpt = _require_nonempty_str(checkpoint, "flowhmr.checkpoint").lower()
+    if ckpt not in VALID_FLOWHMR_CHECKPOINTS:
+        raise ValueError(
+            f"FlowHMR checkpoint must be one of {list(VALID_FLOWHMR_CHECKPOINTS)}, got {checkpoint!r}"
+        )
+    return "rl_smooth" if ckpt == "rl_smooth" else "base"
+
+
 @dataclass(frozen=True, slots=True)
 class FlowHMRWiLoROptions:
     """Typed `extraction.backends.flowhmr_wilor` options (fail-closed on unknown keys)."""
