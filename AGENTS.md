@@ -8,7 +8,7 @@ Issues and PRDs live in GitHub Issues (`aigengame/BYOMocap`) managed via `gh`. S
 
 ### Triage labels
 
-Uses the five canonical triage roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+Uses the five live canonical triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 

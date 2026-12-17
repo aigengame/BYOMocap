@@ -23,6 +23,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import contract_schemas as cs  # noqa: E402
 import motion_contract as mc  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -126,6 +127,21 @@ def compute_recovery_metrics_from_motion(
     }
 
 
+def _parse_quality_gate_scorecard(sc: Any, *, source: Path) -> dict[str, Any]:
+    verdict = cs.validate_quality_gate_scorecard(sc, source=source)
+    bio = sc["biomechanics"]
+    wlock = sc["weapon_lock"]
+    return {
+        **verdict,
+        "max_ge_R_cm": wlock.get("max_ge_R_cm"),
+        "max_ge_L_cm": wlock.get("max_ge_L_cm"),
+        "max_wb_R_deg": bio.get("max_wb_R_deg"),
+        "max_wb_L_deg": bio.get("max_wb_L_deg"),
+        "min_sole_cm": bio.get("min_sole_cm"),
+        "min_chest_cm": bio.get("min_chest_cm"),
+    }
+
+
 def compute_recovery_metrics(
     npz_path: str | Path,
     *,
@@ -149,19 +165,11 @@ def compute_recovery_metrics(
         sp = Path(scorecard_path)
         if not sp.is_file():
             raise FileNotFoundError(f"Comparison Motion Quality Gate scorecard JSON not found: {sp}")
-        sc = json.loads(sp.read_text(encoding="utf-8"))
-        row["quality_gate"] = {
-            "overall_pass": bool(sc.get("overall_pass")),
-            "gameplay_pass": bool((sc.get("gameplay_contract") or {}).get("pass")),
-            "biomechanics_pass": bool((sc.get("biomechanics") or {}).get("pass")),
-            "weapon_lock_pass": bool((sc.get("weapon_lock") or {}).get("pass")),
-            "max_ge_R_cm": (sc.get("weapon_lock") or {}).get("max_ge_R_cm"),
-            "max_ge_L_cm": (sc.get("weapon_lock") or {}).get("max_ge_L_cm"),
-            "max_wb_R_deg": (sc.get("biomechanics") or {}).get("max_wb_R_deg"),
-            "max_wb_L_deg": (sc.get("biomechanics") or {}).get("max_wb_L_deg"),
-            "min_sole_cm": (sc.get("biomechanics") or {}).get("min_sole_cm"),
-            "min_chest_cm": (sc.get("biomechanics") or {}).get("min_chest_cm"),
-        }
+        try:
+            sc = json.loads(sp.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Malformed Motion Quality Gate scorecard JSON ({sp}): {exc}") from exc
+        row["quality_gate"] = _parse_quality_gate_scorecard(sc, source=sp)
     return row
 
 
@@ -268,9 +276,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     rows = []
-    for spec in args.entry:
-        label, npz_p, meta_p, sc_p = _parse_entry(spec)
-        rows.append(compute_recovery_metrics(npz_p, label=label, meta_path=meta_p, scorecard_path=sc_p))
+    try:
+        for spec in args.entry:
+            label, npz_p, meta_p, sc_p = _parse_entry(spec)
+            rows.append(compute_recovery_metrics(npz_p, label=label, meta_path=meta_p, scorecard_path=sc_p))
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr, flush=True)
+        return 1
 
     md = format_markdown_table(rows, clip_name=args.clip_name)
     print(md, flush=True)

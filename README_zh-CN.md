@@ -39,7 +39,7 @@
 
 | 视觉工程设计特征 | 下游 3D 视觉与重定向收益 |
 |---|---|
-| **35° 固定斜前机位 + 斜向地面透视网格** | 锁定静态机位几何与地平面参照 → `FlowHMR (--static_camera)` 地面漂移直降 **80%–97%** |
+| **35° 固定斜前机位 + 斜向地面透视网格** | 锁定静态机位几何与地平面参照 → `FlowHMR (--static_camera)` 直刺脚踝高度极差直降 **80%**（`9.72 → 1.91 cm`）、腾空下劈落地漂移直降 **97%**（`4.39 → 0.13 cm`） |
 | **墨黑紧身衣 + 10 处青色关节环 + 银色骨盆带** | 避免宽松衣物遮挡，精准锚定肩/肘/腕/膝/踝与骨盆旋转爆发幅度 |
 | **高辨识裸手（无手套、无袖口遮挡）** | 配合 1080p SPAN + 3D 腕点 ROI → `WiLoR-mini` 召回率最高达 **100%** 并稳定判别掌心正反握 |
 | **双端橙标刚性长棍** | 抑制 AI 视频中的武器弯曲/融化 → 支撑双阶段耦合 IK 实现 **`< 4 mm`** 双手持械锁定 |
@@ -145,10 +145,10 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 |---|---|---|---|
 | **授权层级** | `research_noncommercial` | `research_noncommercial` | `commercial_clean` *（声明层级；商业使用须遵循 NVIDIA Open Model、Apache-2.0 及 Meta SAM/DINOv3 条款）* |
 | **直刺 Thrust** — 地面高度漂移（`floor_drift_cm`）/ 全程极差（`floor_span_cm`） | `—` / `9.72 cm` | **`1.33 cm`** / **`1.91 cm`** | `1.65 cm` / `4.30 cm` |
-| **直刺 Thrust** — 慢侧脚踝速度代理 P95（FPS 归一化） | `~25.0 cm/s` *（24 fps 下 1.04 cm/f）* | `12.55 cm/s` | **`10.44 cm/s`** *（较 FlowHMR -16.8%）* |
+| **直刺 Thrust** — 慢侧脚踝速度代理 P95（FPS 归一化） | `~25.0 cm/s` *（由 24 fps 下 1.04 cm/f 换算；历史口径未证实与现行代理一致）* | `12.55 cm/s` | **`10.44 cm/s`** *（较 FlowHMR -16.8%）* |
 | **直刺 Thrust** — 22 骨全身加速度 RMS（去噪前） | `—` *（历史 9.44 mm/f²）* | **`4.45 m/s²`** *（7.73 mm/f²）* | `9.01 m/s²` *（10.01 mm/f²）* |
 | **直刺 Thrust** — 手部有效率（L / R） | `—` *（WiLoR，未在 v3 复测）* | `97.3% / 100.0%` *（conf > 0.5）* | `100.0% / 100.0%` *（几何）* |
-| **直刺 Thrust** — 武器握持锁定误差（R / L，历史 BYORig64） | `0.00 / 0.83 cm` | `0.00 / 0.33 cm` | **`0.00 / 0.26 cm`** |
+| **直刺 Thrust** — 武器握持锁定误差（R / L） | `0.00 / 0.83 cm` *（初版 `14c70f1`）* | `0.00 / 0.33 cm` *（历史 BYORig64）* | **`0.00 / 0.26 cm`** *（历史 BYORig64）* |
 | **腾空下劈 Leap Slam** — 落地地面漂移（`floor_drift_cm`） | `4.39 cm` | **`0.13 cm`** | `7.64 cm` |
 | **腾空下劈 Leap Slam** — 慢侧脚踝速度代理 P95（FPS 归一化） | `—` | `37.98 cm/s` | **`26.33 cm/s`** *（较 FlowHMR -30.7%）* |
 | **腾空下劈 Leap Slam** — 22 骨全身加速度 RMS（去噪前） | `—` *（历史 9.06 mm/f²）* | **`5.73 m/s²`** *（9.96 mm/f²）* | `10.14 m/s²` *（11.27 mm/f²）* |
@@ -160,14 +160,14 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 - **随仓 22 骨 `CanonicalMotion v3` 样例（`showcase/data/`）**：动作恢复域实算提取指标（`flowhmr_wilor` 24 fps、`gem_soma` 30 fps）及下方两张双后端遥测曲线图。
 - **Colab L4 历史 20 关节测试 + 外部 `BYORig64` 评分卡**：`flowhmr_wilor` / `gem_soma` 未调参 `BYORig64` 动作质量评估门禁与握持锁定行，以及下方嵌入的关键帧对比图（直刺图眉显示的是 22 骨锁骨升级前的 20 关节 `4.61 vs 9.22 m/s²`；复现条件见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)）。
-- **初版 `GVHMR (-s)` 基线（`showcase/data/benchmark_summary.json`）**：历史 SMPL-22 对照记录（`9.72 cm` 极差、`4.39 cm` 漂移、`9.44 / 9.06 mm/f²`、`24 fps` 下 `1.04 cm/f`，以及初版 `0.00 / 0.83 cm` 握持锁定误差，对应同批 FlowHMR 初版 `0.00 / 0.39 cm`）。
+- **初版 `GVHMR (-s)` 基线**：`showcase/data/benchmark_summary.json` 记录了历史 SMPL-22 高度极差/漂移与全身加速度指标（直刺 `9.72 cm` 极差、腾空下劈 `4.39 cm` 落地漂移、`9.44 / 9.06 mm/f²` 抖动）。历史 `24 fps` 下 `1.04 cm/f`（约 `25.0 cm/s`，初版标注为“Planted Foot Skating (P95)”，未证实与现行无着地分类的慢侧脚踝水平速度代理同口径）与初版握持锁定误差（`0.00 / 0.83 cm`，对应同批 FlowHMR 初版 `0.00 / 0.39 cm`）引自初版 README 表格（`14c70f1`），与后期的外部 `BYORig64` 对照相互独立。
 - **指标定义**：`floor_drift_cm` 取每帧较低一侧脚踝高度起止中位数之差的绝对值（`floor_span_cm` 为全程极差）；慢侧脚踝速度代理取各帧间隔内较慢一侧脚踝水平速度的第 95 百分位数，不判断脚是否着地；手部有效率按帧统计，`gem_soma` 采用二值几何有效性（几何），`WiLoR-mini` 采用检测置信度（`conf > 0.5`）。
 
 </details>
 
 <br />
 
-| 弓步直刺 · 关键帧对比（`20 关节 BYORig64`） | 腾空下劈 · 关键帧对比（`20 关节 BYORig64`） |
+| 弓步直刺 · 关键帧对比（`历史 BYORig64 重定向 · 20 关节输入`） | 腾空下劈 · 关键帧对比（`历史 BYORig64 重定向 · 20 关节输入`） |
 | :---: | :---: |
 | ![弓步直刺双后端关键帧对比](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png) | ![腾空下劈双后端关键帧对比](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png) |
 
@@ -191,7 +191,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | 维度 | 传统真人动捕方案 | 常规单目视频转 FK 流程 | **BYOMocap 架构方案** |
 |---|---|---|---|
 | **素材来源与编排** | 需要真人演员、机位与拍摄场地 | 依赖已有实拍视频素材 | **双模式 ComfyUI E2E 与模块化 CLI**：虚拟动捕演员 **Jet**（`v2`）+ 可插拔 `0.5×` 慢放 AI 视频（默认开源 33B `MiniMax-H3`，可换 `Wan` 等）+ 流式 1080p SPAN 超分 |
-| **3D HMR（动作恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：声明为 `commercial_clean` 的 **`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复；实测样本上逐帧间隔慢侧脚踝 P95 水平速度代理较 `FlowHMR` 降 `17%–31%`，几何有效手部 `100%`）或研究默认 **`FlowHMR (base_static)`**（地面漂移较 `GVHMR` 降 `80%`、可选 `--also-latest` 约 `+1.3 s` 抖动再降 `26%`） |
+| **3D HMR（动作恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：声明为 `commercial_clean` 的 **`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复；实测样本上逐帧间隔慢侧脚踝 P95 水平速度代理较 `FlowHMR` 降 `17%–31%`，几何有效手部 `100%`）或研究默认 **`FlowHMR (base_static)`**（较 `GVHMR` 直刺高度极差降 `80%`、腾空下劈落地漂移降 `97%`，可选 `--also-latest` 约 `+1.3 s` 抖动再降 `26%`） |
 | **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **双路径手部恢复**：`GEM-SOMA` 原生 `SOMA-77` 全身含手（实测样本二值几何校验 `100%` 有效、零 MANO），或 `FlowHMR` 配合 **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`**（以检测置信度 `hand_conf > 0.5` 计有效率，并经世界水平朝向圆均值对齐融合） |
 | **重定向与质检** | 依赖动画师在 DCC 软件中逐帧手动清理（Mocap Cleanup） | 直接 FK 拷贝易出现滑步、穿模或双手脱械 | **双阶段手械耦合 IK**（解析 2-Bone 臂/腿 + 武器轨迹锁定）+ **自动化动作质量评估门禁**（生物力学与玩法契约） |
 | **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **不限算力平台（compute-agnostic）、低门槛**：`16 GB+` CUDA / Colab GPU（`SPAN + FlowHMR + WiLoR` 约 `2 分钟 L4 / 3.5 分钟 T4`；`GEM-SOMA` 在 23 GB L4 实测约 `2.3 分钟`）+ 跨平台 headless Blender → 网格/动画解耦 glTF 2.0 |

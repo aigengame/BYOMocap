@@ -1963,7 +1963,7 @@ _SINGLE_QUALITY_GATE_CONTRACT_INDICATOR_KEYS: frozenset[str] = frozenset(
 
 
 def default_quality_gate_contract_for_arm_mode(arm_mode: str, *, carry_hand: str = DEFAULT_CARRY_HAND) -> str | dict[str, Any]:
-    """Return the physical contact-topology Motion Quality Gate baseline contract for an `arm_mode`."""
+    """Return the baseline Motion Quality Gate preset name (`str`) or override dict (`dict`) for an `arm_mode`."""
     mode = str(arm_mode).strip()
     if mode in ("fk", "ik-hand"):
         return "unarmed"
@@ -2020,6 +2020,83 @@ def load_quality_gate_contracts_json(path: str | Path) -> dict[str, QualityGateC
         raise FileNotFoundError(f"QualityGateContract JSON not found: {p}")
     raw = json.loads(p.read_text(encoding="utf-8"))
     return parse_quality_gate_contracts_mapping(raw, source=str(p), default_single_name=p.stem)
+
+
+QUALITY_GATE_SCORECARD_PILLAR_KEYS: tuple[str, ...] = (
+    "gameplay_contract",
+    "biomechanics",
+    "weapon_lock",
+)
+
+
+def validate_quality_gate_scorecard(
+    raw: Any,
+    *,
+    source: str | Path = "",
+) -> dict[str, bool]:
+    """Validate a Motion Quality Gate scorecard JSON payload fail-closed.
+
+    Enforces:
+      - Top-level JSON object (``Mapping``).
+      - Strict JSON booleans (``isinstance(v, bool)``) for ``overall_pass`` and
+        ``pass`` inside ``gameplay_contract``, ``biomechanics``, and ``weapon_lock``.
+      - Canonical conjunction invariant:
+        ``overall_pass == (gameplay_contract.pass and biomechanics.pass and weapon_lock.pass)``.
+    """
+    ctx = f" ({source})" if str(source) else ""
+    if not isinstance(raw, Mapping):
+        raise ValueError(
+            f"Malformed Motion Quality Gate scorecard{ctx}: expected top-level JSON object, "
+            f"got {type(raw).__name__}."
+        )
+    if "overall_pass" not in raw:
+        raise ValueError(
+            f"Malformed Motion Quality Gate scorecard{ctx}: missing required boolean field 'overall_pass'."
+        )
+    overall_pass = raw["overall_pass"]
+    if not isinstance(overall_pass, bool):
+        raise ValueError(
+            f"Malformed Motion Quality Gate scorecard{ctx}: field 'overall_pass' must be a JSON boolean, "
+            f"got {type(overall_pass).__name__} ({overall_pass!r})."
+        )
+
+    pillar_pass: dict[str, bool] = {}
+    for section in QUALITY_GATE_SCORECARD_PILLAR_KEYS:
+        sec_obj = raw.get(section)
+        if not isinstance(sec_obj, Mapping):
+            raise ValueError(
+                f"Malformed Motion Quality Gate scorecard{ctx}: missing or non-object section '{section}'."
+            )
+        if "pass" not in sec_obj:
+            raise ValueError(
+                f"Malformed Motion Quality Gate scorecard{ctx}: missing required boolean field '{section}.pass'."
+            )
+        sec_val = sec_obj["pass"]
+        if not isinstance(sec_val, bool):
+            raise ValueError(
+                f"Malformed Motion Quality Gate scorecard{ctx}: field '{section}.pass' must be a JSON boolean, "
+                f"got {type(sec_val).__name__} ({sec_val!r})."
+            )
+        pillar_pass[section] = sec_val
+
+    expected_overall = (
+        pillar_pass["gameplay_contract"]
+        and pillar_pass["biomechanics"]
+        and pillar_pass["weapon_lock"]
+    )
+    if overall_pass != expected_overall:
+        pillar_summary = ", ".join(f"{s}.pass={pillar_pass[s]}" for s in QUALITY_GATE_SCORECARD_PILLAR_KEYS)
+        raise ValueError(
+            f"Inconsistent Motion Quality Gate scorecard{ctx}: overall_pass={overall_pass} conflicts with "
+            f"pillar conjunction ({pillar_summary}; expected overall_pass={expected_overall})."
+        )
+
+    return {
+        "overall_pass": overall_pass,
+        "gameplay_pass": pillar_pass["gameplay_contract"],
+        "biomechanics_pass": pillar_pass["biomechanics"],
+        "weapon_lock_pass": pillar_pass["weapon_lock"],
+    }
 
 
 def _validate_clavicle_limit_pair(val: Any, field_name: str) -> tuple[float, float]:

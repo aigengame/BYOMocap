@@ -123,7 +123,7 @@
     <text x="57" y="18.6" text-anchor="middle" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="7.8" font-weight="700">RESEARCH DEFAULT</text>
     <text x="10" y="38" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.3" font-weight="700">FlowHMR + WiLoR</text>
     <text x="10" y="53" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.8">SMPL-H + 3D Wrist ROI</text>
-    <text x="10" y="68" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="600">-80% drift · world fusion</text>
+    <text x="10" y="68" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="600">-80% span · world fusion</text>
   </g>
 
   <!-- Converge Arrows Backends -> CanonicalMotion v3 Contract -->

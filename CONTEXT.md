@@ -55,7 +55,7 @@ Linear Blend Skinning with volume preservation disabled and at most four bone in
 _Avoid_: PureLBS, basic skinning, non-DQS
 
 **TestRig54**:
-The bundled MIT-licensed 54-bone procedural 45° A-pose humanoid test rig maintained as a contract-compatible subset of production `BYORig64` for automated headless verification.
+The bundled MIT-licensed procedural 45° A-pose humanoid test rig (54 deform `DEF` bones plus 54 `CTRL` and 2 `MCH` bones; 110 bones total) maintained as a contract-compatible subset of production `BYORig64` for automated headless verification.
 _Avoid_: dummy rig, smoke armature
 
 **SourceCam**:
@@ -63,7 +63,7 @@ The matched virtual-camera QA sheet that overlays or juxtaposes a retargeted Ble
 _Avoid_: cam overlay, video preview
 
 **Motion Quality Gate**:
-The automated biomechanical, gameplay-contract, and weapon-lock validation stage executed in the `Retargeting Domain` before exporting game-ready animation assets; in the BYORig-to-BYOMocap pipeline it serves as the downstream motion validation counterpart after BYORig's `Gate-3B`.
+The automated biomechanical, gameplay-contract, and weapon-lock validation stage in the `Retargeting Domain`, distinct from pre-solve `ActionRecipe` validation and optional strict export blocking. In the BYORig-to-BYOMocap pipeline it serves as the downstream motion validation counterpart after BYORig's `Gate-3B`.
 _Avoid_: Gate-4, gate4, mocap check, animation gate
 
 **QualityGateContract**:

@@ -1,6 +1,7 @@
 """Unit tests for CanonicalMotion v3 contract, SOMA-77 adapter, and pluggable ExtractionBackendRegistry."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import os
@@ -808,6 +809,198 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
     assert "0.0 / —" in md_mixed
     gem_line = next(line for line in md_mixed.splitlines() if "`gem`" in line)
     assert "| FAIL |" not in gem_line and gem_line.endswith("| — |")
+
+    # S1: valid JSON false scorecard preserves FAIL and exits 0; malformed string/missing/null booleans fail closed
+    sc_fail = tmp_path / "sc_fail.json"
+    sc_fail.write_text(
+        json.dumps(
+            {
+                "overall_pass": False,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": False, "max_wb_R_deg": 48.0, "max_wb_L_deg": 22.0, "min_chest_cm": 31.0, "min_sole_cm": 0.2},
+                "weapon_lock": {"pass": True, "max_ge_R_cm": 0.0, "max_ge_L_cm": 0.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    row_fail = ce.compute_recovery_metrics(thrust_fh, label="fail_row", scorecard_path=sc_fail)
+    assert row_fail["quality_gate"]["overall_pass"] is False
+    assert row_fail["quality_gate"]["biomechanics_pass"] is False
+    md_fail = ce.format_markdown_table([row_fail], clip_name="FailCheck")
+    assert "| FAIL |" in md_fail and "**PASS**" not in md_fail
+
+    bad_cases = [
+        (
+            "string_false.json",
+            {
+                "overall_pass": "false",
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": "false"},
+                "weapon_lock": {"pass": True},
+            },
+            "overall_pass",
+        ),
+        (
+            "null_overall.json",
+            {
+                "overall_pass": None,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": True},
+                "weapon_lock": {"pass": True},
+            },
+            "overall_pass",
+        ),
+        (
+            "missing_pillar_pass.json",
+            {
+                "overall_pass": True,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {},
+                "weapon_lock": {"pass": True},
+            },
+            "biomechanics.pass",
+        ),
+        (
+            "int_pillar_pass.json",
+            {
+                "overall_pass": True,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": True},
+                "weapon_lock": {"pass": 1},
+            },
+            "weapon_lock.pass",
+        ),
+    ]
+    for fname, payload, expected_field in bad_cases:
+        bad_p = tmp_path / fname
+        bad_p.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError) as exc_info:
+            ce.compute_recovery_metrics(thrust_fh, label="bad", scorecard_path=bad_p)
+        assert fname in str(exc_info.value) and expected_field in str(exc_info.value)
+
+    # CLI exits nonzero and names path + field on string "false" (never reports false PASS)
+    proc_bad = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "compare_extractions.py"),
+            "--entry", f"boolean={thrust_fh},scorecard={sc_fail}",
+            "--entry", f"string={thrust_fh},scorecard={tmp_path / 'string_false.json'}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_bad.returncode != 0
+    assert "string_false.json" in proc_bad.stderr and "overall_pass" in proc_bad.stderr
+    assert "**PASS**" not in proc_bad.stdout
+
+    # Colab E2E summary reader also rejects missing / non-boolean scorecard fields fail-closed
+    e2e_spec = importlib.util.spec_from_file_location(
+        "run_comfyui_e2e_verify_test_mod",
+        REPO_ROOT / "scripts" / "colab" / "run_comfyui_e2e_verify.py",
+    )
+    assert e2e_spec and e2e_spec.loader
+    e2e_mod = importlib.util.module_from_spec(e2e_spec)
+    e2e_spec.loader.exec_module(e2e_mod)
+    assert e2e_mod._load_validated_scorecard(sc_fail)["overall_pass"] is False
+    for fname, _payload, expected_field in bad_cases:
+        with pytest.raises(ValueError) as exc_e2e:
+            e2e_mod._load_validated_scorecard(tmp_path / fname)
+        assert fname in str(exc_e2e.value) and expected_field in str(exc_e2e.value)
+
+    # N1: contradictory boolean conjunction fails closed in BOTH directions across comparator, CLI, and Colab E2E reader
+    mismatch_cases = [
+        (
+            "overall_true_bio_false.json",
+            {
+                "overall_pass": True,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": False},
+                "weapon_lock": {"pass": True},
+            },
+            "biomechanics.pass=False",
+        ),
+        (
+            "overall_false_all_true.json",
+            {
+                "overall_pass": False,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": True},
+                "weapon_lock": {"pass": True},
+            },
+            "expected overall_pass=True",
+        ),
+    ]
+    for fname, payload, expected_detail in mismatch_cases:
+        mis_p = tmp_path / fname
+        mis_p.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError) as exc_ce:
+            ce.compute_recovery_metrics(thrust_fh, label="mis", scorecard_path=mis_p)
+        assert fname in str(exc_ce.value) and "overall_pass" in str(exc_ce.value) and expected_detail in str(exc_ce.value)
+        with pytest.raises(ValueError) as exc_e2e_mis:
+            e2e_mod._load_validated_scorecard(mis_p)
+        assert fname in str(exc_e2e_mis.value) and "overall_pass" in str(exc_e2e_mis.value) and expected_detail in str(exc_e2e_mis.value)
+        proc_mis = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_LOCAL / "compare_extractions.py"),
+                "--entry", f"mis={thrust_fh},scorecard={mis_p}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_mis.returncode != 0
+        assert fname in proc_mis.stderr and "overall_pass" in proc_mis.stderr
+        assert "**PASS**" not in proc_mis.stdout
+
+    # S1 multi-action E2E: validates ALL matched scorecards (both file orders) while preserving valid FAIL cards
+    eval_multi = tmp_path / "multi_eval"
+    eval_multi.mkdir()
+    valid_pass_card = {
+        "action": "staff_light_thrust",
+        "overall_pass": True,
+        "gameplay_contract": {"pass": True},
+        "biomechanics": {"pass": True},
+        "weapon_lock": {"pass": True},
+    }
+    valid_fail_card = {
+        "action": "staff_skill_leap_slam",
+        "overall_pass": False,
+        "gameplay_contract": {"pass": True},
+        "biomechanics": {"pass": False},
+        "weapon_lock": {"pass": True},
+    }
+    malformed_card = {
+        "action": "staff_skill_leap_slam",
+        "overall_pass": "false",
+        "gameplay_contract": {"pass": True},
+        "biomechanics": {"pass": False},
+        "weapon_lock": {"pass": True},
+    }
+    c1 = eval_multi / "paired_staff_light_thrust_scorecard.json"
+    c2 = eval_multi / "paired_staff_skill_leap_slam_scorecard.json"
+
+    # Both valid (one PASS + one ordinary valid FAIL) -> both accepted
+    c1.write_text(json.dumps(valid_pass_card), encoding="utf-8")
+    c2.write_text(json.dumps(valid_fail_card), encoding="utf-8")
+    loaded_both = e2e_mod._load_and_validate_all_scorecards(eval_multi, tag="paired", action_filter="")
+    assert [p.name for p, _ in loaded_both] == [c1.name, c2.name]
+    assert [sc["overall_pass"] for _, sc in loaded_both] == [True, False]
+
+    # Second card malformed -> rejected naming second file + field
+    c1.write_text(json.dumps(valid_pass_card), encoding="utf-8")
+    c2.write_text(json.dumps(malformed_card), encoding="utf-8")
+    with pytest.raises(ValueError) as exc_second:
+        e2e_mod._load_and_validate_all_scorecards(eval_multi, tag="paired", action_filter="")
+    assert c2.name in str(exc_second.value) and "overall_pass" in str(exc_second.value)
+
+    # First card malformed -> rejected naming first file + field
+    c1.write_text(json.dumps(malformed_card), encoding="utf-8")
+    c2.write_text(json.dumps(valid_pass_card), encoding="utf-8")
+    with pytest.raises(ValueError) as exc_first:
+        e2e_mod._load_and_validate_all_scorecards(eval_multi, tag="paired", action_filter="")
+    assert c1.name in str(exc_first.value) and "overall_pass" in str(exc_first.value)
 
     # Run compare_extractions.py end-to-end CLI on real bundled clips (REV-1 FPS-normalized assertions)
     out_json = tmp_path / "ab_report.json"

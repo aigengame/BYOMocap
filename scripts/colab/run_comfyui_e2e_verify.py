@@ -35,6 +35,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+SCRIPTS_LOCAL_DIR = Path(__file__).resolve().parents[1] / "local"
+if str(SCRIPTS_LOCAL_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_LOCAL_DIR))
+
+import contract_schemas as cs  # noqa: E402
+
 SPAN_URL = (
     "https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl/resolve/main/"
     "2xNomosUni_span_multijpg_ldl.safetensors"
@@ -584,6 +590,30 @@ def resolve_mode_defaults(mode: str, action_filter: str | None, length: int | No
     )
 
 
+def _load_validated_scorecard(sc_path: Path) -> dict:
+    try:
+        sc = json.loads(sc_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Malformed Motion Quality Gate scorecard JSON ({sc_path}): {exc}") from exc
+    cs.validate_quality_gate_scorecard(sc, source=sc_path)
+    return sc
+
+
+def _load_and_validate_all_scorecards(
+    eval_dir: Path,
+    *,
+    tag: str,
+    action_filter: str,
+) -> list[tuple[Path, dict]]:
+    sc_pattern = f"{tag}_{action_filter}_scorecard.json" if action_filter else f"{tag}_*_scorecard.json"
+    scorecards = sorted(eval_dir.glob(sc_pattern))
+    if not scorecards:
+        raise FileNotFoundError(
+            f"Missing Motion Quality Gate scorecard under {eval_dir} (pattern={sc_pattern!r})"
+        )
+    return [(sc_path, _load_validated_scorecard(sc_path)) for sc_path in scorecards]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Run and verify BYOMocap Full ComfyUI E2E Pipeline")
     ap.add_argument("--repo-dir", default="/content/BYOMocap")
@@ -753,17 +783,20 @@ def main() -> None:
         for p in expected_files:
             assert p.exists() and p.stat().st_size > 0, f"Missing or empty E2E artifact: {p}"
             summary["files"][str(p.relative_to(out_root))] = p.stat().st_size
-        sc_pattern = f"{args.tag}_{args.action_filter}_scorecard.json" if args.action_filter else f"{args.tag}_*_scorecard.json"
-        scorecards = sorted((out_root / "export" / "eval").glob(sc_pattern))
-        assert scorecards, f"Missing Motion Quality Gate scorecard under {out_root / 'export' / 'eval'}"
-        sc = json.loads(scorecards[0].read_text())
-        summary["scorecard"] = sc
-        print(
-            f"[QUALITY-GATE] action={sc.get('action')} gameplay={sc.get('gameplay_contract', {}).get('pass')} "
-            f"biomechanics={sc.get('biomechanics', {}).get('pass')} weapon_lock={sc.get('weapon_lock', {}).get('pass')} "
-            f"overall={sc.get('overall_pass')} (blend_in={args.blend_in})",
-            flush=True,
+        validated_scorecards = _load_and_validate_all_scorecards(
+            out_root / "export" / "eval",
+            tag=args.tag,
+            action_filter=args.action_filter,
         )
+        summary["scorecard"] = validated_scorecards[0][1]
+        summary["scorecards"] = [sc for _, sc in validated_scorecards]
+        for _sc_path, sc in validated_scorecards:
+            print(
+                f"[QUALITY-GATE] action={sc.get('action')} gameplay={sc['gameplay_contract']['pass']} "
+                f"biomechanics={sc['biomechanics']['pass']} weapon_lock={sc['weapon_lock']['pass']} "
+                f"overall={sc['overall_pass']} (blend_in={args.blend_in})",
+                flush=True,
+            )
         (out_root / f"{args.tag}_e2e_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         print("[E2E SUMMARY]", json.dumps(summary, indent=2), flush=True)
 

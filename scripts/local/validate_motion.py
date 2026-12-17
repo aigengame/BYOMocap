@@ -1,13 +1,19 @@
 """BYOMocap — Motion Quality Gate Validator (`validate_motion.py`).
 
-Enforces:
-  - Gameplay Contract: weapon sweep azimuth span, active-phase elevation |pitch|,
-    peak weapon-tip angular velocity, and forward (-Y) attack reach.
-  - Biomechanics: wrist bend `wb`, forearm twist `tw`, torso clearance `ch`,
-    and sole floor grounding.
-  - Weapon Lock: hand-to-weapon grip error `ge` and palm orientation alignment.
-  - Visual QA Sheets: 4-View Auto Contact Sheet & SourceCam overlay/side-by-side
-    renders via headless Blender EEVEE.
+Enforced pass/fail pillars (governing `overall_pass`):
+  - Gameplay Contract (`gameplay_contract.pass`): weapon sweep azimuth span,
+    active-phase elevation `abs(pitch)`, and peak weapon-tip angular velocity.
+    (Diagnostic only: forward `-Y` attack tip reach `max_tip_forward_m`.)
+  - Biomechanics (`biomechanics.pass`): wrist bend `wb`, forearm-to-chest
+    clearance `min_chest_cm`, and sole floor grounding `min_sole_cm`.
+    (Diagnostic only: forearm twist `max_tw_R_deg` / `max_tw_L_deg`.)
+  - Weapon Lock (`weapon_lock.pass`): hand-to-weapon radial grip error `max_ge`
+    on applicable `weapon_hands`.
+    (Diagnostic only: `mean_hand_sep_cm`, `mean_palm_Z_*`, `mean_palm_cos_*`.)
+
+Optional visual QA (non-gating):
+  - 4-View Auto Contact Sheet & `SourceCam` overlay/side-by-side renders via
+    headless Blender EEVEE.
 
 Usage:
   blender -b --factory-startup --python-exit-code 1 character.blend --python scripts/local/validate_motion.py -- \
