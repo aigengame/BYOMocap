@@ -797,8 +797,13 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
         encoding="utf-8",
     )
     row_with_sc = ce.compute_recovery_metrics(thrust_fh, label="fh", scorecard_path=sc_file)
+    assert row_with_sc["quality_gate"]["overall_pass"] is True
+    assert row_with_sc["quality_gate"]["gameplay_pass"] is True
+    assert row_with_sc["quality_gate"]["biomechanics_pass"] is True
+    assert row_with_sc["quality_gate"]["weapon_lock_pass"] is True
     row_no_sc = ce.compute_recovery_metrics(thrust_gem, label="gem")
     md_mixed = ce.format_markdown_table([row_with_sc, row_no_sc], clip_name="Mixed")
+    assert "| Quality Gate |" in md_mixed
     assert "Min Chest (cm)" in md_mixed
     assert "0.0 / —" in md_mixed
     gem_line = next(line for line in md_mixed.splitlines() if "`gem`" in line)

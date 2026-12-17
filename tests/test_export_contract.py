@@ -346,10 +346,24 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
         with mock.patch.object(sys, "argv", argv_strict), pytest.raises(SystemExit) as exc:
             mod.main()
         assert exc.value.code == 1
+        strict_out = capsys.readouterr().out
+        assert "QUALITY_GATE_STRICT_FAILED=staff_light_thrust" in strict_out
         assert (strict_eval / "byomocap_staff_light_thrust_scorecard.json").is_file()
         assert anims_exported == []
         assert decoupled_exported == []
         assert saved_blends == []
+
+        # 4. Legacy --strict-gate4 CLI flag fails closed via argparse (exit code 2, zero compat shims)
+        argv_legacy = [
+            "blender", "--",
+            "--config", str(cfg_path),
+            "--blend-in", str(tmp_path / "rig.blend"),
+            "--rig-profile", prof_arg,
+            "--strict-gate4",
+        ]
+        with mock.patch.object(sys, "argv", argv_legacy), pytest.raises(SystemExit) as exc_legacy:
+            mod.main()
+        assert exc_legacy.value.code == 2
 
 
 def test_retarget_fbx_strict_quality_gate_aborts_before_export_and_preserves_telemetry(tmp_path: Path) -> None:
@@ -418,7 +432,7 @@ def test_retarget_fbx_strict_quality_gate_aborts_before_export_and_preserves_tel
     assert grip_measured == []
 
 
-def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrough(tmp_path: Path) -> None:
+def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrough(tmp_path: Path, capsys) -> None:
     arm = _FakeArmature("Hero_Rig")
     fake_bpy = _make_fake_bpy([arm], [], [])
     fake_mathutils = _make_fake_mathutils()
@@ -465,6 +479,12 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
         with mock.patch.object(sys, "argv", argv_strict), pytest.raises(SystemExit) as exc:
             vm_mod.main()
         assert exc.value.code == 1
+        vm_out = capsys.readouterr().out
+        assert "=== MOTION QUALITY GATE SCORECARD ===" in vm_out
+        assert "QUALITY_GATE_RENDER_MANIFEST=" in vm_out
+        assert "QUALITY_GATE_SCORECARD_JSON=" in vm_out
+        assert "QUALITY_GATE_OVERALL_PASS=False" in vm_out
+        assert "QUALITY_GATE_STRICT_FAILED=bad_clip" in vm_out
         assert render_profiles == [expected_profile]
         assert (tmp_path / "vm_strict" / "t1_bad_clip_scorecard.json").is_file()
 

@@ -1011,9 +1011,9 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
         assert "CONFIG_VALIDATION_FAILED" in proc_blank.stderr
 
     # P2-1: minimal single-contract JSON {"name": "..."} parses cleanly as a single contract
-    minimal_g4 = tmp_path / "minimal_contract.json"
-    minimal_g4.write_text(json.dumps({"name": "default_only"}), encoding="utf-8")
-    parsed_min = cs.load_quality_gate_contracts_json(minimal_g4)
+    minimal_qg = tmp_path / "minimal_contract.json"
+    minimal_qg.write_text(json.dumps({"name": "default_only"}), encoding="utf-8")
+    parsed_min = cs.load_quality_gate_contracts_json(minimal_qg)
     assert set(parsed_min.keys()) == {"default_only"}
     assert parsed_min["default_only"].name == "default_only"
 

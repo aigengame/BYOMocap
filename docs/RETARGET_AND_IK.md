@@ -182,7 +182,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 1. **Tier 1 — Declarative CLI & Config (recommended default)**: Downstream game repositories keep pure data (`RigProfile`, `SourceProfile`, project-level `HumanoidRetargetPolicy` overrides, `QualityGateContract` JSON packs, and `ActionRecipe` files) inside their own game repository—never inside BYOMocap—and invoke `retarget_coupled_ik.py`, `retarget_fbx.py`, and `validate_motion.py` as stateless build steps.
    - **Policy & Contract Layering Precedence**:
      `HumanoidRetargetPolicy` SSOT ([`configs/retarget_policies/humanoid_base.json`](../configs/retarget_policies/humanoid_base.json)) → `--policy <project_policy.json>` (ordered partial overrides) → `ActionRecipe (--config)` → explicit CLI override flags (`--fps-out`, `--clavicle-mode` on `retarget_fbx.py`; `--npz-override` on `retarget_coupled_ik.py`).
-   - **External Quality Gate Contract Packs**: Load game-specific Motion Quality Gate thresholds via `--contract-pack <contracts.json>` or reference them directly via `<pack.json>#<name>` / `<single_contract.json>` (reference combat examples live in [`configs/examples/action_presets/combat_quality_gates.example.json`](../configs/examples/action_presets/combat_quality_gates.example.json)).
+   - **External `QualityGateContract` Packs**: Load game-specific Motion Quality Gate thresholds via `--contract-pack <contracts.json>` or reference them directly via `<pack.json>#<name>` / `<single_contract.json>` (reference combat examples live in [`configs/examples/action_presets/combat_quality_gates.example.json`](../configs/examples/action_presets/combat_quality_gates.example.json)).
    - **Blender-Free CI Config Validation (`scripts/local/validate_config.py`)**: Downstream repositories can validate all profiles, policies, contract packs, plugins, and recipes fail-closed in pure Python CI without Blender (pass `--plugin` whenever a recipe references plugin strategies or modifiers, e.g., `--plugin scripts/examples/polearm_combat_plugin.py` for `configs/examples/thrust_leap_slam_gem_soma.json`):
      ```bash
      uv run --no-sync python scripts/local/validate_config.py \
@@ -256,7 +256,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 ### Per-Retargeter `ActionRecipe` Field & Support Matrix
 
-Canonical domain terms (`RigProfile`, `SourceProfile`, `HumanoidRetargetPolicy`, `ActionRecipe`, `StrategyPlugin`, `Pure-LBS`, `TestRig54`, `Motion Quality Gate`) are defined in [CONTEXT.md](../CONTEXT.md). The matrix below details the exact `ActionRecipe` fields supported by each retargeter:
+Canonical domain terms (`RigProfile`, `SourceProfile`, `HumanoidRetargetPolicy`, `ActionRecipe`, `StrategyPlugin`, `Pure-LBS`, `TestRig54`, `Motion Quality Gate`, `QualityGateContract`) are defined in [CONTEXT.md](../CONTEXT.md). The matrix below details the exact `ActionRecipe` fields supported by each retargeter:
 
 | `ActionRecipe` Field | `retarget_coupled_ik.py` (`CanonicalMotion v3` `.npz`) | `retarget_fbx.py` (FBX / Mixamo) |
 |---|---|---|
