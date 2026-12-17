@@ -518,7 +518,7 @@ def build_full_e2e_graph(
             "inputs": {
                 "video_path": video_1080p_ref,
                 "tag": tag,
-                "also_latest": False,
+                "checkpoint": "base",
                 "out_dir": str((out_root / "flowhmr").resolve()),
                 "work_dir": str(work_dir.resolve()),
                 "smplh_npz": smplh_npz,

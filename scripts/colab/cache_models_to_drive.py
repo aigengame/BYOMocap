@@ -134,7 +134,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--rclone-conf", default="/content/.rclone.conf")
     ap.add_argument("--hf-token-file", default="/content/.hf_token")
     ap.add_argument("--stage-dir", default="/content/byomocap_dl_stage")
-    ap.add_argument("--skip-latest", action="store_true", help="Skip caching optional flowhmr_latest checkpoint")
+    ap.add_argument(
+        "--skip-rl-smooth",
+        action="store_true",
+        help="Skip caching optional RL-smoothed FlowHMR checkpoint (upstream flowhmr_latest.ckpt)",
+    )
     return ap
 
 
@@ -300,8 +304,8 @@ def _cache_models(args: argparse.Namespace, stage: Path) -> None:
                 clear_hf_cache()
                 manifest.append({"path": "01_models/flowhmr/ckpts/sam-3d-body-dinov3/", "sentinel_mb": round(sz / BYTES_PER_MB, 1), "status": "uploaded"})
 
-            # 5. FlowHMR base (+ optional latest) checkpoints
-            variants = ["flowhmr_base"] if args.skip_latest else ["flowhmr_base", "flowhmr_latest"]
+            # 5. FlowHMR base (+ optional RL-smoothed `flowhmr_latest`) checkpoints
+            variants = ["flowhmr_base"] if args.skip_rl_smooth else ["flowhmr_base", "flowhmr_latest"]
             for variant in variants:
                 rel_ckpt = f"01_models/flowhmr/checkpoints/{variant}/{variant}.ckpt"
                 sz = drive_file_size(rel_ckpt)

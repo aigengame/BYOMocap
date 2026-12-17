@@ -109,16 +109,16 @@ class TestThinWrapperDelegation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             od = Path(td)
             (od / "demo_flowhmr_meta.json").write_text('{"T": 73}\n', encoding="utf-8")
-            (od / "demo_flowhmr_latest_static_fk.npz").write_bytes(b"")
+            (od / "demo_flowhmr_rl_smooth_static_fk.npz").write_bytes(b"")
             with (
                 mock.patch("comfyui_nodes.nodes.release_comfy_vram") as m_vram,
                 mock.patch("comfyui_nodes.nodes.run_cli", return_value="OK") as m_cli,
             ):
                 node = BYOMocapFlowHMR()
-                fk, latest, meta = node.run_flowhmr(
+                fk, rl_smooth, meta = node.run_flowhmr(
                     video_path="showcase/videos/input_thrust_1080p.mp4",
                     tag="demo",
-                    also_latest=True,
+                    checkpoint="both",
                     out_dir=str(od),
                     smplh_npz="/tmp/model.npz",
                     python_exe="/custom/python",
@@ -128,11 +128,31 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 cmd = m_cli.call_args[0][0]
                 self.assertEqual(cmd[0], "/custom/python")
                 self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/colab/run_flowhmr_extract.py"))
-                self.assertIn("--also-latest", cmd)
+                self.assertIn("--checkpoint", cmd)
+                self.assertEqual(cmd[cmd.index("--checkpoint") + 1], "both")
                 self.assertIn("--smplh-npz", cmd)
                 self.assertTrue(fk.endswith("demo_flowhmr_base_static_fk.npz"))
-                self.assertTrue(latest.endswith("demo_flowhmr_latest_static_fk.npz"))
+                self.assertTrue(rl_smooth.endswith("demo_flowhmr_rl_smooth_static_fk.npz"))
                 self.assertEqual(json.loads(meta), {"T": 73})
+
+                # Standalone rl_smooth routes rl_smooth FK as primary output 0 as well
+                fk_rl, rl_out, _ = node.run_flowhmr(
+                    video_path="showcase/videos/input_thrust_1080p.mp4",
+                    tag="demo",
+                    checkpoint="rl_smooth",
+                    out_dir=str(od),
+                    free_comfy_vram=False,
+                )
+                self.assertTrue(fk_rl.endswith("demo_flowhmr_rl_smooth_static_fk.npz"))
+                self.assertTrue(rl_out.endswith("demo_flowhmr_rl_smooth_static_fk.npz"))
+
+                with self.assertRaises(ValueError):
+                    node.run_flowhmr(
+                        video_path="showcase/videos/input_thrust_1080p.mp4",
+                        tag="demo",
+                        checkpoint="latest",
+                        out_dir=str(od),
+                    )
 
     def test_wilor_node_calls_cli_and_loads_qc_image(self):
         with tempfile.TemporaryDirectory() as td:
@@ -459,21 +479,26 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 _validate_node_inputs(f"run_comfyui_e2e_verify:{mode}", wf["24"]["inputs"])
 
     def test_flowhmr_tar_archiving_excludes_self_and_tars(self):
+        import importlib.util
         import tarfile
 
-        src = (REPO_ROOT / "scripts/colab/run_flowhmr_extract.py").read_text(encoding="utf-8")
-        self.assertIn("p.resolve() != out_tar_resolved", src)
-        self.assertIn('p.suffix != ".tar"', src)
+        spec = importlib.util.spec_from_file_location(
+            "run_flowhmr_extract_tar_test_mod",
+            REPO_ROOT / "scripts/colab/run_flowhmr_extract.py",
+        )
+        assert spec and spec.loader
+        rf = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rf)
+
         with tempfile.TemporaryDirectory() as td:
             out_dir = Path(td)
-            (out_dir / "a_base_static.npz").write_bytes(b"npz-payload")
-            (out_dir / "old_export.tar").write_bytes(b"stale-tar")
+            current_npz = out_dir / "a_base_static.npz"
+            current_npz.write_bytes(b"npz-payload")
+            (out_dir / "stale_other.npz").write_bytes(b"stale-npz")
+            old_tar = out_dir / "old_export.tar"
+            old_tar.write_bytes(b"stale-tar")
             out_tar = out_dir / "b_export.tar"
-            out_tar_resolved = out_tar.resolve()
-            with tarfile.open(out_tar, "w") as tf:
-                for p in sorted(out_dir.rglob("*")):
-                    if p.is_file() and p.resolve() != out_tar_resolved and p.suffix != ".tar":
-                        tf.add(p, arcname=p.relative_to(out_dir).as_posix())
+            rf.pack_flowhmr_archive(out_tar, out_dir, [current_npz, old_tar, out_tar])
             with tarfile.open(out_tar, "r") as tf:
                 self.assertEqual(tf.getnames(), ["a_base_static.npz"])
 

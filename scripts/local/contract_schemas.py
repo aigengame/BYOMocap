@@ -936,12 +936,35 @@ def _validate_opt_nonempty_str(val: Any, field_name: str) -> str | None:
     return val.strip()
 
 
+VALID_FLOWHMR_CHECKPOINTS: tuple[str, ...] = ("base", "rl_smooth", "both")
+DEFAULT_FLOWHMR_CHECKPOINT = "base"
+
+
+def resolve_flowhmr_selected_variants(checkpoint: str) -> tuple[str, ...]:
+    """Validate `checkpoint` against `VALID_FLOWHMR_CHECKPOINTS` and return ordered variants to run."""
+    ckpt = _require_nonempty_str(checkpoint, "flowhmr.checkpoint").lower()
+    if ckpt not in VALID_FLOWHMR_CHECKPOINTS:
+        raise ValueError(
+            f"FlowHMR checkpoint must be one of {list(VALID_FLOWHMR_CHECKPOINTS)}, got {checkpoint!r}"
+        )
+    return ("base", "rl_smooth") if ckpt == "both" else (ckpt,)
+
+
+def resolve_flowhmr_primary_variant(checkpoint: str) -> str:
+    """Validate `checkpoint` and return the primary body variant routed to downstream stages."""
+    ckpt = _require_nonempty_str(checkpoint, "flowhmr.checkpoint").lower()
+    if ckpt not in VALID_FLOWHMR_CHECKPOINTS:
+        raise ValueError(
+            f"FlowHMR checkpoint must be one of {list(VALID_FLOWHMR_CHECKPOINTS)}, got {checkpoint!r}"
+        )
+    return "rl_smooth" if ckpt == "rl_smooth" else "base"
+
+
 @dataclass(frozen=True, slots=True)
 class FlowHMRWiLoROptions:
     """Typed `extraction.backends.flowhmr_wilor` options (fail-closed on unknown keys)."""
 
-    also_latest: bool = False
-    use_latest: bool = False
+    checkpoint: str = DEFAULT_FLOWHMR_CHECKPOINT
     smplh_npz: str | None = None
     drive_root: str | None = None
     det_imgsz: str | int | None = None
@@ -949,8 +972,16 @@ class FlowHMRWiLoROptions:
     wrist_roi: str | None = None
 
     def __post_init__(self) -> None:
-        _validate_strict_bool(self.also_latest, "extraction.backends.flowhmr_wilor.also_latest")
-        _validate_strict_bool(self.use_latest, "extraction.backends.flowhmr_wilor.use_latest")
+        ckpt = _require_nonempty_str(
+            self.checkpoint,
+            "extraction.backends.flowhmr_wilor.checkpoint",
+        ).lower()
+        if ckpt not in VALID_FLOWHMR_CHECKPOINTS:
+            raise ValueError(
+                f"extraction.backends.flowhmr_wilor.checkpoint must be one of "
+                f"{list(VALID_FLOWHMR_CHECKPOINTS)}, got {self.checkpoint!r}"
+            )
+        object.__setattr__(self, "checkpoint", ckpt)
         object.__setattr__(
             self,
             "smplh_npz",
@@ -995,9 +1026,8 @@ class FlowHMRWiLoROptions:
             )
         _check_unknown_keys(raw, _field_names(cls), "extraction.backends.flowhmr_wilor", source)
         kwargs: dict[str, Any] = {}
-        for key in ("also_latest", "use_latest"):
-            if key in raw:
-                kwargs[key] = _validate_strict_bool(raw[key], f"extraction.backends.flowhmr_wilor.{key}{ctx}")
+        if "checkpoint" in raw:
+            kwargs["checkpoint"] = raw["checkpoint"]
         for key in ("smplh_npz", "drive_root", "det_imgsz", "det_imgsz_max", "wrist_roi"):
             if key in raw:
                 kwargs[key] = raw[key]
@@ -1005,8 +1035,7 @@ class FlowHMRWiLoROptions:
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
-            "also_latest": self.also_latest,
-            "use_latest": self.use_latest,
+            "checkpoint": self.checkpoint,
         }
         for key in ("smplh_npz", "drive_root", "det_imgsz", "det_imgsz_max", "wrist_roi"):
             val = getattr(self, key)

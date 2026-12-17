@@ -126,7 +126,7 @@ class FlowHMRWiLoRBackend:
     def _artifact_paths(self, req: ExtractionRequest) -> dict[str, Path]:
         od = req.out_dir.resolve()
         opts = cs.FlowHMRWiLoROptions.from_dict(req.extra_options)
-        body_variant = "latest" if opts.use_latest else "base"
+        body_variant = cs.resolve_flowhmr_primary_variant(opts.checkpoint)
         return {
             "flowhmr_dir": od / "flowhmr",
             "body_fk_npz": od / "flowhmr" / f"{req.tag}_flowhmr_{body_variant}_static_fk.npz",
@@ -155,8 +155,8 @@ class FlowHMRWiLoRBackend:
         ]
         if request.work_dir:
             cmd_body.extend(["--work-dir", request.work_dir])
-        if opts.also_latest or opts.use_latest:
-            cmd_body.append("--also-latest")
+        if opts.checkpoint != cs.DEFAULT_FLOWHMR_CHECKPOINT:
+            cmd_body.extend(["--checkpoint", opts.checkpoint])
         if opts.smplh_npz is not None:
             cmd_body.extend(["--smplh-npz", opts.smplh_npz])
         if opts.drive_root is not None:

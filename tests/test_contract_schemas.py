@@ -372,7 +372,7 @@ def test_recovery_configs_match_pipeline_example_yaml_ssot() -> None:
     ext_parsed = cs.ExtractionConfig.from_dict(ext_yaml)
     assert ext_parsed == cs.ExtractionConfig()
     assert ext_parsed.to_yaml_dict() == ext_yaml
-    assert ext_parsed.options_for_backend("flowhmr_wilor") == {"also_latest": False, "use_latest": False}
+    assert ext_parsed.options_for_backend("flowhmr_wilor") == {"checkpoint": "base"}
     assert ext_parsed.options_for_backend("gem_soma") == {"postprocess": True, "device": "cuda"}
 
     wilor_yaml = pipeline_yaml["wilor_hands"]
@@ -389,7 +389,7 @@ def test_recovery_configs_fail_closed_validation() -> None:
             "camera_mode": "dynamic",
             "backends": {
                 "flowhmr_wilor": {
-                    "use_latest": True,
+                    "checkpoint": "rl_smooth",
                     "det_imgsz": 1920,
                     "det_imgsz_max": 1920,
                     "wrist_roi": "always",
@@ -419,8 +419,11 @@ def test_recovery_configs_fail_closed_validation() -> None:
         {"backends": "not_a_dict"},
         {"backends": None},
         {"backends": {"flowhmr_wilor": None}},
-        {"backends": {"flowhmr_wilor": {"also_latest": None}}},
-        {"backends": {"flowhmr_wilor": {"use_latest": "true"}}},
+        {"backends": {"flowhmr_wilor": {"checkpoint": None}}},
+        {"backends": {"flowhmr_wilor": {"checkpoint": "latest"}}},
+        {"backends": {"flowhmr_wilor": {"checkpoint": ""}}},
+        {"backends": {"flowhmr_wilor": {"also_latest": True}}},
+        {"backends": {"flowhmr_wilor": {"use_latest": True}}},
         {"backends": {"flowhmr_wilor": {"det_imgsz_max": 0}}},
         {"backends": {"flowhmr_wilor": {"wrist_roi": "never"}}},
         {"backends": {"flowhmr_wilor": {"bogus": 1}}},
