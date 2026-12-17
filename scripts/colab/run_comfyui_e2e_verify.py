@@ -788,7 +788,6 @@ def main() -> None:
             tag=args.tag,
             action_filter=args.action_filter,
         )
-        summary["scorecard"] = validated_scorecards[0][1]
         summary["scorecards"] = [sc for _, sc in validated_scorecards]
         for _sc_path, sc in validated_scorecards:
             print(
