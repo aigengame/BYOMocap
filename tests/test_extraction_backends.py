@@ -1704,8 +1704,10 @@ def test_flowhmr_torch_runtime_preflight_and_doc_alignment(
     custom_py = tmp_path / "custom env" / "bin" / "python"
     monkeypatch.chdir(tmp_path)
     expected_cmd = rf.format_flowhmr_torch_install_cmd(custom_py)
+    expected_reinstall_cmd = rf.format_flowhmr_torch_install_cmd(custom_py, reinstall=True)
     assert f"--python {shlex.quote(str(custom_py))}" in expected_cmd
     assert "--python .venv" not in expected_cmd
+    assert "--reinstall-package torch --reinstall-package torchvision" in expected_reinstall_cmd
 
     tv_stub = types.SimpleNamespace(__version__="0.29.2+cu132")
     cuda_ok = types.SimpleNamespace(is_available=lambda: True)
@@ -1752,11 +1754,11 @@ def test_flowhmr_torch_runtime_preflight_and_doc_alignment(
         with pytest.raises(RuntimeError) as exc_tv:
             rf.verify_flowhmr_torch_runtime(torch_mod=torch_215, python_exe=custom_py)
         assert "torchvision" in str(exc_tv.value)
-        assert expected_cmd in str(exc_tv.value)
+        assert expected_reinstall_cmd in str(exc_tv.value)
 
-    # F3: CPU-only PyTorch build (torch.cuda.is_available() == False) fails closed when require_cuda=True
+    # F3: In-range CPU-only PyTorch wheel (torch.version.cuda is None) directs reinstall flags so uv replaces it
     torch_215_cpu = types.SimpleNamespace(
-        __version__="2.15.0",
+        __version__="2.15.0+cpu",
         version=types.SimpleNamespace(cuda=None),
         cuda=cuda_off,
         jit=types.SimpleNamespace(load=lambda *a, **kw: None),
@@ -1764,14 +1766,34 @@ def test_flowhmr_torch_runtime_preflight_and_doc_alignment(
     with pytest.raises(RuntimeError) as exc_cpu:
         rf.verify_flowhmr_torch_runtime(
             torch_mod=torch_215_cpu,
-            torchvision_mod=types.SimpleNamespace(__version__="0.29.2"),
+            torchvision_mod=types.SimpleNamespace(__version__="0.29.2+cpu"),
             require_cuda=True,
             python_exe=custom_py,
         )
     cpu_msg = str(exc_cpu.value)
     assert "CUDA is unavailable" in cpu_msg
+    assert "CPU-only PyTorch wheel" in cpu_msg
     assert "torch.cuda.is_available()==False" in cpu_msg
-    assert expected_cmd in cpu_msg
+    assert expected_reinstall_cmd in cpu_msg
+
+    # F3: CUDA-built wheel with unavailable GPU directs driver/device visibility checks first
+    torch_215_cu_no_dev = types.SimpleNamespace(
+        __version__="2.15.0+cu132",
+        version=types.SimpleNamespace(cuda="13.2"),
+        cuda=cuda_off,
+        jit=types.SimpleNamespace(load=lambda *a, **kw: None),
+    )
+    with pytest.raises(RuntimeError) as exc_cu_off:
+        rf.verify_flowhmr_torch_runtime(
+            torch_mod=torch_215_cu_no_dev,
+            torchvision_mod=tv_stub,
+            require_cuda=True,
+            python_exe=custom_py,
+        )
+    cu_off_msg = str(exc_cu_off.value)
+    assert "already includes CUDA support" in cu_off_msg
+    assert "nvidia-smi" in cu_off_msg
+    assert expected_reinstall_cmd in cu_off_msg
     # Explicit require_cuda=False allows CPU-only inspection when requested by callers
     cpu_info = rf.verify_flowhmr_torch_runtime(
         torch_mod=torch_215_cpu,
@@ -1869,34 +1891,49 @@ def test_option_b_dependency_audit_exact_exceptions_and_negative_controls(
 
     # Negative control 1: wrong ultralytics version (8.1.33) must NOT be accepted
     bad_ultra_ver = rf.audit_option_b_dependencies(_make_option_b_env(ultralytics_ver="8.1.33"), has_torch_jit_load=True)
-    assert [(f.package, f.requirement, f.kind) for f in bad_ultra_ver["unexpected"]] == [
-        ("wilor-mini", "ultralytics", "version_mismatch"),
+    assert ("wilor-mini", "ultralytics", "version_mismatch") in {
+        (f.package, f.requirement, f.kind) for f in bad_ultra_ver["unexpected"]
+    }
+    assert ("byomocap-option-b", "ultralytics", "version_mismatch") in {
+        (f.package, f.requirement, f.kind) for f in bad_ultra_ver["unexpected"]
+    }
+
+    # Negative control 1b: ultralytics==8.1.34 satisfies WiLoR but violates FlowHMR's 8.4.216 requirement
+    wilor_pin_ultra = rf.audit_option_b_dependencies(_make_option_b_env(ultralytics_ver="8.1.34"), has_torch_jit_load=True)
+    assert [(f.package, f.requirement, f.kind) for f in wilor_pin_ultra["unexpected"]] == [
+        ("byomocap-option-b", "ultralytics", "version_mismatch"),
     ]
 
     # Negative control 2: missing ultralytics must NOT be accepted
     missing_ultra = rf.audit_option_b_dependencies(_make_option_b_env(ultralytics_ver=None), has_torch_jit_load=True)
-    assert [(f.package, f.requirement, f.kind) for f in missing_ultra["unexpected"]] == [
+    assert {
+        (f.package, f.requirement, f.kind) for f in missing_ultra["unexpected"]
+    } == {
+        ("byomocap-option-b", "ultralytics", "missing"),
         ("wilor-mini", "ultralytics", "missing"),
-    ]
+    }
 
-    # Negative control 3: missing opencv-python-headless must reject BOTH opencv-python exceptions
+    # Negative control 3: missing opencv-python-headless must reject BOTH opencv-python exceptions + Option B req
     missing_cv = rf.audit_option_b_dependencies(_make_option_b_env(headless_cv_ver=None), has_torch_jit_load=True)
     assert {(f.package, f.requirement, f.kind) for f in missing_cv["unexpected"]} == {
+        ("byomocap-option-b", "opencv-python-headless", "missing"),
         ("wilor-mini", "opencv-python", "missing"),
         ("ultralytics", "opencv-python", "missing"),
     }
 
     # Negative control 4: torch 2.16.0+cu132 must NOT be accepted by the audit
     bad_torch_ver = rf.audit_option_b_dependencies(_make_option_b_env(torch_ver="2.16.0+cu132"), has_torch_jit_load=True)
-    assert [(f.package, f.requirement, f.kind) for f in bad_torch_ver["unexpected"]] == [
+    assert {(f.package, f.requirement, f.kind) for f in bad_torch_ver["unexpected"]} == {
+        ("byomocap-option-b", "torch", "version_mismatch"),
         ("wilor-mini", "torch", "version_mismatch"),
-    ]
+    }
 
     # Negative control 5: torch 2.15.0+cu132 without callable torch.jit.load must NOT be accepted
     no_jit = rf.audit_option_b_dependencies(_make_option_b_env(), has_torch_jit_load=False)
-    assert [(f.package, f.requirement, f.kind) for f in no_jit["unexpected"]] == [
+    assert {(f.package, f.requirement, f.kind) for f in no_jit["unexpected"]} == {
+        ("byomocap-option-b", "torch", "version_mismatch"),
         ("wilor-mini", "torch", "version_mismatch"),
-    ]
+    }
 
     # Negative control 6: unrelated missing dependency (e.g., roma) is rejected
     missing_other = rf.audit_option_b_dependencies(
@@ -1906,6 +1943,31 @@ def test_option_b_dependency_audit_exact_exceptions_and_negative_controls(
     assert [(f.package, f.requirement, f.kind) for f in missing_other["unexpected"]] == [
         ("wilor-mini", "roma", "missing"),
     ]
+
+    # Negative control 7: core-only environment missing Option B packages must NOT report empty unexpected
+    core_only = rf.audit_option_b_dependencies([_dist("numpy", "2.5.5", [])], has_torch_jit_load=False)
+    assert core_only["known"] == []
+    assert {f.requirement for f in core_only["unexpected"]} == {
+        "torch",
+        "torchvision",
+        "ultralytics",
+        "opencv-python-headless",
+        "wilor-mini",
+    }
+
+    # Negative control 8: changed upstream declarations on the same package pairs must NOT be approved
+    for index, mutated_req, expected_req_pkg in (
+        (0, "torch>=2.16", "torch"),
+        (2, "ultralytics>=9", "ultralytics"),
+        (4, "chumpy>=5", "chumpy"),
+    ):
+        mutated_env = _make_option_b_env()
+        mutated_env[0].requires[index] = mutated_req
+        mutated_audit = rf.audit_option_b_dependencies(mutated_env, has_torch_jit_load=True)
+        assert len(mutated_audit["known"]) == 4, f"Mutated {mutated_req!r} must not be approved as known"
+        assert [(f.package, f.requirement) for f in mutated_audit["unexpected"]] == [
+            ("wilor-mini", expected_req_pkg),
+        ]
 
     # Verify the intentional WiLoR pure-Python chumpy unpickling stub in extract_wilor_hands.py works
     stub_probe = (
@@ -2070,7 +2132,9 @@ def test_flowhmr_gpu_runtime_and_synthetic_jit_smoke(tmp_path: Path, flowhmr_ext
     # Audit installed Option B distribution metadata directly (works regardless of cwd or uv availability)
     audit = rf.audit_option_b_dependencies()
     assert audit["unexpected"] == [], f"Unexpected Option B dependency discrepancies: {audit['unexpected']}"
-    assert len(audit["known"]) == 5, f"Expected 5 documented Option B overrides, got {audit['known']}"
+    assert {(f.package, f.requirement, f.kind) for f in audit["known"]} == {
+        (pkg, req, rule["kind"]) for (pkg, req), rule in rf.OPTION_B_INTENTIONAL_DEPENDENCY_EXCEPTIONS.items()
+    }
 
 
 @pytest.mark.skipif(
