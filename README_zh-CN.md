@@ -191,7 +191,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | 维度 | 传统真人动捕方案 | 常规单目视频转 FK 流程 | **BYOMocap 架构方案** |
 |---|---|---|---|
 | **素材来源与编排** | 需要真人演员、机位与拍摄场地 | 依赖已有实拍视频素材 | **双模式 ComfyUI E2E 与模块化 CLI**：虚拟动捕演员 **Jet**（`v2`）+ 可插拔 `0.5×` 慢放 AI 视频（默认开源 33B `MiniMax-H3`，可换 `Wan` 等）+ 流式 1080p SPAN 超分 |
-| **3D HMR（动作恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：声明为 `commercial_clean` 的 **`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复；实测样本上逐帧间隔慢侧脚踝 P95 水平速度代理较 `FlowHMR` 降 `17%–31%`，几何有效手部 `100%`）或研究默认 **`FlowHMR (base_static)`**（较 `GVHMR` 直刺高度极差降 `80%`、腾空下劈落地漂移降 `97%`，可选 `--also-latest` 约 `+1.3 s` 抖动再降 `26%`） |
+| **3D HMR（动作恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：声明为 `commercial_clean` 的 **`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复；实测样本上逐帧间隔慢侧脚踝 P95 水平速度代理较 `FlowHMR` 降 `17%–31%`，几何有效手部 `100%`）或研究默认 **`FlowHMR (base_static)`**（较 `GVHMR` 直刺高度极差降 `80%`、腾空下劈落地漂移降 `97%`，可选 `--checkpoint rl_smooth|both` 约 `+1.3 s` 抖动再降 `26%`） |
 | **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **双路径手部恢复**：`GEM-SOMA` 原生 `SOMA-77` 全身含手（实测样本二值几何校验 `100%` 有效、零 MANO），或 `FlowHMR` 配合 **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`**（以检测置信度 `hand_conf > 0.5` 计有效率，并经世界水平朝向圆均值对齐融合） |
 | **重定向与质检** | 依赖动画师在 DCC 软件中逐帧手动清理（Mocap Cleanup） | 直接 FK 拷贝易出现滑步、穿模或双手脱械 | **双阶段手械耦合 IK**（解析 2-Bone 臂/腿 + 武器轨迹锁定）+ **自动化动作质量评估门禁**（生物力学与玩法契约） |
 | **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **不限算力平台（compute-agnostic）、低门槛**：`16 GB+` CUDA / Colab GPU（`SPAN + FlowHMR + WiLoR` 约 `2 分钟 L4 / 3.5 分钟 T4`；`GEM-SOMA` 在 23 GB L4 实测约 `2.3 分钟`）+ 跨平台 headless Blender → 网格/动画解耦 glTF 2.0 |
@@ -312,11 +312,11 @@ uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
   --out-dir . \
   --smplh-npz /path/to/smplh/neutral/model.npz
 
-# 平地稳态平滑招式（同时导出 flowhmr_latest，额外耗时约 +1.3 s 以便择优）：
+# 平地稳态平滑招式（同时导出 RL 物理平滑变体，额外耗时约 +1.3 s 以便择优；也可单独传入 `--checkpoint rl_smooth`）：
 uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_block \
-  --also-latest \
+  --checkpoint both \
   --out-dir . \
   --smplh-npz /path/to/smplh/neutral/model.npz
 ```

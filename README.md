@@ -191,7 +191,7 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 | Dimension | Traditional Real-Actor Capture | Conventional Video-to-FK Workflows | **BYOMocap Approach** |
 |---|---|---|---|
 | **Source Footage & Orchestration** | Requires human performers, cameras, and studio space | Assumes pre-recorded real-world video | **Dual-Mode ComfyUI E2E & Modular CLI**: **Jet** (virtual mocap actor v2) + pluggable `0.5×` slow-mo AI video (default open-source 33B `MiniMax-H3`, swappable for `Wan / etc.`) + streaming 1080p SPAN SR |
-| **3D HMR (Motion Recovery)** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **Pluggable 3D HMR**: declared `commercial_clean` **`GEM-SOMA`** (`SOMA-77` whole-body; on tested clips: `-17% to -31%` per-interval slower-ankle P95 speed proxy vs. `FlowHMR`, `100%` geometry-valid hands) or research-default **`FlowHMR (base_static)`** (`-80%` Thrust height span & `-97%` Leap Slam landing drift vs. `GVHMR`, optional `--also-latest` `~+1.3 s` / `~26%` less jitter) |
+| **3D HMR (Motion Recovery)** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **Pluggable 3D HMR**: declared `commercial_clean` **`GEM-SOMA`** (`SOMA-77` whole-body; on tested clips: `-17% to -31%` per-interval slower-ankle P95 speed proxy vs. `FlowHMR`, `100%` geometry-valid hands) or research-default **`FlowHMR (base_static)`** (`-80%` Thrust height span & `-97%` Leap Slam landing drift vs. `GVHMR`, optional `--checkpoint rl_smooth|both` `~+1.3 s` / `~26%` less jitter) |
 | **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **Dual-path hand recovery**: native `SOMA-77` whole-body hands (`GEM-SOMA`, `100%` binary geometry validity on tested clips, zero MANO) or **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** (`hand_conf > 0.5` detection validity, fused via circular-mean world-yaw alignment with `FlowHMR`) |
 | **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **Motion Quality Gate** (biomechanical & gameplay checks) |
 | **Runtime & Cost** | Specialized studio hardware | Often tied to a fixed local GPU or single-OS app | **Compute-agnostic & low-cost**: `16 GB+` CUDA / Colab GPU (`SPAN + FlowHMR + WiLoR` `~2 min L4 / ~3.5 min T4`; `GEM-SOMA` `~2.3 min` on 23 GB L4) + cross-platform headless Blender → decoupled glTF 2.0 |
@@ -312,11 +312,11 @@ uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
   --out-dir . \
   --smplh-npz /path/to/smplh/neutral/model.npz
 
-# Smooth flat-ground moves (also exports flowhmr_latest in ~+1.3s for comparison):
+# Smooth flat-ground moves (also exports RL-smoothed checkpoint in ~+1.3s for comparison; or use `--checkpoint rl_smooth` alone):
 uv run --no-sync python scripts/colab/run_flowhmr_extract.py \
   --video clip_1080p.mp4 \
   --tag my_block \
-  --also-latest \
+  --checkpoint both \
   --out-dir . \
   --smplh-npz /path/to/smplh/neutral/model.npz
 ```

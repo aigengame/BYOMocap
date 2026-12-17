@@ -266,7 +266,7 @@ class BYOMocapSpanSR:
 
 
 class BYOMocapFlowHMR:
-    """Step 4: Full-body 3D motion recovery via FlowHMR (base_static + optional --also-latest)."""
+    """Step 4: Full-body 3D motion recovery via FlowHMR (`--checkpoint base|rl_smooth|both`)."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -274,7 +274,7 @@ class BYOMocapFlowHMR:
             "required": {
                 "video_path": ("STRING", {"default": ""}),
                 "tag": ("STRING", {"default": "clip"}),
-                "also_latest": ("BOOLEAN", {"default": False}),
+                "checkpoint": (["base", "rl_smooth", "both"], {"default": "base"}),
                 "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/flowhmr"}),
             },
             "optional": {
@@ -288,7 +288,7 @@ class BYOMocapFlowHMR:
         }
 
     RETURN_TYPES = ("STRING", "STRING", "STRING")
-    RETURN_NAMES = ("flowhmr_fk_npz", "flowhmr_latest_fk_npz", "meta_json")
+    RETURN_NAMES = ("flowhmr_fk_npz", "flowhmr_rl_smooth_fk_npz", "meta_json")
     FUNCTION = "run_flowhmr"
     CATEGORY = "BYOMocap/3D Recovery"
 
@@ -296,7 +296,7 @@ class BYOMocapFlowHMR:
         self,
         video_path: str,
         tag: str,
-        also_latest: bool,
+        checkpoint: str,
         out_dir: str,
         work_dir: str = "",
         smplh_npz: str = "",
@@ -305,6 +305,8 @@ class BYOMocapFlowHMR:
         python_exe: str = "",
         free_comfy_vram: bool = True,
     ):
+        if checkpoint not in ("base", "rl_smooth", "both"):
+            raise ValueError(f"BYOMocapFlowHMR checkpoint must be one of ('base', 'rl_smooth', 'both'), got {checkpoint!r}")
         if free_comfy_vram:
             release_comfy_vram()
 
@@ -321,11 +323,10 @@ class BYOMocapFlowHMR:
             script,
             "--video", vid,
             "--tag", tag,
+            "--checkpoint", checkpoint,
             "--out-dir", str(od.resolve()),
             "--out-tar", str(out_tar),
         ]
-        if also_latest:
-            cmd.append("--also-latest")
         if work_dir.strip():
             cmd.extend(["--work-dir", resolve_repo_path(work_dir)])
         if smplh_npz.strip():
@@ -338,12 +339,13 @@ class BYOMocapFlowHMR:
         run_cli(cmd, label="BYOMocapFlowHMR")
 
         base_fk = (od / f"{tag}_flowhmr_base_static_fk.npz").resolve()
-        latest_fk = (od / f"{tag}_flowhmr_latest_static_fk.npz").resolve()
+        rl_smooth_fk = (od / f"{tag}_flowhmr_rl_smooth_static_fk.npz").resolve()
+        primary_fk = rl_smooth_fk if checkpoint == "rl_smooth" else base_fk
         meta_path = (od / f"{tag}_flowhmr_meta.json").resolve()
         meta_text = meta_path.read_text(encoding="utf-8") if meta_path.exists() else "{}"
         return (
-            str(base_fk),
-            str(latest_fk) if (also_latest and latest_fk.exists()) else "",
+            str(primary_fk),
+            str(rl_smooth_fk) if (checkpoint in ("rl_smooth", "both") and rl_smooth_fk.exists()) else "",
             meta_text,
         )
 

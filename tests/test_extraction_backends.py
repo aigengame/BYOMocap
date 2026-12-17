@@ -447,17 +447,51 @@ def test_extraction_backend_registry_and_flowhmr_config_preservation(tmp_path: P
             out_dir=tmp_path / "out",
             tag="thrust",
             config_path=str(REPO_ROOT / "configs" / "pipeline.example.yaml"),
-            extra_options={"use_latest": True},
+            extra_options={"checkpoint": "rl_smooth"},
         )
     )
-    assert "--also-latest" in cmds_cfg[0]
+    assert "--checkpoint" in cmds_cfg[0]
+    assert cmds_cfg[0][cmds_cfg[0].index("--checkpoint") + 1] == "rl_smooth"
     assert "--config" in cmds_cfg[1]
     assert "--det-imgsz-max" not in cmds_cfg[1]
     assert "--wrist-roi" not in cmds_cfg[1]
-    assert cmds_cfg[1][cmds_cfg[1].index("--gvhmr-npz") + 1].endswith("thrust_flowhmr_latest_static_fk.npz")
+    assert cmds_cfg[1][cmds_cfg[1].index("--gvhmr-npz") + 1].endswith("thrust_flowhmr_rl_smooth_static_fk.npz")
+
+    # checkpoint='both' passes --checkpoint both while routing 'base' downstream to WiLoR + fusion
+    cmds_both = fh.build_commands(
+        eb.ExtractionRequest(
+            video_path=tmp_path / "v.mp4",
+            out_dir=tmp_path / "out",
+            tag="thrust",
+            extra_options={"checkpoint": "both"},
+        )
+    )
+    assert cmds_both[0][cmds_both[0].index("--checkpoint") + 1] == "both"
+    assert cmds_both[1][cmds_both[1].index("--gvhmr-npz") + 1].endswith("thrust_flowhmr_base_static_fk.npz")
+
+    # CLI parsers accept --checkpoint / --skip-rl-smooth and reject legacy --also-latest / --skip-latest
+    for script_name, ok_args, legacy_args in (
+        ("run_flowhmr_extract.py", ["--video", "v.mp4", "--checkpoint", "both"], ["--video", "v.mp4", "--also-latest"]),
+        ("cache_models_to_drive.py", ["--skip-rl-smooth"], ["--skip-latest"]),
+    ):
+        cli_spec = importlib.util.spec_from_file_location(
+            f"cli_test_{script_name.replace('.', '_')}",
+            REPO_ROOT / "scripts" / "colab" / script_name,
+        )
+        assert cli_spec and cli_spec.loader
+        cli_mod = importlib.util.module_from_spec(cli_spec)
+        cli_spec.loader.exec_module(cli_mod)
+        ap = cli_mod.build_arg_parser()
+        ap.parse_args(ok_args)
+        with pytest.raises(SystemExit) as exc_legacy:
+            ap.parse_args(legacy_args)
+        assert exc_legacy.value.code == 2
 
     # REV-4: FlowHMRWiLoRBackend validates extra_options through FlowHMRWiLoROptions
     for bad_fh_opts in (
+        {"checkpoint": "latest"},
+        {"also_latest": True},
+        {"use_latest": True},
         {"det_imgsz_max": True},
         {"wrist_roi": "INVALID"},
         {"bogus_opt": 123},

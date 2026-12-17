@@ -109,16 +109,16 @@ class TestThinWrapperDelegation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             od = Path(td)
             (od / "demo_flowhmr_meta.json").write_text('{"T": 73}\n', encoding="utf-8")
-            (od / "demo_flowhmr_latest_static_fk.npz").write_bytes(b"")
+            (od / "demo_flowhmr_rl_smooth_static_fk.npz").write_bytes(b"")
             with (
                 mock.patch("comfyui_nodes.nodes.release_comfy_vram") as m_vram,
                 mock.patch("comfyui_nodes.nodes.run_cli", return_value="OK") as m_cli,
             ):
                 node = BYOMocapFlowHMR()
-                fk, latest, meta = node.run_flowhmr(
+                fk, rl_smooth, meta = node.run_flowhmr(
                     video_path="showcase/videos/input_thrust_1080p.mp4",
                     tag="demo",
-                    also_latest=True,
+                    checkpoint="both",
                     out_dir=str(od),
                     smplh_npz="/tmp/model.npz",
                     python_exe="/custom/python",
@@ -128,11 +128,31 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 cmd = m_cli.call_args[0][0]
                 self.assertEqual(cmd[0], "/custom/python")
                 self.assertTrue(Path(cmd[1]).as_posix().endswith("scripts/colab/run_flowhmr_extract.py"))
-                self.assertIn("--also-latest", cmd)
+                self.assertIn("--checkpoint", cmd)
+                self.assertEqual(cmd[cmd.index("--checkpoint") + 1], "both")
                 self.assertIn("--smplh-npz", cmd)
                 self.assertTrue(fk.endswith("demo_flowhmr_base_static_fk.npz"))
-                self.assertTrue(latest.endswith("demo_flowhmr_latest_static_fk.npz"))
+                self.assertTrue(rl_smooth.endswith("demo_flowhmr_rl_smooth_static_fk.npz"))
                 self.assertEqual(json.loads(meta), {"T": 73})
+
+                # Standalone rl_smooth routes rl_smooth FK as primary output 0 as well
+                fk_rl, rl_out, _ = node.run_flowhmr(
+                    video_path="showcase/videos/input_thrust_1080p.mp4",
+                    tag="demo",
+                    checkpoint="rl_smooth",
+                    out_dir=str(od),
+                    free_comfy_vram=False,
+                )
+                self.assertTrue(fk_rl.endswith("demo_flowhmr_rl_smooth_static_fk.npz"))
+                self.assertTrue(rl_out.endswith("demo_flowhmr_rl_smooth_static_fk.npz"))
+
+                with self.assertRaises(ValueError):
+                    node.run_flowhmr(
+                        video_path="showcase/videos/input_thrust_1080p.mp4",
+                        tag="demo",
+                        checkpoint="latest",
+                        out_dir=str(od),
+                    )
 
     def test_wilor_node_calls_cli_and_loads_qc_image(self):
         with tempfile.TemporaryDirectory() as td:

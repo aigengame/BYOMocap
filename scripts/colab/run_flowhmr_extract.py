@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""GPU Runner (Colab or Local CUDA): FlowHMR (`flowhmr_base` + `--static_camera`, optional `--also-latest`) + SMPL-H FK.
+"""GPU Runner (Colab or Local CUDA): FlowHMR (`--checkpoint base|rl_smooth|both` + `--static_camera`) + SMPL-H FK.
 
 Part of the BYOMocap pipeline:
   Proxy Actor v2 -> Video Gen (720p+@24fps, 0.5x slow) -> 1080p SPAN SR
-  -> FlowHMR (`flowhmr_base` + `--static_camera`, optionally `--also-latest`) -> WiLoR-mini
+  -> FlowHMR (`--checkpoint base|rl_smooth|both` + `--static_camera`) -> WiLoR-mini
   -> Body-Hand Fusion -> Coupled Weapon-Hand IK
 
 Model resolution order:
@@ -162,13 +162,33 @@ def export_smplh_fk(raw_npz: Path, smplh_npz: Path, out_fk_npz: Path) -> dict:
     return meta
 
 
-def main() -> None:
+# Upstream HuggingFace (`fafsaf1/flowhmr-0.46B`) checkpoint directory/filename mapping.
+# Isolates upstream's "flowhmr_latest" filename quirk at the model-loader boundary.
+FLOWHMR_CHECKPOINT_CHOICES: tuple[str, ...] = ("base", "rl_smooth", "both")
+FLOWHMR_CHECKPOINT_UPSTREAM_IDS: dict[str, str] = {
+    "base": "flowhmr_base",
+    "rl_smooth": "flowhmr_latest",
+}
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
     d_work = default_work_dir()
     d_drive = "/content/drive/MyDrive/byomocap" if os.access("/content", os.W_OK) else str(d_work / "models")
-    ap = argparse.ArgumentParser(description="Run FlowHMR (base_static [+ optional latest]) + SMPL-H FK on Colab or Local CUDA")
+    ap = argparse.ArgumentParser(
+        description="Run FlowHMR (--checkpoint base|rl_smooth|both, static camera) + SMPL-H FK on Colab or Local CUDA"
+    )
     ap.add_argument("--video", required=True)
     ap.add_argument("--tag", default="clip")
-    ap.add_argument("--also-latest", action="store_true", help="Also run flowhmr_latest (+~1.3s, -26%% jitter for smooth flat-ground moves)")
+    ap.add_argument(
+        "--checkpoint",
+        choices=FLOWHMR_CHECKPOINT_CHOICES,
+        default="base",
+        help=(
+            "FlowHMR checkpoint variant: 'base' (full dynamic range, default), "
+            "'rl_smooth' (PHC+ RL physics-smoothed, -26%% jitter), or "
+            "'both' (run base + rl_smooth reusing cached SAM features, ~+1.3s)"
+        ),
+    )
     ap.add_argument("--work-dir", default=str(d_work), help="Working directory for FlowHMR checkout and markers (defaults to /content on Colab, ./work_flowhmr locally)")
     ap.add_argument("--smplh-npz", default=None, help="Direct path to AMASS SMPL-H neutral/model.npz (useful on local workstations without Drive layout)")
     ap.add_argument("--drive-root", default=os.environ.get("BYOMOCAP_DRIVE_ROOT", d_drive), help="Model cache root (Colab Drive mount or local cache directory)")
@@ -177,7 +197,11 @@ def main() -> None:
     ap.add_argument("--hf-token-file", default=None, help="Optional ephemeral HF token file (defaults to <work-dir>/.hf_token; else uses HF_TOKEN env)")
     ap.add_argument("--out-dir", default=None, help="Output directory for FK/raw NPZ exports (defaults to <work-dir>/flowhmr_exports)")
     ap.add_argument("--out-tar", default=None, help="Optional tar archive path (defaults to <work-dir>/flowhmr_export.tar)")
-    args = ap.parse_args()
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_arg_parser().parse_args(argv)
 
     t0 = time.time()
     work_dir = Path(args.work_dir).resolve()
@@ -236,7 +260,7 @@ def main() -> None:
     if env.get("MPLBACKEND", "").startswith("module://"):
         env["MPLBACKEND"] = "Agg"
 
-    variants = ["flowhmr_base", "flowhmr_latest"] if args.also_latest else ["flowhmr_base"]
+    selected_variants = ("base", "rl_smooth") if args.checkpoint == "both" else (args.checkpoint,)
     try:
         if not repo.exists():
             run(["git", "clone", "--depth", "1", "https://github.com/flowhmr/flowhmr.git", str(repo)])
@@ -318,14 +342,15 @@ def main() -> None:
             if not link_or_copy("01_models/flowhmr/checkpoints/config.json", cfg_dst):
                 rclone_pull("01_models/flowhmr/checkpoints/config.json", cfg_dst)
 
-        for var in variants:
-            ck_dst = repo / f"checkpoints/{var}/{var}.ckpt"
+        for variant in selected_variants:
+            upstream_id = FLOWHMR_CHECKPOINT_UPSTREAM_IDS[variant]
+            ck_dst = repo / f"checkpoints/{upstream_id}/{upstream_id}.ckpt"
             if not ck_dst.exists():
-                if not link_or_copy(f"01_models/flowhmr/checkpoints/{var}", repo / f"checkpoints/{var}", is_dir=True):
-                    if not rclone_pull(f"01_models/flowhmr/checkpoints/{var}", repo / f"checkpoints/{var}", is_dir=True):
+                if not link_or_copy(f"01_models/flowhmr/checkpoints/{upstream_id}", repo / f"checkpoints/{upstream_id}", is_dir=True):
+                    if not rclone_pull(f"01_models/flowhmr/checkpoints/{upstream_id}", repo / f"checkpoints/{upstream_id}", is_dir=True):
                         snapshot_download(
                             "fafsaf1/flowhmr-0.46B",
-                            allow_patterns=[f"{var}/*", "config.json"],
+                            allow_patterns=[f"{upstream_id}/*", "config.json"],
                             local_dir=str(repo / "checkpoints"),
                             token=hf_token,
                         )
@@ -346,26 +371,26 @@ def main() -> None:
     all_meta: dict = {"tag": args.tag, "vram_mb": vram_mb, "sam_chunk_size": int(chunk_sz), "variants": {}}
     out_raw_dir = repo / "output" / video.stem
 
-    for idx, var in enumerate(variants):
+    for idx, variant in enumerate(selected_variants):
+        upstream_id = FLOWHMR_CHECKPOINT_UPSTREAM_IDS[variant]
         tr = time.time()
         cmd = [
             sys.executable, "run_v2m_demo_generation.py", str(video),
-            "--ckpt", f"checkpoints/{var}/{var}.ckpt",
+            "--ckpt", f"checkpoints/{upstream_id}/{upstream_id}.ckpt",
             "--static_camera", "--sam_chunk_size", chunk_sz,
         ]
         if idx == 0:
             cmd.append("--overwrite")
         run(cmd, cwd=repo, env=env)
 
-        cand_npz = out_raw_dir / f"{var}.npz"
+        cand_npz = out_raw_dir / f"{upstream_id}.npz"
         assert cand_npz.exists(), f"Missing {cand_npz}"
-        short = "base" if var == "flowhmr_base" else "latest"
-        dst_raw = out_dir / f"{args.tag}_flowhmr_{short}_static.npz"
-        dst_fk = out_dir / f"{args.tag}_flowhmr_{short}_static_fk.npz"
+        dst_raw = out_dir / f"{args.tag}_flowhmr_{variant}_static.npz"
+        dst_fk = out_dir / f"{args.tag}_flowhmr_{variant}_static_fk.npz"
         shutil.copy2(cand_npz, dst_raw)
         m = export_smplh_fk(dst_raw, smplh_dst, dst_fk)
         m["elapsed_s"] = round(time.time() - tr, 2)
-        all_meta["variants"][f"{short}_static"] = m
+        all_meta["variants"][f"{variant}_static"] = m
 
     (out_dir / f"{args.tag}_flowhmr_meta.json").write_text(json.dumps(all_meta, indent=2) + "\n")
 
