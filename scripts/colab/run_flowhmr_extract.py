@@ -17,10 +17,12 @@ import argparse
 import glob
 import hashlib
 import importlib
+import importlib.metadata
 import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -29,6 +31,7 @@ import tempfile
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 _SCRIPTS_LOCAL_DIR = Path(__file__).resolve().parents[1] / "local"
 if str(_SCRIPTS_LOCAL_DIR) not in sys.path:
@@ -55,105 +58,246 @@ SAM_CHUNK_LOW_VRAM = "16"
 FLOWHMR_SOURCE_HASH_PREFIX_LEN = 12
 SHA256_READ_CHUNK_BYTES = 1024 * 1024
 
-# Option B (FlowHMR + WiLoR-mini) PyTorch / torchvision bounds.
+# Option B (FlowHMR + WiLoR-mini) PyTorch / torchvision bounds and aligned overrides.
 # Upstream `facebookresearch/sam-3d-body` (`mhr_head.py`) deserializes `mhr_model.pt`
 # via `torch.jit.load`, which PyTorch 2.16+ removed. Commercial-friendly Option A
 # (`gem_soma`) stays independently unconstrained by this ceiling.
 FLOWHMR_TORCH_SPEC = "torch>=2.5,<2.16"
 FLOWHMR_TORCHVISION_SPEC = "torchvision>=0.20,<0.30"
-FLOWHMR_TORCH_INSTALL_CMD = (
-    'uv pip install --python .venv --torch-backend=auto '
-    f'"{FLOWHMR_TORCH_SPEC}" "{FLOWHMR_TORCHVISION_SPEC}"'
-)
+FLOWHMR_ULTRALYTICS_SPEC = "ultralytics==8.4.216"
+FLOWHMR_OPENCV_HEADLESS_SPEC = "opencv-python-headless>=4.10.0"
 
-# Exact intentional `uv pip check` discrepancies on Option B (`--extra gpu` +
-# `wilor-mini --no-deps`): (requiring_distribution, target_distribution, rationale).
-OPTION_B_INTENTIONAL_PIP_CHECK_EXCEPTIONS: dict[tuple[str, str], str] = {
-    (
-        "wilor-mini",
-        "torch",
-    ): "WiLoR-mini pins torch<=2.5; BYOMocap runs modern PyTorch 2.x (<2.16 for SAM torch.jit.load) with a weights_only=False shim in extract_wilor_hands.py.",
-    (
-        "wilor-mini",
-        "ultralytics",
-    ): "WiLoR-mini pins ultralytics==8.1.34; FlowHMR requires ultralytics==8.4.216 for YOLO26m, which also loads WiLoR-mini's YOLOv8 hand detector.",
-    (
-        "wilor-mini",
-        "opencv-python",
-    ): "GUI opencv-python is excluded in pyproject.toml ([tool.uv].exclude-dependencies) and satisfied by opencv-python-headless.",
-    (
-        "wilor-mini",
-        "chumpy",
-    ): "Upstream chumpy fails to build/import on Python 3.12 / NumPy 2.x; extract_wilor_hands.py provides an intentional pure-Python chumpy unpickling stub for MANO_RIGHT.pkl.",
-    (
-        "ultralytics",
-        "opencv-python",
-    ): "GUI opencv-python is excluded in pyproject.toml ([tool.uv].exclude-dependencies) and satisfied by opencv-python-headless.",
+# Exact intentional dependency overrides on the verified Option B environment
+# (`--extra gpu` + `torch>=2.5,<2.16` + `torchvision>=0.20,<0.30` + `wilor-mini --no-deps`).
+OPTION_B_INTENTIONAL_DEPENDENCY_EXCEPTIONS: dict[tuple[str, str], dict[str, str]] = {
+    ("wilor-mini", "torch"): {
+        "kind": "version_mismatch",
+        "installed_spec": ">=2.5,<2.16",
+        "reason": (
+            "WiLoR-mini pins torch<=2.5; BYOMocap runs torch>=2.5,<2.16 (with torch.jit.load for SAM 3D Body) "
+            "and applies a weights_only=False torch.load shim in scripts/local/extract_wilor_hands.py."
+        ),
+    },
+    ("wilor-mini", "ultralytics"): {
+        "kind": "version_mismatch",
+        "installed_spec": "==8.4.216",
+        "reason": (
+            "WiLoR-mini pins ultralytics==8.1.34; FlowHMR requires ultralytics==8.4.216 for YOLO26m, "
+            "which also loads WiLoR-mini's YOLOv8 hand detector."
+        ),
+    },
+    ("wilor-mini", "opencv-python"): {
+        "kind": "missing",
+        "substitute_pkg": "opencv-python-headless",
+        "substitute_spec": ">=4.10.0",
+        "reason": (
+            "GUI opencv-python is excluded in pyproject.toml ([tool.uv].exclude-dependencies) and "
+            "replaced by opencv-python-headless>=4.10.0."
+        ),
+    },
+    ("wilor-mini", "chumpy"): {
+        "kind": "missing",
+        "reason": (
+            "Upstream chumpy fails to build/import on Python 3.12 / NumPy 2.x; "
+            "scripts/local/extract_wilor_hands.py installs a pure-Python chumpy unpickling stub for MANO_RIGHT.pkl."
+        ),
+    },
+    ("ultralytics", "opencv-python"): {
+        "kind": "missing",
+        "substitute_pkg": "opencv-python-headless",
+        "substitute_spec": ">=4.10.0",
+        "reason": (
+            "GUI opencv-python is excluded in pyproject.toml ([tool.uv].exclude-dependencies) and "
+            "replaced by opencv-python-headless>=4.10.0."
+        ),
+    },
 }
 
-_UV_PIP_CHECK_LINE_RE = re.compile(
-    r"The package `(?P<pkg>[^`]+)` requires `(?P<req>[^`]+)`",
-    re.IGNORECASE,
-)
-_PIP_CHECK_LINE_RE = re.compile(
-    r"^(?P<pkg>[A-Za-z0-9_.-]+)\s+\S+\s+(?:has requirement|requires)\s+(?P<req>[A-Za-z0-9_.-]+)",
-    re.IGNORECASE,
-)
+
+class DependencyFinding(NamedTuple):
+    package: str
+    requirement: str
+    requirement_spec: str
+    kind: str  # "missing" | "version_mismatch" | "invalid_requirement"
+    installed_version: str | None
+    detail: str
+    reason: str | None = None
 
 
 def _normalize_dist_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name.strip()).lower()
 
 
-def _extract_req_dist_name(req: str) -> str:
-    m = re.match(r"^\s*([A-Za-z0-9_.-]+)", req)
-    return _normalize_dist_name(m.group(1)) if m else _normalize_dist_name(req)
+def format_flowhmr_torch_install_cmd(python_exe: str | Path | None = None) -> str:
+    """Format an actionable Option B PyTorch/torchvision install command targeting the active interpreter."""
+    target = shlex.quote(str(python_exe if python_exe is not None else sys.executable))
+    return (
+        f"uv pip install --python {target} --torch-backend=auto "
+        f'"{FLOWHMR_TORCH_SPEC}" "{FLOWHMR_TORCHVISION_SPEC}"'
+    )
 
 
-def classify_option_b_pip_check(output: str) -> dict[str, list[dict[str, str]]]:
-    """Partition `uv pip check` / `pip check` diagnostics into documented Option B exceptions vs unexpected issues."""
-    known: list[dict[str, str]] = []
-    unexpected: list[dict[str, str]] = []
-    for raw_line in output.splitlines():
-        line = raw_line.strip()
-        if not line:
+def audit_option_b_dependencies(
+    distributions: Sequence[object] | None = None,
+    *,
+    has_torch_jit_load: bool | None = None,
+) -> dict[str, list[DependencyFinding]]:
+    """Audit installed distribution metadata against the five exact intentional Option B overrides.
+
+    For every unsatisfied active `Requires-Dist` across the environment, validates the exact
+    package pair, failure kind (`missing` vs `version_mismatch`), installed version, and required
+    substitute package before approving it as `known`. Any broken/missing package or unsupported
+    version (e.g., missing `ultralytics`, `ultralytics==8.1.33`, missing `opencv-python-headless`,
+    `torch==2.16.0+cu132`, or missing `torch.jit.load`) is returned under `unexpected`.
+    """
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import InvalidVersion, Version
+
+    live_env = distributions is None
+    dist_list = list(importlib.metadata.distributions()) if live_env else list(distributions)
+
+    installed: dict[str, str] = {}
+    for dist in dist_list:
+        meta = getattr(dist, "metadata", None)
+        raw_name = meta["Name"] if meta is not None and "Name" in meta else None
+        if not raw_name:
             continue
-        if line.lower().startswith(("checked ", "found ", "all installed packages are compatible", "no broken requirements")):
-            continue
-        m = _UV_PIP_CHECK_LINE_RE.search(line) or _PIP_CHECK_LINE_RE.match(line)
-        if not m:
-            unexpected.append({"package": "", "requirement": "", "line": line})
-            continue
-        pkg = _normalize_dist_name(m.group("pkg"))
-        req_pkg = _extract_req_dist_name(m.group("req"))
-        key = (pkg, req_pkg)
-        if key in OPTION_B_INTENTIONAL_PIP_CHECK_EXCEPTIONS:
-            known.append(
-                {
-                    "package": pkg,
-                    "requirement": req_pkg,
-                    "reason": OPTION_B_INTENTIONAL_PIP_CHECK_EXCEPTIONS[key],
-                    "line": line,
-                }
-            )
+        installed[_normalize_dist_name(str(raw_name))] = str(dist.version)
+
+    if has_torch_jit_load is None:
+        if live_env:
+            try:
+                _torch = importlib.import_module("torch")
+                has_torch_jit_load = callable(getattr(getattr(_torch, "jit", None), "load", None))
+            except Exception:
+                has_torch_jit_load = False
         else:
-            unexpected.append({"package": pkg, "requirement": req_pkg, "line": line})
+            has_torch_jit_load = True
+
+    def _version_in_spec(ver_str: str | None, spec_str: str) -> bool:
+        if not ver_str:
+            return False
+        try:
+            return SpecifierSet(spec_str).contains(Version(ver_str), prereleases=True)
+        except InvalidVersion:
+            return False
+
+    known: list[DependencyFinding] = []
+    unexpected: list[DependencyFinding] = []
+
+    for dist in dist_list:
+        meta = getattr(dist, "metadata", None)
+        raw_name = meta["Name"] if meta is not None and "Name" in meta else None
+        if not raw_name:
+            continue
+        pkg = _normalize_dist_name(str(raw_name))
+        for raw_req in getattr(dist, "requires", None) or ():
+            try:
+                req = Requirement(str(raw_req))
+            except InvalidRequirement as exc:
+                unexpected.append(
+                    DependencyFinding(
+                        package=pkg,
+                        requirement=str(raw_req),
+                        requirement_spec="",
+                        kind="invalid_requirement",
+                        installed_version=None,
+                        detail=f"Could not parse requirement {raw_req!r}: {exc}",
+                    )
+                )
+                continue
+
+            if req.marker is not None and not req.marker.evaluate({"extra": ""}):
+                continue
+
+            req_pkg = _normalize_dist_name(req.name)
+            inst_ver = installed.get(req_pkg)
+            spec_str = str(req.specifier)
+
+            if inst_ver is None:
+                kind = "missing"
+                satisfied = False
+            elif not spec_str:
+                kind = ""
+                satisfied = True
+            else:
+                satisfied = _version_in_spec(inst_ver, spec_str)
+                kind = "" if satisfied else "version_mismatch"
+
+            if satisfied:
+                continue
+
+            rule = OPTION_B_INTENTIONAL_DEPENDENCY_EXCEPTIONS.get((pkg, req_pkg))
+            approved = False
+            failure_detail = (
+                f"{pkg} requires {req_pkg}{spec_str or ''} ({kind}, installed={inst_ver!r})"
+            )
+            if rule is not None and kind == rule["kind"]:
+                approved = True
+                req_inst_spec = rule.get("installed_spec")
+                if req_inst_spec and not _version_in_spec(inst_ver, req_inst_spec):
+                    approved = False
+                    failure_detail += f"; installed version {inst_ver!r} does not satisfy {req_inst_spec}"
+                if (pkg, req_pkg) == ("wilor-mini", "torch") and not has_torch_jit_load:
+                    approved = False
+                    failure_detail += "; torch.jit.load is unavailable"
+                sub_pkg = rule.get("substitute_pkg")
+                if sub_pkg:
+                    sub_ver = installed.get(sub_pkg)
+                    sub_spec = rule.get("substitute_spec", "")
+                    if sub_ver is None or (sub_spec and not _version_in_spec(sub_ver, sub_spec)):
+                        approved = False
+                        failure_detail += (
+                            f"; required substitute {sub_pkg}{sub_spec} is missing or incompatible "
+                            f"(installed={sub_ver!r})"
+                        )
+
+            if approved and rule is not None:
+                known.append(
+                    DependencyFinding(
+                        package=pkg,
+                        requirement=req_pkg,
+                        requirement_spec=spec_str,
+                        kind=kind,
+                        installed_version=inst_ver,
+                        detail=failure_detail,
+                        reason=rule["reason"],
+                    )
+                )
+            else:
+                unexpected.append(
+                    DependencyFinding(
+                        package=pkg,
+                        requirement=req_pkg,
+                        requirement_spec=spec_str,
+                        kind=kind,
+                        installed_version=inst_ver,
+                        detail=failure_detail,
+                    )
+                )
+
     return {"known": known, "unexpected": unexpected}
 
 
 def verify_flowhmr_torch_runtime(
     torch_mod: object | None = None,
     torchvision_mod: object | None = None,
+    *,
+    require_cuda: bool = True,
+    python_exe: str | Path | None = None,
 ) -> dict[str, object]:
-    """Fail closed before downloads or inference if PyTorch cannot load SAM 3D Body's TorchScript MHR head."""
+    """Fail closed before downloads or inference if PyTorch/torchvision/CUDA cannot run FlowHMR + SAM 3D Body."""
+    install_cmd = format_flowhmr_torch_install_cmd(python_exe)
+
     if torch_mod is None:
         try:
             torch_mod = importlib.import_module("torch")
         except Exception as exc:
             raise RuntimeError(
-                "FlowHMR / SAM 3D Body requires PyTorch with `torch.jit.load` support, "
+                "FlowHMR / SAM 3D Body requires PyTorch with `torch.jit.load` and CUDA support, "
                 f"but importing `torch` failed ({type(exc).__name__}: {exc}). "
-                f"Install the supported Option B GPU runtime with:\n  {FLOWHMR_TORCH_INSTALL_CMD}\n"
+                f"Install the supported Option B GPU runtime into this interpreter with:\n  {install_cmd}\n"
                 "(Commercial-friendly `--backend gem_soma` does not require `torch.jit.load` and remains independent.)"
             ) from exc
 
@@ -165,8 +309,8 @@ def verify_flowhmr_torch_runtime(
             f"Incompatible PyTorch build for FlowHMR / SAM 3D Body (`torch=={torch_version}`): "
             "`torch.jit.load` is unavailable, which upstream SAM 3D Body (`mhr_head.py`) requires "
             "to deserialize `assets/mhr_model.pt`.\n"
-            "Install a supported Option B PyTorch/torchvision pair:\n"
-            f"  {FLOWHMR_TORCH_INSTALL_CMD}\n"
+            "Install a supported Option B PyTorch/torchvision pair into this interpreter:\n"
+            f"  {install_cmd}\n"
             "(Commercial-friendly `--backend gem_soma` does not require `torch.jit.load` and remains independent.)"
         )
 
@@ -176,18 +320,126 @@ def verify_flowhmr_torch_runtime(
         except Exception as exc:
             raise RuntimeError(
                 f"FlowHMR / SAM 3D Body failed to import `torchvision` alongside `torch=={torch_version}` "
-                f"({type(exc).__name__}: {exc}). Install a matched Option B PyTorch/torchvision pair:\n"
-                f"  {FLOWHMR_TORCH_INSTALL_CMD}"
+                f"({type(exc).__name__}: {exc}). Install a matched Option B PyTorch/torchvision pair "
+                f"into this interpreter:\n  {install_cmd}"
             ) from exc
 
     torchvision_version = str(getattr(torchvision_mod, "__version__", "unknown"))
     cuda_version = getattr(getattr(torch_mod, "version", None), "cuda", None)
+    cuda_mod = getattr(torch_mod, "cuda", None)
+    is_avail_fn = getattr(cuda_mod, "is_available", None)
+    cuda_available = bool(is_avail_fn()) if callable(is_avail_fn) else False
+    if require_cuda and not cuda_available:
+        raise RuntimeError(
+            f"CUDA is unavailable in the active PyTorch runtime for FlowHMR / SAM 3D Body "
+            f"(`torch=={torch_version}`, `torch.version.cuda={cuda_version}`, `torch.cuda.is_available()==False`). "
+            "This usually indicates a CPU-only PyTorch wheel or a CUDA driver/runtime mismatch.\n"
+            "Install a CUDA-enabled Option B PyTorch/torchvision pair into this interpreter:\n"
+            f"  {install_cmd}\n"
+            "(Commercial-friendly `--backend gem_soma` remains independent.)"
+        )
+
     return {
         "torch_version": torch_version,
         "torchvision_version": torchvision_version,
         "cuda_version": cuda_version,
+        "cuda_available": cuda_available,
         "has_torch_jit_load": True,
     }
+
+
+def verify_flowhmr_torch_runtime_in_subprocess(
+    python_exe: str | Path | None = None,
+    *,
+    require_cuda: bool = True,
+    env: dict[str, str] | None = None,
+) -> dict[str, object]:
+    """Validate the FlowHMR PyTorch/torchvision/CUDA runtime in a fresh interpreter process."""
+    target_py = str(python_exe if python_exe is not None else sys.executable)
+    script_path = Path(__file__).resolve()
+    probe = (
+        "import importlib.util, json; "
+        f"spec = importlib.util.spec_from_file_location('_byomocap_rt_probe', {str(script_path)!r}); "
+        "mod = importlib.util.module_from_spec(spec); "
+        "spec.loader.exec_module(mod); "
+        f"print(json.dumps(mod.verify_flowhmr_torch_runtime(require_cuda={require_cuda!r})))"
+    )
+    proc = subprocess.run(
+        [target_py, "-c", probe],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise RuntimeError(
+            f"Fresh-interpreter FlowHMR runtime check failed for {target_py}:\n{detail}"
+        )
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    return json.loads(lines[-1])
+
+
+def ensure_flowhmr_fallback_deps(
+    work_dir: Path,
+    *,
+    python_exe: str | Path | None = None,
+    env: dict[str, str] | None = None,
+    require_cuda: bool = True,
+) -> bool:
+    """Install missing Option B Python packages under torch/vision constraints and verify in a fresh process.
+
+    Returns True when a fallback install executed, False when dependencies were already satisfied.
+    """
+    marker = work_dir / ".flowhmr_deps_ok"
+    if marker.exists():
+        return False
+
+    target_py = str(python_exe if python_exe is not None else sys.executable)
+    required_mods = (
+        "accelerate", "torchdiffeq", "transforms3d", "einops", "cv2", "matplotlib",
+        "yaml", "omegaconf", "tqdm", "joblib", "imageio", "imageio_ffmpeg", "safetensors",
+        "ultralytics", "supervision", "loguru", "psutil", "tabulate", "pycocotools",
+        "thop", "roma", "yacs", "timm", "braceexpand", "PIL", "termcolor",
+        "pytorch_lightning", "huggingface_hub",
+    )
+    missing = [m for m in required_mods if importlib.util.find_spec(m) is None]
+    installed_any = False
+    if missing:
+        # Fallback list kept aligned with `[project.optional-dependencies].gpu` in pyproject.toml.
+        pkgs = [
+            "accelerate", "torchdiffeq==0.2.5", "transforms3d==0.4.2",
+            "einops", FLOWHMR_OPENCV_HEADLESS_SPEC, "matplotlib", "PyYAML", "omegaconf",
+            "tqdm", "joblib", "imageio", "imageio-ffmpeg", "safetensors",
+            FLOWHMR_ULTRALYTICS_SPEC, "supervision>=0.25,<0.31",
+            "loguru", "psutil", "tabulate", "pycocotools", "thop",
+            "roma", "yacs", "timm", "braceexpand", "pillow", "termcolor",
+            "pytorch-lightning>=2.0", "huggingface_hub>=1.31.0,<3.0",
+        ]
+        with tempfile.TemporaryDirectory(prefix="byomocap_flowhmr_constraints_") as cdir:
+            constraints_file = Path(cdir) / "torch_constraints.txt"
+            constraints_file.write_text(
+                f"{FLOWHMR_TORCH_SPEC}\n{FLOWHMR_TORCHVISION_SPEC}\n",
+                encoding="utf-8",
+            )
+            uv_bin = shutil.which("uv")
+            if uv_bin:
+                run(
+                    [uv_bin, "pip", "install", "--python", target_py, "-q", "-c", str(constraints_file), *pkgs],
+                    env=env,
+                )
+            else:
+                run(
+                    [target_py, "-m", "pip", "install", "-q", "-c", str(constraints_file), *pkgs],
+                    env=env,
+                )
+        installed_any = True
+        # Re-verify in a fresh interpreter process so installer-mutated on-disk packages are never
+        # masked by stale in-process `sys.modules` entries before recording the success marker.
+        verify_flowhmr_torch_runtime_in_subprocess(target_py, require_cuda=require_cuda, env=env)
+
+    marker.write_text("ok", encoding="utf-8")
+    return installed_any
 
 
 def default_work_dir() -> Path:
@@ -495,11 +747,12 @@ def main(argv: list[str] | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     assert video.exists(), f"Missing video: {video}"
 
-    runtime_info = verify_flowhmr_torch_runtime()
+    runtime_info = verify_flowhmr_torch_runtime(require_cuda=True)
     print(
         f"[RUNTIME-OK] FlowHMR torch={runtime_info['torch_version']} "
         f"torchvision={runtime_info['torchvision_version']} "
-        f"cuda={runtime_info['cuda_version']} torch.jit.load=ok",
+        f"cuda={runtime_info['cuda_version']} cuda_available={runtime_info['cuda_available']} "
+        "torch.jit.load=ok",
         flush=True,
     )
 
@@ -553,34 +806,7 @@ def main(argv: list[str] | None = None) -> None:
             run(["git", "clone", "--depth", "1", "https://github.com/flowhmr/flowhmr.git", str(repo)])
         run(["git", "submodule", "update", "--init", "--recursive", "--", "third_party/sam-3d-body"], cwd=repo)
 
-        marker = work_dir / ".flowhmr_deps_ok"
-        if not marker.exists():
-            required_mods = (
-                "accelerate", "torchdiffeq", "transforms3d", "einops", "cv2", "matplotlib",
-                "yaml", "omegaconf", "tqdm", "joblib", "imageio", "imageio_ffmpeg", "safetensors",
-                "ultralytics", "supervision", "loguru", "psutil", "tabulate", "pycocotools",
-                "thop", "roma", "yacs", "timm", "braceexpand", "PIL", "termcolor",
-                "pytorch_lightning", "huggingface_hub",
-            )
-            missing = [m for m in required_mods if importlib.util.find_spec(m) is None]
-            if missing:
-                # Fallback list kept aligned with `[project.optional-dependencies].gpu` in pyproject.toml
-                pkgs = [
-                    "accelerate", "torchdiffeq==0.2.5", "transforms3d==0.4.2",
-                    "einops", "opencv-python-headless", "matplotlib", "PyYAML", "omegaconf",
-                    "tqdm", "joblib", "imageio", "imageio-ffmpeg", "safetensors",
-                    "ultralytics==8.4.216", "supervision>=0.25,<0.31",
-                    "loguru", "psutil", "tabulate", "pycocotools", "thop",
-                    "roma", "yacs", "timm", "braceexpand", "pillow", "termcolor",
-                    "pytorch-lightning>=2.0", "huggingface_hub>=1.31.0,<3.0",
-                ]
-                uv_bin = shutil.which("uv")
-                if uv_bin:
-                    run([uv_bin, "pip", "install", "--python", sys.executable, "-q", *pkgs])
-                else:
-                    run([sys.executable, "-m", "pip", "install", "-q", *pkgs])
-                verify_flowhmr_torch_runtime()
-            marker.write_text("ok")
+        ensure_flowhmr_fallback_deps(work_dir, python_exe=sys.executable, env=env, require_cuda=True)
 
         smplh_dst = repo / "assets/body_models/smplh/neutral/model.npz"
         smplh_dst.parent.mkdir(parents=True, exist_ok=True)

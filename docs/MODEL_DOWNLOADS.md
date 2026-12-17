@@ -42,14 +42,14 @@ uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/war
 uv run --no-sync python scripts/local/splice_video_segments.py --help
 ```
 
-- **Option B Runtime & `uv pip check` Contract (`flowhmr_wilor`)**:
-  - Upstream `facebookresearch/sam-3d-body` (`mhr_head.py`) deserializes `assets/mhr_model.pt` via `torch.jit.load`, which PyTorch `2.16+` removed. `run_flowhmr_extract.py` runs a fail-closed `verify_flowhmr_torch_runtime()` preflight check before downloading checkpoints or starting inference. Option A (`gem_soma`) does **not** use `torch.jit.load` and remains independently unconstrained (`torch>=2.10,<3.0`).
-  - Because `wilor-mini` is installed with `--no-deps` and `[tool.uv].exclude-dependencies` excludes GUI `opencv-python`, `uv pip check` on Option B reports **exactly five intentional dependency overrides** (verified by `classify_option_b_pip_check()` in `scripts/colab/run_flowhmr_extract.py` — any additional discrepancy indicates a genuinely broken environment):
-    1. `wilor-mini` -> `torch` (`<=2.5` declared upstream; BYOMocap runs modern `torch>=2.5,<2.16` with the `weights_only=False` `torch.load` shim in `scripts/local/extract_wilor_hands.py`).
-    2. `wilor-mini` -> `ultralytics` (`==8.1.34` declared upstream; FlowHMR requires `ultralytics==8.4.216` for YOLO26m, which also loads WiLoR-mini's YOLOv8 hand detector).
-    3. `wilor-mini` -> `opencv-python` (excluded in `pyproject.toml`; provided by `opencv-python-headless`).
-    4. `wilor-mini` -> `chumpy` (upstream `chumpy` fails on Python 3.12 / NumPy 2.x; `scripts/local/extract_wilor_hands.py` installs a pure-Python `chumpy` unpickling stub for `MANO_RIGHT.pkl`).
-    5. `ultralytics` -> `opencv-python` (excluded in `pyproject.toml`; provided by `opencv-python-headless`).
+- **Option B Runtime Preflight & Optional Dependency Audit (`flowhmr_wilor`)**:
+  - **Automatic runtime preflight**: Upstream `facebookresearch/sam-3d-body` (`mhr_head.py`) deserializes `assets/mhr_model.pt` via `torch.jit.load`, which PyTorch `2.16+` removed. On every `run_flowhmr_extract.py` run, `verify_flowhmr_torch_runtime(require_cuda=True)` runs before cloning repositories or downloading checkpoints (and re-runs in a fresh subprocess if fallback package installation executes). Option A (`gem_soma`) does **not** use `torch.jit.load` and remains independently unconstrained (`torch>=2.10,<3.0`).
+  - **Optional metadata audit (not run automatically during normal extraction)**: On the verified Option B package set (`--extra gpu` + `torch>=2.5,<2.16` + `torchvision>=0.20,<0.30` + `wilor-mini --no-deps`), `uv pip check` surfaces five intentional upstream declaration overrides. Each exception is safe **only** when its required version or substitute is present, and can be audited directly via `python -c "import sys; sys.path.insert(0, 'scripts/colab'); import run_flowhmr_extract as rf; print(rf.audit_option_b_dependencies())"` (also exercised by `tests/test_extraction_backends.py`):
+    1. `wilor-mini` -> `torch` (`version_mismatch` only): safe when installed `torch` satisfies `>=2.5,<2.16` with callable `torch.jit.load` (paired with the `weights_only=False` `torch.load` shim in `scripts/local/extract_wilor_hands.py`).
+    2. `wilor-mini` -> `ultralytics` (`version_mismatch` only): safe when `ultralytics==8.4.216` is installed (required for FlowHMR's YOLO26m detector and compatible with WiLoR-mini's YOLOv8 hand detector; missing or other versions fail audit).
+    3. `wilor-mini` -> `opencv-python` (`missing` only): safe when `opencv-python-headless>=4.10.0` is installed in place of excluded GUI `opencv-python`.
+    4. `wilor-mini` -> `chumpy` (`missing` only): upstream `chumpy` fails to build/import on Python 3.12 / NumPy 2.x; `scripts/local/extract_wilor_hands.py` installs a pure-Python `chumpy` unpickling stub for `MANO_RIGHT.pkl`.
+    5. `ultralytics` -> `opencv-python` (`missing` only): safe when `opencv-python-headless>=4.10.0` is installed in place of excluded GUI `opencv-python`.
 
 - **Mode A (`ComfyUI` Host)** runs inside ComfyUI's own Python venv (`/path/to/comfyui-venv/bin/python`); `BYOMocap` custom nodes default to `sys.executable` unless `python_exe` is explicitly set (and Step 2 `run_minimax_h3_video.py` accepts `--comfy-python` to auto-start ComfyUI inside that venv).
 
