@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -188,15 +189,33 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def resolve_flowhmr_output_npz(repo: Path, video: Path, upstream_id: str) -> Path:
+def _snapshot_video_with_sha256(video: Path, dst: Path) -> tuple[Path, str]:
+    """Copy `video` to private `dst` while computing its SHA-256 in a single pass."""
+    digest = hashlib.sha256()
+    with video.open("rb") as src_fh, dst.open("wb") as dst_fh:
+        for chunk in iter(lambda: src_fh.read(SHA256_READ_CHUNK_BYTES), b""):
+            digest.update(chunk)
+            dst_fh.write(chunk)
+    return dst, digest.hexdigest()
+
+
+def resolve_flowhmr_output_npz(
+    repo: Path,
+    video: Path,
+    upstream_id: str,
+    *,
+    expected_sha: str | None = None,
+) -> Path:
     """Resolve the upstream FlowHMR `.npz` from the directory cryptographically bound to `video`.
 
     Matches upstream `flowhmr.utils.video_cache.video_output_name` (`.source.sha256` marker in
-    `output/<stem>-<sha256[:12]>` or `output/<stem>`). Fails closed if zero or multiple candidate
-    directories match `video`'s SHA-256 (never falls back to unverified bare stem or mtime).
+    `output/<stem>-<sha256[:12]>` or `output/<stem>`). When `expected_sha` is supplied (from a
+    single-pass private input snapshot), verifies against that pinned digest rather than re-reading
+    the caller's path. Fails closed if zero or multiple candidate directories match (never falls
+    back to unverified bare stem or mtime).
     """
     output_root = repo / "output"
-    video_sha = _sha256_file(video)
+    video_sha = expected_sha if expected_sha is not None else _sha256_file(video)
     sha_prefix = video_sha[:FLOWHMR_SOURCE_HASH_PREFIX_LEN]
     expected_marker = video_sha.encode("ascii")
     candidates = (
@@ -257,26 +276,36 @@ def export_flowhmr_variants(
     all_meta: dict = {"tag": tag, "vram_mb": vram_mb, "sam_chunk_size": int(chunk_sz), "variants": {}}
     produced_files: list[Path] = []
 
-    for idx, variant in enumerate(selected_variants):
-        upstream_id = FLOWHMR_CHECKPOINT_UPSTREAM_IDS[variant]
-        tr = time.time()
-        cmd = [
-            sys.executable, "run_v2m_demo_generation.py", str(video),
-            "--ckpt", f"checkpoints/{upstream_id}/{upstream_id}.ckpt",
-            "--static_camera", "--sam_chunk_size", chunk_sz,
-        ]
-        if idx == 0:
-            cmd.append("--overwrite")
-        run(cmd, cwd=repo, env=env)
+    with tempfile.TemporaryDirectory(prefix="byomocap_flowhmr_in_") as snap_dir:
+        # Pin one private, immutable input snapshot + SHA-256 before pass 1 so in-flight
+        # replacement of the caller's video path cannot mix or substitute results across passes.
+        snapshot_video, expected_sha = _snapshot_video_with_sha256(video, Path(snap_dir) / video.name)
 
-        cand_npz = resolve_flowhmr_output_npz(repo, video, upstream_id)
-        dst_raw = out_dir / f"{tag}_flowhmr_{variant}_static.npz"
-        dst_fk = out_dir / f"{tag}_flowhmr_{variant}_static_fk.npz"
-        shutil.copy2(cand_npz, dst_raw)
-        m = export_smplh_fk(dst_raw, smplh_dst, dst_fk)
-        m["elapsed_s"] = round(time.time() - tr, 2)
-        all_meta["variants"][f"{variant}_static"] = m
-        produced_files.extend((dst_raw, dst_fk))
+        for idx, variant in enumerate(selected_variants):
+            upstream_id = FLOWHMR_CHECKPOINT_UPSTREAM_IDS[variant]
+            tr = time.time()
+            cmd = [
+                sys.executable, "run_v2m_demo_generation.py", str(snapshot_video),
+                "--ckpt", f"checkpoints/{upstream_id}/{upstream_id}.ckpt",
+                "--static_camera", "--sam_chunk_size", chunk_sz,
+            ]
+            if idx == 0:
+                cmd.append("--overwrite")
+            run(cmd, cwd=repo, env=env)
+
+            cand_npz = resolve_flowhmr_output_npz(
+                repo,
+                snapshot_video,
+                upstream_id,
+                expected_sha=expected_sha,
+            )
+            dst_raw = out_dir / f"{tag}_flowhmr_{variant}_static.npz"
+            dst_fk = out_dir / f"{tag}_flowhmr_{variant}_static_fk.npz"
+            shutil.copy2(cand_npz, dst_raw)
+            m = export_smplh_fk(dst_raw, smplh_dst, dst_fk)
+            m["elapsed_s"] = round(time.time() - tr, 2)
+            all_meta["variants"][f"{variant}_static"] = m
+            produced_files.extend((dst_raw, dst_fk))
 
     meta_path = out_dir / f"{tag}_flowhmr_meta.json"
     meta_path.write_text(json.dumps(all_meta, indent=2) + "\n", encoding="utf-8")
