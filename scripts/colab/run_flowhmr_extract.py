@@ -16,9 +16,11 @@ from __future__ import annotations
 import argparse
 import glob
 import hashlib
+import importlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +54,140 @@ SAM_CHUNK_HIGH_VRAM = "32"
 SAM_CHUNK_LOW_VRAM = "16"
 FLOWHMR_SOURCE_HASH_PREFIX_LEN = 12
 SHA256_READ_CHUNK_BYTES = 1024 * 1024
+
+# Option B (FlowHMR + WiLoR-mini) PyTorch / torchvision bounds.
+# Upstream `facebookresearch/sam-3d-body` (`mhr_head.py`) deserializes `mhr_model.pt`
+# via `torch.jit.load`, which PyTorch 2.16+ removed. Commercial-friendly Option A
+# (`gem_soma`) stays independently unconstrained by this ceiling.
+FLOWHMR_TORCH_SPEC = "torch>=2.5,<2.16"
+FLOWHMR_TORCHVISION_SPEC = "torchvision>=0.20,<0.30"
+FLOWHMR_TORCH_INSTALL_CMD = (
+    'uv pip install --python .venv --torch-backend=auto '
+    f'"{FLOWHMR_TORCH_SPEC}" "{FLOWHMR_TORCHVISION_SPEC}"'
+)
+
+# Exact intentional `uv pip check` discrepancies on Option B (`--extra gpu` +
+# `wilor-mini --no-deps`): (requiring_distribution, target_distribution, rationale).
+OPTION_B_INTENTIONAL_PIP_CHECK_EXCEPTIONS: dict[tuple[str, str], str] = {
+    (
+        "wilor-mini",
+        "torch",
+    ): "WiLoR-mini pins torch<=2.5; BYOMocap runs modern PyTorch 2.x (<2.16 for SAM torch.jit.load) with a weights_only=False shim in extract_wilor_hands.py.",
+    (
+        "wilor-mini",
+        "ultralytics",
+    ): "WiLoR-mini pins ultralytics==8.1.34; FlowHMR requires ultralytics==8.4.216 for YOLO26m, which also loads WiLoR-mini's YOLOv8 hand detector.",
+    (
+        "wilor-mini",
+        "opencv-python",
+    ): "GUI opencv-python is excluded in pyproject.toml ([tool.uv].exclude-dependencies) and satisfied by opencv-python-headless.",
+    (
+        "wilor-mini",
+        "chumpy",
+    ): "Upstream chumpy fails to build/import on Python 3.12 / NumPy 2.x; extract_wilor_hands.py provides an intentional pure-Python chumpy unpickling stub for MANO_RIGHT.pkl.",
+    (
+        "ultralytics",
+        "opencv-python",
+    ): "GUI opencv-python is excluded in pyproject.toml ([tool.uv].exclude-dependencies) and satisfied by opencv-python-headless.",
+}
+
+_UV_PIP_CHECK_LINE_RE = re.compile(
+    r"The package `(?P<pkg>[^`]+)` requires `(?P<req>[^`]+)`",
+    re.IGNORECASE,
+)
+_PIP_CHECK_LINE_RE = re.compile(
+    r"^(?P<pkg>[A-Za-z0-9_.-]+)\s+\S+\s+(?:has requirement|requires)\s+(?P<req>[A-Za-z0-9_.-]+)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_dist_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+
+
+def _extract_req_dist_name(req: str) -> str:
+    m = re.match(r"^\s*([A-Za-z0-9_.-]+)", req)
+    return _normalize_dist_name(m.group(1)) if m else _normalize_dist_name(req)
+
+
+def classify_option_b_pip_check(output: str) -> dict[str, list[dict[str, str]]]:
+    """Partition `uv pip check` / `pip check` diagnostics into documented Option B exceptions vs unexpected issues."""
+    known: list[dict[str, str]] = []
+    unexpected: list[dict[str, str]] = []
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.lower().startswith(("checked ", "found ", "all installed packages are compatible", "no broken requirements")):
+            continue
+        m = _UV_PIP_CHECK_LINE_RE.search(line) or _PIP_CHECK_LINE_RE.match(line)
+        if not m:
+            unexpected.append({"package": "", "requirement": "", "line": line})
+            continue
+        pkg = _normalize_dist_name(m.group("pkg"))
+        req_pkg = _extract_req_dist_name(m.group("req"))
+        key = (pkg, req_pkg)
+        if key in OPTION_B_INTENTIONAL_PIP_CHECK_EXCEPTIONS:
+            known.append(
+                {
+                    "package": pkg,
+                    "requirement": req_pkg,
+                    "reason": OPTION_B_INTENTIONAL_PIP_CHECK_EXCEPTIONS[key],
+                    "line": line,
+                }
+            )
+        else:
+            unexpected.append({"package": pkg, "requirement": req_pkg, "line": line})
+    return {"known": known, "unexpected": unexpected}
+
+
+def verify_flowhmr_torch_runtime(
+    torch_mod: object | None = None,
+    torchvision_mod: object | None = None,
+) -> dict[str, object]:
+    """Fail closed before downloads or inference if PyTorch cannot load SAM 3D Body's TorchScript MHR head."""
+    if torch_mod is None:
+        try:
+            torch_mod = importlib.import_module("torch")
+        except Exception as exc:
+            raise RuntimeError(
+                "FlowHMR / SAM 3D Body requires PyTorch with `torch.jit.load` support, "
+                f"but importing `torch` failed ({type(exc).__name__}: {exc}). "
+                f"Install the supported Option B GPU runtime with:\n  {FLOWHMR_TORCH_INSTALL_CMD}\n"
+                "(Commercial-friendly `--backend gem_soma` does not require `torch.jit.load` and remains independent.)"
+            ) from exc
+
+    torch_version = str(getattr(torch_mod, "__version__", "unknown"))
+    jit_mod = getattr(torch_mod, "jit", None)
+    jit_load = getattr(jit_mod, "load", None)
+    if not callable(jit_load):
+        raise RuntimeError(
+            f"Incompatible PyTorch build for FlowHMR / SAM 3D Body (`torch=={torch_version}`): "
+            "`torch.jit.load` is unavailable, which upstream SAM 3D Body (`mhr_head.py`) requires "
+            "to deserialize `assets/mhr_model.pt`.\n"
+            "Install a supported Option B PyTorch/torchvision pair:\n"
+            f"  {FLOWHMR_TORCH_INSTALL_CMD}\n"
+            "(Commercial-friendly `--backend gem_soma` does not require `torch.jit.load` and remains independent.)"
+        )
+
+    if torchvision_mod is None:
+        try:
+            torchvision_mod = importlib.import_module("torchvision")
+        except Exception as exc:
+            raise RuntimeError(
+                f"FlowHMR / SAM 3D Body failed to import `torchvision` alongside `torch=={torch_version}` "
+                f"({type(exc).__name__}: {exc}). Install a matched Option B PyTorch/torchvision pair:\n"
+                f"  {FLOWHMR_TORCH_INSTALL_CMD}"
+            ) from exc
+
+    torchvision_version = str(getattr(torchvision_mod, "__version__", "unknown"))
+    cuda_version = getattr(getattr(torch_mod, "version", None), "cuda", None)
+    return {
+        "torch_version": torch_version,
+        "torchvision_version": torchvision_version,
+        "cuda_version": cuda_version,
+        "has_torch_jit_load": True,
+    }
 
 
 def default_work_dir() -> Path:
@@ -359,6 +495,14 @@ def main(argv: list[str] | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     assert video.exists(), f"Missing video: {video}"
 
+    runtime_info = verify_flowhmr_torch_runtime()
+    print(
+        f"[RUNTIME-OK] FlowHMR torch={runtime_info['torch_version']} "
+        f"torchvision={runtime_info['torchvision_version']} "
+        f"cuda={runtime_info['cuda_version']} torch.jit.load=ok",
+        flush=True,
+    )
+
     def rclone_pull(rel_path: str, dst: Path, is_dir: bool = False) -> bool:
         if not rclone_conf.exists():
             return False
@@ -435,6 +579,7 @@ def main(argv: list[str] | None = None) -> None:
                     run([uv_bin, "pip", "install", "--python", sys.executable, "-q", *pkgs])
                 else:
                     run([sys.executable, "-m", "pip", "install", "-q", *pkgs])
+                verify_flowhmr_torch_runtime()
             marker.write_text("ok")
 
         smplh_dst = repo / "assets/body_models/smplh/neutral/model.npz"

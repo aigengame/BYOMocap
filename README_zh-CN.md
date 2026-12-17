@@ -244,9 +244,10 @@ uv sync
 # 上游 NVlabs/GEM-X 要求 PyTorch 2.x 中的 2.10 及以上版本）：
 uv pip install --python .venv --torch-backend=auto "torch>=2.10,<3.0" "torchvision>=0.25,<1.0" "huggingface_hub>=1.31.0,<3.0"
 
-# 方案 B — 研究默认 FlowHMR + WiLoR-mini GPU 依赖（拉取 AGPL ultralytics 与 CC-BY-NC-ND wilor-mini）：
+# 方案 B — 研究默认 FlowHMR + WiLoR-mini GPU 依赖（拉取 AGPL ultralytics 与 CC-BY-NC-ND wilor-mini；
+# 上游 SAM 3D Body 依赖 torch.jit.load，PyTorch 2.16+ 已移除该接口）：
 # uv sync --extra gpu --no-install-package torch --no-install-package torchvision
-# uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+# uv pip install --python .venv --torch-backend=auto "torch>=2.5,<2.16" "torchvision>=0.20,<0.30"
 # uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 ```
    并按所选 3D HMR 后端获取模型权重（商用友好 `gem_soma` 需公开 `nvidia/GEM-X` + `SOMA-X@v0.3.3` + `YOLOX-X HumanArt ONNX`，研究默认 `flowhmr_wilor` 需 `AMASS SMPL-H / MANO` + `SAM 3D Body` + `FlowHMR` + `YOLO26m`）。本地 GPU 与 Colab Drive 路径详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
