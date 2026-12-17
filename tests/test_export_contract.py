@@ -320,7 +320,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
             mod.main()
         assert exc.value.code == 2
 
-        # 3. --strict-gate4 aborts with exit 1 BEFORE exporting .glb or saving .blend, while preserving scorecard JSON
+        # 3. --strict-quality-gate aborts with exit 1 BEFORE exporting .glb or saving .blend, while preserving scorecard JSON
         anims_exported.clear()
         decoupled_exported.clear()
         saved_blends.clear()
@@ -330,7 +330,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
         fake_vm.evaluate_action = lambda a, name, **kw: {
             "action": name,
             "key_frames": [1],
-            "OVERALL_HARD_PASS": False,
+            "overall_pass": False,
         }
         argv_strict = [
             "blender", "--",
@@ -341,7 +341,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
             "--save",
             "--eval-dir", str(strict_eval),
             "--anims-out", str(strict_glb),
-            "--strict-gate4",
+            "--strict-quality-gate",
         ]
         with mock.patch.object(sys, "argv", argv_strict), pytest.raises(SystemExit) as exc:
             mod.main()
@@ -352,7 +352,7 @@ def test_retarget_cli_anims_out_dispatch_and_mutual_exclusivity(tmp_path: Path, 
         assert saved_blends == []
 
 
-def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(tmp_path: Path) -> None:
+def test_retarget_fbx_strict_quality_gate_aborts_before_export_and_preserves_telemetry(tmp_path: Path) -> None:
     arm = _FakeArmature("Hero_Rig")
     calls: list[dict] = []
     updates: list[int] = []
@@ -374,11 +374,11 @@ def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(
     fake_ik.export_decoupled_gltf_files = lambda a, d, profile=None: anims_exported.append(d)
 
     fake_vm = types.ModuleType("validate_motion")
-    gate4_called: list[str] = []
+    quality_gate_called: list[str] = []
 
     def _fail_eval(a, name, **kw):
-        gate4_called.append(name)
-        return {"action": name, "OVERALL_HARD_PASS": False}
+        quality_gate_called.append(name)
+        return {"action": name, "overall_pass": False}
 
     fake_vm.evaluate_action = _fail_eval
 
@@ -399,7 +399,7 @@ def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(
         "--anims-out", str(out_glb),
         "--blend-out", str(out_blend),
         "--save",
-        "--strict-gate4",
+        "--strict-quality-gate",
     ]
     with (
         mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik, "validate_motion": fake_vm}),
@@ -411,7 +411,7 @@ def test_retarget_fbx_strict_gate4_aborts_before_export_and_preserves_telemetry(
         rfbx.main()
 
     assert exc.value.code == 1
-    assert gate4_called == ["walk_bad"]
+    assert quality_gate_called == ["walk_bad"]
     assert (eval_dir / "fbx_walk_bad_report.json").is_file()
     assert anims_exported == []
     assert saved_blends == []
@@ -438,7 +438,7 @@ def test_validate_motion_main_fail_closed_no_strict_and_profile_render_passthrou
         vm_mod.evaluate_action = lambda a, act, **kw: {
             "action": act,
             "key_frames": [1, 10],
-            "OVERALL_HARD_PASS": False,
+            "overall_pass": False,
         }
         vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, profile=None, **kw: (
             render_profiles.append(profile) or str(tmp_path / "manifest.json")
@@ -507,7 +507,7 @@ def test_validate_motion_render_mode_and_quality_cli(tmp_path: Path) -> None:
         vm_mod.evaluate_action = lambda a, act, **kw: {
             "action": act,
             "key_frames": [1, 10],
-            "OVERALL_HARD_PASS": True,
+            "overall_pass": True,
         }
         vm_mod.render_4view_contact_sheet = lambda a, act, kf, od, tag, **kw: (
             calls_4v.append(kw) or str(tmp_path / "m4.json")
@@ -634,7 +634,7 @@ def test_retarget_cli_render_mode_and_quality_flags(tmp_path: Path) -> None:
 
     with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils, "ik_core": fake_ik}):
         vm_spec.loader.exec_module(real_vm)
-        real_vm.evaluate_action = lambda a, name, **kw: {"action": name, "key_frames": [1, 10], "OVERALL_HARD_PASS": True}
+        real_vm.evaluate_action = lambda a, name, **kw: {"action": name, "key_frames": [1, 10], "overall_pass": True}
         real_vm.render_4view_contact_sheet = lambda a, act, kf, od, tag, **kw: (
             calls_4v.append(kw) or str(tmp_path / "m4.json")
         )

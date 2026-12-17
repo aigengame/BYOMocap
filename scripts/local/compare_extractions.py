@@ -5,7 +5,8 @@ Compares two or more `CanonicalMotion v3` extraction runs (e.g., `flowhmr_wilor`
 `gem_soma`) on the exact same Jet clip across:
   1. Motion Recovery Domain raw extraction metrics (floor drift, floor span, pelvis lunge span,
      body jitter, wrist speed P95, hand valid ratios, palm-thumb orthogonality).
-  2. Retargeting Domain optional Blender Coupled-IK Gate-4 scorecards (`G1`, `G2`, `G3`, `OVERALL_HARD_PASS`).
+  2. Retargeting Domain optional Blender Coupled-IK Motion Quality Gate scorecards
+     (`gameplay_contract`, `biomechanics`, `weapon_lock`, `overall_pass`).
 Outputs both machine-readable JSON and a Markdown benchmark table.
 """
 from __future__ import annotations
@@ -147,26 +148,26 @@ def compute_recovery_metrics(
     if scorecard_path is not None:
         sp = Path(scorecard_path)
         if not sp.is_file():
-            raise FileNotFoundError(f"Comparison Gate-4 scorecard JSON not found: {sp}")
+            raise FileNotFoundError(f"Comparison Motion Quality Gate scorecard JSON not found: {sp}")
         sc = json.loads(sp.read_text(encoding="utf-8"))
-        row["gate4"] = {
-            "OVERALL_HARD_PASS": bool(sc.get("OVERALL_HARD_PASS")),
-            "G1_pass": bool((sc.get("G1_gameplay_contract") or {}).get("pass")),
-            "G2_pass": bool((sc.get("G2_biomechanics") or {}).get("pass")),
-            "G3_pass": bool((sc.get("G3_weapon_lock") or {}).get("pass")),
-            "max_ge_R_cm": (sc.get("G3_weapon_lock") or {}).get("max_ge_R_cm"),
-            "max_ge_L_cm": (sc.get("G3_weapon_lock") or {}).get("max_ge_L_cm"),
-            "max_wb_R_deg": (sc.get("G2_biomechanics") or {}).get("max_wb_R_deg"),
-            "max_wb_L_deg": (sc.get("G2_biomechanics") or {}).get("max_wb_L_deg"),
-            "min_sole_cm": (sc.get("G2_biomechanics") or {}).get("min_sole_cm"),
-            "min_chest_cm": (sc.get("G2_biomechanics") or {}).get("min_chest_cm"),
+        row["quality_gate"] = {
+            "overall_pass": bool(sc.get("overall_pass")),
+            "gameplay_pass": bool((sc.get("gameplay_contract") or {}).get("pass")),
+            "biomechanics_pass": bool((sc.get("biomechanics") or {}).get("pass")),
+            "weapon_lock_pass": bool((sc.get("weapon_lock") or {}).get("pass")),
+            "max_ge_R_cm": (sc.get("weapon_lock") or {}).get("max_ge_R_cm"),
+            "max_ge_L_cm": (sc.get("weapon_lock") or {}).get("max_ge_L_cm"),
+            "max_wb_R_deg": (sc.get("biomechanics") or {}).get("max_wb_R_deg"),
+            "max_wb_L_deg": (sc.get("biomechanics") or {}).get("max_wb_L_deg"),
+            "min_sole_cm": (sc.get("biomechanics") or {}).get("min_sole_cm"),
+            "min_chest_cm": (sc.get("biomechanics") or {}).get("min_chest_cm"),
         }
     return row
 
 
 def format_markdown_table(rows: list[dict[str, Any]], *, clip_name: str = "") -> str:
     header = f"### Extraction A/B Comparison{f' — `{clip_name}`' if clip_name else ''}\n\n"
-    has_g4 = any(r.get("gate4") is not None for r in rows)
+    has_quality_gate = any(r.get("quality_gate") is not None for r in rows)
     has_runtime = any(r.get("infer_runtime_s") is not None or r.get("total_runtime_s") is not None for r in rows)
     has_vram = any(r.get("peak_vram_gb") is not None for r in rows)
 
@@ -183,9 +184,9 @@ def format_markdown_table(rows: list[dict[str, Any]], *, clip_name: str = "") ->
         cols.append("Infer / Total (s)")
     if has_vram:
         cols.append("Peak VRAM (GB)")
-    if has_g4:
+    if has_quality_gate:
         cols.extend(
-            ["Lock R / L (cm)", "Max Wrist R / L (°)", "Min Chest (cm)", "Min Sole (cm)", "Gate-4"]
+            ["Lock R / L (cm)", "Max Wrist R / L (°)", "Min Chest (cm)", "Min Sole (cm)", "Quality Gate"]
         )
 
     lines = [
@@ -211,18 +212,18 @@ def format_markdown_table(rows: list[dict[str, Any]], *, clip_name: str = "") ->
                 vals.append(f"{_fmt_opt(inf)} / {_fmt_opt(tot)}")
         if has_vram:
             vals.append(_fmt_opt(r.get("peak_vram_gb")))
-        if has_g4:
-            g4 = r.get("gate4")
-            if g4 is None:
+        if has_quality_gate:
+            qg = r.get("quality_gate")
+            if qg is None:
                 vals.extend(["—", "—", "—", "—", "—"])
             else:
                 vals.extend(
                     [
-                        f"{_fmt_opt(g4.get('max_ge_R_cm'))} / {_fmt_opt(g4.get('max_ge_L_cm'))}",
-                        f"{_fmt_opt(g4.get('max_wb_R_deg'))} / {_fmt_opt(g4.get('max_wb_L_deg'))}",
-                        _fmt_opt(g4.get("min_chest_cm")),
-                        _fmt_opt(g4.get("min_sole_cm")),
-                        "**PASS**" if g4.get("OVERALL_HARD_PASS") else "FAIL",
+                        f"{_fmt_opt(qg.get('max_ge_R_cm'))} / {_fmt_opt(qg.get('max_ge_L_cm'))}",
+                        f"{_fmt_opt(qg.get('max_wb_R_deg'))} / {_fmt_opt(qg.get('max_wb_L_deg'))}",
+                        _fmt_opt(qg.get("min_chest_cm")),
+                        _fmt_opt(qg.get("min_sole_cm")),
+                        "**PASS**" if qg.get("overall_pass") else "FAIL",
                     ]
                 )
         lines.append("| " + " | ".join(vals) + " |")

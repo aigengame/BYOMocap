@@ -63,5 +63,9 @@ The matched virtual-camera QA sheet that overlays or juxtaposes a retargeted Ble
 _Avoid_: cam overlay, video preview
 
 **Motion Quality Gate**:
-The automated biomechanical, gameplay-contract, and weapon-lock validation stage executed in the `Retargeting Domain` before exporting game-ready animation assets; in the BYORig-to-BYOMocap pipeline it serves as the downstream motion validation counterpart after BYORig's `Gate-3B` (legacy `Gate-4` identifiers in code and configs are scheduled for clean-cut removal in `#72`).
-_Avoid_: mocap check, animation gate
+The automated biomechanical, gameplay-contract, and weapon-lock validation stage executed in the `Retargeting Domain` before exporting game-ready animation assets; in the BYORig-to-BYOMocap pipeline it serves as the downstream motion validation counterpart after BYORig's `Gate-3B`.
+_Avoid_: Gate-4, gate4, mocap check, animation gate
+
+**QualityGateContract**:
+A named set of quantitative tolerances and structural thresholds governing `Motion Quality Gate` validation (`gameplay_contract`, `biomechanics`, and `weapon_lock`) for a contact topology or `ActionRecipe`.
+_Avoid_: Gate4Contract, gate4_contract, qa thresholds, audit preset

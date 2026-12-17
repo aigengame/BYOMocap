@@ -2,7 +2,7 @@
   "hardware": {
     "gem_soma_gpu": "Google Colab NVIDIA L4 (23 GB VRAM)",
     "gem_soma_stack": "NVlabs/GEM-X + SOMA-X 0.3.3 (IEEE FP32 FK, --camera-mode static --postprocess)",
-    "retargeting_blender": "Headless Blender 5.2.1 LTS (Coupled Weapon-Hand IK + Gate-4 QA on external showcase rig matching biped_byorig_staff.example.json)",
+    "retargeting_blender": "Headless Blender 5.2.1 LTS (Coupled Weapon-Hand IK + Motion Quality Gate on external showcase rig matching biped_byorig_staff.example.json)",
     "telemetry_notes": "Preserves the Issue #32 baseline Colab L4 capture (129.82s infer / 136.05s total; planted_skate_p95 26.33 cm/s). All four bundled showcase/data/*_{flowhmr_wilor_fullbody,gem_soma_canonical_v3}.npz fixtures are native 22-bone CanonicalMotion v3 clips (gem_soma refreshed in Issue #42 Slice 4 on Colab L4; flowhmr_wilor deterministically upgraded via SMPL-22 FK in Issue #49 Slice 2), and body_jitter_* metrics below reflect live 22-joint RMS acceleration from compare_extractions.py (2 clavicles lower RMS slightly vs historical 20-joint captures; see docs/EXTRACTION_BACKENDS.md §6). Pre-bundled flowhmr_wilor showcase NPZs do not include matched-L4 runtime or peak_vram_gb logs."
   },
   "postprocess_ablation_gem_soma": {
@@ -40,11 +40,11 @@
           "hand_valid_ratio_L": 0.9726,
           "hand_valid_ratio_R": 1.0,
           "palm_thumb_orth_max": 0.0289,
-          "gate4": {
-            "OVERALL_HARD_PASS": false,
-            "G1_pass": true,
-            "G2_pass": false,
-            "G3_pass": true,
+          "quality_gate": {
+            "overall_pass": false,
+            "gameplay_pass": true,
+            "biomechanics_pass": false,
+            "weapon_lock_pass": true,
             "max_ge_R_cm": 0.0,
             "max_ge_L_cm": 0.33,
             "max_wb_R_deg": 35.5,
@@ -73,11 +73,11 @@
           "hand_valid_ratio_R": 1.0,
           "palm_thumb_orth_max": 0.0,
           "postprocessed": true,
-          "gate4": {
-            "OVERALL_HARD_PASS": false,
-            "G1_pass": true,
-            "G2_pass": false,
-            "G3_pass": true,
+          "quality_gate": {
+            "overall_pass": false,
+            "gameplay_pass": true,
+            "biomechanics_pass": false,
+            "weapon_lock_pass": true,
             "max_ge_R_cm": 0.0,
             "max_ge_L_cm": 0.26,
             "max_wb_R_deg": 43.7,
@@ -111,11 +111,11 @@
           "hand_valid_ratio_L": 0.5806,
           "hand_valid_ratio_R": 0.6559,
           "palm_thumb_orth_max": 0.6007,
-          "gate4": {
-            "OVERALL_HARD_PASS": true,
-            "G1_pass": true,
-            "G2_pass": true,
-            "G3_pass": true,
+          "quality_gate": {
+            "overall_pass": true,
+            "gameplay_pass": true,
+            "biomechanics_pass": true,
+            "weapon_lock_pass": true,
             "max_ge_R_cm": 0.0,
             "max_ge_L_cm": 0.0,
             "max_wb_R_deg": 22.8,
@@ -148,11 +148,11 @@
           "infer_runtime_s": 129.82,
           "total_runtime_s": 136.05,
           "postprocessed": true,
-          "gate4": {
-            "OVERALL_HARD_PASS": false,
-            "G1_pass": true,
-            "G2_pass": false,
-            "G3_pass": true,
+          "quality_gate": {
+            "overall_pass": false,
+            "gameplay_pass": true,
+            "biomechanics_pass": false,
+            "weapon_lock_pass": true,
             "max_ge_R_cm": 0.0,
             "max_ge_L_cm": 0.0,
             "max_wb_R_deg": 85.3,

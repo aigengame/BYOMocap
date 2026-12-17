@@ -2,7 +2,7 @@
 """BYOMocap — Blender-Free Declarative Config Validator CLI (`validate_config.py`).
 
 Validates downstream and bundled `RigProfile`, `SourceProfile`, `HumanoidRetargetPolicy`,
-`Gate4Contract` JSON packs, and `ActionRecipe` JSON files fail-closed without requiring
+`QualityGateContract` JSON packs, and `ActionRecipe` JSON files fail-closed without requiring
 Blender (`bpy`), enabling fast CI checks in downstream game repositories.
 
 Precedence validated for recipes:
@@ -49,7 +49,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--contract-pack",
         action="append",
         default=[],
-        help="Gate-4 contract JSON file(s) (single contract or named pack) to validate and register",
+        help="QualityGateContract JSON file(s) (single contract or named pack) to validate and register",
     )
     ap.add_argument(
         "--plugin",
@@ -182,7 +182,7 @@ def validate_configs(
         "policy_files": [str(Path(p).expanduser()) for p in policy_paths],
         "effective_policy": effective_policy.to_json_dict(),
         "contract_pack_files": [str(Path(p).expanduser()) for p in pack_paths],
-        "registered_gate4_contracts": list(registry.list_gate4_contracts()),
+        "registered_quality_gates": list(registry.list_quality_gate_contracts()),
         "plugin_files": [str(Path(p).expanduser()) for p in plugin_paths],
         "recipes": validated_recipes,
     }

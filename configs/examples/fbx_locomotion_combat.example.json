@@ -40,7 +40,7 @@
     "l_preset": "Grip_ThumbSupport",
     "root_motion": "in-place",
     "foot_ik": "ground",
-    "gate4_contract": "configs/examples/action_presets/combat_gate4_contracts.example.json#horizontal_sweep",
+    "quality_gate": "configs/examples/action_presets/combat_quality_gates.example.json#horizontal_sweep",
     "fps_out": 60
   },
   {
