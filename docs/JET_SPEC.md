@@ -4,7 +4,7 @@
 
 | Visual Engineering Feature | Downstream CV / Retargeting Impact |
 |---|---|
-| **35° Fixed Oblique Rig + Diagonal Floor Grid** | Locks static camera geometry & ground plane → **-80% to -97%** `FlowHMR (--static_camera)` floor drift |
+| **35° Fixed Oblique Rig + Diagonal Floor Grid** | Locks static camera geometry & ground plane → **-80%** Thrust ankle height span (`9.72 → 1.91 cm`) & **-97%** Leap Slam landing drift (`4.39 → 0.13 cm`) on `FlowHMR (--static_camera)` ([benchmark definitions](../README.md#3d-extraction--pose-benchmarks-flowhmr_wilor-vs-gem_soma-vs-gvhmr)) |
 | **Jet-Black Compression Suit + 10 Cyan Joint Bands + Silver Pelvis Belt** | Eliminates loose cloth occlusion & anchors shoulder/elbow/wrist/knee/ankle & pelvis yaw |
 | **Bare Hands (Zero Gloves or Sleeve Overlap)** | Paired with 1080p SPAN + 3D Wrist ROI → up to **100%** `WiLoR-mini` recall & clean palm polarity |
 | **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed Coupled IK lock |

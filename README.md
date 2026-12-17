@@ -148,7 +148,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | **Thrust** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `~25.0 cm/s` *(hist. conv. from 1.04 cm/f @ 24 fps; unverified method)* | `12.55 cm/s` | **`10.44 cm/s`** *(-16.8% vs. FlowHMR)* |
 | **Thrust** — 22-Joint Body Accel RMS (Pre-Denoise) | `—` *(9.44 mm/f² hist.)* | **`4.45 m/s²`** *(7.73 mm/f²)* | `9.01 m/s²` *(10.01 mm/f²)* |
 | **Thrust** — Hand Validity (L / R) | `—` *(WiLoR, not re-logged on v3)* | `97.3% / 100.0%` *(conf > 0.5)* | `100.0% / 100.0%` *(geom)* |
-| **Thrust** — Weapon Grip Lock Error (R / L, hist. BYORig64) | `0.00 / 0.83 cm` | `0.00 / 0.33 cm` | **`0.00 / 0.26 cm`** |
+| **Thrust** — Weapon Grip Lock Error (R / L) | `0.00 / 0.83 cm` *(init. release, `14c70f1`)* | `0.00 / 0.33 cm` *(hist. BYORig64)* | **`0.00 / 0.26 cm`** *(hist. BYORig64)* |
 | **Leap Slam** — Landing Floor Drift (`floor_drift_cm`) | `4.39 cm` | **`0.13 cm`** | `7.64 cm` |
 | **Leap Slam** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `—` | `37.98 cm/s` | **`26.33 cm/s`** *(-30.7% vs. FlowHMR)* |
 | **Leap Slam** — 22-Joint Body Accel RMS (Pre-Denoise) | `—` *(9.06 mm/f² hist.)* | **`5.73 m/s²`** *(9.96 mm/f²)* | `10.14 m/s²` *(11.27 mm/f²)* |

@@ -23,6 +23,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import contract_schemas as cs  # noqa: E402
 import motion_contract as mc  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -126,46 +127,12 @@ def compute_recovery_metrics_from_motion(
     }
 
 
-_SCORECARD_PILLAR_KEYS: tuple[str, ...] = ("gameplay_contract", "biomechanics", "weapon_lock")
-
-
-def _require_scorecard_bool(mapping: dict[str, Any], key: str, *, field_path: str, source: Path) -> bool:
-    if key not in mapping:
-        raise ValueError(
-            f"Malformed Motion Quality Gate scorecard ({source}): missing required boolean field '{field_path}'."
-        )
-    val = mapping[key]
-    if not isinstance(val, bool):
-        raise ValueError(
-            f"Malformed Motion Quality Gate scorecard ({source}): field '{field_path}' must be a JSON boolean, "
-            f"got {type(val).__name__} ({val!r})."
-        )
-    return val
-
-
 def _parse_quality_gate_scorecard(sc: Any, *, source: Path) -> dict[str, Any]:
-    if not isinstance(sc, dict):
-        raise ValueError(
-            f"Malformed Motion Quality Gate scorecard ({source}): expected top-level JSON object, got {type(sc).__name__}."
-        )
-    overall_pass = _require_scorecard_bool(sc, "overall_pass", field_path="overall_pass", source=source)
-    pillar_dicts: dict[str, dict[str, Any]] = {}
-    pillar_pass: dict[str, bool] = {}
-    for section in _SCORECARD_PILLAR_KEYS:
-        sec_obj = sc.get(section)
-        if not isinstance(sec_obj, dict):
-            raise ValueError(
-                f"Malformed Motion Quality Gate scorecard ({source}): missing or non-object section '{section}'."
-            )
-        pillar_dicts[section] = sec_obj
-        pillar_pass[section] = _require_scorecard_bool(sec_obj, "pass", field_path=f"{section}.pass", source=source)
-    bio = pillar_dicts["biomechanics"]
-    wlock = pillar_dicts["weapon_lock"]
+    verdict = cs.validate_quality_gate_scorecard(sc, source=source)
+    bio = sc["biomechanics"]
+    wlock = sc["weapon_lock"]
     return {
-        "overall_pass": overall_pass,
-        "gameplay_pass": pillar_pass["gameplay_contract"],
-        "biomechanics_pass": pillar_pass["biomechanics"],
-        "weapon_lock_pass": pillar_pass["weapon_lock"],
+        **verdict,
         "max_ge_R_cm": wlock.get("max_ge_R_cm"),
         "max_ge_L_cm": wlock.get("max_ge_L_cm"),
         "max_wb_R_deg": bio.get("max_wb_R_deg"),

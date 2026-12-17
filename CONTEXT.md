@@ -63,7 +63,7 @@ The matched virtual-camera QA sheet that overlays or juxtaposes a retargeted Ble
 _Avoid_: cam overlay, video preview
 
 **Motion Quality Gate**:
-The automated biomechanical, gameplay-contract, and weapon-lock validation stage in the `Retargeting Domain` (separate from pre-solve `ActionRecipe` validation). `retarget_coupled_ik.py` and `validate_motion.py` always evaluate scorecards, whereas `retarget_fbx.py` evaluates only when `--run-quality-gate` or `--strict-quality-gate` is passed; export blocking is fail-closed by default in `validate_motion.py` (disable with `--no-strict`) and opt-in via `--strict-quality-gate` in both retargeters. In the BYORig-to-BYOMocap pipeline it serves as the downstream motion validation counterpart after BYORig's `Gate-3B`.
+The automated biomechanical, gameplay-contract, and weapon-lock validation stage in the `Retargeting Domain`, distinct from pre-solve `ActionRecipe` validation and optional strict export blocking. In the BYORig-to-BYOMocap pipeline it serves as the downstream motion validation counterpart after BYORig's `Gate-3B`.
 _Avoid_: Gate-4, gate4, mocap check, animation gate
 
 **QualityGateContract**:
