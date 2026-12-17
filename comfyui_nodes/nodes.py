@@ -503,7 +503,7 @@ def _resolve_profile_export_names(rig_profile_path: str) -> tuple[str, str]:
 
 
 class BYOMocapBlenderCoupledIK:
-    """Step 7: Headless Blender coupled weapon-hand IK, Gate-4 QA, and decoupled glTF 2.0 export."""
+    """Step 7: Headless Blender coupled weapon-hand IK, Motion Quality Gate, and decoupled glTF 2.0 export."""
 
     @classmethod
     def INPUT_TYPES(cls):

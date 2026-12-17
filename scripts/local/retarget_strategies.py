@@ -12,7 +12,7 @@ DDD Ubiquitous Language (shared across AI-video & FBX retargeters):
   - `WeaponSpec`             Resolved weapon dimensions and control/deform bone names from
                              `RigProfile.weapon_spec` (zero hardcoded staff constants).
   - `StrategyRegistry`       Stateless-per-run registry of `weapon_strategy`,
-                             `denoise_strategy`, `posture_modifiers`, and `gate4_contract`
+                             `denoise_strategy`, `posture_modifiers`, and `quality_gate`
                              entries, extensible via `--contract-pack <pack.json>` and
                              downstream `--plugin <module.py>` exporting `register(registry)`.
   - `FrameSolverState`       Explicit per-action transient continuity state (`prev_palms`,
@@ -38,10 +38,10 @@ if _STRAT_DIR not in sys.path:
 import contract_schemas as cs
 from contract_schemas import (
     BUILTIN_DENOISE_STRATEGIES as BUILTIN_DENOISE_STRATEGIES,
-    BUILTIN_GATE4_CONTRACTS as BUILTIN_GATE4_CONTRACTS,
+    BUILTIN_QUALITY_GATE_CONTRACTS as BUILTIN_QUALITY_GATE_CONTRACTS,
     BUILTIN_POSTURE_MODIFIERS as BUILTIN_POSTURE_MODIFIERS,
     BUILTIN_WEAPON_STRATEGIES as BUILTIN_WEAPON_STRATEGIES,
-    CORE_GATE4_CONTRACTS as CORE_GATE4_CONTRACTS,
+    CORE_QUALITY_GATE_CONTRACTS as CORE_QUALITY_GATE_CONTRACTS,
     COUPLED_IK_RECIPE_KEYS as COUPLED_IK_RECIPE_KEYS,
     DEFAULT_CLAVICLE_ELEV_LIMITS_DEG as DEFAULT_CLAVICLE_ELEV_LIMITS_DEG,
     DEFAULT_CLAVICLE_GAIN as DEFAULT_CLAVICLE_GAIN,
@@ -70,15 +70,15 @@ from contract_schemas import (
     CoupledIKRecipe as CoupledIKRecipe,
     EngineContract as EngineContract,
     FbxActionRecipe as FbxActionRecipe,
-    Gate4Contract as Gate4Contract,
+    QualityGateContract as QualityGateContract,
     HumanoidRetargetPolicy as HumanoidRetargetPolicy,
     RigProfile as RigProfile,
     SourceProfile as SourceProfile,
     WeaponSpec as WeaponSpec,
     compute_grip_local_y_bounds as compute_grip_local_y_bounds,
-    default_gate4_contract_for_arm_mode as default_gate4_contract_for_arm_mode,
+    default_quality_gate_contract_for_arm_mode as default_quality_gate_contract_for_arm_mode,
     default_posture_modifiers_for_arm_mode as default_posture_modifiers_for_arm_mode,
-    load_gate4_contracts_json as load_gate4_contracts_json,
+    load_quality_gate_contracts_json as load_quality_gate_contracts_json,
     load_humanoid_policy_json as load_humanoid_policy_json,
 )
 import motion_contract as mc
@@ -796,14 +796,14 @@ def apply_recipe_plan_overrides(plan: WeaponTrajectoryPlan, cfg: dict | CoupledI
 
 
 class StrategyRegistry:
-    """Stateless-per-run registry of weapon strategies, denoise strategies, posture modifiers, and Gate-4 contracts."""
+    """Stateless-per-run registry of weapon strategies, denoise strategies, posture modifiers, and QualityGateContracts."""
 
     def __init__(self) -> None:
         self._weapon_strategies: dict[str, WeaponStrategyFn] = {}
         self._weapon_strategy_validators: dict[str, StrategyParamsValidatorFn] = {}
         self._denoise_strategies: dict[str, mf.DenoiseStrategyFn] = {}
         self._posture_modifiers: dict[str, PostureModifierFn] = {}
-        self._gate4_contracts: dict[str, Gate4Contract] = {}
+        self._quality_gate_contracts: dict[str, QualityGateContract] = {}
         self._loaded_plugins: set[Path] = set()
 
     def register_denoise_strategy(
@@ -895,110 +895,110 @@ class StrategyRegistry:
         return tuple(self._posture_modifiers.keys())
 
     @staticmethod
-    def _extract_gate4_preset_spec(spec: Mapping[str, Any]) -> str | None:
-        """Validate optional `preset` key in a Gate-4 contract mapping (fail closed on non-string/blank)."""
+    def _extract_quality_gate_preset_spec(spec: Mapping[str, Any]) -> str | None:
+        """Validate optional `preset` key in a QualityGateContract mapping (fail closed on non-string/blank)."""
         if "preset" not in spec:
             return None
         raw_preset = spec["preset"]
         if not isinstance(raw_preset, str) or not raw_preset.strip():
             raise ValueError(
-                f"gate4_contract['preset'] must be a non-empty string when present, got {raw_preset!r}."
+                f"quality_gate['preset'] must be a non-empty string when present, got {raw_preset!r}."
             )
         return raw_preset.strip()
 
-    def register_gate4_contract(
+    def register_quality_gate_contract(
         self,
         name: str,
-        contract: Gate4Contract | Mapping[str, Any],
+        contract: QualityGateContract | Mapping[str, Any],
         *,
         overwrite: bool = False,
     ) -> None:
         key = str(name).strip()
         if not key:
-            raise ValueError("gate4_contract name must be a non-empty string.")
-        if key in self._gate4_contracts and not overwrite:
-            raise ValueError(f"gate4_contract {key!r} is already registered (pass overwrite=True to replace).")
-        if isinstance(contract, Gate4Contract):
+            raise ValueError("quality_gate name must be a non-empty string.")
+        if key in self._quality_gate_contracts and not overwrite:
+            raise ValueError(f"quality_gate {key!r} is already registered (pass overwrite=True to replace).")
+        if isinstance(contract, QualityGateContract):
             resolved = contract if contract.name == key else contract.with_overrides({}, name=key)
         elif isinstance(contract, Mapping):
-            preset_base = self._extract_gate4_preset_spec(contract)
+            preset_base = self._extract_quality_gate_preset_spec(contract)
             if preset_base is not None:
-                base_contract = self.resolve_gate4_contract(preset_base)
+                base_contract = self.resolve_quality_gate_contract(preset_base)
             else:
-                base_contract = CORE_GATE4_CONTRACTS["weapon_2hand"]
+                base_contract = CORE_QUALITY_GATE_CONTRACTS["weapon_2hand"]
             resolved = base_contract.with_overrides(contract, name=key)
         else:
-            raise ValueError(f"gate4_contract {key!r} must be a Gate4Contract or dict.")
-        self._gate4_contracts[key] = resolved
+            raise ValueError(f"quality_gate {key!r} must be a QualityGateContract or dict.")
+        self._quality_gate_contracts[key] = resolved
 
-    def load_gate4_contracts_json(
+    def load_quality_gate_contracts_json(
         self,
         path: str | Path,
         *,
         overwrite: bool = False,
         base_dir: Path | None = None,
     ) -> list[str]:
-        """Load and register a single Gate-4 contract JSON or named contract pack."""
+        """Load and register a single QualityGateContract JSON or named contract pack."""
         resolved_path = _resolve_external_json_path(path, base_dir=base_dir)
-        contracts = load_gate4_contracts_json(resolved_path)
+        contracts = load_quality_gate_contracts_json(resolved_path)
         registered: list[str] = []
         for cname, contract in contracts.items():
-            self.register_gate4_contract(cname, contract, overwrite=overwrite)
+            self.register_quality_gate_contract(cname, contract, overwrite=overwrite)
             registered.append(cname)
         return registered
 
-    def list_gate4_contracts(self) -> tuple[str, ...]:
-        return tuple(self._gate4_contracts.keys())
+    def list_quality_gate_contracts(self) -> tuple[str, ...]:
+        return tuple(self._quality_gate_contracts.keys())
 
-    def resolve_gate4_contract(
+    def resolve_quality_gate_contract(
         self,
-        spec: str | Gate4Contract | Mapping[str, Any] | None,
+        spec: str | QualityGateContract | Mapping[str, Any] | None,
         *,
         default_name: str = "weapon_2hand",
-        default_contract: str | Gate4Contract | Mapping[str, Any] | None = None,
+        default_contract: str | QualityGateContract | Mapping[str, Any] | None = None,
         base_dir: Path | None = None,
-    ) -> Gate4Contract:
-        """Resolve a typed `Gate4Contract` from a preset name, external JSON path (`file.json[#name]`), inline dict, or default."""
-        if isinstance(spec, Gate4Contract):
+    ) -> QualityGateContract:
+        """Resolve a typed `QualityGateContract` from a preset name, external JSON path (`file.json[#name]`), inline dict, or default."""
+        if isinstance(spec, QualityGateContract):
             return spec
         if spec is None or (isinstance(spec, str) and not spec.strip()):
             if default_contract is not None:
-                return self.resolve_gate4_contract(default_contract, default_name=default_name, base_dir=base_dir)
-            if default_name not in self._gate4_contracts:
-                avail = ", ".join(sorted(self._gate4_contracts))
-                raise ValueError(f"Unknown default gate4_contract={default_name!r}; available: [{avail}]")
-            return self._gate4_contracts[default_name]
+                return self.resolve_quality_gate_contract(default_contract, default_name=default_name, base_dir=base_dir)
+            if default_name not in self._quality_gate_contracts:
+                avail = ", ".join(sorted(self._quality_gate_contracts))
+                raise ValueError(f"Unknown default quality_gate={default_name!r}; available: [{avail}]")
+            return self._quality_gate_contracts[default_name]
         if isinstance(spec, str):
             key = spec.strip()
-            if key in self._gate4_contracts:
-                return self._gate4_contracts[key]
+            if key in self._quality_gate_contracts:
+                return self._quality_gate_contracts[key]
             if _looks_like_json_contract_ref(key):
-                return _load_gate4_contract_from_ref(key, base_dir=base_dir)
-            avail = ", ".join(sorted(self._gate4_contracts))
+                return _load_quality_gate_contract_from_ref(key, base_dir=base_dir)
+            avail = ", ".join(sorted(self._quality_gate_contracts))
             raise ValueError(
-                f"Unknown gate4_contract={key!r}; available: [{avail}] "
+                f"Unknown quality_gate={key!r}; available: [{avail}] "
                 "(or pass a JSON contract file path / '<pack.json>#<name>' or load via --contract-pack)."
             )
         if isinstance(spec, Mapping):
-            preset_spec = self._extract_gate4_preset_spec(spec)
+            preset_spec = self._extract_quality_gate_preset_spec(spec)
             if preset_spec is not None:
-                base_contract = self.resolve_gate4_contract(
+                base_contract = self.resolve_quality_gate_contract(
                     preset_spec,
                     default_name=default_name,
                     default_contract=default_contract,
                     base_dir=base_dir,
                 )
-            elif spec.get("name") and str(spec["name"]).strip() in self._gate4_contracts:
-                base_contract = self._gate4_contracts[str(spec["name"]).strip()]
+            elif spec.get("name") and str(spec["name"]).strip() in self._quality_gate_contracts:
+                base_contract = self._quality_gate_contracts[str(spec["name"]).strip()]
             else:
-                base_contract = self.resolve_gate4_contract(
+                base_contract = self.resolve_quality_gate_contract(
                     None,
                     default_name=default_name,
                     default_contract=default_contract,
                     base_dir=base_dir,
                 )
             return base_contract.with_overrides(spec)
-        raise ValueError(f"gate4_contract must be a preset name, JSON path, Gate4Contract, or dict, got {type(spec).__name__}")
+        raise ValueError(f"quality_gate must be a preset name, JSON path, QualityGateContract, or dict, got {type(spec).__name__}")
 
     def load_plugin(self, plugin_path: str | Path) -> Path:
         """Load a downstream StrategyPlugin `.py` module and invoke its `register(registry)` entry point."""
@@ -1034,7 +1034,7 @@ def _resolve_external_json_path(raw_path: str | Path, *, base_dir: Path | None =
     if p.is_absolute():
         if p.is_file():
             return p.resolve()
-        raise FileNotFoundError(f"Gate-4 contract JSON not found: {raw_path}")
+        raise FileNotFoundError(f"QualityGateContract JSON not found: {raw_path}")
     if base_dir is not None:
         cand_base = (base_dir / p).resolve()
         if cand_base.is_file():
@@ -1044,7 +1044,7 @@ def _resolve_external_json_path(raw_path: str | Path, *, base_dir: Path | None =
     cand_repo = (_REPO_ROOT / p).resolve()
     if cand_repo.is_file():
         return cand_repo
-    raise FileNotFoundError(f"Gate-4 contract JSON not found: {raw_path}")
+    raise FileNotFoundError(f"QualityGateContract JSON not found: {raw_path}")
 
 
 def _looks_like_json_contract_ref(spec: str) -> bool:
@@ -1052,30 +1052,30 @@ def _looks_like_json_contract_ref(spec: str) -> bool:
     return file_part.lower().endswith(".json") or os.sep in file_part or "/" in file_part
 
 
-def _load_gate4_contract_from_ref(spec: str, *, base_dir: Path | None = None) -> Gate4Contract:
+def _load_quality_gate_contract_from_ref(spec: str, *, base_dir: Path | None = None) -> QualityGateContract:
     if "#" in spec:
         file_part, entry_name = spec.split("#", 1)
         file_part = file_part.strip()
         entry_name = entry_name.strip()
         if not file_part or not entry_name:
-            raise ValueError(f"Invalid Gate-4 contract file reference {spec!r}; expected '<path.json>#<name>'.")
+            raise ValueError(f"Invalid QualityGateContract file reference {spec!r}; expected '<path.json>#<name>'.")
     else:
         file_part = spec.strip()
         entry_name = ""
     resolved = _resolve_external_json_path(file_part, base_dir=base_dir)
-    contracts = load_gate4_contracts_json(resolved)
+    contracts = load_quality_gate_contracts_json(resolved)
     if entry_name:
         if entry_name not in contracts:
             avail = ", ".join(sorted(contracts))
             raise ValueError(
-                f"Gate-4 contract {entry_name!r} not found in {resolved}; available: [{avail}]"
+                f"QualityGateContract {entry_name!r} not found in {resolved}; available: [{avail}]"
             )
         return contracts[entry_name]
     if len(contracts) == 1:
         return next(iter(contracts.values()))
     avail = ", ".join(sorted(contracts))
     raise ValueError(
-        f"Gate-4 contract pack {resolved} contains multiple contracts [{avail}]; "
+        f"QualityGateContract pack {resolved} contains multiple contracts [{avail}]; "
         "select one via '<path.json>#<name>' or load the pack via --contract-pack."
     )
 
@@ -1107,12 +1107,12 @@ def create_default_registry(
     reg.register_denoise_strategy("adaptive", mf.denoise_motion_adaptive)
     for mod_name in BUILTIN_POSTURE_MODIFIERS:
         reg.register_posture_modifier(mod_name, _noop_posture_modifier)
-    for cname, contract in CORE_GATE4_CONTRACTS.items():
-        reg.register_gate4_contract(cname, contract)
+    for cname, contract in CORE_QUALITY_GATE_CONTRACTS.items():
+        reg.register_quality_gate_contract(cname, contract)
     for pack_path in contract_packs:
         if not str(pack_path).strip():
-            raise ValueError("Gate-4 contract pack path must be a non-empty file path.")
-        reg.load_gate4_contracts_json(pack_path, base_dir=base_dir)
+            raise ValueError("QualityGateContract pack path must be a non-empty file path.")
+        reg.load_quality_gate_contracts_json(pack_path, base_dir=base_dir)
     for plugin_path in plugins:
         if not str(plugin_path).strip():
             raise ValueError("StrategyPlugin path must be a non-empty file path.")
@@ -1254,9 +1254,9 @@ def parse_action_recipe(
     resolve_posture_modifiers({"posture_modifiers": list(recipe.posture_modifiers)}, reg, solver=solver)
     if recipe.timing_knots is not None:
         validate_timing_knots(recipe.timing_knots)
-    if recipe.gate4_contract is not None:
-        mode_default = default_gate4_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
-        reg.resolve_gate4_contract(recipe.gate4_contract, default_contract=mode_default, base_dir=recipe_dir)
+    if recipe.quality_gate is not None:
+        mode_default = default_quality_gate_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
+        reg.resolve_quality_gate_contract(recipe.quality_gate, default_contract=mode_default, base_dir=recipe_dir)
     if isinstance(recipe, CoupledIKRecipe):
         reg.get_denoise_strategy(recipe.denoise.mode)
     return recipe
@@ -1283,9 +1283,9 @@ def validate_action_recipe(
     return recipe.to_dict()
 
 
-def enforce_gate4_strict(failed_actions: Sequence[str], *, strict: bool) -> None:
-    """Fail closed with exit code 1 when `strict=True` and one or more clips failed Gate-4."""
+def enforce_quality_gate_strict(failed_actions: Sequence[str], *, strict: bool) -> None:
+    """Fail closed with exit code 1 when `strict=True` and one or more clips failed Motion Quality Gate."""
     failed = [str(a) for a in failed_actions if str(a).strip()]
     if strict and failed:
-        print(f"GATE4_STRICT_FAILED={','.join(failed)}", flush=True)
+        print(f"QUALITY_GATE_STRICT_FAILED={','.join(failed)}", flush=True)
         raise SystemExit(1)

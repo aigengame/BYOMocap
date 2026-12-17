@@ -3,10 +3,10 @@
 Decoupled, stateless AI-video / monocular SMPL-H retargeter implementing BYOMocap's
 DDD Ubiquitous Language and 3-tier downstream extension contract:
   - Tier 1 (Declarative Config): `ActionRecipe` JSON selects `arm_mode`, `clavicle_mode`, `weapon_strategy`,
-    `posture_modifiers`, `timing_knots`, `r_preset`/`l_preset`, and `gate4_contract`; weapon
+    `posture_modifiers`, `timing_knots`, `r_preset`/`l_preset`, and `quality_gate`; weapon
     geometry is sourced strictly from `RigProfile.weapon_spec` (zero hardcoded staff constants).
   - Tier 2 (Strategy Plugin): Pass `--plugin path/to/my_strategies.py` (`register(registry)`)
-    to inject custom `weapon_strategy`, `posture_modifier`, or `gate4_contract` entries.
+    to inject custom `weapon_strategy`, `posture_modifier`, or `quality_gate` entries.
   - Tier 3 (Solver Primitives): Composes `ik_core.py` and `retarget_strategies.py` primitives
     with explicit per-action `FrameSolverState`.
 """
@@ -34,7 +34,7 @@ import ik_core as base
 import motion_contract as mc
 import motion_filters as mflt
 import retarget_strategies as strat
-import validate_motion as g4
+import validate_motion as qa_gate
 
 # ---------------------------------------------------------------------------
 # Coupled-IK Posture, Anchor, Grip-Vote & Bake Constants (Category 3)
@@ -1108,7 +1108,7 @@ def main():
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
     ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
     ap.add_argument("--policy", action="append", default=[], help="Optional HumanoidRetargetPolicy JSON override(s) layered on SSOT before ActionRecipe")
-    ap.add_argument("--contract-pack", action="append", default=[], help="Optional Gate-4 contract JSON file(s) (single contract or named pack) registered before recipe parsing")
+    ap.add_argument("--contract-pack", action="append", default=[], help="Optional QualityGateContract JSON file(s) (single contract or named pack) registered before recipe parsing")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom strategies/modifiers/contracts")
     ap.add_argument("--npz-override", default="", help="Optional fullbody .npz path overriding `npz` in every matched ActionRecipe")
     ap.add_argument("--action-filter", default="", help="Optional comma-separated action names or tags to process from --config")
@@ -1116,13 +1116,13 @@ def main():
     ap.add_argument("--save", action="store_true")
     ap.add_argument("--anims-out", default="", help="Recommended animation-only .glb output path (e.g. anim_hero_combat.glb; 0 meshes, pure DEF-* 60fps clips)")
     ap.add_argument("--export-glb-dir", default="", help="Optional output directory to export both model and animation .glb files")
-    ap.add_argument("--eval-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
+    ap.add_argument("--eval-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_quality_gate_eval"))
     ap.add_argument("--tag", default="byomocap")
     ap.add_argument("--render", action="store_true")
     ap.add_argument(
         "--render-mode",
         default=None,
-        choices=g4.QA_ACTIVE_RENDER_MODES,
+        choices=qa_gate.QA_ACTIVE_RENDER_MODES,
         help="QA render scope when --render is enabled (default: all)",
     )
     ap.add_argument(
@@ -1139,9 +1139,9 @@ def main():
     )
     ap.add_argument("--source-video", default="", help="Optional source video (.mp4) for matched SourceCam QA sheets when --render is enabled")
     ap.add_argument(
-        "--strict-gate4",
+        "--strict-quality-gate",
         action="store_true",
-        help="Abort with exit code 1 before writing .glb/.blend outputs if any clip fails Gate-4 OVERALL_HARD_PASS",
+        help="Abort with exit code 1 before writing .glb/.blend outputs if any clip fails Motion Quality Gate overall_pass",
     )
     args = ap.parse_args(argv)
     render_mode = args.render_mode or "all"
@@ -1152,9 +1152,9 @@ def main():
             ap.error("--render-mode, --tile-res, and --render-samples require --render.")
     else:
         try:
-            render_tile_res, render_samples = g4.resolve_qa_render_quality(
-                g4.STUDIO_TILE_RES_PX if args.tile_res is None else args.tile_res,
-                g4.STUDIO_EEVEE_TAA_SAMPLES if args.render_samples is None else args.render_samples,
+            render_tile_res, render_samples = qa_gate.resolve_qa_render_quality(
+                qa_gate.STUDIO_TILE_RES_PX if args.tile_res is None else args.tile_res,
+                qa_gate.STUDIO_EEVEE_TAA_SAMPLES if args.render_samples is None else args.render_samples,
             )
         except ValueError as exc:
             ap.error(str(exc))
@@ -1248,7 +1248,7 @@ def main():
     ]
     ctrl_names = list(dict.fromkeys(ctrl_candidates))
 
-    failed_gate4: list[str] = []
+    failed_quality_gate: list[str] = []
     for recipe in recipes:
         act = retarget_decoupled_action(
             arm,
@@ -1263,9 +1263,9 @@ def main():
             base_policy=base_policy,
             config_dir=cfg_dir,
         )
-        default_contract = cs.default_gate4_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
-        contract_spec = recipe.gate4_contract if recipe.gate4_contract is not None else default_contract
-        rep = g4.evaluate_action(
+        default_contract = cs.default_quality_gate_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
+        contract_spec = recipe.quality_gate if recipe.quality_gate is not None else default_contract
+        rep = qa_gate.evaluate_action(
             arm,
             recipe.action,
             contract=contract_spec,
@@ -1274,8 +1274,8 @@ def main():
             registry=registry,
             base_dir=cfg_dir,
         )
-        if not rep.get("OVERALL_HARD_PASS", False):
-            failed_gate4.append(recipe.action)
+        if not rep.get("overall_pass", False):
+            failed_quality_gate.append(recipe.action)
         os.makedirs(args.eval_dir, exist_ok=True)
         rp = os.path.join(args.eval_dir, f"{args.tag}_{recipe.action}_scorecard.json")
         with open(rp, "w", encoding="utf-8") as f:
@@ -1284,7 +1284,7 @@ def main():
         print(json.dumps(rep, indent=2), flush=True)
         if args.render:
             if render_mode in ("all", "4view"):
-                mp = g4.render_4view_contact_sheet(
+                mp = qa_gate.render_4view_contact_sheet(
                     arm,
                     recipe.action,
                     rep["key_frames"],
@@ -1294,13 +1294,13 @@ def main():
                     tile_res=render_tile_res,
                     samples=render_samples,
                 )
-                print(f"GATE4_RENDER_MANIFEST={mp}", flush=True)
+                print(f"QUALITY_GATE_RENDER_MANIFEST={mp}", flush=True)
             if render_mode in ("all", "sourcecam"):
                 npz_for_cam = str(_resolve_npz_path(recipe.npz, config_dir=cfg_dir))
                 resolved_yaw = float(act.get("byomocap_yaw_deg", recipe.yaw_deg or 0.0))
                 src_idx_raw = act.get("byomocap_src_frame_indices")
                 src_idx_list = json.loads(src_idx_raw) if isinstance(src_idx_raw, str) else None
-                sc_man = g4.render_sourcecam_comparison_sheet(
+                sc_man = qa_gate.render_sourcecam_comparison_sheet(
                     arm,
                     recipe.action,
                     rep["key_frames"],
@@ -1315,9 +1315,9 @@ def main():
                     samples=render_samples,
                 )
                 if sc_man is not None:
-                    print(f"GATE4_SOURCECAM_MANIFEST={sc_man['manifest_path']}", flush=True)
+                    print(f"QUALITY_GATE_SOURCECAM_MANIFEST={sc_man['manifest_path']}", flush=True)
 
-    strat.enforce_gate4_strict(failed_gate4, strict=bool(args.strict_gate4))
+    strat.enforce_quality_gate_strict(failed_quality_gate, strict=bool(args.strict_quality_gate))
 
     if args.save or args.blend_out or export_glb_dir or anims_out:
         all_acts = [a.name for a in bpy.data.actions]

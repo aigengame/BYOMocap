@@ -18,7 +18,7 @@
     "foot_ik": "ground",
     "loop_seamless": true,
     "posture_modifiers": ["weapon_floor_clamp"],
-    "gate4_contract": "weapon_carry",
+    "quality_gate": "weapon_carry",
     "fps_out": 60,
     "notes": "Mixamo in-place walking cycle retargeted with IK-guided single-hand weapon carry (0 deg yaw, +16 deg pitch, 0.32m lateral clearance; omit carry_roll_deg for radially symmetric staves, or set carry_roll_deg for oriented blades/axes)."
   },
@@ -41,7 +41,7 @@
     "foot_ik": "ground",
     "loop_seamless": true,
     "posture_modifiers": ["weapon_floor_clamp"],
-    "gate4_contract": "weapon_carry",
+    "quality_gate": "weapon_carry",
     "fps_out": 60,
     "notes": "Mixamo in-place sprint/running cycle retargeted with IK-guided single-hand weapon carry (0 deg yaw, +22 deg pitch, 0.33m lateral clearance; omit carry_roll_deg for radially symmetric staves, or set carry_roll_deg for oriented blades/axes)."
   },
@@ -61,7 +61,7 @@
     "foot_ik": "ground",
     "loop_seamless": false,
     "posture_modifiers": ["weapon_floor_clamp"],
-    "gate4_contract": {
+    "quality_gate": {
       "preset": "weapon_carry",
       "max_wb_deg": 60.0
     },

@@ -1,4 +1,4 @@
-# Coupled Weapon-Hand IK, Rig Profiles & Gate-4 Validation
+# Coupled Weapon-Hand IK, Rig Profiles & Motion Quality Gate Validation
 
 ## 1. Why Naive FK Retargeting Fails for Armed Combat
 In monocular 3D human recovery, even a small `2–3 cm` relative Z-depth error between left and right wrists (`~30 cm` apart) is amplified by a **~7× lever arm** on a `2.1 m` staff or polearm — causing the weapon tip to whip `15–20 cm` off-plane, hands to detach from the shaft, or wrists to snap past anatomical limits.
@@ -101,30 +101,30 @@ uv run --no-sync python scripts/local/extract_weapon_prior.py \
 ```
 
 - **Default non-ML tracker (`color_line`)**: Fits Jet's high-contrast orange-tip wooden prop via deterministic per-frame RANSAC + PCA, unwraps continuous pitch modulo 180°, and resamples by normalized clip duration across differing frame rates (e.g., `24 fps` video → `30 fps` `gem_soma`).
-- **Oblique-camera calibration (`--pitch-offset-deg`)**: Jet's fixed 35° studio camera looks slightly downward onto the floor grid (`~12°` oblique horizon offset on the showcase `Leap Slam` clip); passing `--pitch-offset-deg -12.0` aligns raw 2D image angles with the sagittal world plane so overhead apex reach stays inside `G3_weapon_lock` bounds.
+- **Oblique-camera calibration (`--pitch-offset-deg`)**: Jet's fixed 35° studio camera looks slightly downward onto the floor grid (`~12°` oblique horizon offset on the showcase `Leap Slam` clip); passing `--pitch-offset-deg -12.0` aligns raw 2D image angles with the sagittal world plane so overhead apex reach stays inside `weapon_lock` bounds.
 - **Custom `--plugin` trackers**: Pass `--plugin <module.py>` exporting `register(registry)` calling `registry.register_tracker(name, fn)`. Each tracker callable must follow:
   - Signature: `fn(frame_rgb: np.ndarray, opts: dict[str, Any]) -> extract_weapon_prior.WeaponAxisFrame`
   - Return contract: `WeaponAxisFrame(angle_mod180_deg: float, confidence: float, span_px: float = 0.0)` with `angle_mod180_deg` in `(-90, +90]` (`NaN` on miss; `+0°` along actor facing, `+90°` straight up), `confidence` in `[0, 1]`, and `span_px >= 0`.
 
 ---
 
-## 4. Gate-4 Dual-Gate Automated Validator (`scripts/local/validate_motion.py`)
+## 4. Motion Quality Gate Automated Validator (`scripts/local/validate_motion.py`)
 
-Every retargeted action can be audited headlessly in Blender against either a core physical contact-topology `Gate4Contract` baseline (`unarmed`, `weapon_carry`, `weapon_2hand`), an external JSON contract/pack (`--contract-pack <pack.json>`, `--contract <contract.json>` or `<pack.json>#<name>`, such as [`configs/examples/action_presets/combat_gate4_contracts.example.json`](../configs/examples/action_presets/combat_gate4_contracts.example.json)), or a custom `--plugin` contract. `validate_motion.py` fails closed with exit code `1` whenever `OVERALL_HARD_PASS` is `False` (pass `--no-strict` for exploratory debugging). In batch retargeting, pass `--strict-gate4` to either `retarget_coupled_ik.py` or `retarget_fbx.py` (implies `--run-gate4` on FBX) to abort with exit code `1` **before** writing `--anims-out` / `--export-glb-dir` / `.blend` artifacts while still preserving diagnostic scorecard/telemetry JSONs:
+Every retargeted action can be audited headlessly in Blender against either a core physical contact-topology `QualityGateContract` baseline (`unarmed`, `weapon_carry`, `weapon_2hand`), an external JSON contract/pack (`--contract-pack <pack.json>`, `--contract <contract.json>` or `<pack.json>#<name>`, such as [`configs/examples/action_presets/combat_quality_gates.example.json`](../configs/examples/action_presets/combat_quality_gates.example.json)), or a custom `--plugin` contract. `validate_motion.py` fails closed with exit code `1` whenever `overall_pass` is `False` (pass `--no-strict` for exploratory debugging). In batch retargeting, pass `--strict-quality-gate` to either `retarget_coupled_ik.py` or `retarget_fbx.py` (implies `--run-quality-gate` on FBX) to abort with exit code `1` **before** writing `--anims-out` / `--export-glb-dir` / `.blend` artifacts while still preserving diagnostic scorecard/telemetry JSONs:
 ```bash
 blender -b --factory-startup --python-exit-code 1 animated.blend --python scripts/local/validate_motion.py -- \
   --action staff_light_thrust \
-  --contract configs/examples/action_presets/combat_gate4_contracts.example.json#linear_thrust \
+  --contract configs/examples/action_presets/combat_quality_gates.example.json#linear_thrust \
   --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
-  --out-dir /tmp/gate4_eval --tag thrust
+  --out-dir /tmp/quality_gate_eval --tag thrust
 ```
 
-| Gate | Metrics Checked | Why It Matters |
+| Pillar | Metrics Checked | Why It Matters |
 |---|---|---|
-| **G1 — Gameplay Contract** | Horizontal sweep azimuth span, active-phase elevation `|pitch|`, peak weapon-tip angular velocity, forward (`-Y`) tip reach | Prevents "mathematically valid but weak gameplay" animations |
-| **G2 — Biomechanics** | Max wrist bend `wb` (R/L), forearm twist `tw` (R/L), forearm-to-chest clearance `min_chest_cm`, floor grounding `min_sole_cm` | Catches broken wrists, mesh clipping, and foot penetration |
-| **G3 — Weapon Lock** | Radial grip cavity error `max_ge` (R/L, target `<= 1.2 cm`), mean hand separation, palm-Z orientation | Guarantees zero hand-off-shaft detachment |
-| **Soft Gate — 4-View & `SourceCam` QA** | Auto-renders `Front34 / Side / TopDown / GameCam` across 4 phase frames via Blender EEVEE (configurable with `--render-mode {all,4view,sourcecam,none}` on `validate_motion.py`, `--render --render-mode {all,4view,sourcecam}` on `retarget_coupled_ik.py`, plus `--tile-res >= 64` and `--render-samples >= 1`). When a `CanonicalMotion v3` `.npz` carries virtual camera metadata (`cam_K`, `cam_R_w2c`, `cam_t_w2c`, `cam_wh`), pass `--motion-npz` + `--source-video` (+ optional `--source-cam-mode {both,side_by_side,overlay}` and `--yaw-deg`) to `validate_motion.py`—or pass `--render --source-video` (with `--action-filter` on multi-clip batch configs) to `retarget_coupled_ik.py`—to render matched `SourceCam` side-by-side and 50/50 overlay sheets (note: `xy_motion_scale < 1.0` compresses character XY travel relative to a static camera). | Fast human visual verification directly aligned to the source video camera |
+| **Gameplay Contract (`gameplay_contract`)** | Horizontal sweep azimuth span, active-phase elevation `|pitch|`, peak weapon-tip angular velocity, forward (`-Y`) tip reach | Prevents "mathematically valid but weak gameplay" animations |
+| **Biomechanics (`biomechanics`)** | Max wrist bend `wb` (R/L), forearm twist `tw` (R/L), forearm-to-chest clearance `min_chest_cm`, floor grounding `min_sole_cm` | Catches broken wrists, mesh clipping, and foot penetration |
+| **Weapon Lock (`weapon_lock`)** | Radial grip cavity error `max_ge` (R/L, target `<= 1.2 cm`), mean hand separation, palm-Z orientation | Guarantees zero hand-off-shaft detachment |
+| **Visual QA — 4-View & `SourceCam`** | Auto-renders `Front34 / Side / TopDown / GameCam` across 4 phase frames via Blender EEVEE (configurable with `--render-mode {all,4view,sourcecam,none}` on `validate_motion.py`, `--render --render-mode {all,4view,sourcecam}` on `retarget_coupled_ik.py`, plus `--tile-res >= 64` and `--render-samples >= 1`). When a `CanonicalMotion v3` `.npz` carries virtual camera metadata (`cam_K`, `cam_R_w2c`, `cam_t_w2c`, `cam_wh`), pass `--motion-npz` + `--source-video` (+ optional `--source-cam-mode {both,side_by_side,overlay}` and `--yaw-deg`) to `validate_motion.py`—or pass `--render --source-video` (with `--action-filter` on multi-clip batch configs) to `retarget_coupled_ik.py`—to render matched `SourceCam` side-by-side and 50/50 overlay sheets (note: `xy_motion_scale < 1.0` compresses character XY travel relative to a static camera). | Fast human visual verification directly aligned to the source video camera |
 
 ---
 
@@ -162,13 +162,13 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   --arm-mode fk --finger-mode retarget --root-motion root-xy --foot-ik plant-lock \
   --anims-out ./exported_glbs/anim_hero_locomotion.glb
 
-# Batch JSON recipe (locomotion + weapon-carry + two-handed combat + unarmed IK in one .glb; pass --strict-gate4 to gate export):
+# Batch JSON recipe (locomotion + weapon-carry + two-handed combat + unarmed IK in one .glb; pass --strict-quality-gate to gate export):
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/hero_rigged.blend \
   --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
   --plugin scripts/examples/polearm_combat_plugin.py \
   --config configs/examples/fbx_locomotion_combat.example.json \
-  --strict-gate4 \
+  --strict-quality-gate \
   --anims-out ./exported_glbs/anim_hero_pack.glb
 ```
 
@@ -179,10 +179,10 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 **BYOMocap** is a project-agnostic, stateless motion pipeline: given `(rig.blend, RigProfile, motion_source, ActionRecipe)`, every run is deterministic and idempotent, while frame-to-frame continuity (`prev_palms`, `prev_eul`) stays confined to an explicit per-action `FrameSolverState`.
 
 ### 3-Tier Downstream Reuse Model
-1. **Tier 1 — Declarative CLI & Config (recommended default)**: Downstream game repositories keep pure data (`RigProfile`, `SourceProfile`, project-level `HumanoidRetargetPolicy` overrides, `Gate4Contract` JSON packs, and `ActionRecipe` files) inside their own game repository—never inside BYOMocap—and invoke `retarget_coupled_ik.py`, `retarget_fbx.py`, and `validate_motion.py` as stateless build steps.
+1. **Tier 1 — Declarative CLI & Config (recommended default)**: Downstream game repositories keep pure data (`RigProfile`, `SourceProfile`, project-level `HumanoidRetargetPolicy` overrides, `QualityGateContract` JSON packs, and `ActionRecipe` files) inside their own game repository—never inside BYOMocap—and invoke `retarget_coupled_ik.py`, `retarget_fbx.py`, and `validate_motion.py` as stateless build steps.
    - **Policy & Contract Layering Precedence**:
      `HumanoidRetargetPolicy` SSOT ([`configs/retarget_policies/humanoid_base.json`](../configs/retarget_policies/humanoid_base.json)) → `--policy <project_policy.json>` (ordered partial overrides) → `ActionRecipe (--config)` → explicit CLI override flags (`--fps-out`, `--clavicle-mode` on `retarget_fbx.py`; `--npz-override` on `retarget_coupled_ik.py`).
-   - **External Gate-4 Contract Packs**: Load game-specific Gate-4 thresholds via `--contract-pack <contracts.json>` or reference them directly via `<pack.json>#<name>` / `<single_contract.json>` (reference combat examples live in [`configs/examples/action_presets/combat_gate4_contracts.example.json`](../configs/examples/action_presets/combat_gate4_contracts.example.json)).
+   - **External `QualityGateContract` Packs**: Load game-specific Motion Quality Gate thresholds via `--contract-pack <contracts.json>` or reference them directly via `<pack.json>#<name>` / `<single_contract.json>` (reference combat examples live in [`configs/examples/action_presets/combat_quality_gates.example.json`](../configs/examples/action_presets/combat_quality_gates.example.json)).
    - **Blender-Free CI Config Validation (`scripts/local/validate_config.py`)**: Downstream repositories can validate all profiles, policies, contract packs, plugins, and recipes fail-closed in pure Python CI without Blender (pass `--plugin` whenever a recipe references plugin strategies or modifiers, e.g., `--plugin scripts/examples/polearm_combat_plugin.py` for `configs/examples/thrust_leap_slam_gem_soma.json`):
      ```bash
      uv run --no-sync python scripts/local/validate_config.py \
@@ -192,7 +192,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
        --plugin path/to/my_strategies.py \
        --recipe path/to/action_recipes.json --solver coupled_ik
      ```
-2. **Tier 2 — Strategy Plugin Injection (`--plugin <module.py>`)**: When a game needs bespoke weapon kinematics, posture modifiers, or Gate-4 rules without modifying BYOMocap source, write a small Python plugin exporting `register(registry)` and pass `--plugin path/to/my_strategies.py`:
+2. **Tier 2 — Strategy Plugin Injection (`--plugin <module.py>`)**: When a game needs bespoke weapon kinematics, posture modifiers, or Motion Quality Gate rules without modifying BYOMocap source, write a small Python plugin exporting `register(registry)` and pass `--plugin path/to/my_strategies.py`:
    ```python
    import motion_filters as mf
    import numpy as np
@@ -250,13 +250,13 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
        )
        registry.register_denoise_strategy("mygame:passthrough", my_denoise)
        registry.register_posture_modifier("mygame:forward_lean", my_lean_modifier)
-       registry.register_gate4_contract("mygame:boss_slash", {"min_sweep_az_deg": 90.0, "max_active_elev_deg": 35.0})
+       registry.register_quality_gate_contract("mygame:boss_slash", {"min_sweep_az_deg": 90.0, "max_active_elev_deg": 35.0})
    ```
 3. **Tier 3 — Solver Primitives SDK**: Highly bespoke state-machine timelines (e.g., single-hand carry transitioning into a two-handed guard loop) can import `ik_core.py` and `retarget_strategies.py` primitives directly without duplicating IK or glTF export logic.
 
 ### Per-Retargeter `ActionRecipe` Field & Support Matrix
 
-Canonical domain terms (`RigProfile`, `SourceProfile`, `HumanoidRetargetPolicy`, `ActionRecipe`, `StrategyPlugin`, `Pure-LBS`, `TestRig54`, `Motion Quality Gate`) are defined in [CONTEXT.md](../CONTEXT.md). The matrix below details the exact `ActionRecipe` fields supported by each retargeter:
+Canonical domain terms (`RigProfile`, `SourceProfile`, `HumanoidRetargetPolicy`, `ActionRecipe`, `StrategyPlugin`, `Pure-LBS`, `TestRig54`, `Motion Quality Gate`, `QualityGateContract`) are defined in [CONTEXT.md](../CONTEXT.md). The matrix below details the exact `ActionRecipe` fields supported by each retargeter:
 
 | `ActionRecipe` Field | `retarget_coupled_ik.py` (`CanonicalMotion v3` `.npz`) | `retarget_fbx.py` (FBX / Mixamo) |
 |---|---|---|
@@ -271,6 +271,6 @@ Canonical domain terms (`RigProfile`, `SourceProfile`, `HumanoidRetargetPolicy`,
 | `foot_ik` | Dual-foot grounding (`plant_both_feet` + airborne C1 blend) or opt-in contact-guided per-foot C1 grounding (`use_foot_contact_grounding`, default `false`; `foot_contact_low = 0.25`, `foot_contact_high = 0.65`, unilateral floor-proximity gated over `[0.05 m, 0.11 m]` with `0.015 m` anti-penetration ramp; takes precedence over `plant_both_feet` when `foot_contact_prob` is present and degrades to legacy grounding when absent) | `none`, `ground` (default, optional `plant_both_feet`), `plant-lock` (`use_foot_contact_grounding` / `foot_contact_*` fail closed with `ValueError`) |
 | `timing_knots` | Monotonic `[[u_out, u_src], ...]` piecewise-linear remap over `[f_start, f_end]` | Monotonic `[[u_out, u_src], ...]` piecewise-linear remap over `[src_f0, src_f1]` |
 | `posture_modifiers` | Mode-aware default (`["weapon_floor_clamp"]` on weapon modes, `[]` on unarmed `fk`/`ik-hand`), `head_forward_gaze`, + `--plugin` (`pre_arm` / `pre_weapon_solve` / `post_arm`, e.g., `polearm:overhead_torso_align` via `--plugin scripts/examples/polearm_combat_plugin.py`); `pre_arm` runs `head_forward_gaze` and plugin hooks in exact recipe order, while `weapon_floor_clamp` runs as a fixed post-`pre_weapon_solve` floor-safety clamp inside weapon placement; legacy `clavicle_shrug` fails closed | Identical mode-aware default, `pre_arm` exact recipe order, fixed post-`pre_weapon_solve` `weapon_floor_clamp` placement, and fail-closed legacy `clavicle_shrug` contract |
-| `gate4_contract` | Mode-aware physical topology baseline (`unarmed` / `weapon_carry` / `weapon_2hand`), external JSON path (`<pack.json>#<name>`), or preset/dict override (`--strict-gate4` aborts pre-export on failure) | Mode-aware physical topology baseline (`unarmed` / `weapon_carry` / `weapon_2hand`), external JSON path (`<pack.json>#<name>`), or preset/dict override when `--run-gate4` or `--strict-gate4` is passed |
+| `quality_gate` | Mode-aware physical topology baseline (`unarmed` / `weapon_carry` / `weapon_2hand`), external JSON path (`<pack.json>#<name>`), or preset/dict override (`--strict-quality-gate` aborts pre-export on failure) | Mode-aware physical topology baseline (`unarmed` / `weapon_carry` / `weapon_2hand`), external JSON path (`<pack.json>#<name>`), or preset/dict override when `--run-quality-gate` or `--strict-quality-gate` is passed |
 
 > **Pre-Blender Strict `ActionRecipe` Validation (`retarget_strategies.validate_action_recipe`)**: Both retargeters validate every recipe before solving (and downstream `doctor` checks can import `validate_action_recipe(cfg, solver="coupled_ik"|"fbx")` directly without `bpy`). Deprecated legacy keys (`weapon_mode`, `axis_source`, `staff_chest_angle_deg`, `staff_elev_deg`, `stabilize_clavicles`, `retarget_clavicles`, `overhead_cleave_align`, `head_forward_align`), legacy `posture_modifiers: ["clavicle_shrug"]`, unknown typo keys, invalid `timing_knots`, and mismatched `clavicle_*` or `denoise_*` tuning keys fail closed with `ValueError`. Non-functional annotation fields (`tag`, `notes`, `status`, `tuning_notes`, `description`, `_meta`, `plugin_params`) are explicitly allowed.

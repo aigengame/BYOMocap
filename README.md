@@ -74,7 +74,7 @@ See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for canonical prompt cont
 **BYOMocap** unifies two complementary motion sources onto the exact same target character rig, `rig_profile.json`, Coupled IK solvers, and `--anims-out` glTF 2.0 export contract:
 
 - **Source A — AI Video via `Jet` (Signature Custom Skills)**: Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clothing occlusion, camera drift, and prop warping at the source, downstream **pluggable 3D HMR backends** (`GEM-SOMA` commercial-friendly or `FlowHMR + WiLoR` research default) + Coupled IK recover clean 3D motion and retarget it onto **any** target game character.
-- **Source B — Mixamo / Optical-Mocap FBX (Base Locomotion & Acrobatic Rolls)**: For standard locomotion and routine actions, `scripts/local/retarget_fbx.py` retargets external Mixamo / optical-mocap FBX clips onto the **same** character rig with weapon-carry lock, ground foot-clamping, seamless loop preservation, and automated Gate-4 QA.
+- **Source B — Mixamo / Optical-Mocap FBX (Base Locomotion & Acrobatic Rolls)**: For standard locomotion and routine actions, `scripts/local/retarget_fbx.py` retargets external Mixamo / optical-mocap FBX clips onto the **same** character rig with weapon-carry lock, ground foot-clamping, seamless loop preservation, and automated Motion Quality Gate validation.
 
 #### 3.1 Staff Thrust (Source A · `Jet` AI Video — Low Bow-Stance Lunge)
 ![Thrust Side-by-Side Hero](showcase/videos/hero_thrust.gif)
@@ -96,25 +96,25 @@ See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for canonical prompt cont
 - Videos: [3-Panel Triptych MP4 (30fps)](showcase/videos/triptych_mixamo_locomotion.mp4) · [Walking (60fps)](showcase/videos/blender_mixamo_walking.mp4) · [Running (60fps)](showcase/videos/blender_mixamo_running.mp4) · [Dodging (60fps)](showcase/videos/blender_mixamo_dodging.mp4)
 - Config & Profile: [`configs/examples/fbx_locomotion_showcase.json`](configs/examples/fbx_locomotion_showcase.json) · [`configs/source_profiles/mixamo_humanoid.json`](configs/source_profiles/mixamo_humanoid.json)
 
-| Clip (Mixamo In-Place FBX → 60fps Retarget) | Frames / Loop Seam | Mode | Min Sole Z | Weapon Lock (R) | Max Wrist Bend (R / L) | Min Chest Clearance | Gate-4 QA |
+| Clip (Mixamo In-Place FBX → 60fps Retarget) | Frames / Loop Seam | Mode | Min Sole Z | Weapon Lock (R) | Max Wrist Bend (R / L) | Min Chest Clearance | Quality Gate |
 |---|---:|---|---:|---:|---:|---:|---|
 | **`walking`** | `75f` · `0.00 cm` seam | `weapon-carry` (`0°` yaw / `+16°` pitch IK) + `ground` | `0.2 cm` | **`0.09 cm`** | `30.2° / 25.9°` | `25.0 cm` | **PASS** (`weapon_carry`) |
 | **`running`** | `43f` · `0.00 cm` seam | `weapon-carry` (`0°` yaw / `+22°` pitch IK) + `ground` | `0.2 cm` | **`0.47 cm`** | `32.3° / 20.1°` | `24.6 cm` | **PASS** (`weapon_carry`) |
 | **`dodging`** (stand-to-roll) | `143f` · one-shot | `weapon-carry` (`hand-follow`) + `ground` | `0.2 cm` | **`0.00 cm`** | `30.0° / 55.3°`* | `32.0 cm` | **PASS** (`max_wb_deg: 60.0`*) |
 
-> \* `walking` and `running` use `retarget_fbx.py`'s universal 3-DOF IK-guided weapon carry (`carry_yaw_deg`, `carry_pitch_deg`, optional `carry_roll_deg` for oriented blades/axes, and `carry_min_lateral_m`) relative to smoothed pelvis heading to keep long weapons steady (`0.0°` horizontal yaw span) without forearm-across-chest crossing; `dodging` keeps default `hand-follow` so the staff tracks the acrobatic roll while its inline `gate4_contract` override (`{"preset": "weapon_carry", "max_wb_deg": 60.0}`) accommodates unarmed left-hand floor-planting dorsiflexion (`55.3°`, armed right wrist `30.0° ≤ 35.0°` default `weapon_carry` bound).
+> \* `walking` and `running` use `retarget_fbx.py`'s universal 3-DOF IK-guided weapon carry (`carry_yaw_deg`, `carry_pitch_deg`, optional `carry_roll_deg` for oriented blades/axes, and `carry_min_lateral_m`) relative to smoothed pelvis heading to keep long weapons steady (`0.0°` horizontal yaw span) without forearm-across-chest crossing; `dodging` keeps default `hand-follow` so the staff tracks the acrobatic roll while its inline `quality_gate` override (`{"preset": "weapon_carry", "max_wb_deg": 60.0}`) accommodates unarmed left-hand floor-planting dorsiflexion (`55.3°`, armed right wrist `30.0° ≤ 35.0°` default `weapon_carry` bound).
 >
 > **License Note**: Zero raw Mixamo `.fbx` files are distributed in this repository. Download your own clips from [Mixamo](https://www.mixamo.com/) and point `configs/examples/fbx_locomotion_showcase.json` to your local `.fbx` paths.
 
 <details>
-<summary><strong>Reproduce Source B Batch Retarget + Gate-4 QA via <code>scripts/local/retarget_fbx.py</code></strong></summary>
+<summary><strong>Reproduce Source B Batch Retarget + Motion Quality Gate via <code>scripts/local/retarget_fbx.py</code></strong></summary>
 
 ```bash
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
   --config configs/examples/fbx_locomotion_showcase.json \
-  --run-gate4 --strict-gate4 \
+  --run-quality-gate --strict-quality-gate \
   --eval-dir ./mixamo_eval \
   --anims-out ./exported_glbs/anim_hero_locomotion.glb
 ```
@@ -133,7 +133,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 8 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapExtract3D`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`). Pattern A single-stage I2V (`13m55s` graph) and Pattern B two-stage FLF2V + seam-deduplicated splice (`26m01s` graph) are live-verified on Colab L4 (`--fast-disk --cache-none`); `workflows/comfyui/byomocap_gem_soma_extract.json` provides a schema- and CLI-verified commercial-friendly graph over the L4-verified `run_gem_soma_extract.py` + Blender Coupled IK pipeline — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
   - **Mode B — Standalone Modular CLI (Single Source of Truth)**: Every Custom Node is a thin wrapper over the decoupled atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, so you can invoke, script, or re-run any individual step without ComfyUI.
 - **Pluggable 3D HMR Backends (Commercial-Friendly vs. Research Default)**: The Motion Recovery Domain dispatches through `scripts/local/run_extract.py` (`ExtractionBackendRegistry` + native `CanonicalMotion v3` contract, extensible via `--plugin`):
-  - **Commercial-Friendly (`--backend gem_soma --commercial-only`)** uses NVIDIA GEM-X and SOMA-X 0.3.3 for 77-joint whole-body extraction without SMPL-H, MANO or AGPL dependencies. Commercial use is conditional on NVIDIA Open Model License, Apache-2.0 and Meta SAM/DINOv3 terms. See the [license audit and benchmark](docs/EXTRACTION_BACKENDS.md) for the ankle-speed proxy, hand geometry checks and Gate-4 results on the two Jet clips.
+  - **Commercial-Friendly (`--backend gem_soma --commercial-only`)** uses NVIDIA GEM-X and SOMA-X 0.3.3 for 77-joint whole-body extraction without SMPL-H, MANO or AGPL dependencies. Commercial use is conditional on NVIDIA Open Model License, Apache-2.0 and Meta SAM/DINOv3 terms. See the [license audit and benchmark](docs/EXTRACTION_BACKENDS.md) for the ankle-speed proxy, hand geometry checks and Motion Quality Gate results on the two Jet clips.
   - **Research Default (`--backend flowhmr_wilor`)**: `flowhmr_base` + `--static_camera` + `WiLoR-mini` (`1.33 cm` end-to-end drift / `1.91 cm` ankle-Y span on Thrust; `0.13 cm` drift on Leap Slam; best untuned airborne stability & wrist biomechanics; upstream uses non-commercial SMPL-H / MANO / WiLoR / Ultralytics AGPL).
 - **Dual-Source Motion Loop (AI Video Custom Skills + Mixamo / Commercial Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_coupled_ik.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative `SourceProfile` configs (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, unarmed 2-bone arm IK, single-hand weapon carry, and two-handed Coupled IK. Both paths share a unified `ActionRecipe` schema, `StrategyRegistry` (extensible via `--plugin`), `RigProfile`, and `--anims-out` export contract with zero Auto-Rig Pro runtime dependency.
 
@@ -153,13 +153,13 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | **Leap Slam** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `—` | `37.98 cm/s` | **`26.33 cm/s`** *(-30.7% vs. FlowHMR)* |
 | **Leap Slam** — 22-Joint Body Accel RMS (Pre-Denoise) | `—` *(9.06 mm/f² hist.)* | **`5.73 m/s²`** *(9.96 mm/f²)* | `10.14 m/s²` *(11.27 mm/f²)* |
 | **Leap Slam** — Hand Validity (L / R) | `—` *(WiLoR, not re-logged on v3)* | `58.1% / 65.6%` *(conf > 0.5)* | `100.0% / 100.0%` *(geom)* |
-| **Untuned Gate-4 & Recommended Use** | Superseded baseline (not bundled) | **Research / prototyping default**: pure-3D Leap Slam Gate-4 **PASS** on BYORig64; Thrust misses wrist bound by `4°` | **Commercial shipping** (`--backend gem_soma --commercial-only`): untuned clips fail Gate-4 G2 on Thrust (`min_chest=7.2 cm`) & Leap (`wb_R=85.3°`, `min_sole=-3.8 cm`) and benefit from per-clip tuning |
+| **Untuned Quality Gate & Recommended Use** | Superseded baseline (not bundled) | **Research / prototyping default**: pure-3D Leap Slam Motion Quality Gate **PASS** on BYORig64; Thrust misses wrist bound by `4°` | **Commercial shipping** (`--backend gem_soma --commercial-only`): untuned clips fail Biomechanics on Thrust (`min_chest=7.2 cm`) & Leap (`wb_R=85.3°`, `min_sole=-3.8 cm`) and benefit from per-clip tuning |
 
 <details>
 <summary>Expand Metric Definitions &amp; Provenance</summary>
 
 - **Bundled 22-joint `CanonicalMotion v3` fixtures (`showcase/data/`)**: live Motion Recovery extraction metrics (`flowhmr_wilor` 24 fps, `gem_soma` 30 fps) and both telemetry charts below.
-- **Historical Colab L4 20-joint capture + external `BYORig64` scorecards**: untuned `BYORig64` Gate-4 / grip-lock cells for `flowhmr_wilor` and `gem_soma` plus the embedded keyframe sheets below (whose Thrust header displays the pre-22-joint `4.61 vs 9.22 m/s²` RMS; reproduction scope in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)).
+- **Historical Colab L4 20-joint capture + external `BYORig64` scorecards**: untuned `BYORig64` Motion Quality Gate / grip-lock cells for `flowhmr_wilor` and `gem_soma` plus the embedded keyframe sheets below (whose Thrust header displays the pre-22-joint `4.61 vs 9.22 m/s²` RMS; reproduction scope in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)).
 - **Initial-release `GVHMR (-s)` baseline (`showcase/data/benchmark_summary.json`)**: historical SMPL-22 reference (`9.72 cm` span, `4.39 cm` drift, `9.44 / 9.06 mm/f²`, `1.04 cm/f @ 24 fps`, and initial `0.00 / 0.83 cm` grip lock paired with FlowHMR's initial `0.00 / 0.39 cm`).
 - **Definitions**: `floor_drift_cm` is the absolute difference between start and end edge medians of the lower ankle's height (`floor_span_cm` is the full range); the slower-ankle speed proxy takes the 95th percentile across frame intervals without classifying foot contact; hand validity counts binary geometry validity (`geom`) for `gem_soma` vs. detection confidence (`conf > 0.5`) for `WiLoR-mini`.
 
@@ -178,7 +178,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 <details>
 <summary>Expand Built-in Quality &amp; Retargeting Controls</summary>
 
-The retargeting pipeline ships with FPS-invariant speed-adaptive zero-phase denoising (`denoise_mode: "adaptive"`), opt-in native foot-contact grounding (`use_foot_contact_grounding`), optional 2D weapon-axis priors (`extract_weapon_prior.py`), matched-camera `SourceCam` overlay QA, and declarative per-recipe `anchor_mode` / `clavicle_mode` over the 22-joint `CanonicalMotion v3` contract. See [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) and [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md) for full ablation benchmarks, per-rig Gate-4 matrices, and reproduction commands.
+The retargeting pipeline ships with FPS-invariant speed-adaptive zero-phase denoising (`denoise_mode: "adaptive"`), opt-in native foot-contact grounding (`use_foot_contact_grounding`), optional 2D weapon-axis priors (`extract_weapon_prior.py`), matched-camera `SourceCam` overlay QA, and declarative per-recipe `anchor_mode` / `clavicle_mode` over the 22-joint `CanonicalMotion v3` contract. See [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md) and [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md) for full ablation benchmarks, per-rig Motion Quality Gate matrices, and reproduction commands.
 
 </details>
 
@@ -193,7 +193,7 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 | **Source Footage & Orchestration** | Requires human performers, cameras, and studio space | Assumes pre-recorded real-world video | **Dual-Mode ComfyUI E2E & Modular CLI**: **Jet** (virtual mocap actor v2) + pluggable `0.5×` slow-mo AI video (default open-source 33B `MiniMax-H3`, swappable for `Wan / etc.`) + streaming 1080p SPAN SR |
 | **3D HMR (Motion Recovery)** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **Pluggable 3D HMR**: declared `commercial_clean` **`GEM-SOMA`** (`SOMA-77` whole-body; on tested clips: `-17% to -31%` per-interval slower-ankle P95 speed proxy vs. `FlowHMR`, `100%` geometry-valid hands) or research-default **`FlowHMR (base_static)`** (`-80%` floor drift vs. `GVHMR`, optional `--also-latest` `~+1.3 s` / `~26%` less jitter) |
 | **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **Dual-path hand recovery**: native `SOMA-77` whole-body hands (`GEM-SOMA`, `100%` binary geometry validity on tested clips, zero MANO) or **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** (`hand_conf > 0.5` detection validity, fused via circular-mean world-yaw alignment with `FlowHMR`) |
-| **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **biomechanical & action-contract QA (Gate-4)** |
+| **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **Motion Quality Gate** (biomechanical & gameplay checks) |
 | **Runtime & Cost** | Specialized studio hardware | Often tied to a fixed local GPU or single-OS app | **Compute-agnostic & low-cost**: `16 GB+` CUDA / Colab GPU (`SPAN + FlowHMR + WiLoR` `~2 min L4 / ~3.5 min T4`; `GEM-SOMA` `~2.3 min` on 23 GB L4) + cross-platform headless Blender → decoupled glTF 2.0 |
 
 ---
@@ -218,10 +218,10 @@ cp BYOMocap/showcase/actor_ref/proxy_actor_v2_35deg_master.png /path/to/ComfyUI/
 cd /path/to/ComfyUI && /path/to/comfyui-venv/bin/python main.py --listen 127.0.0.1 --port 8188 --fast-disk --cache-none
 ```
 
-- **Pattern A — Single-Stage I2V (Steps 2–7, e.g. Staff Thrust)**: Submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json) (live-verified in `13m55s` on Colab L4; defaults to `blend_in="AUTO_TEST_RIG"`—a minimal MIT procedural smoke-test rig; when swapping in your calibrated production character `.blend`, also select its matching `rig_profile` for full `G2` biomechanics validation).
-- **Pattern B — Two-Stage FLF2V + Seamless Splice (Steps 2–7, e.g. Leap Slam)**: Copy `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` into `ComfyUI/input/` and submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json) (live-verified in `26m01s` ComfyUI graph on Colab L4: `MiniMax-H3` `length=57/41` decoded `73f + 56f − 1f/seam = 128f` via `BYOMocapSpliceVideos`, `1.03 cm` floor drift, `G3_weapon_lock PASS` `0.00/0.00 cm` on `blend_in="AUTO_TEST_RIG"`—when swapping in a calibrated production `.blend`, also select its matching `rig_profile` for full `G2` biomechanics; `thrust_leap_slam.json` pairs Leap Slam with the `vertical_cleave` `Gate4Contract`).
+- **Pattern A — Single-Stage I2V (Steps 2–7, e.g. Staff Thrust)**: Submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_api.json) (live-verified in `13m55s` on Colab L4; defaults to `blend_in="AUTO_TEST_RIG"`—a minimal MIT procedural smoke-test rig; when swapping in your calibrated production character `.blend`, also select its matching `rig_profile` for full Biomechanics validation).
+- **Pattern B — Two-Stage FLF2V + Seamless Splice (Steps 2–7, e.g. Leap Slam)**: Copy `showcase/keyframes/leap_slam_key_{a_launch,b_apex,c_impact}.png` into `ComfyUI/input/` and submit [`workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json`](workflows/comfyui/byomocap_full_e2e_minimax_h3_flf2v_2stage_api.json) (live-verified in `26m01s` ComfyUI graph on Colab L4: `MiniMax-H3` `length=57/41` decoded `73f + 56f − 1f/seam = 128f` via `BYOMocapSpliceVideos`, `1.03 cm` floor drift, `weapon_lock PASS` `0.00/0.00 cm` on `blend_in="AUTO_TEST_RIG"`—when swapping in a calibrated production `.blend`, also select its matching `rig_profile` for full Biomechanics; `thrust_leap_slam.json` pairs Leap Slam with the `vertical_cleave` `QualityGateContract`).
 - **Steps 3–7 Only (Bring Any Video / Generator)**: Submit [`workflows/comfyui/byomocap_steps3_to_7_api.json`](workflows/comfyui/byomocap_steps3_to_7_api.json) (`flowhmr_wilor`) or [`workflows/comfyui/byomocap_gem_soma_extract.json`](workflows/comfyui/byomocap_gem_soma_extract.json) (`gem_soma`, `--commercial-only`) pointing to any `720p+` slow-motion clip.
-- **Automated Colab L4 E2E Runner**: Use `scripts/colab/run_comfyui_e2e_verify.py` (`--mode single_i2v` or `--mode flf2v_2stage`; see `--help`) for unattended Colab setup, ComfyUI execution, Gate-4 scorecard output, and tarball bundling. See [`workflows/comfyui/README.md`](workflows/comfyui/README.md) for all 8 node schemas and per-node `python_exe` / `blender_exe` isolation options.
+- **Automated Colab L4 E2E Runner**: Use `scripts/colab/run_comfyui_e2e_verify.py` (`--mode single_i2v` or `--mode flf2v_2stage`; see `--help`) for unattended Colab setup, ComfyUI execution, Motion Quality Gate scorecard output, and tarball bundling. See [`workflows/comfyui/README.md`](workflows/comfyui/README.md) for all 8 node schemas and per-node `python_exe` / `blender_exe` isolation options.
 
 ---
 
@@ -346,11 +346,11 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 
 # Recommended SSOT export: animation-only .glb (0 meshes, pure DEF-* NLA clips at configured scene FPS, default 60fps).
 # Character geometry/materials stay owned by BYORig; pass --export-glb-dir instead if you need both files.
-# Add --strict-gate4 in CI to abort before overwriting .glb/.blend if any clip fails Gate-4.
+# Add --strict-quality-gate in CI to abort before overwriting .glb/.blend if any clip fails Motion Quality Gate.
 # (For a production 64-bone BYORig rig, pass its BYORig-emitted rig_profile.json or biped_byorig_staff.example.json.)
 # (Bundled polearm recipes use polearm:* strategies/modifiers via --plugin scripts/examples/polearm_combat_plugin.py.)
 #
-# Option B (FlowHMR + WiLoR from Steps 4–6 — `staff_light_thrust` is verified --strict-gate4 PASS on TestRig54):
+# Option B (FlowHMR + WiLoR from Steps 4–6 — `staff_light_thrust` is verified --strict-quality-gate PASS on TestRig54):
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
@@ -360,12 +360,12 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   --npz-override my_thrust_fullbody.npz \
   --blend-out output_animated.blend \
   --save \
-  --strict-gate4 \
+  --strict-quality-gate \
   --anims-out ./exported_glbs/anim_hero_combat.glb
 
 # Option A (GEM-SOMA from Step 4, skipping Steps 5–6):
 # Note: GEM-SOMA example clips and FlowHMR Leap Slam are tuned for a full BYORig64 production rig and exceed
-# TestRig54's G2 wrist-bend threshold; omit --strict-gate4 when smoke-testing them on TestRig54, or swap in a
+# TestRig54's Biomechanics wrist-bend threshold; omit --strict-quality-gate when smoke-testing them on TestRig54, or swap in a
 # calibrated BYORig64 .blend + matching RigProfile.
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
   --blend-in test_rig.blend \
@@ -393,13 +393,13 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   --anims-out ./exported_glbs/anim_hero_locomotion.glb
 
 # Batch JSON recipe mode (per-clip modes/paths configured inside JSON; copy & fill local .fbx paths
-# from configs/examples/fbx_locomotion_combat.example.json; pass --strict-gate4 to gate export):
+# from configs/examples/fbx_locomotion_combat.example.json; pass --strict-quality-gate to gate export):
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_fbx.py -- \
   --blend-in path/to/your_rigged_character.blend \
   --rig-profile configs/examples/rig_profiles/biped_byorig_staff.example.json \
   --plugin scripts/examples/polearm_combat_plugin.py \
   --config path/to/your_fbx_recipe.json \
-  --strict-gate4 \
+  --strict-quality-gate \
   --anims-out ./exported_glbs/anim_hero_pack.glb
 ```
 

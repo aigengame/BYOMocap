@@ -187,7 +187,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
             def _fake_cli(cmd, label=""):
                 if label == "BYOMocapBlenderCoupledIK":
                     (eval_dir / "demo_staff_light_thrust_scorecard.json").write_text(
-                        '{"OVERALL_HARD_PASS": true}', encoding="utf-8"
+                        '{"overall_pass": true}', encoding="utf-8"
                     )
                 return "OK"
 
@@ -219,7 +219,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 self.assertTrue(m_glb.endswith("character_model.glb"))
                 self.assertTrue(a_glb.endswith("character_anims.glb"))
                 self.assertTrue(b_out.endswith("demo_animated.blend"))
-                self.assertEqual(json.loads(qa), {"OVERALL_HARD_PASS": True})
+                self.assertEqual(json.loads(qa), {"overall_pass": True})
 
                 # PR #65 P1-1: fail fast before any CLI spawn or scorecard unlink when required paths are empty
                 sentinel_sc = eval_dir / "demo_keep_scorecard.json"

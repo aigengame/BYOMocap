@@ -20,11 +20,11 @@ Slice 2 contracts (Motion Recovery extraction, WiLoR hands & weapon-prior policy
   - `WiLoRHandsConfig` (locked 1:1 to `pipeline.example.yaml` `wilor_hands:`)
   - `WeaponPriorConfig` (centralizes `extract_weapon_prior.py` CLI/function policy defaults)
 
-Slice 3 & Issue #55 contracts (Retargeting solvers, SourceProfile, Gate-4 & Policy Layering SSOT):
+Slice 3 & Issue #55 contracts (Retargeting solvers, SourceProfile, Motion Quality Gate & Policy Layering SSOT):
   - `SourceProfile` (backed by `configs/source_profiles/*.json`)
-  - `Gate4Contract`, `CORE_GATE4_CONTRACTS` (`unarmed`, `weapon_carry`, `weapon_2hand`), and
-    `load_gate4_contracts_json()` (for external/example combat contract packs such as
-    `configs/examples/action_presets/combat_gate4_contracts.example.json`)
+  - `QualityGateContract`, `CORE_QUALITY_GATE_CONTRACTS` (`unarmed`, `weapon_carry`, `weapon_2hand`), and
+    `load_quality_gate_contracts_json()` (for external/example combat contract packs such as
+    `configs/examples/action_presets/combat_quality_gates.example.json`)
   - `ClaviclePolicy`, `DenoisePolicy`, `FootContactPolicy`, `HumanoidSolverPolicy`,
     `HumanoidRetargetPolicy` (locked 1:1 to `configs/retarget_policies/humanoid_base.json`;
     zero weapon/combat-move keys; supports runtime `--policy` partial overrides)
@@ -1521,13 +1521,13 @@ BLENDER_MAX_FPS = 32_767  # Blender 5.2 RenderSettings.fps RNA hard maximum
 DEFAULT_ROOT_XY_SCALE = 1.0
 DEFAULT_LOOP_BLEND_FRAMES = 4
 
-# Core physical contact-topology Gate-4 baseline constants (`unarmed`, `weapon_carry`, `weapon_2hand`)
-DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG = 90.0
-DEFAULT_GATE4_MAX_WB_DEG = 35.0
-DEFAULT_GATE4_MAX_GE_CM = 1.2
-DEFAULT_GATE4_MIN_CHEST_CM = 18.0
-DEFAULT_GATE4_MIN_SOLE_CM = -2.0
-GATE4_UNARMED_MAX_GE_CM = 999.0
+# Core physical contact-topology Motion Quality Gate baseline constants (`unarmed`, `weapon_carry`, `weapon_2hand`)
+DEFAULT_QUALITY_GATE_MAX_ACTIVE_ELEV_DEG = 90.0
+DEFAULT_QUALITY_GATE_MAX_WB_DEG = 35.0
+DEFAULT_QUALITY_GATE_MAX_GE_CM = 1.2
+DEFAULT_QUALITY_GATE_MIN_CHEST_CM = 18.0
+DEFAULT_QUALITY_GATE_MIN_SOLE_CM = -2.0
+QUALITY_GATE_UNARMED_MAX_GE_CM = 999.0
 
 LEGACY_ACTION_RECIPE_KEYS: Mapping[str, str] = MappingProxyType(
     {
@@ -1583,7 +1583,7 @@ COUPLED_IK_RECIPE_KEYS: frozenset[str] = frozenset(
         "f_start",
         "foot_contact_high",
         "foot_contact_low",
-        "gate4_contract",
+        "quality_gate",
         "head_forward_weight",
         "jump_scale",
         "l_grip_sign",
@@ -1639,7 +1639,7 @@ FBX_RECIPE_KEYS: frozenset[str] = frozenset(
         "floor_z",
         "foot_ik",
         "fps_out",
-        "gate4_contract",
+        "quality_gate",
         "head_forward_weight",
         "l_grip_sign",
         "l_preset",
@@ -1817,43 +1817,43 @@ def coerce_source_profile(profile: SourceProfile | Mapping[str, Any], *, source:
 
 
 @dataclass(frozen=True, slots=True)
-class Gate4Contract:
-    """Typed Gate-4 biomechanical & gameplay quality-gate contract."""
+class QualityGateContract:
+    """Typed Motion Quality Gate biomechanical & gameplay contract."""
 
     name: str
     require_weapon: bool = True
     weapon_hands: str | None = None
     min_sweep_az_deg: float = 0.0
-    max_active_elev_deg: float = DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG
+    max_active_elev_deg: float = DEFAULT_QUALITY_GATE_MAX_ACTIVE_ELEV_DEG
     min_peak_angvel_dps: float = 0.0
-    max_wb_deg: float = DEFAULT_GATE4_MAX_WB_DEG
-    max_ge_cm: float = DEFAULT_GATE4_MAX_GE_CM
-    min_chest_cm: float = DEFAULT_GATE4_MIN_CHEST_CM
-    min_sole_cm: float = DEFAULT_GATE4_MIN_SOLE_CM
+    max_wb_deg: float = DEFAULT_QUALITY_GATE_MAX_WB_DEG
+    max_ge_cm: float = DEFAULT_QUALITY_GATE_MAX_GE_CM
+    min_chest_cm: float = DEFAULT_QUALITY_GATE_MIN_CHEST_CM
+    min_sole_cm: float = DEFAULT_QUALITY_GATE_MIN_SOLE_CM
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError(f"Gate4Contract.name must be a non-empty string, got {self.name!r}")
+            raise ValueError(f"QualityGateContract.name must be a non-empty string, got {self.name!r}")
         object.__setattr__(self, "name", self.name.strip())
-        _validate_strict_bool(self.require_weapon, "gate4_contract.require_weapon")
+        _validate_strict_bool(self.require_weapon, "quality_gate.require_weapon")
         if self.weapon_hands is not None:
             if not isinstance(self.weapon_hands, str) or self.weapon_hands.strip() not in VALID_WEAPON_HANDS_MODES:
                 raise ValueError(
-                    f"gate4_contract.weapon_hands must be one of {VALID_WEAPON_HANDS_MODES}, got {self.weapon_hands!r}"
+                    f"quality_gate.weapon_hands must be one of {VALID_WEAPON_HANDS_MODES}, got {self.weapon_hands!r}"
                 )
             object.__setattr__(self, "weapon_hands", self.weapon_hands.strip())
-        object.__setattr__(self, "min_sweep_az_deg", validate_non_negative_float(self.min_sweep_az_deg, "gate4_contract.min_sweep_az_deg"))
-        elev = validate_finite_float(self.max_active_elev_deg, "gate4_contract.max_active_elev_deg", positive=True)
-        if elev > DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG:
+        object.__setattr__(self, "min_sweep_az_deg", validate_non_negative_float(self.min_sweep_az_deg, "quality_gate.min_sweep_az_deg"))
+        elev = validate_finite_float(self.max_active_elev_deg, "quality_gate.max_active_elev_deg", positive=True)
+        if elev > DEFAULT_QUALITY_GATE_MAX_ACTIVE_ELEV_DEG:
             raise ValueError(
-                f"gate4_contract.max_active_elev_deg ({elev}) must be <= {DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG}."
+                f"quality_gate.max_active_elev_deg ({elev}) must be <= {DEFAULT_QUALITY_GATE_MAX_ACTIVE_ELEV_DEG}."
             )
         object.__setattr__(self, "max_active_elev_deg", elev)
-        object.__setattr__(self, "min_peak_angvel_dps", validate_non_negative_float(self.min_peak_angvel_dps, "gate4_contract.min_peak_angvel_dps"))
-        object.__setattr__(self, "max_wb_deg", validate_finite_float(self.max_wb_deg, "gate4_contract.max_wb_deg", positive=True))
-        object.__setattr__(self, "max_ge_cm", validate_non_negative_float(self.max_ge_cm, "gate4_contract.max_ge_cm"))
-        object.__setattr__(self, "min_chest_cm", validate_finite_float(self.min_chest_cm, "gate4_contract.min_chest_cm"))
-        object.__setattr__(self, "min_sole_cm", validate_finite_float(self.min_sole_cm, "gate4_contract.min_sole_cm"))
+        object.__setattr__(self, "min_peak_angvel_dps", validate_non_negative_float(self.min_peak_angvel_dps, "quality_gate.min_peak_angvel_dps"))
+        object.__setattr__(self, "max_wb_deg", validate_finite_float(self.max_wb_deg, "quality_gate.max_wb_deg", positive=True))
+        object.__setattr__(self, "max_ge_cm", validate_non_negative_float(self.max_ge_cm, "quality_gate.max_ge_cm"))
+        object.__setattr__(self, "min_chest_cm", validate_finite_float(self.min_chest_cm, "quality_gate.min_chest_cm"))
+        object.__setattr__(self, "min_sole_cm", validate_finite_float(self.min_sole_cm, "quality_gate.min_sole_cm"))
 
     def effective_weapon_hands(self, has_weapon: bool) -> str:
         if self.weapon_hands is not None:
@@ -1861,20 +1861,20 @@ class Gate4Contract:
         return "both" if has_weapon else "none"
 
     @classmethod
-    def from_dict(cls, raw: Any, *, source: str = "") -> Gate4Contract:
+    def from_dict(cls, raw: Any, *, source: str = "") -> QualityGateContract:
         ctx = f" in {source}" if source else ""
         if not isinstance(raw, Mapping):
-            raise ValueError(f"Gate4Contract must be a mapping{ctx}, got {type(raw).__name__}")
-        _check_unknown_keys(raw, _field_names(cls), "gate4_contract", source)
+            raise ValueError(f"QualityGateContract must be a mapping{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "quality_gate", source)
         if "name" not in raw:
-            raise ValueError(f"Gate4Contract missing required 'name'{ctx}")
+            raise ValueError(f"QualityGateContract missing required 'name'{ctx}")
         return cls(**dict(raw))
 
-    def with_overrides(self, overrides: Mapping[str, Any], *, name: str | None = None, source: str = "") -> Gate4Contract:
+    def with_overrides(self, overrides: Mapping[str, Any], *, name: str | None = None, source: str = "") -> QualityGateContract:
         if not isinstance(overrides, Mapping):
-            raise ValueError(f"Gate4Contract overrides must be a mapping, got {type(overrides).__name__}")
+            raise ValueError(f"QualityGateContract overrides must be a mapping, got {type(overrides).__name__}")
         allowed = _field_names(type(self)) | {"preset"}
-        _check_unknown_keys(overrides, allowed, "gate4_contract", source)
+        _check_unknown_keys(overrides, allowed, "quality_gate", source)
         merged = self.to_json_dict()
         for k, v in overrides.items():
             if k == "preset":
@@ -1882,7 +1882,7 @@ class Gate4Contract:
             merged[k] = v
         if name is not None:
             merged["name"] = name
-        return Gate4Contract.from_dict(merged, source=source)
+        return QualityGateContract.from_dict(merged, source=source)
 
     def to_json_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -1905,49 +1905,49 @@ class Gate4Contract:
         return out
 
 
-CORE_GATE4_CONTRACTS: Mapping[str, Gate4Contract] = MappingProxyType(
+CORE_QUALITY_GATE_CONTRACTS: Mapping[str, QualityGateContract] = MappingProxyType(
     {
-        "unarmed": Gate4Contract(
+        "unarmed": QualityGateContract(
             name="unarmed",
             require_weapon=False,
             weapon_hands="none",
             min_sweep_az_deg=0.0,
-            max_active_elev_deg=DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG,
+            max_active_elev_deg=DEFAULT_QUALITY_GATE_MAX_ACTIVE_ELEV_DEG,
             min_peak_angvel_dps=0.0,
-            max_wb_deg=DEFAULT_GATE4_MAX_WB_DEG,
-            max_ge_cm=GATE4_UNARMED_MAX_GE_CM,
-            min_chest_cm=DEFAULT_GATE4_MIN_CHEST_CM,
-            min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
+            max_wb_deg=DEFAULT_QUALITY_GATE_MAX_WB_DEG,
+            max_ge_cm=QUALITY_GATE_UNARMED_MAX_GE_CM,
+            min_chest_cm=DEFAULT_QUALITY_GATE_MIN_CHEST_CM,
+            min_sole_cm=DEFAULT_QUALITY_GATE_MIN_SOLE_CM,
         ),
-        "weapon_carry": Gate4Contract(
+        "weapon_carry": QualityGateContract(
             name="weapon_carry",
             require_weapon=True,
             weapon_hands=DEFAULT_CARRY_HAND,
             min_sweep_az_deg=0.0,
-            max_active_elev_deg=DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG,
+            max_active_elev_deg=DEFAULT_QUALITY_GATE_MAX_ACTIVE_ELEV_DEG,
             min_peak_angvel_dps=0.0,
-            max_wb_deg=DEFAULT_GATE4_MAX_WB_DEG,
-            max_ge_cm=DEFAULT_GATE4_MAX_GE_CM,
-            min_chest_cm=DEFAULT_GATE4_MIN_CHEST_CM,
-            min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
+            max_wb_deg=DEFAULT_QUALITY_GATE_MAX_WB_DEG,
+            max_ge_cm=DEFAULT_QUALITY_GATE_MAX_GE_CM,
+            min_chest_cm=DEFAULT_QUALITY_GATE_MIN_CHEST_CM,
+            min_sole_cm=DEFAULT_QUALITY_GATE_MIN_SOLE_CM,
         ),
-        "weapon_2hand": Gate4Contract(
+        "weapon_2hand": QualityGateContract(
             name="weapon_2hand",
             require_weapon=True,
             weapon_hands="both",
             min_sweep_az_deg=0.0,
-            max_active_elev_deg=DEFAULT_GATE4_MAX_ACTIVE_ELEV_DEG,
+            max_active_elev_deg=DEFAULT_QUALITY_GATE_MAX_ACTIVE_ELEV_DEG,
             min_peak_angvel_dps=0.0,
-            max_wb_deg=DEFAULT_GATE4_MAX_WB_DEG,
-            max_ge_cm=DEFAULT_GATE4_MAX_GE_CM,
-            min_chest_cm=DEFAULT_GATE4_MIN_CHEST_CM,
-            min_sole_cm=DEFAULT_GATE4_MIN_SOLE_CM,
+            max_wb_deg=DEFAULT_QUALITY_GATE_MAX_WB_DEG,
+            max_ge_cm=DEFAULT_QUALITY_GATE_MAX_GE_CM,
+            min_chest_cm=DEFAULT_QUALITY_GATE_MIN_CHEST_CM,
+            min_sole_cm=DEFAULT_QUALITY_GATE_MIN_SOLE_CM,
         ),
     }
 )
 
-BUILTIN_GATE4_CONTRACTS: tuple[str, ...] = tuple(CORE_GATE4_CONTRACTS.keys())
-_SINGLE_GATE4_CONTRACT_INDICATOR_KEYS: frozenset[str] = frozenset(
+BUILTIN_QUALITY_GATE_CONTRACTS: tuple[str, ...] = tuple(CORE_QUALITY_GATE_CONTRACTS.keys())
+_SINGLE_QUALITY_GATE_CONTRACT_INDICATOR_KEYS: frozenset[str] = frozenset(
     {
         "require_weapon",
         "weapon_hands",
@@ -1962,8 +1962,8 @@ _SINGLE_GATE4_CONTRACT_INDICATOR_KEYS: frozenset[str] = frozenset(
 )
 
 
-def default_gate4_contract_for_arm_mode(arm_mode: str, *, carry_hand: str = DEFAULT_CARRY_HAND) -> str | dict[str, Any]:
-    """Return the physical contact-topology Gate-4 baseline contract for an `arm_mode`."""
+def default_quality_gate_contract_for_arm_mode(arm_mode: str, *, carry_hand: str = DEFAULT_CARRY_HAND) -> str | dict[str, Any]:
+    """Return the physical contact-topology Motion Quality Gate baseline contract for an `arm_mode`."""
     mode = str(arm_mode).strip()
     if mode in ("fk", "ik-hand"):
         return "unarmed"
@@ -1977,49 +1977,49 @@ def default_gate4_contract_for_arm_mode(arm_mode: str, *, carry_hand: str = DEFA
     raise ValueError(f"Invalid arm_mode={arm_mode!r}; expected one of {VALID_ARM_MODES}")
 
 
-def parse_gate4_contracts_mapping(raw: Any, *, source: str = "", default_single_name: str = "custom") -> dict[str, Gate4Contract]:
-    """Parse either a single `Gate4Contract` JSON object or a named `{name: contract}` pack fail-closed."""
+def parse_quality_gate_contracts_mapping(raw: Any, *, source: str = "", default_single_name: str = "custom") -> dict[str, QualityGateContract]:
+    """Parse either a single `QualityGateContract` JSON object or a named `{name: contract}` pack fail-closed."""
     ctx = f" in {source}" if source else ""
     if not isinstance(raw, Mapping) or not raw:
-        raise ValueError(f"Gate-4 contract JSON{ctx} must be a non-empty JSON object.")
+        raise ValueError(f"QualityGateContract JSON{ctx} must be a non-empty JSON object.")
     raw_keys = set(raw.keys())
-    if (raw_keys & _SINGLE_GATE4_CONTRACT_INDICATOR_KEYS) or (
+    if (raw_keys & _SINGLE_QUALITY_GATE_CONTRACT_INDICATOR_KEYS) or (
         raw_keys == {"name"} and isinstance(raw.get("name"), str)
     ):
         single_payload = dict(raw)
         if "name" not in single_payload:
             single_payload["name"] = default_single_name
-        contract = Gate4Contract.from_dict(single_payload, source=source)
+        contract = QualityGateContract.from_dict(single_payload, source=source)
         return {contract.name: contract}
-    out: dict[str, Gate4Contract] = {}
+    out: dict[str, QualityGateContract] = {}
     for key, val in raw.items():
         if not isinstance(key, str) or not key.strip():
-            raise ValueError(f"Gate-4 contract pack key{ctx} must be a non-empty string, got {key!r}")
+            raise ValueError(f"QualityGateContract pack key{ctx} must be a non-empty string, got {key!r}")
         cname = key.strip()
         if not isinstance(val, Mapping):
             raise ValueError(
-                f"Gate-4 contract entry {cname!r}{ctx} must be a JSON object, got {type(val).__name__}"
+                f"QualityGateContract entry {cname!r}{ctx} must be a JSON object, got {type(val).__name__}"
             )
         entry = dict(val)
         if "name" in entry:
-            entry_name = _require_nonempty_str(entry["name"], f"gate4_contract[{cname}].name")
+            entry_name = _require_nonempty_str(entry["name"], f"quality_gate[{cname}].name")
             if entry_name != cname:
                 raise ValueError(
-                    f"Gate-4 contract pack key {cname!r} disagrees with entry name {entry_name!r}{ctx}."
+                    f"QualityGateContract pack key {cname!r} disagrees with entry name {entry_name!r}{ctx}."
                 )
         else:
             entry["name"] = cname
-        out[cname] = Gate4Contract.from_dict(entry, source=f"{source}#{cname}" if source else cname)
+        out[cname] = QualityGateContract.from_dict(entry, source=f"{source}#{cname}" if source else cname)
     return out
 
 
-def load_gate4_contracts_json(path: str | Path) -> dict[str, Gate4Contract]:
-    """Load and validate a single `Gate4Contract` or named contract pack from a UTF-8 JSON file."""
+def load_quality_gate_contracts_json(path: str | Path) -> dict[str, QualityGateContract]:
+    """Load and validate a single `QualityGateContract` or named contract pack from a UTF-8 JSON file."""
     p = Path(path).expanduser()
     if not p.is_file():
-        raise FileNotFoundError(f"Gate-4 contract JSON not found: {p}")
+        raise FileNotFoundError(f"QualityGateContract JSON not found: {p}")
     raw = json.loads(p.read_text(encoding="utf-8"))
-    return parse_gate4_contracts_mapping(raw, source=str(p), default_single_name=p.stem)
+    return parse_quality_gate_contracts_mapping(raw, source=str(p), default_single_name=p.stem)
 
 
 def _validate_clavicle_limit_pair(val: Any, field_name: str) -> tuple[float, float]:
@@ -2504,19 +2504,19 @@ def validate_plan_defaults(defaults: Any, *, strategy_name: str = "") -> Mapping
     return defaults
 
 
-def _validate_recipe_gate4_contract(raw: Any) -> Any:
+def _validate_recipe_quality_gate(raw: Any) -> Any:
     if raw is None:
         return None
-    if isinstance(raw, Gate4Contract):
+    if isinstance(raw, QualityGateContract):
         return raw
     if isinstance(raw, str):
         if not raw.strip():
-            raise ValueError("gate4_contract string must be non-empty.")
+            raise ValueError("quality_gate string must be non-empty.")
         return raw.strip()
     if isinstance(raw, Mapping):
         return _freeze_json_value(raw)
     raise ValueError(
-        f"gate4_contract must be a preset name string, Gate4Contract, or mapping, got {type(raw).__name__}"
+        f"quality_gate must be a preset name string, QualityGateContract, or mapping, got {type(raw).__name__}"
     )
 
 
@@ -2594,7 +2594,7 @@ def _validate_recipe_common_invariants(recipe: Any, *, solver: str) -> None:
             f"strategy_params is only supported when arm_mode='weapon-2hand', got arm_mode={recipe.arm_mode!r}."
         )
     object.__setattr__(recipe, "strategy_params", sp)
-    object.__setattr__(recipe, "gate4_contract", _validate_recipe_gate4_contract(recipe.gate4_contract))
+    object.__setattr__(recipe, "quality_gate", _validate_recipe_quality_gate(recipe.quality_gate))
     if not isinstance(recipe.metadata, Mapping):
         raise ValueError(f"metadata must be a mapping, got {type(recipe.metadata).__name__}")
     object.__setattr__(recipe, "metadata", _freeze_json_value(recipe.metadata))
@@ -2844,7 +2844,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
     dir_smooth_sigma: float | None = None
     max_pitch_deg: float | None = None
     strategy_params: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
-    gate4_contract: Any = None
+    quality_gate: Any = None
     metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     extra_plugin_keys: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
@@ -3089,7 +3089,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             dir_smooth_sigma=_validate_opt_nonneg_float(raw.get("dir_smooth_sigma"), "dir_smooth_sigma"),
             max_pitch_deg=_validate_opt_pos_float(raw.get("max_pitch_deg"), "max_pitch_deg"),
             strategy_params=strategy_params,
-            gate4_contract=_validate_recipe_gate4_contract(raw.get("gate4_contract")),
+            quality_gate=_validate_recipe_quality_gate(raw.get("quality_gate")),
             metadata=meta,
             extra_plugin_keys=extras,
         )
@@ -3161,11 +3161,11 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             "hand_sep",
             "dir_smooth_sigma",
             "max_pitch_deg",
-            "gate4_contract",
+            "quality_gate",
         ):
             val = getattr(self, key)
             if val is not None:
-                out[key] = _unfreeze_json_value(val) if key == "gate4_contract" else val
+                out[key] = _unfreeze_json_value(val) if key == "quality_gate" else val
         if self.timing_knots is not None:
             out["timing_knots"] = _unfreeze_json_value(self.timing_knots)
         if self.strategy_params:
@@ -3235,7 +3235,7 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
     dir_smooth_sigma: float | None = None
     max_pitch_deg: float | None = None
     strategy_params: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
-    gate4_contract: Any = None
+    quality_gate: Any = None
     metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     extra_plugin_keys: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
@@ -3383,7 +3383,7 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
             dir_smooth_sigma=_validate_opt_nonneg_float(raw.get("dir_smooth_sigma"), "dir_smooth_sigma"),
             max_pitch_deg=_validate_opt_pos_float(raw.get("max_pitch_deg"), "max_pitch_deg"),
             strategy_params=strategy_params,
-            gate4_contract=_validate_recipe_gate4_contract(raw.get("gate4_contract")),
+            quality_gate=_validate_recipe_quality_gate(raw.get("quality_gate")),
             metadata=meta,
             extra_plugin_keys=extras,
         )
@@ -3450,11 +3450,11 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
             "hand_sep",
             "dir_smooth_sigma",
             "max_pitch_deg",
-            "gate4_contract",
+            "quality_gate",
         ):
             val = getattr(self, key)
             if val is not None:
-                out[key] = _unfreeze_json_value(val) if key == "gate4_contract" else val
+                out[key] = _unfreeze_json_value(val) if key == "quality_gate" else val
         if self.timing_knots is not None:
             out["timing_knots"] = _unfreeze_json_value(self.timing_knots)
         if self.strategy_params:

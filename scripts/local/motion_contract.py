@@ -1,7 +1,7 @@
 """Skeleton-agnostic CanonicalMotion v3 contract & adapters for BYOMocap.
 
 Decouples the Motion Recovery Domain (3D Motion Extraction: FlowHMR+WiLoR, GEM-SOMA, MHR, custom plugins)
-from the Retargeting Domain (Headless Blender Coupled Weapon-Hand IK + Gate-4 QA + glTF 2.0 export).
+from the Retargeting Domain (Headless Blender Coupled Weapon-Hand IK + Motion Quality Gate + glTF 2.0 export).
 
 Coordinate Convention (Canonical Y-up World Frame):
   - Right-handed Y-up: +Y up, +Z forward (facing), +X character-left (viewer-right).

@@ -783,22 +783,27 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
     with pytest.raises(FileNotFoundError, match="scorecard JSON"):
         ce.compute_recovery_metrics(thrust_gem, scorecard_path=tmp_path / "missing_sc.json")
 
-    # REV-5 & REV-3: mixed Gate-4 table renders '—' (never false 'FAIL') for unevaluated rows and includes Min Chest
+    # REV-5 & REV-3: mixed Motion Quality Gate table renders '—' (never false 'FAIL') for unevaluated rows and includes Min Chest
     sc_file = tmp_path / "sc.json"
     sc_file.write_text(
         json.dumps(
             {
-                "OVERALL_HARD_PASS": True,
-                "G1_gameplay_contract": {"pass": True},
-                "G2_biomechanics": {"pass": True, "max_wb_R_deg": 20.0, "max_wb_L_deg": 22.0, "min_chest_cm": 31.0, "min_sole_cm": 0.2},
-                "G3_weapon_lock": {"pass": True, "max_ge_R_cm": 0.0, "max_ge_L_cm": None},
+                "overall_pass": True,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": True, "max_wb_R_deg": 20.0, "max_wb_L_deg": 22.0, "min_chest_cm": 31.0, "min_sole_cm": 0.2},
+                "weapon_lock": {"pass": True, "max_ge_R_cm": 0.0, "max_ge_L_cm": None},
             }
         ),
         encoding="utf-8",
     )
     row_with_sc = ce.compute_recovery_metrics(thrust_fh, label="fh", scorecard_path=sc_file)
+    assert row_with_sc["quality_gate"]["overall_pass"] is True
+    assert row_with_sc["quality_gate"]["gameplay_pass"] is True
+    assert row_with_sc["quality_gate"]["biomechanics_pass"] is True
+    assert row_with_sc["quality_gate"]["weapon_lock_pass"] is True
     row_no_sc = ce.compute_recovery_metrics(thrust_gem, label="gem")
     md_mixed = ce.format_markdown_table([row_with_sc, row_no_sc], clip_name="Mixed")
+    assert "| Quality Gate |" in md_mixed
     assert "Min Chest (cm)" in md_mixed
     assert "0.0 / —" in md_mixed
     gem_line = next(line for line in md_mixed.splitlines() if "`gem`" in line)

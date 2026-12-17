@@ -13,7 +13,7 @@ Followed by shared downstream 3D nodes:
   -> ``BYOMocapFlowHMR`` (auto-releases ComfyUI VRAM -> ``flowhmr_base`` + ``--static_camera``)
   -> ``BYOMocapWiLoRHands`` (1280 + 3D Wrist ROI -> NPZ + ComfyUI QC ``IMAGE``)
   -> ``BYOMocapFuseBodyHands`` (circular-mean world-yaw fusion -> ``motion_fullbody_v2.npz``)
-  -> ``BYOMocapBlenderCoupledIK`` (Headless Blender -> Gate-4 QA + decoupled ``.glb``)
+  -> ``BYOMocapBlenderCoupledIK`` (Headless Blender -> Motion Quality Gate + decoupled ``.glb``)
 
 Usage (Colab L4 with Drive or rclone cache):
     python3 scripts/colab/run_comfyui_e2e_verify.py \
@@ -755,13 +755,13 @@ def main() -> None:
             summary["files"][str(p.relative_to(out_root))] = p.stat().st_size
         sc_pattern = f"{args.tag}_{args.action_filter}_scorecard.json" if args.action_filter else f"{args.tag}_*_scorecard.json"
         scorecards = sorted((out_root / "export" / "eval").glob(sc_pattern))
-        assert scorecards, f"Missing Gate-4 scorecard under {out_root / 'export' / 'eval'}"
+        assert scorecards, f"Missing Motion Quality Gate scorecard under {out_root / 'export' / 'eval'}"
         sc = json.loads(scorecards[0].read_text())
         summary["scorecard"] = sc
         print(
-            f"[GATE-4] action={sc.get('action')} G1={sc.get('G1_gameplay_contract', {}).get('pass')} "
-            f"G2={sc.get('G2_biomechanics', {}).get('pass')} G3={sc.get('G3_weapon_lock', {}).get('pass')} "
-            f"OVERALL={sc.get('OVERALL_HARD_PASS')} (blend_in={args.blend_in})",
+            f"[QUALITY-GATE] action={sc.get('action')} gameplay={sc.get('gameplay_contract', {}).get('pass')} "
+            f"biomechanics={sc.get('biomechanics', {}).get('pass')} weapon_lock={sc.get('weapon_lock', {}).get('pass')} "
+            f"overall={sc.get('overall_pass')} (blend_in={args.blend_in})",
             flush=True,
         )
         (out_root / f"{args.tag}_e2e_summary.json").write_text(json.dumps(summary, indent=2) + "\n")

@@ -7,7 +7,7 @@ Blender 5.2 LTS installed) verify real `bpy` execution across BOTH motion source
   2. Source A: `retarget_coupled_ik.py` on bundled `showcase/data/thrust_flowhmr_wilor_fullbody.npz`
      + `validate_motion.py --no-render --no-strict` + binary glTF 2.0 contract check
   3. Source B: synthetic animated Mixamo-style FBX -> `retarget_fbx.py` (`fk`, `weapon-carry`,
-     `weapon-2hand` with `timing_knots` and `--run-gate4`) + binary glTF 2.0 contract check
+     `weapon-2hand` with `timing_knots` and `--run-quality-gate`) + binary glTF 2.0 contract check
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ if str(REPO_ROOT) not in sys.path:
 from comfyui_nodes.common import resolve_blender_exe  # noqa: E402
 
 SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
-COMBAT_GATE4_PACK = REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_gate4_contracts.example.json"
+COMBAT_QUALITY_GATES_PACK = REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_quality_gates.example.json"
 POLEARM_PLUGIN = REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"
 RUN_BLENDER = os.environ.get("BYOMOCAP_RUN_BLENDER_TESTS", "").strip().lower() in {"1", "true", "yes"}
 
@@ -153,17 +153,17 @@ def _assert_anims_only_glb(glb_path: Path, expected_anims: set[str]) -> None:
 
 def _assert_scorecard_valid(sc: dict, *, expected_action: str, expected_frames: int | None = None) -> None:
     assert sc.get("action") == expected_action, sc
-    assert isinstance(sc.get("OVERALL_HARD_PASS"), bool), sc
+    assert isinstance(sc.get("overall_pass"), bool), sc
     frames = sc.get("frames")
     assert isinstance(frames, list) and len(frames) == 2 and frames[1] >= frames[0], sc
     if expected_frames is not None:
         assert frames[1] - frames[0] + 1 == expected_frames, sc
-    for section in ("G1_gameplay_contract", "G2_biomechanics", "G3_weapon_lock"):
+    for section in ("gameplay_contract", "biomechanics", "weapon_lock"):
         assert isinstance(sc.get(section), dict) and isinstance(sc[section].get("pass"), bool), (section, sc)
-    min_sole = sc["G2_biomechanics"].get("min_sole_cm")
+    min_sole = sc["biomechanics"].get("min_sole_cm")
     assert min_sole is None or math.isfinite(float(min_sole)), sc
     for ge_key in ("max_ge_R_cm", "max_ge_L_cm"):
-        val = sc["G3_weapon_lock"].get(ge_key)
+        val = sc["weapon_lock"].get(ge_key)
         assert val is None or math.isfinite(float(val)), sc
 
 
@@ -312,7 +312,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
     )
     assert test_rig.is_file() and test_rig.stat().st_size > 0
 
-    # 2. Source A: Coupled-IK retarget on bundled showcase NPZ + animation-only GLB + Gate-4 validation
+    # 2. Source A: Coupled-IK retarget on bundled showcase NPZ + animation-only GLB + Motion Quality Gate validation
     ik_cfg = tmp_path / "coupled_ik_smoke.json"
     ik_cfg.write_text(
         json.dumps(
@@ -327,7 +327,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "polearm:linear_thrust",
                     "front_hand": "R",
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 }
             ],
             indent=2,
@@ -350,7 +350,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
             "--rig-profile",
             str(rig_profile),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--blend-out",
@@ -378,7 +378,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
             "--action",
             "ci_thrust",
             "--contract",
-            f"{COMBAT_GATE4_PACK}#linear_thrust",
+            f"{COMBAT_QUALITY_GATES_PACK}#linear_thrust",
             "--rig-profile",
             str(rig_profile),
             "--out-dir",
@@ -413,7 +413,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "foot_ik": "ground",
                     "fps_out": 60,
                     "target_frames": 14,
-                    "gate4_contract": "unarmed",
+                    "quality_gate": "unarmed",
                 },
                 {
                     "tag": "ci_fbx_carry",
@@ -428,7 +428,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "fps_out": 60,
                     "target_frames": 14,
                     "posture_modifiers": ["weapon_floor_clamp"],
-                    "gate4_contract": "weapon_carry",
+                    "quality_gate": "weapon_carry",
                 },
                 {
                     "tag": "ci_fbx_carry_guided",
@@ -447,7 +447,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "fps_out": 60,
                     "target_frames": 14,
                     "posture_modifiers": ["weapon_floor_clamp"],
-                    "gate4_contract": "weapon_carry",
+                    "quality_gate": "weapon_carry",
                 },
                 {
                     "tag": "ci_fbx_carry_roll0",
@@ -466,7 +466,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "fps_out": 60,
                     "target_frames": 10,
                     "posture_modifiers": ["weapon_floor_clamp"],
-                    "gate4_contract": "weapon_carry",
+                    "quality_gate": "weapon_carry",
                 },
                 {
                     "tag": "ci_fbx_carry_roll45",
@@ -485,7 +485,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "fps_out": 60,
                     "target_frames": 10,
                     "posture_modifiers": ["weapon_floor_clamp"],
-                    "gate4_contract": "weapon_carry",
+                    "quality_gate": "weapon_carry",
                 },
                 {
                     "tag": "ci_fbx_carry_left",
@@ -503,7 +503,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "fps_out": 60,
                     "target_frames": 10,
                     "posture_modifiers": ["weapon_floor_clamp"],
-                    "gate4_contract": {"preset": "weapon_carry", "weapon_hands": "L"},
+                    "quality_gate": {"preset": "weapon_carry", "weapon_hands": "L"},
                 },
                 {
                     "tag": "ci_fbx_carry_flip",
@@ -522,7 +522,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "fps_out": 60,
                     "target_frames": 10,
                     "posture_modifiers": ["weapon_floor_clamp"],
-                    "gate4_contract": "weapon_carry",
+                    "quality_gate": "weapon_carry",
                 },
                 {
                     "tag": "ci_fbx_2hand",
@@ -538,7 +538,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "target_frames": 14,
                     "timing_knots": [[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]],
                     "posture_modifiers": ["weapon_floor_clamp"],
-                    "gate4_contract": "horizontal_sweep",
+                    "quality_gate": "horizontal_sweep",
                 },
                 {
                     "tag": "ci_fbx_2hand_mid",
@@ -556,7 +556,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
                     "fps_out": 60,
                     "target_frames": 10,
                     "posture_modifiers": ["weapon_floor_clamp"],
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 },
             ],
             indent=2,
@@ -582,12 +582,12 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
             "--rig-profile",
             str(rig_profile),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--source-profile",
             str(source_profile),
-            "--run-gate4",
+            "--run-quality-gate",
             "--eval-dir",
             str(eval_fbx),
             "--tag",
@@ -617,17 +617,17 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
         rep_p = eval_fbx / f"ci_fbx_{act}_report.json"
         assert rep_p.is_file(), f"Missing FBX telemetry report: {rep_p}"
         rep = json.loads(rep_p.read_text(encoding="utf-8"))
-        assert "gate4" in rep, rep
-        _assert_scorecard_valid(rep["gate4"], expected_action=act, expected_frames=exp_f)
+        assert "quality_gate" in rep, rep
+        _assert_scorecard_valid(rep["quality_gate"], expected_action=act, expected_frames=exp_f)
         if act == "ci_fbx_carry_guided":
-            assert rep["gate4"]["G1_gameplay_contract"]["sweep_az_span_deg"] < 3.0, rep["gate4"]
-            assert abs(rep["gate4"]["G1_gameplay_contract"]["mean_active_elev_deg"] - 18.0) < 1.5, rep["gate4"]
-            assert rep["gate4"]["G3_weapon_lock"]["pass"] is True, rep["gate4"]
+            assert rep["quality_gate"]["gameplay_contract"]["sweep_az_span_deg"] < 3.0, rep["quality_gate"]
+            assert abs(rep["quality_gate"]["gameplay_contract"]["mean_active_elev_deg"] - 18.0) < 1.5, rep["quality_gate"]
+            assert rep["quality_gate"]["weapon_lock"]["pass"] is True, rep["quality_gate"]
         elif act == "ci_fbx_carry_left":
-            assert rep["gate4"]["G3_weapon_lock"]["pass"] is True, rep["gate4"]
+            assert rep["quality_gate"]["weapon_lock"]["pass"] is True, rep["quality_gate"]
             assert rep["metrics"]["max_wb_L_deg"] < 40.0, rep["metrics"]
         elif act == "ci_fbx_carry_flip":
-            assert rep["gate4"]["G3_weapon_lock"]["pass"] is True, rep["gate4"]
+            assert rep["quality_gate"]["weapon_lock"]["pass"] is True, rep["quality_gate"]
             assert rep["metrics"]["max_wb_R_deg"] < 45.0, rep["metrics"]
 
     # REV-1 regression guard: verify carry_roll_deg=0 -> 45 rotates BOTH DEF-weapon_root +X and DEF-hand.R palm ~45 deg
@@ -748,7 +748,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "polearm:linear_thrust",
                     "front_hand": "R",
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 }
             ],
             indent=2,
@@ -771,7 +771,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             "--rig-profile",
             str(canonical_profile),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--blend-out",
@@ -807,7 +807,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "polearm:linear_thrust",
                     "front_hand": "R",
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 }
             ],
             indent=2,
@@ -828,7 +828,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             "--rig-profile",
             str(base_profile_path),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--eval-dir",
@@ -838,11 +838,11 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         ],
     )
     sc_ref = json.loads((eval_ref / "ci_ref_ci_ref_thrust_scorecard.json").read_text(encoding="utf-8"))
-    assert abs(sc_v3["G3_weapon_lock"]["max_ge_R_cm"] - sc_ref["G3_weapon_lock"]["max_ge_R_cm"]) < 0.05
-    assert abs(sc_v3["G3_weapon_lock"]["max_ge_L_cm"] - sc_ref["G3_weapon_lock"]["max_ge_L_cm"]) < 0.05
-    assert abs(sc_v3["G2_biomechanics"]["min_sole_cm"] - sc_ref["G2_biomechanics"]["min_sole_cm"]) < 0.05
-    assert abs(sc_v3["G2_biomechanics"]["max_wb_R_deg"] - sc_ref["G2_biomechanics"]["max_wb_R_deg"]) < 0.5
-    assert abs(sc_v3["G1_gameplay_contract"]["max_tip_forward_m"] - sc_ref["G1_gameplay_contract"]["max_tip_forward_m"]) < 0.02
+    assert abs(sc_v3["weapon_lock"]["max_ge_R_cm"] - sc_ref["weapon_lock"]["max_ge_R_cm"]) < 0.05
+    assert abs(sc_v3["weapon_lock"]["max_ge_L_cm"] - sc_ref["weapon_lock"]["max_ge_L_cm"]) < 0.05
+    assert abs(sc_v3["biomechanics"]["min_sole_cm"] - sc_ref["biomechanics"]["min_sole_cm"]) < 0.05
+    assert abs(sc_v3["biomechanics"]["max_wb_R_deg"] - sc_ref["biomechanics"]["max_wb_R_deg"]) < 0.5
+    assert abs(sc_v3["gameplay_contract"]["max_tip_forward_m"] - sc_ref["gameplay_contract"]["max_tip_forward_m"]) < 0.02
 
     # 5. Pure SOMA-77 synthetic clip (zero SMPL origin) through soma77_to_canonical_v3 -> Blender Coupled IK
     import numpy as np
@@ -892,7 +892,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "polearm:linear_thrust",
                     "front_hand": "L",
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 }
             ],
             indent=2,
@@ -914,7 +914,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             "--rig-profile",
             str(canonical_profile),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--anims-out",
@@ -947,7 +947,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "polearm:linear_thrust",
                     "front_hand": "R",
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 }
             ],
             indent=2,
@@ -969,7 +969,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             "--rig-profile",
             str(canonical_profile),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--anims-out",
@@ -1004,7 +1004,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "polearm:linear_thrust",
                     "front_hand": "R",
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 },
                 {
                     "tag": "ci_real_gem_thrust_mid",
@@ -1020,7 +1020,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
                     "plane_z": 0.92,
                     "plane_z_blend": 0.45,
                     "front_hand": "R",
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 },
             ],
             indent=2,
@@ -1042,7 +1042,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             "--rig-profile",
             str(canonical_profile),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--anims-out",
@@ -1063,11 +1063,11 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     )
     _assert_scorecard_valid(sc_gem_mid, expected_action="ci_real_gem_thrust_mid", expected_frames=12)
     # R2-4: verify declarative anchor_mode="wrist_midpoint" measurably alters the solve vs default wrist_r
-    assert sc_gem_mid["G2_biomechanics"] != sc_gem["G2_biomechanics"], (
-        f"anchor_mode='wrist_midpoint' had no measurable effect vs wrist_r: {sc_gem_mid['G2_biomechanics']}"
+    assert sc_gem_mid["biomechanics"] != sc_gem["biomechanics"], (
+        f"anchor_mode='wrist_midpoint' had no measurable effect vs wrist_r: {sc_gem_mid['biomechanics']}"
     )
 
-    # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA & 24 fps FlowHMR Leap Slam) -> Blender Coupled IK + Gate-4 QA
+    # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA & 24 fps FlowHMR Leap Slam) -> Blender Coupled IK + Motion Quality Gate QA
     import extract_weapon_prior as ewp
 
     leap_video = REPO_ROOT / "showcase" / "videos" / "input_leap_slam_1080p.mp4"
@@ -1153,29 +1153,29 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     # 30 fps GEM-SOMA A/B: 2D prior restores full overhead cleave elevation (+45° delta to ~87°, matching BYORig64)
     # with 0 cm grip lock. (The earlier `max_tw_L_deg < noprior` check was retired after aligning TestRig54 arm local
     # +Z axes from roll=0.0 to BYORig64 +Y posterior, where both TestRig54 and BYORig64 measure ~154-157°.)
-    assert sc_gem_pr["G1_gameplay_contract"]["pass"] is True
-    assert sc_gem_pr["G1_gameplay_contract"]["max_active_elev_deg"] >= sc_gem_no["G1_gameplay_contract"]["max_active_elev_deg"] + 35.0
-    assert sc_gem_pr["G1_gameplay_contract"]["max_active_elev_deg"] >= 80.0
-    g2_pr = sc_gem_pr["G2_biomechanics"]
-    assert g2_pr["min_sole_cm"] >= -0.5
-    assert g2_pr["min_chest_cm"] >= 10.0
+    assert sc_gem_pr["gameplay_contract"]["pass"] is True
+    assert sc_gem_pr["gameplay_contract"]["max_active_elev_deg"] >= sc_gem_no["gameplay_contract"]["max_active_elev_deg"] + 35.0
+    assert sc_gem_pr["gameplay_contract"]["max_active_elev_deg"] >= 80.0
+    bio_pr = sc_gem_pr["biomechanics"]
+    assert bio_pr["min_sole_cm"] >= -0.5
+    assert bio_pr["min_chest_cm"] >= 10.0
     for ang_key in ("max_wb_R_deg", "max_wb_L_deg", "max_tw_R_deg", "max_tw_L_deg"):
-        assert 0.0 <= g2_pr[ang_key] < 180.0, f"Degenerate biomechanics angle {ang_key}={g2_pr[ang_key]}"
-    assert sc_gem_pr["G3_weapon_lock"]["pass"] is True
-    assert sc_gem_pr["G3_weapon_lock"]["max_ge_R_cm"] <= 0.5
-    assert sc_gem_pr["G3_weapon_lock"]["max_ge_L_cm"] <= 0.5
+        assert 0.0 <= bio_pr[ang_key] < 180.0, f"Degenerate biomechanics angle {ang_key}={bio_pr[ang_key]}"
+    assert sc_gem_pr["weapon_lock"]["pass"] is True
+    assert sc_gem_pr["weapon_lock"]["max_ge_R_cm"] <= 0.5
+    assert sc_gem_pr["weapon_lock"]["max_ge_L_cm"] <= 0.5
 
-    # 24 fps FlowHMR (lifted v3 with injected prior): full overhead elevation + G3 grip lock pass
-    assert sc_flow_pr["G1_gameplay_contract"]["pass"] is True
-    assert sc_flow_pr["G1_gameplay_contract"]["max_active_elev_deg"] >= 75.0
-    assert sc_flow_pr["G3_weapon_lock"]["pass"] is True
-    assert sc_flow_pr["G3_weapon_lock"]["max_ge_R_cm"] <= 0.5
-    assert sc_flow_pr["G3_weapon_lock"]["max_ge_L_cm"] <= 0.5
+    # 24 fps FlowHMR (lifted v3 with injected prior): full overhead elevation + weapon-lock pass
+    assert sc_flow_pr["gameplay_contract"]["pass"] is True
+    assert sc_flow_pr["gameplay_contract"]["max_active_elev_deg"] >= 75.0
+    assert sc_flow_pr["weapon_lock"]["pass"] is True
+    assert sc_flow_pr["weapon_lock"]["max_ge_R_cm"] <= 0.5
+    assert sc_flow_pr["weapon_lock"]["max_ge_L_cm"] <= 0.5
 
     # 9. Matched-Camera Overlay QA (`SourceCam`):
     #    - real Blender world_to_camera_view projection check (non-square fx!=fy + off-center cx/cy + portrait tile rounding)
     #    - retarget_coupled_ik.py --render --source-video with omitted yaw_deg (auto-yaw) & sliced timing_knots
-    #    - unconditional side_by_side & overlay PNG verification + clean .blend (no leaked G4_SourceCam)
+    #    - unconditional side_by_side & overlay PNG verification + clean .blend (no leaked QA_SourceCam)
     #    - standalone validate_motion.py auto-inheriting Action yaw/timing metadata + graceful no-camera degradation
     cam_probe_script = tmp_path / "probe_sourcecam_proj.py"
     cam_probe_script.write_text(
@@ -1286,7 +1286,7 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
                     "arm_mode": "weapon-2hand",
                     "weapon_strategy": "polearm:linear_thrust",
                     "front_hand": "R",
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 }
             ],
             indent=2,
@@ -1307,7 +1307,7 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
             "--rig-profile",
             str(canonical_profile),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--blend-out",
@@ -1355,13 +1355,13 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
     assert sbs_path.is_file() and sbs_path.stat().st_size > 0
     assert ov_path.is_file() and ov_path.stat().st_size > 0
 
-    # Verify sheet PNG dimensions AND zero leaked G4_SourceCam objects/cameras in saved .blend
+    # Verify sheet PNG dimensions AND zero leaked QA_SourceCam objects/cameras in saved .blend
     verify_blend_script = tmp_path / "verify_sc_blend.py"
     verify_blend_script.write_text(
         f"""
 import bpy
-assert "G4_SourceCam" not in bpy.data.objects, "G4_SourceCam object leaked into saved .blend"
-assert not any(c.name.startswith("G4_SourceCam") for c in bpy.data.cameras), "G4_SourceCam camera datablock leaked"
+assert "QA_SourceCam" not in bpy.data.objects, "QA_SourceCam object leaked into saved .blend"
+assert not any(c.name.startswith("QA_SourceCam") for c in bpy.data.cameras), "QA_SourceCam camera datablock leaked"
 im_4v = bpy.data.images.load({str(first_4v_tile)!r}, check_existing=False)
 assert list(im_4v.size) == [128, 128], f"Unexpected 4-view tile size {{list(im_4v.size)}}"
 im_sbs = bpy.data.images.load({str(sbs_path)!r}, check_existing=False)
@@ -1387,7 +1387,7 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
             "--action",
             "ci_sc_thrust",
             "--contract",
-            f"{COMBAT_GATE4_PACK}#linear_thrust",
+            f"{COMBAT_QUALITY_GATES_PACK}#linear_thrust",
             "--rig-profile",
             str(canonical_profile),
             "--motion-npz",
@@ -1433,7 +1433,7 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
             "--action",
             "ci_sc_thrust",
             "--contract",
-            f"{COMBAT_GATE4_PACK}#linear_thrust",
+            f"{COMBAT_QUALITY_GATES_PACK}#linear_thrust",
             "--rig-profile",
             str(canonical_profile),
             "--motion-npz",
@@ -1452,7 +1452,7 @@ print("SC_BLEND_CLEAN_AND_SHEETS_OK=1")
     assert not (val_nocam / "sc_no_cam_ci_sc_thrust_manifest.json").exists()
     assert not (val_nocam / "sc_no_cam_ci_sc_thrust_SourceCam_manifest.json").exists()
 
-    # 9c. P1-3 & P2-4: SourceCam review must preserve pre-existing G4_SourceCam + UserCamData,
+    # 9c. P1-3 & P2-4: SourceCam review must preserve pre-existing QA_SourceCam + UserCamData,
     #     unrelated hidden mesh visibility, and handle 50% scene render scale on success, exception, and save/reopen.
     sc_preserve_blend = tmp_path / "sourcecam_preserve_copy.blend"
     shutil.copy2(sc_blend, sc_preserve_blend)
@@ -1471,7 +1471,7 @@ scene = bpy.context.scene
 profile = base.load_rig_profile({str(canonical_profile)!r})
 arm = base.resolve_armature(profile)
 
-# Add an unrelated hidden mesh and a pre-existing camera named G4_SourceCam with UserCamData
+# Add an unrelated hidden mesh and a pre-existing camera named QA_SourceCam with UserCamData
 bpy.ops.mesh.primitive_cube_add(location=(5.0, 5.0, 0.5))
 unrelated = bpy.context.active_object
 unrelated.name = "UserHiddenProp"
@@ -1479,7 +1479,7 @@ unrelated.hide_viewport = True
 unrelated.hide_render = True
 
 user_cam_data = bpy.data.cameras.new("UserCamData")
-user_cam_obj = bpy.data.objects.new("G4_SourceCam", user_cam_data)
+user_cam_obj = bpy.data.objects.new("QA_SourceCam", user_cam_data)
 scene.collection.objects.link(user_cam_obj)
 shot = bpy.data.objects.new("Shot", bpy.data.cameras.new("ShotData"))
 scene.collection.objects.link(shot)
@@ -1522,21 +1522,21 @@ man = vm.render_sourcecam_comparison_sheet(
     samples=1,
 )
 assert man is not None
-assert render_cameras == ["G4_SourceCam"], render_cameras
+assert render_cameras == ["QA_SourceCam"], render_cameras
 assert_restored()
 render_cameras.clear()
 vm.render_4view_contact_sheet(
     arm, "ci_sc_thrust", [1], {str(sc_preserve_out)!r}, "pres4v", profile=profile, tile_res=128, samples=1,
 )
 bpy.app.handlers.render_pre.remove(capture_camera)
-assert render_cameras == ["G4_Cam"] * 4, render_cameras
+assert render_cameras == ["QA_Cam"] * 4, render_cameras
 assert_restored()
 assert man["resolution"] == [128, 72], man["resolution"]
 assert "side_by_side" in man["sheets"] and "overlay" in man["sheets"]
 im_sbs = bpy.data.images.load(man["sheets"]["side_by_side"], check_existing=False)
 assert list(im_sbs.size) == [128, 144], f"50% scale corrupted side_by_side size: {{list(im_sbs.size)}}"
 assert unrelated.hide_viewport is True and unrelated.hide_render is True
-assert "G4_SourceCam" in bpy.data.objects and bpy.data.objects["G4_SourceCam"].data == user_cam_data
+assert "QA_SourceCam" in bpy.data.objects and bpy.data.objects["QA_SourceCam"].data == user_cam_data
 assert "UserCamData" in bpy.data.cameras
 assert scene.camera == user_cam_obj
 assert scene.render.resolution_percentage == 50
@@ -1570,7 +1570,7 @@ finally:
 
 assert_restored()
 assert unrelated.hide_viewport is True and unrelated.hide_render is True
-assert "G4_SourceCam" in bpy.data.objects and bpy.data.objects["G4_SourceCam"].data == user_cam_data
+assert "QA_SourceCam" in bpy.data.objects and bpy.data.objects["QA_SourceCam"].data == user_cam_data
 assert "UserCamData" in bpy.data.cameras
 assert scene.render.resolution_percentage == 50
 
@@ -1631,8 +1631,8 @@ bpy.ops.wm.save_as_mainfile(filepath={str(sc_preserve_blend)!r})
 bpy.ops.wm.open_mainfile(filepath={str(sc_preserve_blend)!r})
 assert bpy.data.objects["UserHiddenProp"].hide_viewport is True
 assert bpy.data.objects["UserHiddenProp"].hide_render is True
-assert "G4_SourceCam" in bpy.data.objects and bpy.data.objects["G4_SourceCam"].data.name == "UserCamData"
-assert len([c for c in bpy.data.cameras if c.name.startswith("G4_SourceCam")]) == 0
+assert "QA_SourceCam" in bpy.data.objects and bpy.data.objects["QA_SourceCam"].data.name == "UserCamData"
+assert len([c for c in bpy.data.cameras if c.name.startswith("QA_SourceCam")]) == 0
 assert bpy.context.scene.render.resolution_percentage == 50
 assert bpy.context.scene.render.image_settings.color_depth == "32"
 assert bpy.context.scene.timeline_markers["Shot change"].camera.name == "Shot"
@@ -1643,8 +1643,8 @@ print("SOURCECAM_PRESERVE_AND_SCALE50_OK=1")
     pres_proc = _run_blender(blender_bin, [str(sc_preserve_blend), "--python", str(sc_preserve_script)])
     assert "SOURCECAM_PRESERVE_AND_SCALE50_OK=1" in pres_proc.stdout
 
-    # 9d. P1-3 CLI default --render --save (--render-mode all) must preserve ALL user cameras, lights, G4_Marker,
-    #     active camera, hidden unrelated mesh, and 50% render scale without leaving temporary G4_Floor/Cam/Key behind.
+    # 9d. P1-3 CLI default --render --save (--render-mode all) must preserve ALL user cameras, lights, QA_Marker,
+    #     active camera, hidden unrelated mesh, and 50% render scale without leaving temporary QA_Floor/Cam/Key behind.
     cli_user_in = tmp_path / "cli_user_scene_in.blend"
     cli_user_out = tmp_path / "cli_user_scene_out.blend"
     shutil.copy2(test_rig, cli_user_in)
@@ -1654,7 +1654,7 @@ print("SOURCECAM_PRESERVE_AND_SCALE50_OK=1")
 import bpy
 scene = bpy.context.scene
 cam1_d = bpy.data.cameras.new("UserCam1Data")
-cam1 = bpy.data.objects.new("G4_SourceCam", cam1_d)
+cam1 = bpy.data.objects.new("QA_SourceCam", cam1_d)
 scene.collection.objects.link(cam1)
 cam2_d = bpy.data.cameras.new("OtherCamData")
 cam2 = bpy.data.objects.new("OtherCam", cam2_d)
@@ -1663,7 +1663,7 @@ scene.camera = cam2
 lt_d = bpy.data.lights.new("UserLightData", type="POINT")
 lt = bpy.data.objects.new("UserLight", lt_d)
 scene.collection.objects.link(lt)
-mk = bpy.data.objects.new("G4_Marker", None)
+mk = bpy.data.objects.new("QA_Marker", None)
 scene.collection.objects.link(mk)
 bpy.ops.mesh.primitive_cube_add(location=(6.0, 6.0, 0.5))
 uh = bpy.context.active_object
@@ -1693,7 +1693,7 @@ bpy.ops.wm.save_as_mainfile(filepath={str(cli_user_in)!r})
             "--rig-profile",
             str(canonical_profile),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--render",
@@ -1715,7 +1715,7 @@ bpy.ops.wm.save_as_mainfile(filepath={str(cli_user_in)!r})
         """
 import bpy
 scene = bpy.context.scene
-for keep in ("G4_SourceCam", "OtherCam", "UserLight", "G4_Marker", "UserHiddenProp"):
+for keep in ("QA_SourceCam", "OtherCam", "UserLight", "QA_Marker", "UserHiddenProp"):
     assert keep in bpy.data.objects, f"User object deleted by default --render --save: {keep}"
 assert scene.camera is not None and scene.camera.name == "OtherCam", f"Active camera mutated: {scene.camera}"
 assert bpy.data.objects["UserHiddenProp"].hide_viewport is True
@@ -1723,9 +1723,9 @@ assert bpy.data.objects["UserHiddenProp"].hide_render is True
 assert scene.render.resolution_percentage == 50
 assert scene.render.image_settings.file_format == "OPEN_EXR"
 assert scene.render.image_settings.color_depth == "32"
-for leaked in ("G4_Floor", "G4_Cam", "G4_Key", "G4_Fill", "G4_Rim", "G4_SC_Key"):
+for leaked in ("QA_Floor", "QA_Cam", "QA_Key", "QA_Fill", "QA_Rim", "QA_SC_Key"):
     assert leaked not in bpy.data.objects, f"Temporary QA object leaked into saved .blend: {leaked}"
-assert not any(w.name.startswith("G4_World") for w in bpy.data.worlds)
+assert not any(w.name.startswith("QA_World") for w in bpy.data.worlds)
 print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
 """,
         encoding="utf-8",
@@ -1777,7 +1777,7 @@ print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
                     "front_hand": "R",
                     "plant_both_feet": False,
                     "use_foot_contact_grounding": False,
-                    "gate4_contract": "vertical_cleave",
+                    "quality_gate": "vertical_cleave",
                 },
                 {
                     "tag": "ci_fc_real_guided",
@@ -1789,7 +1789,7 @@ print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
                     "front_hand": "R",
                     "plant_both_feet": False,
                     "use_foot_contact_grounding": True,
-                    "gate4_contract": "vertical_cleave",
+                    "quality_gate": "vertical_cleave",
                 },
                 {
                     "tag": "ci_fc_naive_plant",
@@ -1801,7 +1801,7 @@ print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
                     "front_hand": "R",
                     "plant_both_feet": True,
                     "use_foot_contact_grounding": False,
-                    "gate4_contract": "vertical_cleave",
+                    "quality_gate": "vertical_cleave",
                 },
                 {
                     "tag": "ci_fc_guided",
@@ -1813,7 +1813,7 @@ print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
                     "front_hand": "R",
                     "plant_both_feet": False,
                     "use_foot_contact_grounding": True,
-                    "gate4_contract": "vertical_cleave",
+                    "quality_gate": "vertical_cleave",
                 },
                 {
                     "tag": "ci_fc_degrade",
@@ -1825,7 +1825,7 @@ print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
                     "front_hand": "R",
                     "plant_both_feet": False,
                     "use_foot_contact_grounding": True,
-                    "gate4_contract": "vertical_cleave",
+                    "quality_gate": "vertical_cleave",
                 },
             ],
             indent=2,
@@ -1846,7 +1846,7 @@ print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
             "--rig-profile",
             str(canonical_profile),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--blend-out",
@@ -1866,13 +1866,13 @@ print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
     sc_fc_degrade = json.loads((eval_fc / "ci_fc_ci_fc_degrade_scorecard.json").read_text(encoding="utf-8"))
 
     # Baseline reproduces GEM-SOMA Leap Slam landing/stance penetration (< -2.0 cm)
-    assert sc_fc_base["G2_biomechanics"]["min_sole_cm"] < -2.0
-    # Real Colab L4 GEM-X foot_contact_prob AND synthetic ramp both bring min_sole_cm within Gate-4 bounds (>= -2.0 cm)
-    assert sc_fc_real_guided["G2_biomechanics"]["min_sole_cm"] >= -2.0
-    assert sc_fc_guided["G2_biomechanics"]["min_sole_cm"] >= -2.0
+    assert sc_fc_base["biomechanics"]["min_sole_cm"] < -2.0
+    # Real Colab L4 GEM-X foot_contact_prob AND synthetic ramp both bring min_sole_cm within Motion Quality Gate bounds (>= -2.0 cm)
+    assert sc_fc_real_guided["biomechanics"]["min_sole_cm"] >= -2.0
+    assert sc_fc_guided["biomechanics"]["min_sole_cm"] >= -2.0
     # Graceful degradation without foot_contact_prob matches legacy baseline min_sole_cm
-    assert sc_fc_degrade["G2_biomechanics"]["min_sole_cm"] == pytest.approx(
-        sc_fc_base["G2_biomechanics"]["min_sole_cm"], abs=0.2
+    assert sc_fc_degrade["biomechanics"]["min_sole_cm"] == pytest.approx(
+        sc_fc_base["biomechanics"]["min_sole_cm"], abs=0.2
     )
 
     # Also verify REV-1 (asymmetric w_L=1, w_R=0 never pushes swing foot below floor) & REV-4 (QUATERNION safety)
@@ -1953,7 +1953,7 @@ print("FC_EDGE_PROBES_OK=1")
                     "front_hand": "R",
                     "use_foot_contact_grounding": True,
                     "use_video_jump": False,
-                    "gate4_contract": "vertical_cleave",
+                    "quality_gate": "vertical_cleave",
                 },
                 {
                     "tag": "ci_fc_with_vjump",
@@ -1966,7 +1966,7 @@ print("FC_EDGE_PROBES_OK=1")
                     "use_foot_contact_grounding": True,
                     "use_video_jump": True,
                     "jump_scale": 1.0,
-                    "gate4_contract": "vertical_cleave",
+                    "quality_gate": "vertical_cleave",
                 },
             ],
             indent=2,
@@ -1987,7 +1987,7 @@ print("FC_EDGE_PROBES_OK=1")
             "--rig-profile",
             str(canonical_profile),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--blend-out",
@@ -2623,7 +2623,7 @@ print("CUSTOM_AND_UNARMED_OK=1")
                     "npz": str(sample_npz),
                     "target_frames": 10,
                     "arm_mode": "ik-hand",
-                    "gate4_contract": "unarmed",
+                    "quality_gate": "unarmed",
                 }
             ],
             indent=2,
@@ -2681,7 +2681,7 @@ print("CUSTOM_AND_UNARMED_OK=1")
     assert val_sc_path.is_file()
     val_sc = json.loads(val_sc_path.read_text(encoding="utf-8"))
     assert val_sc["action"] == "ci_unarmed_ik"
-    assert val_sc["G3_weapon_lock"]["pass"] is True
+    assert val_sc["weapon_lock"]["pass"] is True
 
 
 def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:
@@ -2848,7 +2848,7 @@ print("AUTO_CLAV_RIG_READY=1")
             "yaw_deg": 0.0,
             "arm_mode": "fk",
             "clavicle_mode": "rig_auto",
-            "gate4_contract": "unarmed",
+            "quality_gate": "unarmed",
         },
         {
             "action": "ik_fk_s2",
@@ -2860,7 +2860,7 @@ print("AUTO_CLAV_RIG_READY=1")
             "clavicle_gain": 0.5,
             "clavicle_elev_limits_deg": [-6.0, 22.0],
             "clavicle_protract_limits_deg": [-15.0, 20.0],
-            "gate4_contract": "unarmed",
+            "quality_gate": "unarmed",
         },
         {
             "action": "ik_hand_s2",
@@ -2869,7 +2869,7 @@ print("AUTO_CLAV_RIG_READY=1")
             "yaw_deg": 0.0,
             "arm_mode": "ik-hand",
             "clavicle_mode": "source_2dof",
-            "gate4_contract": "unarmed",
+            "quality_gate": "unarmed",
         },
         {
             "action": "ik_carry_s2",
@@ -2879,7 +2879,7 @@ print("AUTO_CLAV_RIG_READY=1")
             "arm_mode": "weapon-carry",
             "carry_hand": "R",
             "clavicle_mode": "source_2dof",
-            "gate4_contract": "weapon_carry",
+            "quality_gate": "weapon_carry",
         },
         {
             "action": "ik_2h_auto",
@@ -2890,7 +2890,7 @@ print("AUTO_CLAV_RIG_READY=1")
             "weapon_strategy": "polearm:linear_thrust",
             "front_hand": "R",
             "clavicle_mode": "rig_auto",
-            "gate4_contract": "linear_thrust",
+            "quality_gate": "linear_thrust",
         },
         {
             "action": "ik_2h_elev",
@@ -2903,7 +2903,7 @@ print("AUTO_CLAV_RIG_READY=1")
             "plane_z_blend": 1.0,
             "front_hand": "R",
             "clavicle_mode": "ik_elevate",
-            "gate4_contract": "linear_thrust",
+            "quality_gate": "linear_thrust",
         },
         {
             "action": "ik_2h_s2",
@@ -2917,7 +2917,7 @@ print("AUTO_CLAV_RIG_READY=1")
             "clavicle_gain": 0.5,
             "clavicle_elev_limits_deg": [-6.0, 22.0],
             "clavicle_protract_limits_deg": [-15.0, 20.0],
-            "gate4_contract": "linear_thrust",
+            "quality_gate": "linear_thrust",
         },
         {
             "action": "ik_2h_para_s2",
@@ -2931,7 +2931,7 @@ print("AUTO_CLAV_RIG_READY=1")
             "clavicle_gain": 0.5,
             "clavicle_elev_limits_deg": [-6.0, 22.0],
             "clavicle_protract_limits_deg": [-15.0, 20.0],
-            "gate4_contract": "horizontal_sweep",
+            "quality_gate": "horizontal_sweep",
         },
     ]
     ik_cfg = tmp_path / "clav_ik_cfg.json"
@@ -3054,7 +3054,7 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
                 "--rig-profile",
                 str(prof_in),
                 "--contract-pack",
-                str(COMBAT_GATE4_PACK),
+                str(COMBAT_QUALITY_GATES_PACK),
                 "--plugin",
                 str(POLEARM_PLUGIN),
                 "--eval-dir",
@@ -3065,7 +3065,7 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
         )
         for act_name in ("ik_carry_s2", "ik_2h_elev", "ik_2h_s2"):
             sc = json.loads((eval_d / f"{tag}_{act_name}_scorecard.json").read_text(encoding="utf-8"))
-            assert sc["G3_weapon_lock"]["pass"] is True, (tag, act_name, sc["G3_weapon_lock"])
+            assert sc["weapon_lock"]["pass"] is True, (tag, act_name, sc["weapon_lock"])
         insp = _run_blender(blender_bin, [str(out_b), "--python", str(inspect_script), "--", has_auto_flag])
         assert "CLAVICLE_INSPECT_OK=1" in insp.stdout
 
@@ -3263,7 +3263,7 @@ print("CM_MIXAMO_FBX_READY=1", flush=True)
                     "foot_ik": "ground",
                     "fps_out": 60,
                     "target_frames": 10,
-                    "gate4_contract": "unarmed",
+                    "quality_gate": "unarmed",
                 },
                 {
                     "action": "fbx_fk_s2_yaw90",
@@ -3277,7 +3277,7 @@ print("CM_MIXAMO_FBX_READY=1", flush=True)
                     "foot_ik": "ground",
                     "fps_out": 60,
                     "target_frames": 10,
-                    "gate4_contract": "unarmed",
+                    "quality_gate": "unarmed",
                 },
                 {
                     "action": "fbx_fk_elev",
@@ -3289,7 +3289,7 @@ print("CM_MIXAMO_FBX_READY=1", flush=True)
                     "foot_ik": "ground",
                     "fps_out": 60,
                     "target_frames": 10,
-                    "gate4_contract": "unarmed",
+                    "quality_gate": "unarmed",
                 },
                 {
                     "action": "fbx_2h_elev",
@@ -3306,7 +3306,7 @@ print("CM_MIXAMO_FBX_READY=1", flush=True)
                     "foot_ik": "ground",
                     "fps_out": 60,
                     "target_frames": 10,
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 },
                 {
                     "action": "fbx_2h_s2",
@@ -3324,7 +3324,7 @@ print("CM_MIXAMO_FBX_READY=1", flush=True)
                     "foot_ik": "ground",
                     "fps_out": 60,
                     "target_frames": 10,
-                    "gate4_contract": "linear_thrust",
+                    "quality_gate": "linear_thrust",
                 },
             ],
             indent=2,
@@ -3349,12 +3349,12 @@ print("CM_MIXAMO_FBX_READY=1", flush=True)
             "--rig-profile",
             str(prof_auto_path),
             "--contract-pack",
-            str(COMBAT_GATE4_PACK),
+            str(COMBAT_QUALITY_GATES_PACK),
             "--plugin",
             str(POLEARM_PLUGIN),
             "--source-profile",
             str(source_profile),
-            "--run-gate4",
+            "--run-quality-gate",
             "--eval-dir",
             str(eval_fbx),
             "--tag",
@@ -3363,7 +3363,7 @@ print("CM_MIXAMO_FBX_READY=1", flush=True)
     )
     for act_name in ("fbx_2h_elev", "fbx_2h_s2"):
         rep = json.loads((eval_fbx / f"fbx_clav_{act_name}_report.json").read_text(encoding="utf-8"))
-        assert rep["gate4"]["G3_weapon_lock"]["pass"] is True, (act_name, rep["gate4"]["G3_weapon_lock"])
+        assert rep["quality_gate"]["weapon_lock"]["pass"] is True, (act_name, rep["quality_gate"]["weapon_lock"])
 
     fbx_check = tmp_path / "check_fbx_clav.py"
     fbx_check.write_text(
@@ -3526,7 +3526,7 @@ def test_headless_blender_pre_weapon_solve_and_polearm_combat_plugin(tmp_path: P
     assert "polearm:sagittal_cleave" in (fail_proc.stdout + fail_proc.stderr)
 
     # 2. Running BOTH showcase_thrust (polearm:linear_thrust + strategy_params) and showcase_leap_slam
-    #    WITH standalone --plugin matches pre-extraction G1/G2/G3 parity
+    #    WITH standalone --plugin matches pre-extraction gameplay/biomechanics/weapon-lock parity
     eval_leap = tmp_path / "eval_leap"
     _run_blender(
         blender_bin,
@@ -3549,21 +3549,21 @@ def test_headless_blender_pre_weapon_solve_and_polearm_combat_plugin(tmp_path: P
         ],
     )
     sc_thrust = json.loads((eval_leap / "plugin_leap_staff_light_thrust_scorecard.json").read_text(encoding="utf-8"))
-    assert sc_thrust["G1_gameplay_contract"]["pass"] is True
-    assert sc_thrust["G3_weapon_lock"]["pass"] is True
-    assert sc_thrust["G2_biomechanics"]["min_sole_cm"] >= 0.0
+    assert sc_thrust["gameplay_contract"]["pass"] is True
+    assert sc_thrust["weapon_lock"]["pass"] is True
+    assert sc_thrust["biomechanics"]["min_sole_cm"] >= 0.0
     sc_leap = json.loads((eval_leap / "plugin_leap_staff_skill_leap_slam_scorecard.json").read_text(encoding="utf-8"))
-    assert sc_leap["G1_gameplay_contract"]["pass"] is True
-    assert sc_leap["G1_gameplay_contract"]["max_active_elev_deg"] == pytest.approx(85.6, abs=0.5)
-    assert sc_leap["G1_gameplay_contract"]["max_tip_forward_m"] == pytest.approx(1.88, abs=0.03)
-    assert sc_leap["G3_weapon_lock"]["pass"] is True
-    assert sc_leap["G3_weapon_lock"]["max_ge_R_cm"] <= 0.1
-    assert sc_leap["G3_weapon_lock"]["max_ge_L_cm"] <= 1.0
-    assert sc_leap["G2_biomechanics"]["min_sole_cm"] >= 0.0
-    # P1-2 parity lock: DEF-spine.003 upper-chest yaw lookup matches pre-extraction G2 baseline (69.3 / 102.0 deg, 15.4 cm)
-    assert sc_leap["G2_biomechanics"]["max_wb_R_deg"] == pytest.approx(69.3, abs=0.5)
-    assert sc_leap["G2_biomechanics"]["max_wb_L_deg"] == pytest.approx(102.0, abs=0.5)
-    assert sc_leap["G2_biomechanics"]["min_chest_cm"] == pytest.approx(15.4, abs=0.5)
+    assert sc_leap["gameplay_contract"]["pass"] is True
+    assert sc_leap["gameplay_contract"]["max_active_elev_deg"] == pytest.approx(85.6, abs=0.5)
+    assert sc_leap["gameplay_contract"]["max_tip_forward_m"] == pytest.approx(1.88, abs=0.03)
+    assert sc_leap["weapon_lock"]["pass"] is True
+    assert sc_leap["weapon_lock"]["max_ge_R_cm"] <= 0.1
+    assert sc_leap["weapon_lock"]["max_ge_L_cm"] <= 1.0
+    assert sc_leap["biomechanics"]["min_sole_cm"] >= 0.0
+    # P1-2 parity lock: DEF-spine.003 upper-chest yaw lookup matches pre-extraction biomechanics baseline (69.3 / 102.0 deg, 15.4 cm)
+    assert sc_leap["biomechanics"]["max_wb_R_deg"] == pytest.approx(69.3, abs=0.5)
+    assert sc_leap["biomechanics"]["max_wb_L_deg"] == pytest.approx(102.0, abs=0.5)
+    assert sc_leap["biomechanics"]["min_chest_cm"] == pytest.approx(15.4, abs=0.5)
 
     # 3. Verify generic `pre_weapon_solve` hook on retarget_fbx.py (both valid mutation & fail-closed rejection)
     synth_script = tmp_path / "make_synth_hook_fbx.py"
@@ -3613,7 +3613,7 @@ def register(registry: strat.StrategyRegistry) -> None:
                     "finger_mode": "preset",
                     "target_frames": 8,
                     "posture_modifiers": ["test:nudge_sep", "weapon_floor_clamp"],
-                    "gate4_contract": "weapon_2hand",
+                    "quality_gate": "weapon_2hand",
                 }
             ]
         ),
@@ -3635,7 +3635,7 @@ def register(registry: strat.StrategyRegistry) -> None:
             str(source_profile),
             "--plugin",
             str(hook_plugin),
-            "--run-gate4",
+            "--run-quality-gate",
             "--eval-dir",
             str(tmp_path / "eval_fbx_hook"),
             "--tag",
@@ -3734,7 +3734,7 @@ def test_documented_strict_flowhmr_thrust_export_and_foot_contact_continuity(tmp
             str(REPO_ROOT / "showcase" / "data" / "thrust_flowhmr_wilor_fullbody.npz"),
             "--eval-dir",
             str(eval_dir),
-            "--strict-gate4",
+            "--strict-quality-gate",
             "--anims-out",
             str(out_glb),
         ],
@@ -3742,9 +3742,9 @@ def test_documented_strict_flowhmr_thrust_export_and_foot_contact_continuity(tmp
     sc_files = list(eval_dir.glob("*staff_light_thrust_scorecard.json"))
     assert len(sc_files) == 1, f"Expected thrust scorecard in {eval_dir}"
     sc = json.loads(sc_files[0].read_text(encoding="utf-8"))
-    assert sc["OVERALL_HARD_PASS"] is True, f"Documented strict FlowHMR Thrust failed Gate-4: {sc}"
-    assert sc["G2_biomechanics"]["max_wb_L_deg"] <= 32.0
-    assert sc["G2_biomechanics"]["max_wb_R_deg"] <= 32.0
+    assert sc["overall_pass"] is True, f"Documented strict FlowHMR Thrust failed Motion Quality Gate: {sc}"
+    assert sc["biomechanics"]["max_wb_L_deg"] <= 32.0
+    assert sc["biomechanics"]["max_wb_R_deg"] <= 32.0
     _assert_anims_only_glb(out_glb, {"staff_light_thrust"})
     # P2-7: Verify exact binary GLB animation duration matches (38 - 1) / 60.0 = 0.616667 s
     k_cnt, k_span = _read_glb_anim_time_span(out_glb, "staff_light_thrust")

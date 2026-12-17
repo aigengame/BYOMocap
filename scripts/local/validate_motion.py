@@ -1,21 +1,20 @@
-"""BYOMocap — Gate-4 Dual-Gate Motion Validator (`validate_motion.py`).
+"""BYOMocap — Motion Quality Gate Validator (`validate_motion.py`).
 
-Enforces BOTH:
-  - Hard Gate A (Biomechanical Integrity): wrist bend `wb`, forearm twist `tw`,
-    torso clearance `ch`, hand-to-weapon grip error `ge`, sole floor grounding.
-  - Hard Gate B (Gameplay Action Contract):
-    Measures weapon sweep azimuth span, active-phase elevation |pitch|,
+Enforces:
+  - Gameplay Contract: weapon sweep azimuth span, active-phase elevation |pitch|,
     peak weapon-tip angular velocity, and forward (-Y) attack reach.
-  - Soft Gate (4-View Auto Contact Sheet):
-    Renders Front / Side / Top / 3rd-Person GameCam across 4 automatically
-    selected phase frames via headless Blender EEVEE.
+  - Biomechanics: wrist bend `wb`, forearm twist `tw`, torso clearance `ch`,
+    and sole floor grounding.
+  - Weapon Lock: hand-to-weapon grip error `ge` and palm orientation alignment.
+  - Visual QA Sheets: 4-View Auto Contact Sheet & SourceCam overlay/side-by-side
+    renders via headless Blender EEVEE.
 
 Usage:
   blender -b --factory-startup --python-exit-code 1 character.blend --python scripts/local/validate_motion.py -- \
       --action my_action \
-      --contract path/to/gate4_contracts.json#my_contract \
+      --contract path/to/quality_gates.json#my_contract \
       --rig-profile configs/rig_profiles/biped_byorig.json \
-      --out-dir /tmp/gate4_eval --tag clip
+      --out-dir /tmp/quality_gate_eval --tag clip
 """
 from __future__ import annotations
 
@@ -42,7 +41,7 @@ import motion_contract as mc
 import retarget_strategies as strat
 
 # ---------------------------------------------------------------------------
-# Gate-4 Biomechanics, Camera & EEVEE Studio Constants (Category 3)
+# Motion Quality Gate Biomechanics, Camera & EEVEE Studio Constants (Category 3)
 # ---------------------------------------------------------------------------
 
 HALF_TURN_DEG = 180.0
@@ -127,7 +126,7 @@ def evaluate_action(
     act = bpy.data.actions.get(action_name)
     assert act is not None, f"Action '{action_name}' not found!"
     reg = registry if registry is not None else strat.create_default_registry()
-    resolved_contract: cs.Gate4Contract = reg.resolve_gate4_contract(
+    resolved_contract: cs.QualityGateContract = reg.resolve_quality_gate_contract(
         contract,
         default_name="weapon_2hand",
         default_contract=default_contract,
@@ -144,9 +143,9 @@ def evaluate_action(
     has_weapon = require_weapon and weapon_spec.enabled and (weapon_def in arm.pose.bones)
     if require_weapon and not has_weapon:
         raise KeyError(
-            f"Gate-4 contract {resolved_contract.name!r} requires armed weapon bone {weapon_def!r} "
+            f"QualityGateContract {resolved_contract.name!r} requires armed weapon bone {weapon_def!r} "
             f"on armature {arm.name!r} (weapon_spec.enabled={weapon_spec.enabled}); "
-            "use gate4_contract='unarmed' for unarmed clips."
+            "use quality_gate='unarmed' for unarmed clips."
         )
     weapon_hands = resolved_contract.effective_weapon_hands(has_weapon)
 
@@ -307,24 +306,24 @@ def evaluate_action(
                 key_frames.append(cand)
         key_frames = sorted(key_frames[:4])
 
-    g1_pass = (not has_weapon) or (
+    gameplay_pass = (not has_weapon) or (
         sweep_az_span >= resolved_contract.min_sweep_az_deg
         and max_active_elev <= resolved_contract.max_active_elev_deg
         and peak_angvel >= resolved_contract.min_peak_angvel_dps
     )
-    g2_pass = (
+    biomechanics_pass = (
         max(max_wb_r, max_wb_l) <= resolved_contract.max_wb_deg
         and min_ch >= resolved_contract.min_chest_cm
         and min_sole_cm >= resolved_contract.min_sole_cm
     )
     if not has_weapon:
-        g3_pass = True
+        weapon_lock_pass = True
     elif weapon_hands == "R":
-        g3_pass = max_ge_r <= resolved_contract.max_ge_cm
+        weapon_lock_pass = max_ge_r <= resolved_contract.max_ge_cm
     elif weapon_hands == "L":
-        g3_pass = max_ge_l <= resolved_contract.max_ge_cm
+        weapon_lock_pass = max_ge_l <= resolved_contract.max_ge_cm
     else:
-        g3_pass = max(max_ge_r, max_ge_l) <= resolved_contract.max_ge_cm
+        weapon_lock_pass = max(max_ge_r, max_ge_l) <= resolved_contract.max_ge_cm
 
     report = {
         "action": action_name,
@@ -334,8 +333,8 @@ def evaluate_action(
         "frames": [f0, f1],
         "fps": fps,
         "key_frames": key_frames,
-        "G1_gameplay_contract": {
-            "pass": g1_pass,
+        "gameplay_contract": {
+            "pass": gameplay_pass,
             "sweep_az_span_deg": round(sweep_az_span, 1),
             "min_req_az_deg": resolved_contract.min_sweep_az_deg,
             "max_active_elev_deg": round(max_active_elev, 1),
@@ -346,8 +345,8 @@ def evaluate_action(
             "apex_frame": frames[apex_idx],
             "max_tip_forward_m": round(max(tip_fwd_list), 2),
         },
-        "G2_biomechanics": {
-            "pass": g2_pass,
+        "biomechanics": {
+            "pass": biomechanics_pass,
             "max_wb_R_deg": round(max_wb_r, 1),
             "max_wb_L_deg": round(max_wb_l, 1),
             "max_tw_R_deg": round(max_tw_r, 1),
@@ -355,8 +354,8 @@ def evaluate_action(
             "min_chest_cm": round(min_ch, 1),
             "min_sole_cm": round(min_sole_cm, 1),
         },
-        "G3_weapon_lock": {
-            "pass": g3_pass,
+        "weapon_lock": {
+            "pass": weapon_lock_pass,
             "max_ge_R_cm": round(max_ge_r, 2) if has_weapon and weapon_hands in ("both", "R") else None,
             "max_ge_L_cm": round(max_ge_l, 2) if has_weapon and weapon_hands in ("both", "L") else None,
             "mean_hand_sep_cm": round(sum(hand_sep_cm_list) / max(1, len(hand_sep_cm_list)), 1),
@@ -365,7 +364,7 @@ def evaluate_action(
             "mean_palm_cos_R": round(sum(palm_cos_r_list) / len(palm_cos_r_list), 3) if palm_cos_r_list else None,
             "mean_palm_cos_L": round(sum(palm_cos_l_list) / len(palm_cos_l_list), 3) if palm_cos_l_list else None,
         },
-        "OVERALL_HARD_PASS": bool(g1_pass and g2_pass and g3_pass),
+        "overall_pass": bool(gameplay_pass and biomechanics_pass and weapon_lock_pass),
     }
     return report
 
@@ -488,7 +487,7 @@ def render_4view_contact_sheet(
 
     prof_r = cs.coerce_rig_profile(profile)
     with _qa_scene(arm, bpy.data.actions[action_name], prof_r, res, res, taa, studio=True) as (scene, create):
-        studio_world = create(bpy.data.worlds, "G4_World")
+        studio_world = create(bpy.data.worlds, "QA_World")
         studio_world.use_nodes = True
         scene.world = studio_world
         bg = studio_world.node_tree.nodes.get("Background")
@@ -497,7 +496,7 @@ def render_4view_contact_sheet(
             bg.inputs[1].default_value = STUDIO_BG_STRENGTH
 
         half_floor = STUDIO_FLOOR_HALF_SIZE_M
-        floor_mesh = create(bpy.data.meshes, "G4_Floor")
+        floor_mesh = create(bpy.data.meshes, "QA_Floor")
         floor_mesh.from_pydata(
             [
                 (-half_floor, -half_floor, 0.0),
@@ -509,9 +508,9 @@ def render_4view_contact_sheet(
             [(0, 1, 2, 3)],
         )
         floor_mesh.update()
-        floor_obj = create(bpy.data.objects, "G4_Floor", floor_mesh)
+        floor_obj = create(bpy.data.objects, "QA_Floor", floor_mesh)
         scene.collection.objects.link(floor_obj)
-        floor_mat = create(bpy.data.materials, "G4_FloorMat")
+        floor_mat = create(bpy.data.materials, "QA_FloorMat")
         floor_mat.use_nodes = True
         nt = floor_mat.node_tree
         nt.nodes.clear()
@@ -536,12 +535,12 @@ def render_4view_contact_sheet(
             lo.location = loc
             lo.rotation_euler = tuple(math.radians(a) for a in rot_deg)
 
-        add_light("G4_Key",  STUDIO_KEY_LIGHT_LOC, STUDIO_KEY_LIGHT_ROT_DEG, STUDIO_KEY_LIGHT_ENERGY, STUDIO_KEY_LIGHT_COLOR, STUDIO_LIGHT_DEFAULT_SIZE_M)
-        add_light("G4_Fill", STUDIO_FILL_LIGHT_LOC, STUDIO_FILL_LIGHT_ROT_DEG, STUDIO_FILL_LIGHT_ENERGY, STUDIO_FILL_LIGHT_COLOR, STUDIO_FILL_LIGHT_SIZE_M)
-        add_light("G4_Rim",  STUDIO_RIM_LIGHT_LOC, STUDIO_RIM_LIGHT_ROT_DEG, STUDIO_RIM_LIGHT_ENERGY, STUDIO_RIM_LIGHT_COLOR, STUDIO_RIM_LIGHT_SIZE_M)
+        add_light("QA_Key",  STUDIO_KEY_LIGHT_LOC, STUDIO_KEY_LIGHT_ROT_DEG, STUDIO_KEY_LIGHT_ENERGY, STUDIO_KEY_LIGHT_COLOR, STUDIO_LIGHT_DEFAULT_SIZE_M)
+        add_light("QA_Fill", STUDIO_FILL_LIGHT_LOC, STUDIO_FILL_LIGHT_ROT_DEG, STUDIO_FILL_LIGHT_ENERGY, STUDIO_FILL_LIGHT_COLOR, STUDIO_FILL_LIGHT_SIZE_M)
+        add_light("QA_Rim",  STUDIO_RIM_LIGHT_LOC, STUDIO_RIM_LIGHT_ROT_DEG, STUDIO_RIM_LIGHT_ENERGY, STUDIO_RIM_LIGHT_COLOR, STUDIO_RIM_LIGHT_SIZE_M)
 
-        cam_d = create(bpy.data.cameras, "G4_Cam")
-        cam_o = create(bpy.data.objects, "G4_Cam", cam_d)
+        cam_d = create(bpy.data.cameras, "QA_Cam")
+        cam_o = create(bpy.data.objects, "QA_Cam", cam_d)
         scene.collection.objects.link(cam_o)
         scene.camera = cam_o
 
@@ -595,7 +594,7 @@ def _load_rgba_image_blender(path: str) -> np.ndarray:
 
 def _save_rgba_image_blender(arr_rgba: np.ndarray, out_path: str) -> None:
     h, w = int(arr_rgba.shape[0]), int(arr_rgba.shape[1])
-    img = bpy.data.images.new(name="G4_CompTmp", width=w, height=h, alpha=False)
+    img = bpy.data.images.new(name="QA_CompTmp", width=w, height=h, alpha=False)
     try:
         flat = np.clip(np.asarray(arr_rgba, dtype=np.float32), 0.0, 1.0).ravel()
         img.pixels.foreach_set(flat)
@@ -674,7 +673,7 @@ def _extract_video_frames_blender_vse(
     if win is None:
         return None
     old_scene = win.scene
-    tmp_scene = bpy.data.scenes.new("__G4_SourceVidTmp")
+    tmp_scene = bpy.data.scenes.new("__QA_SourceVidTmp")
     try:
         tmp_scene.sequence_editor_create()
         strip = tmp_scene.sequence_editor.strips.new_movie("src_vid", video_path, channel=1, frame_start=1)
@@ -783,9 +782,9 @@ def render_sourcecam_comparison_sheet(
     with _qa_scene(arm, act, prof_sc, tw, th, taa) as (scene, create):
         # Ensure lighting exists if called independently of render_4view_contact_sheet
         if not any(o.type == "LIGHT" and not o.hide_render for o in scene.objects):
-            created_light_data = create(bpy.data.lights, name="G4_SC_Key", type="AREA")
+            created_light_data = create(bpy.data.lights, name="QA_SC_Key", type="AREA")
             created_light_data.energy = STUDIO_KEY_LIGHT_ENERGY
-            created_light_obj = create(bpy.data.objects, name="G4_SC_Key", object_data=created_light_data)
+            created_light_obj = create(bpy.data.objects, name="QA_SC_Key", object_data=created_light_data)
             scene.collection.objects.link(created_light_obj)
             created_light_obj.location = STUDIO_KEY_LIGHT_LOC
             created_light_obj.rotation_euler = tuple(math.radians(a) for a in STUDIO_KEY_LIGHT_ROT_DEG)
@@ -837,7 +836,7 @@ def render_sourcecam_comparison_sheet(
         # Blender clamps pixel_aspect_x/y >= 1.0, so normalize both components to preserve pa_y / pa_x == tile_pa_y.
         tile_pa_y = cam_pose.pixel_aspect_y * (float(H) * float(tw)) / (float(W) * float(th))
 
-        cam_d = create(bpy.data.cameras, "G4_SourceCam")
+        cam_d = create(bpy.data.cameras, "QA_SourceCam")
         cam_d.sensor_fit = "HORIZONTAL"
         cam_d.sensor_width = cam_pose.sensor_width_mm
         cam_d.lens = cam_pose.lens_mm
@@ -850,7 +849,7 @@ def render_sourcecam_comparison_sheet(
             scene.render.pixel_aspect_x = 1.0 / tile_pa_y
             scene.render.pixel_aspect_y = 1.0
 
-        cam_o = create(bpy.data.objects, "G4_SourceCam", cam_d)
+        cam_o = create(bpy.data.objects, "QA_SourceCam", cam_d)
         scene.collection.objects.link(cam_o)
         R_c = cam_pose.rotation_matrix
         loc_c = cam_pose.location
@@ -960,22 +959,22 @@ def render_sourcecam_comparison_sheet(
 
 def main():
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    ap = argparse.ArgumentParser(description="BYOMocap Gate-4 Motion Validator")
+    ap = argparse.ArgumentParser(description="BYOMocap Motion Quality Gate Validator")
     ap.add_argument("--action", required=True, help="Blender Action name to evaluate")
     ap.add_argument(
         "--contract",
         default="weapon_2hand",
-        help="Gate-4 contract preset name (unarmed, weapon_carry, weapon_2hand, or loaded pack/plugin name) or external JSON path ('contract.json' / 'pack.json#name')",
+        help="QualityGateContract preset name (unarmed, weapon_carry, weapon_2hand, or loaded pack/plugin name) or external JSON path ('contract.json' / 'pack.json#name')",
     )
     ap.add_argument(
         "--contract-pack",
         action="append",
         default=[],
-        help="Optional Gate-4 contract JSON file(s) (single contract or named pack) to register before resolving --contract",
+        help="Optional QualityGateContract JSON file(s) (single contract or named pack) to register before resolving --contract",
     )
-    ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom Gate-4 contracts")
+    ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom QualityGateContract entries")
     ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
-    ap.add_argument("--out-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_gate4_eval"))
+    ap.add_argument("--out-dir", default=os.path.join(tempfile.gettempdir(), "byomocap_quality_gate_eval"))
     ap.add_argument("--tag", default="eval")
     ap.add_argument("--motion-npz", default="", help="Optional CanonicalMotion v3 .npz with virtual camera metadata for SourceCam QA")
     ap.add_argument("--source-video", default="", help="Optional source video (.mp4) for matched SourceCam side-by-side / overlay QA sheets")
@@ -1008,7 +1007,7 @@ def main():
     ap.add_argument(
         "--no-strict",
         action="store_true",
-        help="Exit 0 even if Gate-4 OVERALL_HARD_PASS is False (default: fail closed with exit code 1)",
+        help="Exit 0 even if Motion Quality Gate overall_pass is False (default: fail closed with exit code 1)",
     )
     args = ap.parse_args(argv)
     if args.no_render and args.render_mode is not None:
@@ -1030,7 +1029,7 @@ def main():
     with open(rep_path, "w", encoding="utf-8") as f:
         json.dump(rep, f, indent=2)
 
-    print("\n=== GATE 4 DUAL-GATE SCORECARD ===", flush=True)
+    print("\n=== MOTION QUALITY GATE SCORECARD ===", flush=True)
     print(json.dumps(rep, indent=2), flush=True)
 
     if render_mode in ("all", "4view"):
@@ -1044,7 +1043,7 @@ def main():
             tile_res=args.tile_res,
             samples=args.render_samples,
         )
-        print(f"GATE4_RENDER_MANIFEST={man_path}", flush=True)
+        print(f"QUALITY_GATE_RENDER_MANIFEST={man_path}", flush=True)
     if render_mode in ("all", "sourcecam") and args.motion_npz:
         sc_man = render_sourcecam_comparison_sheet(
             arm,
@@ -1061,14 +1060,14 @@ def main():
             samples=args.render_samples,
         )
         if sc_man is not None:
-            print(f"GATE4_SOURCECAM_MANIFEST={sc_man['manifest_path']}", flush=True)
+            print(f"QUALITY_GATE_SOURCECAM_MANIFEST={sc_man['manifest_path']}", flush=True)
             for skey, spath in sc_man.get("sheets", {}).items():
-                print(f"GATE4_SOURCECAM_{skey.upper()}={spath}", flush=True)
+                print(f"QUALITY_GATE_SOURCECAM_{skey.upper()}={spath}", flush=True)
 
-    print(f"GATE4_SCORECARD_JSON={rep_path}", flush=True)
-    print(f"GATE4_OVERALL_PASS={rep['OVERALL_HARD_PASS']}", flush=True)
-    if not rep.get("OVERALL_HARD_PASS", False):
-        strat.enforce_gate4_strict([args.action], strict=not args.no_strict)
+    print(f"QUALITY_GATE_SCORECARD_JSON={rep_path}", flush=True)
+    print(f"QUALITY_GATE_OVERALL_PASS={rep['overall_pass']}", flush=True)
+    if not rep.get("overall_pass", False):
+        strat.enforce_quality_gate_strict([args.action], strict=not args.no_strict)
 
 
 if __name__ == "__main__":
