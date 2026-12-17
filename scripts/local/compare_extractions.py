@@ -3,9 +3,9 @@
 
 Compares two or more `CanonicalMotion v3` extraction runs (e.g., `flowhmr_wilor` vs
 `gem_soma`) on the exact same Jet clip across:
-  1. Domain 2 raw extraction metrics (floor drift, floor span, pelvis lunge span,
+  1. Motion Recovery Domain raw extraction metrics (floor drift, floor span, pelvis lunge span,
      body jitter, wrist speed P95, hand valid ratios, palm-thumb orthogonality).
-  2. Domain 3 optional Blender Coupled-IK Gate-4 scorecards (`G1`, `G2`, `G3`, `OVERALL_HARD_PASS`).
+  2. Retargeting Domain optional Blender Coupled-IK Gate-4 scorecards (`G1`, `G2`, `G3`, `OVERALL_HARD_PASS`).
 Outputs both machine-readable JSON and a Markdown benchmark table.
 """
 from __future__ import annotations
@@ -42,12 +42,12 @@ def _fmt_opt(val: Any, *, suffix: str = "") -> str:
     return f"{val}{suffix}"
 
 
-def compute_domain2_metrics_from_motion(
+def compute_recovery_metrics_from_motion(
     motion: mc.CanonicalMotion,
     *,
     label: str | None = None,
 ) -> dict[str, Any]:
-    """Compute FPS-normalized Domain 2 extraction telemetry from a `CanonicalMotion`."""
+    """Compute FPS-normalized Motion Recovery Domain telemetry from a `CanonicalMotion`."""
     pos = motion.joint_pos_world
     T = motion.num_frames
     fps = float(motion.fps)
@@ -125,7 +125,7 @@ def compute_domain2_metrics_from_motion(
     }
 
 
-def compute_domain2_metrics(
+def compute_recovery_metrics(
     npz_path: str | Path,
     *,
     label: str | None = None,
@@ -133,7 +133,7 @@ def compute_domain2_metrics(
     scorecard_path: str | Path | None = None,
 ) -> dict[str, Any]:
     motion = mc.load_canonical_motion(npz_path)
-    row = compute_domain2_metrics_from_motion(motion, label=label)
+    row = compute_recovery_metrics_from_motion(motion, label=label)
 
     if meta_path is not None:
         mp = Path(meta_path)
@@ -251,7 +251,7 @@ def _parse_entry(spec: str) -> tuple[str, Path, Path | None, Path | None]:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="BYOMocap — Domain 2 & Domain 3 Extraction A/B Benchmark Comparator")
+    ap = argparse.ArgumentParser(description="BYOMocap — Motion Recovery & Retargeting A/B Benchmark Comparator")
     ap.add_argument("--clip-name", default="", help="Optional clip title for the comparison report")
     ap.add_argument(
         "--entry",
@@ -269,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     rows = []
     for spec in args.entry:
         label, npz_p, meta_p, sc_p = _parse_entry(spec)
-        rows.append(compute_domain2_metrics(npz_p, label=label, meta_path=meta_p, scorecard_path=sc_p))
+        rows.append(compute_recovery_metrics(npz_p, label=label, meta_path=meta_p, scorecard_path=sc_p))
 
     md = format_markdown_table(rows, clip_name=args.clip_name)
     print(md, flush=True)

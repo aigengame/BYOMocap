@@ -779,9 +779,9 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
 
     # REV-5: explicit nonexistent meta/scorecard must fail closed with FileNotFoundError
     with pytest.raises(FileNotFoundError, match="metadata JSON"):
-        ce.compute_domain2_metrics(thrust_gem, meta_path=tmp_path / "missing_meta.json")
+        ce.compute_recovery_metrics(thrust_gem, meta_path=tmp_path / "missing_meta.json")
     with pytest.raises(FileNotFoundError, match="scorecard JSON"):
-        ce.compute_domain2_metrics(thrust_gem, scorecard_path=tmp_path / "missing_sc.json")
+        ce.compute_recovery_metrics(thrust_gem, scorecard_path=tmp_path / "missing_sc.json")
 
     # REV-5 & REV-3: mixed Gate-4 table renders '—' (never false 'FAIL') for unevaluated rows and includes Min Chest
     sc_file = tmp_path / "sc.json"
@@ -796,8 +796,8 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
         ),
         encoding="utf-8",
     )
-    row_with_sc = ce.compute_domain2_metrics(thrust_fh, label="fh", scorecard_path=sc_file)
-    row_no_sc = ce.compute_domain2_metrics(thrust_gem, label="gem")
+    row_with_sc = ce.compute_recovery_metrics(thrust_fh, label="fh", scorecard_path=sc_file)
+    row_no_sc = ce.compute_recovery_metrics(thrust_gem, label="gem")
     md_mixed = ce.format_markdown_table([row_with_sc, row_no_sc], clip_name="Mixed")
     assert "Min Chest (cm)" in md_mixed
     assert "0.0 / —" in md_mixed
@@ -830,12 +830,12 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
     assert rep["rows"][1]["body_jitter_mps2"] > rep["rows"][0]["body_jitter_mps2"]
     assert out_md.is_file() and "| `gem_soma`" in out_md.read_text(encoding="utf-8")
 
-    # Verify bundled summary JSON (including ART-2 Domain 3 peak fields) and GEM-SOMA example recipes
+    # Verify bundled summary JSON (including Retargeting peak fields) and GEM-SOMA example recipes
     ab_summary = json.loads((REPO_ROOT / "showcase" / "data" / "extraction_ab_summary.json").read_text(encoding="utf-8"))
     assert "staff_thrust_1080p" in ab_summary["clips"]
     leap_rows = ab_summary["clips"]["leap_slam_1080p_pure3d"]["rows"]
-    assert leap_rows[0]["domain3_retargeted_foot_peak_z_m"] == 0.317
-    assert leap_rows[1]["domain3_retargeted_foot_peak_z_m"] == 0.319
+    assert leap_rows[0]["retargeted_foot_peak_z_m"] == 0.317
+    assert leap_rows[1]["retargeted_foot_peak_z_m"] == 0.319
     gem_recipes = json.loads((REPO_ROOT / "configs" / "examples" / "thrust_leap_slam_gem_soma.json").read_text(encoding="utf-8"))
     assert len(gem_recipes) == 2
     assert "polearm:overhead_torso_align" in gem_recipes[1]["posture_modifiers"]

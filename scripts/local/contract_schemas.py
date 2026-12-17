@@ -15,12 +15,12 @@ profiles, and `WeaponSpec` models the `RigProfile` wire schema without `RigSpec`
   - `RigProfile` (frozen target rig contract with `MappingProxyType` mappings, consumer
     `from_dict`/`from_json_file` deserializers, and optional `finger_bones`)
 
-Slice 2 contracts (Domain 2 extraction, WiLoR hands & weapon-prior policy SSOT):
+Slice 2 contracts (Motion Recovery extraction, WiLoR hands & weapon-prior policy SSOT):
   - `FlowHMRWiLoROptions`, `GemSomaOptions`, `ExtractionConfig` (locked 1:1 to `pipeline.example.yaml` `extraction:`)
   - `WiLoRHandsConfig` (locked 1:1 to `pipeline.example.yaml` `wilor_hands:`)
   - `WeaponPriorConfig` (centralizes `extract_weapon_prior.py` CLI/function policy defaults)
 
-Slice 3 & Issue #55 contracts (Domain 3 retargeting solvers, SourceProfile, Gate-4 & Policy Layering SSOT):
+Slice 3 & Issue #55 contracts (Retargeting solvers, SourceProfile, Gate-4 & Policy Layering SSOT):
   - `SourceProfile` (backed by `configs/source_profiles/*.json`)
   - `Gate4Contract`, `CORE_GATE4_CONTRACTS` (`unarmed`, `weapon_carry`, `weapon_2hand`), and
     `load_gate4_contracts_json()` (for external/example combat contract packs such as
@@ -68,7 +68,7 @@ DEFAULT_BODY_CTRL_PREFIX = "CTRL-"
 DEFAULT_FINGER_CTRL_PREFIX = "CTRL-"
 DEFAULT_DEF_PREFIX = "DEF-"
 
-# Domain 2 CanonicalMotion, Extraction & Prior Policy Constants (SSOT)
+# Motion Recovery CanonicalMotion, Extraction & Prior Policy Constants (SSOT)
 CANONICAL_MOTION_SCHEMA_VERSION = "3.0"
 VALID_LICENSE_TIERS: frozenset[str] = frozenset({"commercial_clean", "research_noncommercial"})
 VALID_CAMERA_MODES: frozenset[str] = frozenset({"static", "dynamic"})
@@ -91,7 +91,7 @@ PIPELINE_CONFIG_SECTIONS: frozenset[str] = frozenset(
     }
 )
 
-# Shared Domain 2 numerical / plumbing constants (single SSOT across Domain 2 modules)
+# Shared Motion Recovery numerical / plumbing constants (single SSOT across Motion Recovery modules)
 NUM_FINGERS = 5  # Per-hand finger curl channel count: [thumb, index, middle, ring, pinky]
 FINGER_CURL_OFFSET_DEG = 15.0  # Resting two-joint bend offset (deg) mapped to curl = 0.0
 FINGER_CURL_SPAN_DEG = 145.0  # Full-flexion two-joint bend span (deg) mapped to curl = 1.0
@@ -627,7 +627,7 @@ class EngineContract:
 
 @dataclass(frozen=True, slots=True)
 class RigProfile:
-    """Authoritative target rig contract consumed by BYOMocap Domain 3 & `generate_test_rig.py`.
+    """Authoritative target rig contract consumed by BYOMocap Retargeting Domain & `generate_test_rig.py`.
 
     Maintains 1:1 wire parity for `BYORig`-emitted `RigProfile` JSON payloads (merged in
     `BYORig` PR #40), while adding consumer deserializers (`from_dict`/`from_json_file`),
@@ -893,7 +893,7 @@ def coerce_rig_profile(
 
 
 # ---------------------------------------------------------------------------
-# Domain 2 Policy Contracts (Extraction, WiLoR Hands & Weapon-Axis Prior)
+# Motion Recovery Policy Contracts (Extraction, WiLoR Hands & Weapon-Axis Prior)
 # ---------------------------------------------------------------------------
 
 
@@ -1077,7 +1077,7 @@ class GemSomaOptions:
 
 @dataclass(frozen=True, slots=True)
 class ExtractionConfig:
-    """Authoritative Domain 2 `extraction:` config contract (locked 1:1 to `configs/pipeline.example.yaml`)."""
+    """Authoritative Motion Recovery `extraction:` config contract (locked 1:1 to `configs/pipeline.example.yaml`)."""
 
     backend: str = DEFAULT_EXTRACTION_BACKEND
     camera_mode: str = DEFAULT_CAMERA_MODE
@@ -1209,7 +1209,7 @@ class ExtractionConfig:
 
 @dataclass(frozen=True, slots=True)
 class WiLoRHandsConfig:
-    """Authoritative Domain 2 `wilor_hands:` config contract (locked 1:1 to `configs/pipeline.example.yaml`)."""
+    """Authoritative Motion Recovery `wilor_hands:` config contract (locked 1:1 to `configs/pipeline.example.yaml`)."""
 
     det_imgsz: str | int = DEFAULT_WILOR_DET_IMGSZ
     det_imgsz_min: int = DEFAULT_WILOR_DET_IMGSZ_MIN
@@ -1323,7 +1323,7 @@ class WiLoRHandsConfig:
 
 @dataclass(frozen=True, slots=True)
 class WeaponPriorConfig:
-    """Authoritative Domain 2 `extract_weapon_prior.py` CLI/function policy defaults."""
+    """Authoritative Motion Recovery `extract_weapon_prior.py` CLI/function policy defaults."""
 
     tracker: str = DEFAULT_WEAPON_PRIOR_TRACKER
     facing: str = DEFAULT_WEAPON_PRIOR_FACING
@@ -1396,7 +1396,7 @@ class WeaponPriorConfig:
 
 
 # ---------------------------------------------------------------------------
-# Domain 3 Enums, Policy Constants & Contracts (Slice 3 SSOT)
+# Retargeting Domain Enums, Policy Constants & Contracts (Slice 3 SSOT)
 # ---------------------------------------------------------------------------
 
 VALID_ARM_MODES: tuple[str, ...] = ("fk", "ik-hand", "weapon-carry", "weapon-2hand")
@@ -1481,7 +1481,7 @@ DEFAULT_SOURCE_AXIAL_ALIGN_KEYS: tuple[str, ...] = (
 
 BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = ("wrist_diff", "planar_fit")
 
-# Reconciled Domain 3 Generic Weapon-Strategy & Coupling Policy Defaults (Move-Agnostic Core)
+# Reconciled Retargeting Domain Generic Weapon-Strategy & Coupling Policy Defaults (Move-Agnostic Core)
 DEFAULT_ARC_RADIUS_M = 0.41
 DEFAULT_MIN_HAND_SEP_M = 0.28
 DEFAULT_MAX_HAND_SEP_M = 0.56

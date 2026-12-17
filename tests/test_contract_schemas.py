@@ -361,7 +361,7 @@ def test_shared_primitive_validators_and_def_bone_prefix_resolution() -> None:
     assert cs.coerce_rig_profile({"name": "coerced"}).name == "coerced"
 
 
-def test_domain2_configs_match_pipeline_example_yaml_ssot() -> None:
+def test_recovery_configs_match_pipeline_example_yaml_ssot() -> None:
     """ExtractionConfig and WiLoRHandsConfig defaults must stay 1:1 locked to `configs/pipeline.example.yaml`."""
     import yaml
 
@@ -381,7 +381,7 @@ def test_domain2_configs_match_pipeline_example_yaml_ssot() -> None:
     assert wilor_parsed.to_dict() == wilor_yaml
 
 
-def test_domain2_configs_fail_closed_validation() -> None:
+def test_recovery_configs_fail_closed_validation() -> None:
     # ExtractionConfig accepts custom third-party plugin backends cleanly
     custom = cs.ExtractionConfig.from_dict(
         {
@@ -572,8 +572,8 @@ def test_humanoid_policy_and_combat_gate4_json_taxonomy_and_boundaries() -> None
     assert combat_contracts["guard_stance"].max_active_elev_deg == 60.0
 
 
-def test_domain3_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> None:
-    """Validate frozen Domain 3 `SourceProfile`, `Gate4Contract`, rail ratios, and policy layering."""
+def test_retargeting_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> None:
+    """Validate frozen Retargeting Domain `SourceProfile`, `Gate4Contract`, rail ratios, and policy layering."""
     # SourceProfile round-trip against mixamo_humanoid.json + fail-closed checks
     sp_path = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
     sp = cs.SourceProfile.from_json_file(sp_path)
@@ -660,7 +660,7 @@ def test_domain3_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> No
     with pytest.raises(ValueError, match="unknown_solver_key"):
         cs.DEFAULT_HUMANOID_POLICY.with_overrides({"solver": {"unknown_solver_key": 1}})
 
-    # Generic move-agnostic Domain 3 weapon strategy defaults (combat moves extracted to polearm_combat_plugin in #57)
+    # Generic move-agnostic Retargeting Domain weapon strategy defaults (combat moves extracted to polearm_combat_plugin in #57)
     ws_pol = cs.DEFAULT_WEAPON_STRATEGY_POLICY
     assert cs.BUILTIN_WEAPON_STRATEGIES == ("wrist_diff", "planar_fit")
     assert ws_pol.arc_radius == 0.41
@@ -693,7 +693,7 @@ def test_domain3_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> No
         cs.FootContactPolicy(foot_contact_low=0.7, foot_contact_high=0.3)
 
 
-def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin_abi() -> None:
+def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_plugin_abi() -> None:
     """CoupledIKRecipe & FbxActionRecipe preserve context-dependent `None`, inherit policy layers, and preserve plugin ABI."""
     staff_spec = cs.RigProfile.from_json_file(
         REPO_ROOT / "configs" / "examples" / "rig_profiles" / "biped_byorig_staff.example.json"

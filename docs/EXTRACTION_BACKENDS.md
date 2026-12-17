@@ -1,12 +1,12 @@
 # Pluggable 3D Extraction Backends & Commercial Licensing Audit
 
-This document records the live upstream license & capability audit for **BYOMocap Domain 2** (3D motion recovery from monocular video) and specifies the skeleton-agnostic **`CanonicalMotion v3`** contract and pluggable **`ExtractionBackendRegistry`** introduced for [Issue #32](https://github.com/aigengame/BYOMocap/issues/32).
+This document records the live upstream license & capability audit for the **BYOMocap Motion Recovery Domain** (3D motion recovery from monocular video) and specifies the skeleton-agnostic **`CanonicalMotion v3`** contract and pluggable **`ExtractionBackendRegistry`** introduced for [Issue #32](https://github.com/aigengame/BYOMocap/issues/32).
 
 ---
 
 ## 1. Upstream License & Capability Matrix (Live Repository Audit)
 
-BYOMocap itself ships **MIT-licensed code only** with zero bundled weights or body models. Commercial eligibility of a full **Source A** (AI video → 3D) run is determined by the full upstream Domain 2 dependency chain (source code + pretrained weights + parametric body model + detectors + backbone/hand estimator):
+BYOMocap itself ships **MIT-licensed code only** with zero bundled weights or body models. Commercial eligibility of a full **Source A** (AI video → 3D) run is determined by the full upstream Motion Recovery dependency chain (source code + pretrained weights + parametric body model + detectors + backbone/hand estimator):
 
 | Backend / Candidate | Scope | Source Code License | Weights / Body Model / Backbone / Detector Licenses | Commercial Clean? | Static Camera & World Trajectory | Status in BYOMocap |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -21,7 +21,7 @@ BYOMocap itself ships **MIT-licensed code only** with zero bundled weights or bo
 
 ## 2. Skeleton-Agnostic `CanonicalMotion v3` Contract
 
-`scripts/local/motion_contract.py` defines the unified intermediate contract between Domain 2 and Domain 3 (`scripts/local/retarget_coupled_ik.py`):
+`scripts/local/motion_contract.py` defines the unified intermediate contract between the Motion Recovery Domain and the Retargeting Domain (`scripts/local/retarget_coupled_ik.py`):
 
 - **Coordinate Frame**: Right-handed canonical Y-up world space (`+Y` up, `+Z` forward, `+X` character-left), meters.
 - **22 Canonical Humanoid Joints (`CANONICAL_JOINT_NAMES`, strict parent-before-child order matching `BYORig` & FBX)**:
@@ -130,14 +130,14 @@ Bundled canonical v3 outputs & machine-readable benchmark report:
 
 ### 4.1 `GEM-X` `--postprocess` Ablation (Colab NVIDIA L4)
 
-Running `gem-infer motion-video` with `--postprocess` (GEM-X built-in contact/IK postprocessing) is enabled by default in `scripts/colab/run_gem_soma_extract.py` because it cuts world floor drift (`|median(end) - median(start)|` of lowest ankle Y) sharply before Domain 3 retargeting:
+Running `gem-infer motion-video` with `--postprocess` (GEM-X built-in contact/IK postprocessing) is enabled by default in `scripts/colab/run_gem_soma_extract.py` because it cuts world floor drift (`|median(end) - median(start)|` of lowest ankle Y) sharply before Retargeting:
 
 | Clip | Raw Floor Drift | `--postprocess` Floor Drift | Improvement |
 | --- | --- | --- | --- |
 | **Staff Thrust (1080p)** | `11.04 cm` | **`1.65 cm`** | **-85.1%** |
 | **Leap Slam (1080p)** | `14.95 cm` | **`7.64 cm`** | **-48.9%** |
 
-### 4.2 Staff Thrust (1080p) — Domain 2 & Domain 3 A/B
+### 4.2 Staff Thrust (1080p) — Motion Recovery & Retargeting A/B
 
 Both backends run on identical pure-3D settings (`use_video_jump=false`, `use_video_pitch=false`, `plant_both_feet=true`) with only `f_end` (`72` vs `90` for `24 fps` vs `30 fps`) and world `yaw_deg` (`+84.5°` vs `-95.0°`, compensating for GEM-X's `-Z`-facing static-camera world frame vs FlowHMR's `+Z` frame) adjusted:
 
@@ -150,9 +150,9 @@ Both backends run on identical pure-3D settings (`use_video_jump=false`, `use_vi
 
 ![Staff Thrust Extraction A/B Keyframes](../showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png)
 
-### 4.3 Leap Slam (1080p, Pure 3D) — Domain 2 & Domain 3 A/B
+### 4.3 Leap Slam (1080p, Pure 3D) — Motion Recovery & Retargeting A/B
 
-To keep the comparison strictly apples-to-apples, both backends were evaluated in **pure-3D mode** (`use_video_jump=false`, `use_video_pitch=false`, `plant_both_feet=false`, disabling the external 2D video jump/pitch priors bundled in the FlowHMR showcase `.npz`; `posture_modifiers` retains `polearm:overhead_torso_align` via `scripts/examples/polearm_combat_plugin.py` for recipe parity, where it is a no-op while `use_video_pitch=false`). Domain 2 raw ankle-Y lift (`floor_span_cm`) is `14.88 cm` (`flowhmr_wilor`) vs `15.16 cm` (`gem_soma`), yielding Domain 3 retargeted 60-frame foot Z peaks of **`0.317 m @ f13`** vs **`0.319 m @ f14`** and zero staff slip (**`0.00 / 0.00 cm`**):
+To keep the comparison strictly apples-to-apples, both backends were evaluated in **pure-3D mode** (`use_video_jump=false`, `use_video_pitch=false`, `plant_both_feet=false`, disabling the external 2D video jump/pitch priors bundled in the FlowHMR showcase `.npz`; `posture_modifiers` retains `polearm:overhead_torso_align` via `scripts/examples/polearm_combat_plugin.py` for recipe parity, where it is a no-op while `use_video_pitch=false`). Motion Recovery raw ankle-Y lift (`floor_span_cm`) is `14.88 cm` (`flowhmr_wilor`) vs `15.16 cm` (`gem_soma`), yielding Retargeting 60-frame foot Z peaks of **`0.317 m @ f13`** vs **`0.319 m @ f14`** and zero staff slip (**`0.00 / 0.00 cm`**):
 
 | Backend | License Tier | T @ FPS | Floor Drift (cm) | Foot Skate P95 (cm/s) | Body Accel RMS (m/s²) | Hand Valid (L / R) | Infer / Total (s) | Lock R / L (cm) | Max Wrist R / L (°) | Min Chest (cm) | Min Sole (cm) | Gate-4 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -166,13 +166,13 @@ To keep the comparison strictly apples-to-apples, both backends were evaluated i
 - **Where `gem_soma` wins**:
   - **Commercial licensing**: zero SMPL-H, zero MANO, zero Ultralytics AGPL-3.0 (declared tier `commercial_clean` under NVIDIA Open Model + Apache-2.0 + Meta SAM/DINOv3 terms; `--commercial-only` filters by each backend's declared `license_tier`, including plugins).
   - **Lower ankle-speed skate proxy (FPS-normalized, tested clips)**: on the historical 20-joint capture, cuts the P95 slower-ankle horizontal speed proxy (computed per frame interval without contact classification) by **16.8%** on Staff Thrust (`12.55 -> 10.44 cm/s`) and **30.7%** on Leap Slam (`37.98 -> 26.33 cm/s`).
-  - **Continuous hand geometry availability (tested clips, Domain 2 extraction)**: single-pass SOMA-77 whole-body tracking produces **100% / 100%** finite non-degenerate hand-geometry frames (binary geometry check in `motion_contract.py`) on the tested airborne swings, whereas 2D crop-based WiLoR reports **58.1% / 65.6%** detection-confidence-valid frames (`hand_conf > 0.5`). Downstream Domain 3 weapon grip lock on the historical BYORig64 captures held `0.00 cm` on Leap Slam and `0.00–0.26 cm` on historical GEM Thrust.
+  - **Continuous hand geometry availability (tested clips, Motion Recovery extraction)**: single-pass SOMA-77 whole-body tracking produces **100% / 100%** finite non-degenerate hand-geometry frames (binary geometry check in `motion_contract.py`) on the tested airborne swings, whereas 2D crop-based WiLoR reports **58.1% / 65.6%** detection-confidence-valid frames (`hand_conf > 0.5`). Downstream Retargeting weapon grip lock on the historical BYORig64 captures held `0.00 cm` on Leap Slam and `0.00–0.26 cm` on historical GEM Thrust.
   - **Native SOMA-77 sidecar**: preserves lossless `*_gem_soma_raw.npz` for downstream SOMA-native tooling (e.g., NVIDIA Kimodo / MotionBricks).
 - **Where `flowhmr_wilor` still leads**:
   - **Airborne landing drift**: FlowHMR holds `0.13 cm` floor drift across the jump-and-land cycle vs `7.64 cm` for GEM-SOMA (`--postprocess`), keeping `min_sole_cm` within Gate-4's `-2.0 cm` bound (`-1.7 cm` vs `-3.8 cm`).
   - **Temporal smoothness (FPS-normalized)**: FlowHMR+WiLoR shows roughly half the RMS body acceleration (`4.61 / 5.86 m/s²` vs `9.22 / 10.46 m/s²` on the historical 20-joint capture; `4.45 / 5.73 m/s²` vs `9.01 / 10.14 m/s²` on the current bundled 22-joint fixtures in `showcase/data/extraction_ab_summary.json`).
   - **Untuned Gate-4 biomechanics**: On the historical BYORig64 Staff Thrust run, `flowhmr_wilor` preserves `37.6 cm` chest clearance vs `7.2 cm` clipping on `gem_soma` (and tighter wrist bend `35.5°/36.0°` vs `43.7°/58.3°`); on pure-3D Leap Slam, `flowhmr_wilor` passes Gate-4 out of the box (`22.8°/32.5°` wrist vs `85.3°/30.5°` on `gem_soma`).
-- **Default Policy & Reproduction Scope**: BYOMocap keeps **`flowhmr_wilor`** as the default for non-commercial research/prototyping and ships **`gem_soma`** (`--backend gem_soma --commercial-only`) as the verified, pluggable commercial-clean backend. The tables in §4.2–§4.3 record the historical Colab L4 20-joint capture + external BYORig64 Gate-4 scorecards; `compare_extractions.py` below reproduces the **Domain 2 extraction metrics** (Floor Drift, Foot Skate P95 proxy, Body Accel RMS, Hand Valid %) directly from the current bundled 22-joint fixtures in `showcase/data/` (matching `showcase/data/extraction_ab_summary.json`). To include Gate-4 columns, attach scorecard JSONs via `--entry "label=clip.npz,scorecard=sc.json"` (reproducing the historical Gate-4 columns requires the corresponding historical BYORig64 scorecards):
+- **Default Policy & Reproduction Scope**: BYOMocap keeps **`flowhmr_wilor`** as the default for non-commercial research/prototyping and ships **`gem_soma`** (`--backend gem_soma --commercial-only`) as the verified, pluggable commercial-clean backend. The tables in §4.2–§4.3 record the historical Colab L4 20-joint capture + external BYORig64 Gate-4 scorecards; `compare_extractions.py` below reproduces the **Motion Recovery extraction metrics** (Floor Drift, Foot Skate P95 proxy, Body Accel RMS, Hand Valid %) directly from the current bundled 22-joint fixtures in `showcase/data/` (matching `showcase/data/extraction_ab_summary.json`). To include Gate-4 columns, attach scorecard JSONs via `--entry "label=clip.npz,scorecard=sc.json"` (reproducing the historical Gate-4 columns requires the corresponding historical BYORig64 scorecards):
 
 ```bash
 uv run --no-sync python scripts/local/compare_extractions.py \
@@ -187,9 +187,9 @@ uv run --no-sync python scripts/local/compare_extractions.py \
 
 For the Issue #36 Slice 5 benchmark, both `showcase/data/*_gem_soma_canonical_v3.npz` clips were re-extracted on a live Colab NVIDIA L4 GPU (`dev@6065d06`, 20-joint v3 capture—later superseded on disk by the 22-bone Issue #42 Slice 4 refresh in §6; peak VRAM `3.9 GB`, Leap Slam `119.88 s` inference / `126.23 s` total), populating **real `cam_K` / `cam_R_w2c` / `cam_t_w2c` / `cam_wh`** (`K_fullimg` `fx = fy = 2202.91`, Kabsch `joints_global -> joints_incam`, `det(R) = 1.0`, `100.0%` in-bounds projection) and **real `foot_contact_prob`** (`static_conf_logits`).
 
-- **Real `foot_contact_prob` Airborne/Contact Separation**: On `0.5×` slow-motion `Leap Slam` (`T = 116`), raw velocity-static `GEM-X` `static_conf_logits` scores `fc_mean = (0.65, 0.80)` with `78/116` frames at both-feet `w >= 0.99` (including the slow-mo mid-air apex `f24..f65` where `dz/dt ≈ 0` despite soles hovering `+22.0 / +22.6 cm`) and only `3/116` takeoff frames (`f13..f15`) at `w <= 0.01`. On `Staff Thrust` (`T = 91`), `fc_mean = (0.63, 0.88)` with `57/91` both-grounded and `0/91` both-airborne. Pairing `foot_contact_prob` with Domain 3's unilateral floor-proximity gate (`motion_contract.gate_foot_contact_by_height`, attenuating airborne soles over `[0.05 m, 0.11 m]` while smoothly ramping penetrating soles below `floor_z` back to `1.0` over `0.015 m`) keeps near-floor stance/crouch and fast slide push-offs free of floor penetration (`min_sole_cm`: `-4.9 cm → +0.2 cm`) while leaving the mid-air apex 100% unpinned (`+22.0 cm` median apex sole, `+22.5 cm` peak min-sole—identical to the ungrounded baseline).
+- **Real `foot_contact_prob` Airborne/Contact Separation**: On `0.5×` slow-motion `Leap Slam` (`T = 116`), raw velocity-static `GEM-X` `static_conf_logits` scores `fc_mean = (0.65, 0.80)` with `78/116` frames at both-feet `w >= 0.99` (including the slow-mo mid-air apex `f24..f65` where `dz/dt ≈ 0` despite soles hovering `+22.0 / +22.6 cm`) and only `3/116` takeoff frames (`f13..f15`) at `w <= 0.01`. On `Staff Thrust` (`T = 91`), `fc_mean = (0.63, 0.88)` with `57/91` both-grounded and `0/91` both-airborne. Pairing `foot_contact_prob` with the Retargeting Domain's unilateral floor-proximity gate (`motion_contract.gate_foot_contact_by_height`, attenuating airborne soles over `[0.05 m, 0.11 m]` while smoothly ramping penetrating soles below `floor_z` back to `1.0` over `0.015 m`) keeps near-floor stance/crouch and fast slide push-offs free of floor penetration (`min_sole_cm`: `-4.9 cm → +0.2 cm`) while leaving the mid-air apex 100% unpinned (`+22.0 cm` median apex sole, `+22.5 cm` peak min-sole—identical to the ungrounded baseline).
 
-### 5.1 Domain 2 — Speed-Adaptive Zero-Phase Denoise (`denoise_mode="adaptive"`, Shared Raw 40th-Percentile Low-Speed Mask)
+### 5.1 Motion Recovery — Speed-Adaptive Zero-Phase Denoise (`denoise_mode="adaptive"`, Shared Raw 40th-Percentile Low-Speed Mask)
 
 > **Baseline `Fixed` Sigma**: Matches the pre-promotion showcase example recipes (`smooth_sigma = 0.9` on Staff Thrust, `smooth_sigma = 0.8` on Leap Slam) rather than the internal fallback `1.2`.
 
@@ -200,7 +200,7 @@ For the Issue #36 Slice 5 benchmark, both `showcase/data/*_gem_soma_canonical_v3
 | **Leap Slam** (`flowhmr_wilor`) | 93 @ 24 fps | `0.59` → `0.37 (-37.6%)` → **`0.27 (-54.7%)`** | `84.6%` → **`98.3% (+13.7 pp)`** |
 | **Leap Slam** (`gem_soma`) | 116 @ 30 fps | `0.90` → `0.52 (-41.5%)` → **`0.27 (-69.4%)`** | `85.9%` → **`95.3% (+9.3 pp)`** |
 
-### 5.2 Domain 3 — Headless Blender 5.2.1 LTS Gate-4 A/B (Bundled 54-Bone Procedural Test Rig)
+### 5.2 Retargeting — Headless Blender 5.2.1 LTS Gate-4 A/B (Bundled 54-Bone Procedural Test Rig)
 
 > **Rig Scope**: All Gate-4 numbers below were measured on the bundled MIT 54-bone procedural rig (`scripts/local/generate_test_rig.py` + `configs/examples/rig_profiles/testrig54_staff.example.json`) using exact example recipes (`configs/examples/thrust_leap_slam*.json`). External calibrated production rigs (e.g., 64-bone BYORig) differ in arm proportions and wrist-bend margins.
 
@@ -221,7 +221,7 @@ For the Issue #36 Slice 5 benchmark, both `showcase/data/*_gem_soma_canonical_v3
 ### 5.3 Evidence-Driven Promotion Decisions
 
 1. **Speed-Adaptive Zero-Phase Denoise (`denoise_mode: "adaptive"`) → Promoted as Default**: Pareto-dominates fixed Gaussian smoothing 4/4 across both 24 fps `flowhmr_wilor` and 30 fps `gem_soma` with zero Gate-4 regression. Promoted directly to `DEFAULT_DENOISE_MODE = "adaptive"` in `motion_filters.py` and across [`configs/examples/thrust_leap_slam.json`](../configs/examples/thrust_leap_slam.json) and [`configs/examples/thrust_leap_slam_gem_soma.json`](../configs/examples/thrust_leap_slam_gem_soma.json) (`"fixed"` remains available when explicitly requested; mismatched `smooth_sigma` under `"adaptive"` or `denoise_tau_*` under `"fixed"` fail closed).
-2. **Native Foot-Contact-Guided Grounding (`use_foot_contact_grounding: true`) → Promoted for Airborne `gem_soma` Example Recipe Only**: On airborne `Leap Slam`, real `GEM-X` `foot_contact_prob` combined with Domain 3's C1 floor-proximity gate (`[0.05 m, 0.11 m]`) lifts `min_sole_cm` from `-4.9 cm` (FAIL) to **`+0.2 cm` (PASS)** while preserving **`+22.0 cm`** mid-air apex median sole height (`+22.5 cm` peak min-sole), turning pure-3D `Leap Slam` to `OVERALL_HARD_PASS = True`. Conversely, on fully grounded lunging `Staff Thrust`, fast foot-sliding frames dip `GEM-X`'s velocity-static score (`fc_L`), allowing up to `+3.1 cm` slide-frame lift—so grounded strikes retain `plant_both_feet: true` (`+0.2 cm` locked stance, PASS).
+2. **Native Foot-Contact-Guided Grounding (`use_foot_contact_grounding: true`) → Promoted for Airborne `gem_soma` Example Recipe Only**: On airborne `Leap Slam`, real `GEM-X` `foot_contact_prob` combined with the Retargeting Domain's C1 floor-proximity gate (`[0.05 m, 0.11 m]`) lifts `min_sole_cm` from `-4.9 cm` (FAIL) to **`+0.2 cm` (PASS)** while preserving **`+22.0 cm`** mid-air apex median sole height (`+22.5 cm` peak min-sole), turning pure-3D `Leap Slam` to `OVERALL_HARD_PASS = True`. Conversely, on fully grounded lunging `Staff Thrust`, fast foot-sliding frames dip `GEM-X`'s velocity-static score (`fc_L`), allowing up to `+3.1 cm` slide-frame lift—so grounded strikes retain `plant_both_feet: true` (`+0.2 cm` locked stance, PASS).
 3. **2D Weapon-Axis Prior (`extract_weapon_prior.py`) → Retained as Explicit Opt-In for Overhead Cleaves**: Restores `gem_soma` `Leap Slam` elevation from `39.5°` to `87.2°` (matching `flowhmr_wilor`'s `87.3°`) and cuts left forearm twist by `25°`, while remaining opt-in (`use_video_pitch: true`) because `polearm:linear_thrust` does not use it and overhead reach trades off against wrist bend on stiff procedural rigs.
 4. **Matched-Camera `SourceCam` Overlay QA → Supported Out-of-the-Box on Bundled `gem_soma` NPZs (when `--source-video` is supplied)**: Live Colab L4 `cam_*` metadata is now baked into `showcase/data/*_gem_soma_canonical_v3.npz` and visually verified via native Blender VSE `side_by_side` and `overlay` sheets against both `1080p` Jet videos.
 5. **Declarative Weapon-Anchor Policy (`ActionRecipe["anchor_mode"]`) → Exposed as Optional Per-Recipe Override**: Dual-rig A/B testing on `polearm:linear_thrust` (using Slice 5 `adaptive`-denoised recipes) showed that anchoring at `"wrist_midpoint"` (instead of `polearm:linear_thrust`'s default `"wrist_r"`) resolves `gem_soma` chest clipping on the external 64-bone production `BYORig` (`adaptive` baseline `min_chest_cm`: `7.1 → 23.4 cm`, left wrist `58.2° → 25.2°`, right wrist `45.2° → 37.6°`; distinct from §4.2's `fixed`-sigma `7.2 cm / 58.3°` capture and §5.2's 54-bone procedural rig) while also improving `flowhmr_wilor` right wrist (`37.2° → 34.2°`) and forearm twist (`149.0/171.9° → 129.7/160.8°`), whereas on the narrower 54-bone procedural test rig `"wrist_r"` remains superior (`20.7/30.4°` & `29.6/20.6°` PASS vs rear-reach wrist bend under `"wrist_midpoint"`). Exposing `"anchor_mode"` declaratively in `ActionRecipe` (for `weapon-2hand` on both `coupled_ik` and `fbx` solvers, with `plane_z` honored consistently on `"wrist_midpoint"`) keeps the anchor choice data-driven per rig/clip with zero backend branching and zero hardcoded global default regressions.

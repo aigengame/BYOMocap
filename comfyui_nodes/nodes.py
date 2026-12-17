@@ -637,7 +637,7 @@ class BYOMocapBlenderCoupledIK:
 
 
 class BYOMocapExtract3D:
-    """Unified pluggable Domain 2 extractor wrapping `scripts/local/run_extract.py`.
+    """Unified pluggable Motion Recovery extractor wrapping `scripts/local/run_extract.py`.
 
     Supports both commercial-clean SMPL-free extraction (`gem_soma`) and research baseline
     (`flowhmr_wilor`) as well as third-party `--plugin` extractors, isolated from ComfyUI's

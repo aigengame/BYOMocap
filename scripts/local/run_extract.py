@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified config-driven Domain 2 3D motion extraction CLI for BYOMocap.
+"""Unified config-driven Motion Recovery 3D extraction CLI for BYOMocap.
 
 Dispatches video -> 3D motion extraction through the pluggable `ExtractionBackendRegistry`:
   - `--backend flowhmr_wilor` (research default; SMPL-H + WiLoR-mini/MANO)
@@ -92,7 +92,7 @@ def _write_result_json(result_path: str, payload: dict[str, Any]) -> None:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="BYOMocap — Pluggable Domain 2 3D Motion Extractor CLI")
+    ap = argparse.ArgumentParser(description="BYOMocap — Pluggable Motion Recovery 3D Extractor CLI")
     ap.add_argument("--video", default="", help="Input 1080p slow-motion video path (.mp4)")
     ap.add_argument("--out-dir", default="outputs/extract", help="Output directory for canonical NPZ & metadata")
     ap.add_argument("--tag", default="clip", help="Clip identifier prefix for output artifacts")
