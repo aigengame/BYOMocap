@@ -39,7 +39,7 @@ Built on two orthogonal axes — **Dual-Mode Orchestration** and **Pluggable 3D 
 
 | Visual Engineering Feature | Downstream CV / Retargeting Impact |
 |---|---|
-| **35° Fixed Oblique Rig + Diagonal Floor Grid** | Locks static camera geometry & ground plane → **-80% to -97%** `FlowHMR (--static_camera)` floor drift |
+| **35° Fixed Oblique Rig + Diagonal Floor Grid** | Locks static camera geometry & ground plane → **-80%** Thrust ankle height span (`9.72 → 1.91 cm`) & **-97%** Leap Slam landing drift (`4.39 → 0.13 cm`) on `FlowHMR (--static_camera)` |
 | **Jet-Black Compression Suit + 10 Cyan Joint Bands + Silver Pelvis Belt** | Eliminates loose cloth occlusion & anchors shoulder/elbow/wrist/knee/ankle & pelvis yaw |
 | **Bare Hands (Zero Gloves or Sleeve Overlap)** | Paired with 1080p SPAN + 3D Wrist ROI → up to **100%** `WiLoR-mini` recall & clean palm polarity |
 | **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed Coupled IK lock |
@@ -145,7 +145,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 |---|---|---|---|
 | **License Tier** | `research_noncommercial` | `research_noncommercial` | `commercial_clean` *(declared; conditional on NVIDIA Open Model, Apache-2.0 & Meta SAM/DINOv3 terms)* |
 | **Thrust** — Floor Drift (`floor_drift_cm`) / Span (`floor_span_cm`) | `—` / `9.72 cm` | **`1.33 cm`** / **`1.91 cm`** | `1.65 cm` / `4.30 cm` |
-| **Thrust** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `~25.0 cm/s` *(1.04 cm/f @ 24 fps)* | `12.55 cm/s` | **`10.44 cm/s`** *(-16.8% vs. FlowHMR)* |
+| **Thrust** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `~25.0 cm/s` *(hist. conv. from 1.04 cm/f @ 24 fps; unverified method)* | `12.55 cm/s` | **`10.44 cm/s`** *(-16.8% vs. FlowHMR)* |
 | **Thrust** — 22-Joint Body Accel RMS (Pre-Denoise) | `—` *(9.44 mm/f² hist.)* | **`4.45 m/s²`** *(7.73 mm/f²)* | `9.01 m/s²` *(10.01 mm/f²)* |
 | **Thrust** — Hand Validity (L / R) | `—` *(WiLoR, not re-logged on v3)* | `97.3% / 100.0%` *(conf > 0.5)* | `100.0% / 100.0%` *(geom)* |
 | **Thrust** — Weapon Grip Lock Error (R / L, hist. BYORig64) | `0.00 / 0.83 cm` | `0.00 / 0.33 cm` | **`0.00 / 0.26 cm`** |
@@ -160,14 +160,14 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 - **Bundled 22-joint `CanonicalMotion v3` fixtures (`showcase/data/`)**: live Motion Recovery extraction metrics (`flowhmr_wilor` 24 fps, `gem_soma` 30 fps) and both telemetry charts below.
 - **Historical Colab L4 20-joint capture + external `BYORig64` scorecards**: untuned `BYORig64` Motion Quality Gate / grip-lock cells for `flowhmr_wilor` and `gem_soma` plus the embedded keyframe sheets below (whose Thrust header displays the pre-22-joint `4.61 vs 9.22 m/s²` RMS; reproduction scope in [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md#4-empirical-ab-benchmark-flowhmr_wilor-vs-gem_soma-on-jet-1080p-clips)).
-- **Initial-release `GVHMR (-s)` baseline (`showcase/data/benchmark_summary.json`)**: historical SMPL-22 reference (`9.72 cm` span, `4.39 cm` drift, `9.44 / 9.06 mm/f²`, `1.04 cm/f @ 24 fps`, and initial `0.00 / 0.83 cm` grip lock paired with FlowHMR's initial `0.00 / 0.39 cm`).
-- **Definitions**: `floor_drift_cm` is the absolute difference between start and end edge medians of the lower ankle's height (`floor_span_cm` is the full range); the slower-ankle speed proxy takes the 95th percentile across frame intervals without classifying foot contact; hand validity counts binary geometry validity (`geom`) for `gem_soma` vs. detection confidence (`conf > 0.5`) for `WiLoR-mini`.
+- **Initial-release `GVHMR (-s)` baseline**: `showcase/data/benchmark_summary.json` stores the historical SMPL-22 height-span/drift and body-jitter metrics (`9.72 cm` Thrust span, `4.39 cm` Leap Slam landing drift, `9.44 / 9.06 mm/f²` jitter). The historical `1.04 cm/f @ 24 fps` (~25.0 cm/s, originally reported as “Planted Foot Skating (P95)” with unverified methodology vs. today's contact-free proxy) and initial grip-lock errors (`0.00 / 0.83 cm`, paired with FlowHMR's initial `0.00 / 0.39 cm`) come from the initial-release README table (`14c70f1`) and are distinct from the later external `BYORig64` comparison above.
+- **Definitions**: `floor_drift_cm` is the absolute difference between start and end edge medians of the lower ankle's height (`floor_span_cm` is the full height range); the slower-ankle speed proxy takes the 95th percentile of the slower ankle's horizontal speed across frame intervals without classifying foot contact; hand validity counts binary geometry validity (`geom`) for `gem_soma` vs. detection confidence (`conf > 0.5`) for `WiLoR-mini`.
 
 </details>
 
 <br />
 
-| Thrust · Keyframe A/B (`20-joint BYORig64`) | Leap Slam · Keyframe A/B (`20-joint BYORig64`) |
+| Thrust · Keyframe A/B (`Historical BYORig64 retarget · 20-joint input`) | Leap Slam · Keyframe A/B (`Historical BYORig64 retarget · 20-joint input`) |
 | :---: | :---: |
 | ![Thrust Keyframe Comparison FlowHMR vs GEM-SOMA](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png) | ![Leap Slam Keyframe Comparison FlowHMR vs GEM-SOMA](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png) |
 
@@ -191,7 +191,7 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 | Dimension | Traditional Real-Actor Capture | Conventional Video-to-FK Workflows | **BYOMocap Approach** |
 |---|---|---|---|
 | **Source Footage & Orchestration** | Requires human performers, cameras, and studio space | Assumes pre-recorded real-world video | **Dual-Mode ComfyUI E2E & Modular CLI**: **Jet** (virtual mocap actor v2) + pluggable `0.5×` slow-mo AI video (default open-source 33B `MiniMax-H3`, swappable for `Wan / etc.`) + streaming 1080p SPAN SR |
-| **3D HMR (Motion Recovery)** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **Pluggable 3D HMR**: declared `commercial_clean` **`GEM-SOMA`** (`SOMA-77` whole-body; on tested clips: `-17% to -31%` per-interval slower-ankle P95 speed proxy vs. `FlowHMR`, `100%` geometry-valid hands) or research-default **`FlowHMR (base_static)`** (`-80%` floor drift vs. `GVHMR`, optional `--also-latest` `~+1.3 s` / `~26%` less jitter) |
+| **3D HMR (Motion Recovery)** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **Pluggable 3D HMR**: declared `commercial_clean` **`GEM-SOMA`** (`SOMA-77` whole-body; on tested clips: `-17% to -31%` per-interval slower-ankle P95 speed proxy vs. `FlowHMR`, `100%` geometry-valid hands) or research-default **`FlowHMR (base_static)`** (`-80%` Thrust height span & `-97%` Leap Slam landing drift vs. `GVHMR`, optional `--also-latest` `~+1.3 s` / `~26%` less jitter) |
 | **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **Dual-path hand recovery**: native `SOMA-77` whole-body hands (`GEM-SOMA`, `100%` binary geometry validity on tested clips, zero MANO) or **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** (`hand_conf > 0.5` detection validity, fused via circular-mean world-yaw alignment with `FlowHMR`) |
 | **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **Motion Quality Gate** (biomechanical & gameplay checks) |
 | **Runtime & Cost** | Specialized studio hardware | Often tied to a fixed local GPU or single-OS app | **Compute-agnostic & low-cost**: `16 GB+` CUDA / Colab GPU (`SPAN + FlowHMR + WiLoR` `~2 min L4 / ~3.5 min T4`; `GEM-SOMA` `~2.3 min` on 23 GB L4) + cross-platform headless Blender → decoupled glTF 2.0 |

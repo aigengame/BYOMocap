@@ -584,6 +584,37 @@ def resolve_mode_defaults(mode: str, action_filter: str | None, length: int | No
     )
 
 
+SCORECARD_PILLAR_KEYS = ("gameplay_contract", "biomechanics", "weapon_lock")
+
+
+def _load_validated_scorecard(sc_path: Path) -> dict:
+    try:
+        sc = json.loads(sc_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Malformed Motion Quality Gate scorecard JSON ({sc_path}): {exc}") from exc
+    if not isinstance(sc, dict):
+        raise ValueError(
+            f"Malformed Motion Quality Gate scorecard ({sc_path}): expected top-level JSON object, got {type(sc).__name__}."
+        )
+    overall = sc.get("overall_pass")
+    if "overall_pass" not in sc or not isinstance(overall, bool):
+        raise ValueError(
+            f"Malformed Motion Quality Gate scorecard ({sc_path}): field 'overall_pass' must be a JSON boolean, got {overall!r}."
+        )
+    for section in SCORECARD_PILLAR_KEYS:
+        sec_obj = sc.get(section)
+        if not isinstance(sec_obj, dict):
+            raise ValueError(
+                f"Malformed Motion Quality Gate scorecard ({sc_path}): missing or non-object section '{section}'."
+            )
+        sec_pass = sec_obj.get("pass")
+        if "pass" not in sec_obj or not isinstance(sec_pass, bool):
+            raise ValueError(
+                f"Malformed Motion Quality Gate scorecard ({sc_path}): field '{section}.pass' must be a JSON boolean, got {sec_pass!r}."
+            )
+    return sc
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Run and verify BYOMocap Full ComfyUI E2E Pipeline")
     ap.add_argument("--repo-dir", default="/content/BYOMocap")
@@ -756,12 +787,12 @@ def main() -> None:
         sc_pattern = f"{args.tag}_{args.action_filter}_scorecard.json" if args.action_filter else f"{args.tag}_*_scorecard.json"
         scorecards = sorted((out_root / "export" / "eval").glob(sc_pattern))
         assert scorecards, f"Missing Motion Quality Gate scorecard under {out_root / 'export' / 'eval'}"
-        sc = json.loads(scorecards[0].read_text())
+        sc = _load_validated_scorecard(scorecards[0])
         summary["scorecard"] = sc
         print(
-            f"[QUALITY-GATE] action={sc.get('action')} gameplay={sc.get('gameplay_contract', {}).get('pass')} "
-            f"biomechanics={sc.get('biomechanics', {}).get('pass')} weapon_lock={sc.get('weapon_lock', {}).get('pass')} "
-            f"overall={sc.get('overall_pass')} (blend_in={args.blend_in})",
+            f"[QUALITY-GATE] action={sc.get('action')} gameplay={sc['gameplay_contract']['pass']} "
+            f"biomechanics={sc['biomechanics']['pass']} weapon_lock={sc['weapon_lock']['pass']} "
+            f"overall={sc['overall_pass']} (blend_in={args.blend_in})",
             flush=True,
         )
         (out_root / f"{args.tag}_e2e_summary.json").write_text(json.dumps(summary, indent=2) + "\n")

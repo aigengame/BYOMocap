@@ -1963,7 +1963,7 @@ _SINGLE_QUALITY_GATE_CONTRACT_INDICATOR_KEYS: frozenset[str] = frozenset(
 
 
 def default_quality_gate_contract_for_arm_mode(arm_mode: str, *, carry_hand: str = DEFAULT_CARRY_HAND) -> str | dict[str, Any]:
-    """Return the physical contact-topology Motion Quality Gate baseline contract for an `arm_mode`."""
+    """Return the baseline Motion Quality Gate preset name (`str`) or override dict (`dict`) for an `arm_mode`."""
     mode = str(arm_mode).strip()
     if mode in ("fk", "ik-hand"):
         return "unarmed"

@@ -189,7 +189,7 @@ For the Issue #36 Slice 5 benchmark, both `showcase/data/*_gem_soma_canonical_v3
 
 - **Real `foot_contact_prob` Airborne/Contact Separation**: On `0.5×` slow-motion `Leap Slam` (`T = 116`), raw velocity-static `GEM-X` `static_conf_logits` scores `fc_mean = (0.65, 0.80)` with `78/116` frames at both-feet `w >= 0.99` (including the slow-mo mid-air apex `f24..f65` where `dz/dt ≈ 0` despite soles hovering `+22.0 / +22.6 cm`) and only `3/116` takeoff frames (`f13..f15`) at `w <= 0.01`. On `Staff Thrust` (`T = 91`), `fc_mean = (0.63, 0.88)` with `57/91` both-grounded and `0/91` both-airborne. Pairing `foot_contact_prob` with the Retargeting Domain's unilateral floor-proximity gate (`motion_contract.gate_foot_contact_by_height`, attenuating airborne soles over `[0.05 m, 0.11 m]` while smoothly ramping penetrating soles below `floor_z` back to `1.0` over `0.015 m`) keeps near-floor stance/crouch and fast slide push-offs free of floor penetration (`min_sole_cm`: `-4.9 cm → +0.2 cm`) while leaving the mid-air apex 100% unpinned (`+22.0 cm` median apex sole, `+22.5 cm` peak min-sole—identical to the ungrounded baseline).
 
-### 5.1 Motion Recovery — Speed-Adaptive Zero-Phase Denoise (`denoise_mode="adaptive"`, Shared Raw 40th-Percentile Low-Speed Mask)
+### 5.1 Retargeting — Speed-Adaptive Zero-Phase Denoise (`denoise_mode="adaptive"`, Shared Raw 40th-Percentile Low-Speed Mask)
 
 > **Baseline `Fixed` Sigma**: Matches the pre-promotion showcase example recipes (`smooth_sigma = 0.9` on Staff Thrust, `smooth_sigma = 0.8` on Leap Slam) rather than the internal fallback `1.2`.
 

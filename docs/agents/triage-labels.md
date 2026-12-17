@@ -1,15 +1,15 @@
 # Triage Labels
 
-The skills speak in terms of five canonical triage roles. This file maps those roles to the actual label strings used in this repo's issue tracker.
+The skills speak in terms of five canonical triage roles. This file maps those roles to the actual label strings present in `aigengame/BYOMocap`.
 
-| Label in mattpocock/skills | Label in our tracker | Meaning                                  |
-| -------------------------- | -------------------- | ---------------------------------------- |
-| `needs-triage`             | `needs-triage`       | Maintainer needs to evaluate this issue  |
-| `needs-info`               | `needs-info`         | Waiting on reporter for more information |
-| `ready-for-agent`          | `ready-for-agent`    | Fully specified, ready for an AFK agent  |
-| `ready-for-human`          | `ready-for-human`    | Requires human implementation            |
-| `wontfix`                  | `wontfix`            | Will not be actioned                     |
+| Label in mattpocock/skills | Label in our tracker | Status | Meaning |
+| --- | --- | --- | --- |
+| `needs-triage` | *(unconfigured)* | Not created in repo | Maintainer needs to evaluate this issue |
+| `needs-info` | *(unconfigured)* | Not created in repo | Waiting on reporter for more information |
+| `ready-for-agent` | *(unconfigured)* | Not created in repo | Fully specified, ready for an AFK agent |
+| `ready-for-human` | *(unconfigured)* | Not created in repo | Requires human implementation |
+| `wontfix` | `wontfix` | Live | Will not be actioned |
 
-When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
+When a role is marked *(unconfigured)*, do not pass it to `gh issue edit --add-label` until maintainers create the label in GitHub (existing live labels in this tracker include standard labels `bug`, `documentation`, `duplicate`, `enhancement`, `good first issue`, `help wanted`, `invalid`, `question`, `wontfix`, plus scope labels `area: proxy-actor`, `area: colab-extraction`, `area: hand-fusion`, `area: blender-ik`, `area: rig-profile`, `area: comfyui-workflow`, `upstream-models`).
 
-Edit the right-hand column to match whatever vocabulary you actually use.
+Edit the mapping column once maintainers create or map additional triage labels.

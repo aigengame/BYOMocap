@@ -126,6 +126,55 @@ def compute_recovery_metrics_from_motion(
     }
 
 
+_SCORECARD_PILLAR_KEYS: tuple[str, ...] = ("gameplay_contract", "biomechanics", "weapon_lock")
+
+
+def _require_scorecard_bool(mapping: dict[str, Any], key: str, *, field_path: str, source: Path) -> bool:
+    if key not in mapping:
+        raise ValueError(
+            f"Malformed Motion Quality Gate scorecard ({source}): missing required boolean field '{field_path}'."
+        )
+    val = mapping[key]
+    if not isinstance(val, bool):
+        raise ValueError(
+            f"Malformed Motion Quality Gate scorecard ({source}): field '{field_path}' must be a JSON boolean, "
+            f"got {type(val).__name__} ({val!r})."
+        )
+    return val
+
+
+def _parse_quality_gate_scorecard(sc: Any, *, source: Path) -> dict[str, Any]:
+    if not isinstance(sc, dict):
+        raise ValueError(
+            f"Malformed Motion Quality Gate scorecard ({source}): expected top-level JSON object, got {type(sc).__name__}."
+        )
+    overall_pass = _require_scorecard_bool(sc, "overall_pass", field_path="overall_pass", source=source)
+    pillar_dicts: dict[str, dict[str, Any]] = {}
+    pillar_pass: dict[str, bool] = {}
+    for section in _SCORECARD_PILLAR_KEYS:
+        sec_obj = sc.get(section)
+        if not isinstance(sec_obj, dict):
+            raise ValueError(
+                f"Malformed Motion Quality Gate scorecard ({source}): missing or non-object section '{section}'."
+            )
+        pillar_dicts[section] = sec_obj
+        pillar_pass[section] = _require_scorecard_bool(sec_obj, "pass", field_path=f"{section}.pass", source=source)
+    bio = pillar_dicts["biomechanics"]
+    wlock = pillar_dicts["weapon_lock"]
+    return {
+        "overall_pass": overall_pass,
+        "gameplay_pass": pillar_pass["gameplay_contract"],
+        "biomechanics_pass": pillar_pass["biomechanics"],
+        "weapon_lock_pass": pillar_pass["weapon_lock"],
+        "max_ge_R_cm": wlock.get("max_ge_R_cm"),
+        "max_ge_L_cm": wlock.get("max_ge_L_cm"),
+        "max_wb_R_deg": bio.get("max_wb_R_deg"),
+        "max_wb_L_deg": bio.get("max_wb_L_deg"),
+        "min_sole_cm": bio.get("min_sole_cm"),
+        "min_chest_cm": bio.get("min_chest_cm"),
+    }
+
+
 def compute_recovery_metrics(
     npz_path: str | Path,
     *,
@@ -149,19 +198,11 @@ def compute_recovery_metrics(
         sp = Path(scorecard_path)
         if not sp.is_file():
             raise FileNotFoundError(f"Comparison Motion Quality Gate scorecard JSON not found: {sp}")
-        sc = json.loads(sp.read_text(encoding="utf-8"))
-        row["quality_gate"] = {
-            "overall_pass": bool(sc.get("overall_pass")),
-            "gameplay_pass": bool((sc.get("gameplay_contract") or {}).get("pass")),
-            "biomechanics_pass": bool((sc.get("biomechanics") or {}).get("pass")),
-            "weapon_lock_pass": bool((sc.get("weapon_lock") or {}).get("pass")),
-            "max_ge_R_cm": (sc.get("weapon_lock") or {}).get("max_ge_R_cm"),
-            "max_ge_L_cm": (sc.get("weapon_lock") or {}).get("max_ge_L_cm"),
-            "max_wb_R_deg": (sc.get("biomechanics") or {}).get("max_wb_R_deg"),
-            "max_wb_L_deg": (sc.get("biomechanics") or {}).get("max_wb_L_deg"),
-            "min_sole_cm": (sc.get("biomechanics") or {}).get("min_sole_cm"),
-            "min_chest_cm": (sc.get("biomechanics") or {}).get("min_chest_cm"),
-        }
+        try:
+            sc = json.loads(sp.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Malformed Motion Quality Gate scorecard JSON ({sp}): {exc}") from exc
+        row["quality_gate"] = _parse_quality_gate_scorecard(sc, source=sp)
     return row
 
 
@@ -268,9 +309,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     rows = []
-    for spec in args.entry:
-        label, npz_p, meta_p, sc_p = _parse_entry(spec)
-        rows.append(compute_recovery_metrics(npz_p, label=label, meta_path=meta_p, scorecard_path=sc_p))
+    try:
+        for spec in args.entry:
+            label, npz_p, meta_p, sc_p = _parse_entry(spec)
+            rows.append(compute_recovery_metrics(npz_p, label=label, meta_path=meta_p, scorecard_path=sc_p))
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr, flush=True)
+        return 1
 
     md = format_markdown_table(rows, clip_name=args.clip_name)
     print(md, flush=True)
