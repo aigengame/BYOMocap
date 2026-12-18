@@ -1704,10 +1704,8 @@ def test_flowhmr_torch_runtime_preflight_and_doc_alignment(
     custom_py = tmp_path / "custom env" / "bin" / "python"
     monkeypatch.chdir(tmp_path)
     expected_cmd = rf.format_flowhmr_torch_install_cmd(custom_py)
-    expected_reinstall_cmd = rf.format_flowhmr_torch_install_cmd(custom_py, reinstall=True)
     assert f"--python {shlex.quote(str(custom_py))}" in expected_cmd
     assert "--python .venv" not in expected_cmd
-    assert "--reinstall-package torch --reinstall-package torchvision" in expected_reinstall_cmd
 
     tv_stub = types.SimpleNamespace(__version__="0.29.2+cu132")
     cuda_ok = types.SimpleNamespace(is_available=lambda: True)
@@ -1754,9 +1752,9 @@ def test_flowhmr_torch_runtime_preflight_and_doc_alignment(
         with pytest.raises(RuntimeError) as exc_tv:
             rf.verify_flowhmr_torch_runtime(torch_mod=torch_215, python_exe=custom_py)
         assert "torchvision" in str(exc_tv.value)
-        assert expected_reinstall_cmd in str(exc_tv.value)
+        assert expected_cmd in str(exc_tv.value)
 
-    # F3: In-range CPU-only PyTorch wheel (torch.version.cuda is None) directs reinstall flags so uv replaces it
+    # CPU-only wheel fails closed and provides recovery command
     torch_215_cpu = types.SimpleNamespace(
         __version__="2.15.0+cpu",
         version=types.SimpleNamespace(cuda=None),
@@ -1767,16 +1765,14 @@ def test_flowhmr_torch_runtime_preflight_and_doc_alignment(
         rf.verify_flowhmr_torch_runtime(
             torch_mod=torch_215_cpu,
             torchvision_mod=types.SimpleNamespace(__version__="0.29.2+cpu"),
-            require_cuda=True,
             python_exe=custom_py,
         )
     cpu_msg = str(exc_cpu.value)
     assert "CUDA is unavailable" in cpu_msg
     assert "CPU-only PyTorch wheel" in cpu_msg
-    assert "torch.cuda.is_available()==False" in cpu_msg
-    assert expected_reinstall_cmd in cpu_msg
+    assert expected_cmd in cpu_msg
 
-    # F3: CUDA-built wheel with unavailable GPU directs driver/device visibility checks first
+    # CUDA-built wheel with unavailable GPU directs driver/device visibility checks first
     torch_215_cu_no_dev = types.SimpleNamespace(
         __version__="2.15.0+cu132",
         version=types.SimpleNamespace(cuda="13.2"),
@@ -1787,24 +1783,15 @@ def test_flowhmr_torch_runtime_preflight_and_doc_alignment(
         rf.verify_flowhmr_torch_runtime(
             torch_mod=torch_215_cu_no_dev,
             torchvision_mod=tv_stub,
-            require_cuda=True,
             python_exe=custom_py,
         )
     cu_off_msg = str(exc_cu_off.value)
     assert "already includes CUDA support" in cu_off_msg
     assert "nvidia-smi" in cu_off_msg
-    assert expected_reinstall_cmd in cu_off_msg
-    # Explicit require_cuda=False allows CPU-only inspection when requested by callers
-    cpu_info = rf.verify_flowhmr_torch_runtime(
-        torch_mod=torch_215_cpu,
-        torchvision_mod=types.SimpleNamespace(__version__="0.29.2"),
-        require_cuda=False,
-        python_exe=custom_py,
-    )
-    assert cpu_info["cuda_available"] is False
+    assert expected_cmd in cu_off_msg
 
     # Healthy CUDA runtime passes and returns full diagnostic metadata
-    info = rf.verify_flowhmr_torch_runtime(torch_mod=torch_215, torchvision_mod=tv_stub, require_cuda=True)
+    info = rf.verify_flowhmr_torch_runtime(torch_mod=torch_215, torchvision_mod=tv_stub)
     assert info == {
         "torch_version": "2.15.0+cu132",
         "torchvision_version": "0.29.2+cu132",
@@ -1835,139 +1822,28 @@ def test_flowhmr_torch_runtime_preflight_and_doc_alignment(
         )
 
 
-def test_option_b_dependency_audit_exact_exceptions_and_negative_controls(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    flowhmr_extract_module,
-) -> None:
-    """Issue #79 (F1/S1): audit exact Option B metadata overrides, reject broken versions/substitutes, and test chumpy stub."""
-    import types
+def test_option_b_intentional_exceptions_and_chumpy_stub(flowhmr_extract_module) -> None:
+    """Issue #79: verify the five documented Option B overrides align with pyproject.toml and the chumpy stub works."""
+    import tomllib
 
     rf = flowhmr_extract_module
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    gpu_deps = set(pyproject["project"]["optional-dependencies"]["gpu"])
+    excluded = set(pyproject["tool"]["uv"]["exclude-dependencies"])
 
-    def _dist(name: str, version: str, requires: list[str] | None = None) -> object:
-        return types.SimpleNamespace(metadata={"Name": name}, version=version, requires=requires or [])
+    assert rf.FLOWHMR_ULTRALYTICS_SPEC in gpu_deps
+    assert rf.FLOWHMR_OPENCV_HEADLESS_SPEC in gpu_deps
+    assert "opencv-python" in excluded
 
-    def _make_option_b_env(
-        *,
-        torch_ver: str = "2.15.0+cu132",
-        ultralytics_ver: str | None = "8.4.216",
-        headless_cv_ver: str | None = "5.1.0.95",
-        extra_wilor_reqs: list[str] | None = None,
-    ) -> list[object]:
-        wilor_reqs = [
-            "torch>=2.0,<=2.5",
-            "torchvision",
-            "ultralytics==8.1.34",
-            "opencv-python",
-            "chumpy @ git+https://github.com/mattloper/chumpy",
-            "einops",
-            *(extra_wilor_reqs or []),
-        ]
-        dists = [
-            _dist("wilor-mini", "1.1", wilor_reqs),
-            _dist("torch", torch_ver, []),
-            _dist("torchvision", "0.29.2+cu132", ["torch>=2.14.0", "gdown>=4.7.3 ; extra == 'gdown'"]),
-            _dist("einops", "0.8.2", []),
-        ]
-        if ultralytics_ver is not None:
-            dists.append(_dist("ultralytics", ultralytics_ver, ["opencv-python>=4.7.0,!=4.13.0.90", "torch>=1.8.0"]))
-        if headless_cv_ver is not None:
-            dists.append(_dist("opencv-python-headless", headless_cv_ver, []))
-        return dists
-
-    # Positive control from a working directory outside the repository root
-    monkeypatch.chdir(tmp_path)
-    ok = rf.audit_option_b_dependencies(_make_option_b_env(), has_torch_jit_load=True)
-    assert ok["unexpected"] == []
-    assert len(ok["known"]) == 5
-    assert {(f.package, f.requirement, f.kind) for f in ok["known"]} == {
-        ("wilor-mini", "torch", "version_mismatch"),
-        ("wilor-mini", "ultralytics", "version_mismatch"),
-        ("wilor-mini", "opencv-python", "missing"),
-        ("wilor-mini", "chumpy", "missing"),
-        ("ultralytics", "opencv-python", "missing"),
-    }
-
-    # Negative control 1: wrong ultralytics version (8.1.33) must NOT be accepted
-    bad_ultra_ver = rf.audit_option_b_dependencies(_make_option_b_env(ultralytics_ver="8.1.33"), has_torch_jit_load=True)
-    assert ("wilor-mini", "ultralytics", "version_mismatch") in {
-        (f.package, f.requirement, f.kind) for f in bad_ultra_ver["unexpected"]
-    }
-    assert ("byomocap-option-b", "ultralytics", "version_mismatch") in {
-        (f.package, f.requirement, f.kind) for f in bad_ultra_ver["unexpected"]
-    }
-
-    # Negative control 1b: ultralytics==8.1.34 satisfies WiLoR but violates FlowHMR's 8.4.216 requirement
-    wilor_pin_ultra = rf.audit_option_b_dependencies(_make_option_b_env(ultralytics_ver="8.1.34"), has_torch_jit_load=True)
-    assert [(f.package, f.requirement, f.kind) for f in wilor_pin_ultra["unexpected"]] == [
-        ("byomocap-option-b", "ultralytics", "version_mismatch"),
-    ]
-
-    # Negative control 2: missing ultralytics must NOT be accepted
-    missing_ultra = rf.audit_option_b_dependencies(_make_option_b_env(ultralytics_ver=None), has_torch_jit_load=True)
-    assert {
-        (f.package, f.requirement, f.kind) for f in missing_ultra["unexpected"]
-    } == {
-        ("byomocap-option-b", "ultralytics", "missing"),
-        ("wilor-mini", "ultralytics", "missing"),
-    }
-
-    # Negative control 3: missing opencv-python-headless must reject BOTH opencv-python exceptions + Option B req
-    missing_cv = rf.audit_option_b_dependencies(_make_option_b_env(headless_cv_ver=None), has_torch_jit_load=True)
-    assert {(f.package, f.requirement, f.kind) for f in missing_cv["unexpected"]} == {
-        ("byomocap-option-b", "opencv-python-headless", "missing"),
-        ("wilor-mini", "opencv-python", "missing"),
-        ("ultralytics", "opencv-python", "missing"),
-    }
-
-    # Negative control 4: torch 2.16.0+cu132 must NOT be accepted by the audit
-    bad_torch_ver = rf.audit_option_b_dependencies(_make_option_b_env(torch_ver="2.16.0+cu132"), has_torch_jit_load=True)
-    assert {(f.package, f.requirement, f.kind) for f in bad_torch_ver["unexpected"]} == {
-        ("byomocap-option-b", "torch", "version_mismatch"),
-        ("wilor-mini", "torch", "version_mismatch"),
-    }
-
-    # Negative control 5: torch 2.15.0+cu132 without callable torch.jit.load must NOT be accepted
-    no_jit = rf.audit_option_b_dependencies(_make_option_b_env(), has_torch_jit_load=False)
-    assert {(f.package, f.requirement, f.kind) for f in no_jit["unexpected"]} == {
-        ("byomocap-option-b", "torch", "version_mismatch"),
-        ("wilor-mini", "torch", "version_mismatch"),
-    }
-
-    # Negative control 6: unrelated missing dependency (e.g., roma) is rejected
-    missing_other = rf.audit_option_b_dependencies(
-        _make_option_b_env(extra_wilor_reqs=["roma>=1.5.0"]),
-        has_torch_jit_load=True,
-    )
-    assert [(f.package, f.requirement, f.kind) for f in missing_other["unexpected"]] == [
-        ("wilor-mini", "roma", "missing"),
-    ]
-
-    # Negative control 7: core-only environment missing Option B packages must NOT report empty unexpected
-    core_only = rf.audit_option_b_dependencies([_dist("numpy", "2.5.5", [])], has_torch_jit_load=False)
-    assert core_only["known"] == []
-    assert {f.requirement for f in core_only["unexpected"]} == {
-        "torch",
-        "torchvision",
-        "ultralytics",
-        "opencv-python-headless",
-        "wilor-mini",
-    }
-
-    # Negative control 8: changed upstream declarations on the same package pairs must NOT be approved
-    for index, mutated_req, expected_req_pkg in (
-        (0, "torch>=2.16", "torch"),
-        (2, "ultralytics>=9", "ultralytics"),
-        (4, "chumpy>=5", "chumpy"),
+    guide_text = (REPO_ROOT / "docs" / "MODEL_DOWNLOADS.md").read_text(encoding="utf-8")
+    for expected_entry in (
+        "`wilor-mini` -> `torch`",
+        "`wilor-mini` -> `ultralytics`",
+        "`wilor-mini` -> `opencv-python`",
+        "`wilor-mini` -> `chumpy`",
+        "`ultralytics` -> `opencv-python`",
     ):
-        mutated_env = _make_option_b_env()
-        mutated_env[0].requires[index] = mutated_req
-        mutated_audit = rf.audit_option_b_dependencies(mutated_env, has_torch_jit_load=True)
-        assert len(mutated_audit["known"]) == 4, f"Mutated {mutated_req!r} must not be approved as known"
-        assert [(f.package, f.requirement) for f in mutated_audit["unexpected"]] == [
-            ("wilor-mini", expected_req_pkg),
-        ]
+        assert expected_entry in guide_text, f"Missing documented Option B exception in docs/MODEL_DOWNLOADS.md: {expected_entry}"
 
     # Verify the intentional WiLoR pure-Python chumpy unpickling stub in extract_wilor_hands.py works
     stub_probe = (
@@ -1999,7 +1875,7 @@ def test_flowhmr_fallback_installer_constraints_and_fresh_subprocess_check(
     tmp_path: Path,
     flowhmr_extract_module,
 ) -> None:
-    """Issue #79 (F2): fallback install passes torch/vision constraints and verifies in a fresh subprocess."""
+    """Issue #79: fallback install passes torch/vision constraints and verifies in a fresh subprocess."""
     import importlib
     from unittest import mock
 
@@ -2050,7 +1926,7 @@ def test_flowhmr_fallback_installer_constraints_and_fresh_subprocess_check(
     try:
         in_proc_torch = importlib.import_module("torch")
         assert in_proc_torch.__version__ == "2.15.0+cu132"
-        rf.verify_flowhmr_torch_runtime(require_cuda=True)
+        rf.verify_flowhmr_torch_runtime()
 
         # Case 1: Installer mutates on-disk torch to 2.16 (without jit.load); fresh subprocess MUST fail
         # and MUST NOT write `.flowhmr_deps_ok` even though in-process sys.modules["torch"] is still 2.15.
@@ -2069,7 +1945,7 @@ def test_flowhmr_fallback_installer_constraints_and_fresh_subprocess_check(
             mock.patch.object(rf, "run", side_effect=_mutating_installer),
         ):
             with pytest.raises(RuntimeError, match=r"2\.16\.0\+cu132|torch\.jit\.load"):
-                rf.ensure_flowhmr_fallback_deps(work_fail, python_exe=sys.executable, env=child_env, require_cuda=True)
+                rf.ensure_flowhmr_fallback_deps(work_fail, python_exe=sys.executable, env=child_env)
 
         assert seen_constraints and rf.FLOWHMR_TORCH_SPEC in seen_constraints[0]
         assert rf.FLOWHMR_TORCHVISION_SPEC in seen_constraints[0]
@@ -2083,7 +1959,7 @@ def test_flowhmr_fallback_installer_constraints_and_fresh_subprocess_check(
             mock.patch.object(rf.importlib.util, "find_spec", side_effect=lambda name: None if name == "roma" else object()),
             mock.patch.object(rf, "run", return_value=None),
         ):
-            assert rf.ensure_flowhmr_fallback_deps(work_ok, python_exe=sys.executable, env=child_env, require_cuda=True) is True
+            assert rf.ensure_flowhmr_fallback_deps(work_ok, python_exe=sys.executable, env=child_env) is True
         assert (work_ok / ".flowhmr_deps_ok").is_file()
     finally:
         if str(site_dir) in sys.path:
@@ -2101,13 +1977,18 @@ def test_flowhmr_fallback_installer_constraints_and_fresh_subprocess_check(
     reason="Set BYOMOCAP_RUN_GPU_TESTS=1 on a CUDA runtime to run FlowHMR/SAM GPU smoke tests.",
 )
 def test_flowhmr_gpu_runtime_and_synthetic_jit_smoke(tmp_path: Path, flowhmr_extract_module) -> None:
-    """Issue #79 GPU smoke test: verifies CUDA torch/torchvision ABI, synthetic TorchScript roundtrip, and Option B audit."""
+    """Issue #79 GPU smoke test: verifies CUDA torch/torchvision ABI, synthetic TorchScript roundtrip, and Option B packages."""
+    import importlib.metadata as md
+
     import cv2
     import torch
     import torchvision.ops
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
 
     rf = flowhmr_extract_module
-    info = rf.verify_flowhmr_torch_runtime(require_cuda=True)
+    info = rf.verify_flowhmr_torch_runtime()
     assert info["has_torch_jit_load"] is True
     assert info["cuda_available"] is True
     assert hasattr(cv2, "solvePnPRansac")
@@ -2129,12 +2010,39 @@ def test_flowhmr_gpu_runtime_and_synthetic_jit_smoke(tmp_path: Path, flowhmr_ext
     probe_out = loaded_probe(torch.tensor([3.0], device="cuda"))
     assert float(probe_out.item()) == pytest.approx(7.0)
 
-    # Audit installed Option B distribution metadata directly (works regardless of cwd or uv availability)
-    audit = rf.audit_option_b_dependencies()
-    assert audit["unexpected"] == [], f"Unexpected Option B dependency discrepancies: {audit['unexpected']}"
-    assert {(f.package, f.requirement, f.kind) for f in audit["known"]} == {
-        (pkg, req, rule["kind"]) for (pkg, req), rule in rf.OPTION_B_INTENTIONAL_DEPENDENCY_EXCEPTIONS.items()
+    # Verify the five documented Option B package/override invariants directly in the live GPU venv
+    for req_spec in (
+        rf.FLOWHMR_TORCH_SPEC,
+        rf.FLOWHMR_TORCHVISION_SPEC,
+        rf.FLOWHMR_ULTRALYTICS_SPEC,
+        rf.FLOWHMR_OPENCV_HEADLESS_SPEC,
+        "wilor-mini",
+    ):
+        req = Requirement(req_spec)
+        installed_ver = md.version(req.name)
+        assert req.specifier.contains(Version(installed_ver), prereleases=True), (
+            f"Installed {req.name}=={installed_ver} does not satisfy {req_spec}"
+        )
+    for excluded_pkg in ("opencv-python", "chumpy"):
+        with pytest.raises(md.PackageNotFoundError):
+            md.version(excluded_pkg)
+
+    wilor_reqs = {
+        Requirement(r).name.lower(): Requirement(r)
+        for r in (md.distribution("wilor-mini").requires or ())
+        if Requirement(r).marker is None or Requirement(r).marker.evaluate({"extra": ""})
     }
+    assert wilor_reqs["torch"].specifier == SpecifierSet(">=2.0,<=2.5")
+    assert wilor_reqs["ultralytics"].specifier == SpecifierSet("==8.1.34")
+    assert wilor_reqs["opencv-python"].specifier == SpecifierSet("")
+    assert (wilor_reqs["chumpy"].url or "").rstrip("/").removesuffix(".git") == "git+https://github.com/mattloper/chumpy"
+
+    ultra_reqs = {
+        Requirement(r).name.lower(): Requirement(r)
+        for r in (md.distribution("ultralytics").requires or ())
+        if Requirement(r).marker is None or Requirement(r).marker.evaluate({"extra": ""})
+    }
+    assert ultra_reqs["opencv-python"].specifier == SpecifierSet(">=4.7.0,!=4.13.0.90")
 
 
 @pytest.mark.skipif(
@@ -2157,7 +2065,7 @@ def test_flowhmr_real_sam_mhr_deserialization_smoke(flowhmr_extract_module) -> N
 
     sam_mhr_path = Path(sam_mhr_env)
     assert sam_mhr_path.is_file(), f"Missing staged SAM mhr_model.pt: {sam_mhr_path}"
-    flowhmr_extract_module.verify_flowhmr_torch_runtime(require_cuda=True)
+    flowhmr_extract_module.verify_flowhmr_torch_runtime()
     mhr_mod = torch.jit.load(str(sam_mhr_path), map_location="cuda")
     assert isinstance(mhr_mod, torch.jit.ScriptModule)
 
