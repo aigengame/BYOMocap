@@ -244,9 +244,10 @@ uv sync
 # upstream NVlabs/GEM-X requires PyTorch 2.10+ within 2.x):
 uv pip install --python .venv --torch-backend=auto "torch>=2.10,<3.0" "torchvision>=0.25,<1.0" "huggingface_hub>=1.31.0,<3.0"
 
-# Option B — Research-default FlowHMR + WiLoR-mini GPU stack (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini):
+# Option B — Research-default FlowHMR + WiLoR-mini GPU stack (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini;
+# upstream SAM 3D Body requires torch.jit.load, which PyTorch 2.16+ removed):
 # uv sync --extra gpu --no-install-package torch --no-install-package torchvision
-# uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+# uv pip install --python .venv --torch-backend=auto "torch>=2.5,<2.16" "torchvision>=0.20,<0.30"
 # uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 ```
    Obtain the 3D HMR models for your chosen backend (`nvidia/GEM-X` + `SOMA-X@v0.3.3` + `YOLOX-X HumanArt ONNX` for commercial-friendly `gem_soma`, or `AMASS SMPL-H / MANO` + `SAM 3D Body` + `FlowHMR` + `YOLO26m` for research-default `flowhmr_wilor`). See [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) for local GPU and Colab Drive paths.

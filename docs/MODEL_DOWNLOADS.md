@@ -31,15 +31,25 @@ uv sync
 #     `run_gem_soma_extract.py` auto-installs `NVlabs/GEM-X` + `soma` into this venv on first run):
 uv pip install --python .venv --torch-backend=auto "torch>=2.10,<3.0" "torchvision>=0.25,<1.0" "huggingface_hub>=1.31.0,<3.0"
 
-# 2b. Optional research-default GPU stack for FlowHMR + WiLoR-mini (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini):
+# 2b. Optional research-default GPU stack for FlowHMR + WiLoR-mini (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini;
+#     upstream SAM 3D Body requires torch.jit.load, which PyTorch 2.16+ removed):
 uv sync --extra gpu --no-install-package torch --no-install-package torchvision
-uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+uv pip install --python .venv --torch-backend=auto "torch>=2.5,<2.16" "torchvision>=0.20,<0.30"
 uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 
 # After adding torch/wilor-mini into .venv, invoke CLI scripts with --no-sync
 # (or re-sync with --extra gpu --no-install-package torch --no-install-package torchvision --inexact)
 uv run --no-sync python scripts/local/splice_video_segments.py --help
 ```
+
+- **Option B Runtime Preflight & Documented `uv pip check` Exceptions (`flowhmr_wilor`)**:
+  - **Automatic runtime preflight**: Upstream `facebookresearch/sam-3d-body` (`mhr_head.py`) deserializes `assets/mhr_model.pt` via `torch.jit.load`, which PyTorch `2.16+` removed. On every `run_flowhmr_extract.py` run, `verify_flowhmr_torch_runtime()` checks `torch`, `torch.jit.load`, `torchvision`, and CUDA availability before cloning repositories or downloading checkpoints (and re-runs in a fresh subprocess if fallback package installation executes). Option A (`gem_soma`) does **not** use `torch.jit.load` and remains independently unconstrained (`torch>=2.10,<3.0`).
+  - **Expected `uv pip check` exceptions**: On the verified Option B package set (`--extra gpu` + `torch>=2.5,<2.16` + `torchvision>=0.20,<0.30` + `wilor-mini --no-deps`), running `uv pip check --python .venv/bin/python` surfaces five intentional upstream declaration overrides (verified by focused tests in `tests/test_extraction_backends.py`):
+    1. `wilor-mini` -> `torch` (`>=2.0,<=2.5` vs installed `torch>=2.5,<2.16` with callable `torch.jit.load`, paired with the `weights_only=False` `torch.load` shim in `scripts/local/extract_wilor_hands.py`).
+    2. `wilor-mini` -> `ultralytics` (`==8.1.34` vs installed `ultralytics==8.4.216`, required by FlowHMR's YOLO26m detector and compatible with WiLoR-mini's YOLOv8 hand detector).
+    3. `wilor-mini` -> `opencv-python` (excluded in `pyproject.toml` `[tool.uv].exclude-dependencies` and replaced by `opencv-python-headless>=4.10.0`).
+    4. `wilor-mini` -> `chumpy` (fails to build/import on Python 3.12 / NumPy 2.x; `scripts/local/extract_wilor_hands.py` installs a pure-Python `chumpy` unpickling stub for `MANO_RIGHT.pkl`).
+    5. `ultralytics` -> `opencv-python` (`>=4.7.0,!=4.13.0.90`, excluded in `pyproject.toml` and replaced by `opencv-python-headless>=4.10.0`).
 
 - **Mode A (`ComfyUI` Host)** runs inside ComfyUI's own Python venv (`/path/to/comfyui-venv/bin/python`); `BYOMocap` custom nodes default to `sys.executable` unless `python_exe` is explicitly set (and Step 2 `run_minimax_h3_video.py` accepts `--comfy-python` to auto-start ComfyUI inside that venv).
 

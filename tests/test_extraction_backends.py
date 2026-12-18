@@ -1675,3 +1675,397 @@ def test_flowhmr_source_bound_output_resolution_and_archive_isolation(tmp_path: 
             arr = np.load(extracted)
             assert np.allclose(arr["trans"], 2.0), f"Expected pure B marker 2.0 in {member}"
 
+
+@pytest.fixture
+def flowhmr_extract_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "run_flowhmr_extract_test_mod",
+        REPO_ROOT / "scripts" / "colab" / "run_flowhmr_extract.py",
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_flowhmr_torch_runtime_preflight_and_doc_alignment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #79: fail closed before downloads on missing jit.load/CUDA, target active python, and keep docs aligned."""
+    import shlex
+    import types
+    from unittest import mock
+
+    rf = flowhmr_extract_module
+    custom_py = tmp_path / "custom env" / "bin" / "python"
+    monkeypatch.chdir(tmp_path)
+    expected_cmd = rf.format_flowhmr_torch_install_cmd(custom_py)
+    assert f"--python {shlex.quote(str(custom_py))}" in expected_cmd
+    assert "--python .venv" not in expected_cmd
+
+    tv_stub = types.SimpleNamespace(__version__="0.29.2+cu132")
+    cuda_ok = types.SimpleNamespace(is_available=lambda: True)
+    cuda_off = types.SimpleNamespace(is_available=lambda: False)
+
+    # 1. Missing torch.jit.load (PyTorch 2.16+ regression) names SAM 3D Body & active interpreter recovery command
+    torch_216 = types.SimpleNamespace(
+        __version__="2.16.0+cu132",
+        version=types.SimpleNamespace(cuda="13.2"),
+        cuda=cuda_ok,
+        jit=types.SimpleNamespace(),
+    )
+    with pytest.raises(RuntimeError) as exc_info:
+        rf.verify_flowhmr_torch_runtime(torch_mod=torch_216, torchvision_mod=tv_stub, python_exe=custom_py)
+    msg = str(exc_info.value)
+    assert "2.16.0+cu132" in msg
+    assert "SAM 3D Body" in msg
+    assert "mhr_head.py" in msg
+    assert "torch.jit.load" in msg
+    assert expected_cmd in msg
+    assert "gem_soma" in msg
+
+    # Non-callable / absent jit attribute also fails closed
+    for bad_torch in (
+        types.SimpleNamespace(__version__="2.16.0", cuda=cuda_ok, jit=None),
+        types.SimpleNamespace(__version__="2.16.0", cuda=cuda_ok, jit=types.SimpleNamespace(load=None)),
+    ):
+        with pytest.raises(RuntimeError, match="torch.jit.load"):
+            rf.verify_flowhmr_torch_runtime(torch_mod=bad_torch, torchvision_mod=tv_stub, python_exe=custom_py)
+
+    # Missing torch or broken torchvision ABI fails closed with active interpreter recovery command
+    with mock.patch.object(rf.importlib, "import_module", side_effect=ModuleNotFoundError("No module named 'torch'")):
+        with pytest.raises(RuntimeError) as exc_missing:
+            rf.verify_flowhmr_torch_runtime(python_exe=custom_py)
+        assert expected_cmd in str(exc_missing.value)
+
+    torch_215 = types.SimpleNamespace(
+        __version__="2.15.0+cu132",
+        version=types.SimpleNamespace(cuda="13.2"),
+        cuda=cuda_ok,
+        jit=types.SimpleNamespace(load=lambda *a, **kw: None),
+    )
+    with mock.patch.object(rf.importlib, "import_module", side_effect=OSError("libtorch_cuda.so ABI mismatch")):
+        with pytest.raises(RuntimeError) as exc_tv:
+            rf.verify_flowhmr_torch_runtime(torch_mod=torch_215, python_exe=custom_py)
+        assert "torchvision" in str(exc_tv.value)
+        assert expected_cmd in str(exc_tv.value)
+
+    # CPU-only wheel fails closed and provides recovery command
+    torch_215_cpu = types.SimpleNamespace(
+        __version__="2.15.0+cpu",
+        version=types.SimpleNamespace(cuda=None),
+        cuda=cuda_off,
+        jit=types.SimpleNamespace(load=lambda *a, **kw: None),
+    )
+    with pytest.raises(RuntimeError) as exc_cpu:
+        rf.verify_flowhmr_torch_runtime(
+            torch_mod=torch_215_cpu,
+            torchvision_mod=types.SimpleNamespace(__version__="0.29.2+cpu"),
+            python_exe=custom_py,
+        )
+    cpu_msg = str(exc_cpu.value)
+    assert "CUDA is unavailable" in cpu_msg
+    assert "CPU-only PyTorch wheel" in cpu_msg
+    assert expected_cmd in cpu_msg
+
+    # CUDA-built wheel with unavailable GPU directs driver/device visibility checks first
+    torch_215_cu_no_dev = types.SimpleNamespace(
+        __version__="2.15.0+cu132",
+        version=types.SimpleNamespace(cuda="13.2"),
+        cuda=cuda_off,
+        jit=types.SimpleNamespace(load=lambda *a, **kw: None),
+    )
+    with pytest.raises(RuntimeError) as exc_cu_off:
+        rf.verify_flowhmr_torch_runtime(
+            torch_mod=torch_215_cu_no_dev,
+            torchvision_mod=tv_stub,
+            python_exe=custom_py,
+        )
+    cu_off_msg = str(exc_cu_off.value)
+    assert "already includes CUDA support" in cu_off_msg
+    assert "nvidia-smi" in cu_off_msg
+    assert expected_cmd in cu_off_msg
+
+    # Healthy CUDA runtime passes and returns full diagnostic metadata
+    info = rf.verify_flowhmr_torch_runtime(torch_mod=torch_215, torchvision_mod=tv_stub)
+    assert info == {
+        "torch_version": "2.15.0+cu132",
+        "torchvision_version": "0.29.2+cu132",
+        "cuda_version": "13.2",
+        "cuda_available": True,
+        "has_torch_jit_load": True,
+    }
+
+    # 2. main() fails closed BEFORE running nvidia-smi, git clone, pip install, or checkpoint downloads
+    fake_video = tmp_path / "thrust.mp4"
+    fake_video.write_bytes(b"fake-video")
+    with (
+        mock.patch.object(rf, "verify_flowhmr_torch_runtime", side_effect=RuntimeError("incompatible torch 2.16")),
+        mock.patch.object(rf, "run") as m_run,
+    ):
+        with pytest.raises(RuntimeError, match="incompatible torch 2.16"):
+            rf.main(["--video", str(fake_video), "--work-dir", str(tmp_path / "work")])
+        m_run.assert_not_called()
+
+    # 3. Installation docs agree with Option B constants while keeping Option A (gem_soma) independent
+    for doc_rel in ("README.md", "README_zh-CN.md", "docs/MODEL_DOWNLOADS.md"):
+        doc_text = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
+        assert f'"{rf.FLOWHMR_TORCH_SPEC}" "{rf.FLOWHMR_TORCHVISION_SPEC}"' in doc_text, (
+            f"{doc_rel} must specify {rf.FLOWHMR_TORCH_SPEC} and {rf.FLOWHMR_TORCHVISION_SPEC} for Option B"
+        )
+        assert '"torch>=2.10,<3.0" "torchvision>=0.25,<1.0"' in doc_text, (
+            f"{doc_rel} must keep Option A (gem_soma) independently installable"
+        )
+
+
+def test_option_b_intentional_exceptions_and_chumpy_stub(flowhmr_extract_module) -> None:
+    """Issue #79: verify the five documented Option B overrides align with pyproject.toml and the chumpy stub works."""
+    import tomllib
+
+    rf = flowhmr_extract_module
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    gpu_deps = set(pyproject["project"]["optional-dependencies"]["gpu"])
+    excluded = set(pyproject["tool"]["uv"]["exclude-dependencies"])
+
+    assert rf.FLOWHMR_ULTRALYTICS_SPEC in gpu_deps
+    assert rf.FLOWHMR_OPENCV_HEADLESS_SPEC in gpu_deps
+    assert "opencv-python" in excluded
+
+    guide_text = (REPO_ROOT / "docs" / "MODEL_DOWNLOADS.md").read_text(encoding="utf-8")
+    for expected_entry in (
+        "`wilor-mini` -> `torch`",
+        "`wilor-mini` -> `ultralytics`",
+        "`wilor-mini` -> `opencv-python`",
+        "`wilor-mini` -> `chumpy`",
+        "`ultralytics` -> `opencv-python`",
+    ):
+        assert expected_entry in guide_text, f"Missing documented Option B exception in docs/MODEL_DOWNLOADS.md: {expected_entry}"
+
+    # Verify the intentional WiLoR pure-Python chumpy unpickling stub in extract_wilor_hands.py works
+    stub_probe = (
+        "import ast, pickle, sys, types\n"
+        "from pathlib import Path\n"
+        "import numpy as np\n"
+        f"src = Path({str(REPO_ROOT / 'scripts' / 'local' / 'extract_wilor_hands.py')!r}).read_text(encoding='utf-8')\n"
+        "tree = ast.parse(src)\n"
+        "# Execute up through the chumpy stub block (stops before `import torch`)\n"
+        "body = []\n"
+        "for node in tree.body:\n"
+        "    if isinstance(node, ast.Import) and any(a.name == 'torch' for a in node.names):\n"
+        "        break\n"
+        "    body.append(node)\n"
+        "ns = {}\n"
+        "exec(compile(ast.Module(body=body, type_ignores=[]), '<chumpy_stub>', 'exec'), ns)\n"
+        "ch = sys.modules['chumpy.ch'].Ch()\n"
+        "ch.__setstate__({'x': np.array([1.0, 2.0, 3.0], dtype=np.float32)})\n"
+        "assert np.allclose(np.asarray(ch), [1.0, 2.0, 3.0])\n"
+        "sel = sys.modules['chumpy.reordering'].Select()\n"
+        "sel.__setstate__({'a': np.arange(6, dtype=np.float32), 'idxs': [5, 3, 1, 0], 'preferred_shape': (2, 2)})\n"
+        "assert np.allclose(sel.r, [[5.0, 3.0], [1.0, 0.0]])\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", stub_probe], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"chumpy stub probe failed:\n{proc.stderr}"
+
+
+def test_flowhmr_fallback_installer_constraints_and_fresh_subprocess_check(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #79: fallback install passes torch/vision constraints and verifies in a fresh subprocess."""
+    import importlib
+    from unittest import mock
+
+    rf = flowhmr_extract_module
+    site_dir = tmp_path / "disposable_site"
+    site_dir.mkdir()
+
+    torch_215_src = (
+        "__version__ = '2.15.0+cu132'\n"
+        "class _Ver:\n"
+        "    cuda = '13.2'\n"
+        "version = _Ver()\n"
+        "class _Cuda:\n"
+        "    @staticmethod\n"
+        "    def is_available():\n"
+        "        return True\n"
+        "cuda = _Cuda()\n"
+        "class _Jit:\n"
+        "    @staticmethod\n"
+        "    def load(*a, **kw):\n"
+        "        return None\n"
+        "jit = _Jit()\n"
+    )
+    torch_216_src = (
+        "__version__ = '2.16.0+cu132'\n"
+        "class _Ver:\n"
+        "    cuda = '13.2'\n"
+        "version = _Ver()\n"
+        "class _Cuda:\n"
+        "    @staticmethod\n"
+        "    def is_available():\n"
+        "        return True\n"
+        "cuda = _Cuda()\n"
+        "class _Jit:\n"
+        "    pass\n"
+        "jit = _Jit()\n"
+    )
+    (site_dir / "torch.py").write_text(torch_215_src, encoding="utf-8")
+    (site_dir / "torchvision.py").write_text("__version__ = '0.29.2+cu132'\n", encoding="utf-8")
+
+    child_env = os.environ.copy()
+    child_env["PYTHONPATH"] = f"{site_dir}{os.pathsep}{child_env['PYTHONPATH']}" if child_env.get("PYTHONPATH") else str(site_dir)
+
+    # Simulate first in-process preflight importing torch 2.15 before fallback install runs
+    sys.path.insert(0, str(site_dir))
+    saved_torch = sys.modules.pop("torch", None)
+    saved_tv = sys.modules.pop("torchvision", None)
+    try:
+        in_proc_torch = importlib.import_module("torch")
+        assert in_proc_torch.__version__ == "2.15.0+cu132"
+        rf.verify_flowhmr_torch_runtime()
+
+        # Case 1: Installer mutates on-disk torch to 2.16 (without jit.load); fresh subprocess MUST fail
+        # and MUST NOT write `.flowhmr_deps_ok` even though in-process sys.modules["torch"] is still 2.15.
+        work_fail = tmp_path / "work_fail"
+        work_fail.mkdir()
+        seen_constraints: list[str] = []
+
+        def _mutating_installer(cmd: list[str], *, cwd=None, env=None, check=True) -> None:
+            assert "-c" in cmd, f"Fallback install must pass -c constraints file: {cmd}"
+            c_path = Path(cmd[cmd.index("-c") + 1])
+            seen_constraints.append(c_path.read_text(encoding="utf-8"))
+            (site_dir / "torch.py").write_text(torch_216_src, encoding="utf-8")
+
+        with (
+            mock.patch.object(rf.importlib.util, "find_spec", side_effect=lambda name: None if name == "roma" else object()),
+            mock.patch.object(rf, "run", side_effect=_mutating_installer),
+        ):
+            with pytest.raises(RuntimeError, match=r"2\.16\.0\+cu132|torch\.jit\.load"):
+                rf.ensure_flowhmr_fallback_deps(work_fail, python_exe=sys.executable, env=child_env)
+
+        assert seen_constraints and rf.FLOWHMR_TORCH_SPEC in seen_constraints[0]
+        assert rf.FLOWHMR_TORCHVISION_SPEC in seen_constraints[0]
+        assert not (work_fail / ".flowhmr_deps_ok").exists()
+
+        # Case 2: On-disk torch remains healthy 2.15; fresh subprocess passes and writes `.flowhmr_deps_ok`
+        (site_dir / "torch.py").write_text(torch_215_src, encoding="utf-8")
+        work_ok = tmp_path / "work_ok"
+        work_ok.mkdir()
+        with (
+            mock.patch.object(rf.importlib.util, "find_spec", side_effect=lambda name: None if name == "roma" else object()),
+            mock.patch.object(rf, "run", return_value=None),
+        ):
+            assert rf.ensure_flowhmr_fallback_deps(work_ok, python_exe=sys.executable, env=child_env) is True
+        assert (work_ok / ".flowhmr_deps_ok").is_file()
+    finally:
+        if str(site_dir) in sys.path:
+            sys.path.remove(str(site_dir))
+        sys.modules.pop("torch", None)
+        sys.modules.pop("torchvision", None)
+        if saved_torch is not None:
+            sys.modules["torch"] = saved_torch
+        if saved_tv is not None:
+            sys.modules["torchvision"] = saved_tv
+
+
+@pytest.mark.skipif(
+    os.environ.get("BYOMOCAP_RUN_GPU_TESTS", "").strip().lower() not in {"1", "true", "yes"},
+    reason="Set BYOMOCAP_RUN_GPU_TESTS=1 on a CUDA runtime to run FlowHMR/SAM GPU smoke tests.",
+)
+def test_flowhmr_gpu_runtime_and_synthetic_jit_smoke(tmp_path: Path, flowhmr_extract_module) -> None:
+    """Issue #79 GPU smoke test: verifies CUDA torch/torchvision ABI, synthetic TorchScript roundtrip, and Option B packages."""
+    import importlib.metadata as md
+
+    import cv2
+    import torch
+    import torchvision.ops
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
+
+    rf = flowhmr_extract_module
+    info = rf.verify_flowhmr_torch_runtime()
+    assert info["has_torch_jit_load"] is True
+    assert info["cuda_available"] is True
+    assert hasattr(cv2, "solvePnPRansac")
+
+    # Exercise torchvision CUDA C++ ABI
+    boxes = torch.tensor([[0.0, 0.0, 10.0, 10.0], [1.0, 1.0, 11.0, 11.0]], device="cuda")
+    scores = torch.tensor([0.9, 0.8], device="cuda")
+    keep = torchvision.ops.nms(boxes, scores, 0.5)
+    assert keep.numel() >= 1
+
+    # Exercise synthetic TorchScript serialization/deserialization on CUDA
+    class _TinyMhrProbe(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return x * 2.0 + 1.0
+
+    probe_pt = tmp_path / "tiny_probe.pt"
+    torch.jit.save(torch.jit.script(_TinyMhrProbe()), str(probe_pt))
+    loaded_probe = torch.jit.load(str(probe_pt), map_location="cuda")
+    probe_out = loaded_probe(torch.tensor([3.0], device="cuda"))
+    assert float(probe_out.item()) == pytest.approx(7.0)
+
+    # Verify the five documented Option B package/override invariants directly in the live GPU venv
+    for req_spec in (
+        rf.FLOWHMR_TORCH_SPEC,
+        rf.FLOWHMR_TORCHVISION_SPEC,
+        rf.FLOWHMR_ULTRALYTICS_SPEC,
+        rf.FLOWHMR_OPENCV_HEADLESS_SPEC,
+        "wilor-mini",
+    ):
+        req = Requirement(req_spec)
+        installed_ver = md.version(req.name)
+        assert req.specifier.contains(Version(installed_ver), prereleases=True), (
+            f"Installed {req.name}=={installed_ver} does not satisfy {req_spec}"
+        )
+    for excluded_pkg in ("opencv-python", "chumpy"):
+        with pytest.raises(md.PackageNotFoundError):
+            md.version(excluded_pkg)
+
+    wilor_reqs = {
+        Requirement(r).name.lower(): Requirement(r)
+        for r in (md.distribution("wilor-mini").requires or ())
+        if Requirement(r).marker is None or Requirement(r).marker.evaluate({"extra": ""})
+    }
+    assert wilor_reqs["torch"].specifier == SpecifierSet(">=2.0,<=2.5")
+    assert wilor_reqs["ultralytics"].specifier == SpecifierSet("==8.1.34")
+    assert wilor_reqs["opencv-python"].specifier == SpecifierSet("")
+    assert (wilor_reqs["chumpy"].url or "").rstrip("/").removesuffix(".git") == "git+https://github.com/mattloper/chumpy"
+
+    ultra_reqs = {
+        Requirement(r).name.lower(): Requirement(r)
+        for r in (md.distribution("ultralytics").requires or ())
+        if Requirement(r).marker is None or Requirement(r).marker.evaluate({"extra": ""})
+    }
+    assert ultra_reqs["opencv-python"].specifier == SpecifierSet(">=4.7.0,!=4.13.0.90")
+
+
+@pytest.mark.skipif(
+    os.environ.get("BYOMOCAP_RUN_GPU_TESTS", "").strip().lower() not in {"1", "true", "yes"},
+    reason="Set BYOMOCAP_RUN_GPU_TESTS=1 on a CUDA runtime to run real SAM MHR deserialization smoke test.",
+)
+def test_flowhmr_real_sam_mhr_deserialization_smoke(flowhmr_extract_module) -> None:
+    """Issue #79 real-asset GPU smoke test: loads staged SAM 3D Body `mhr_model.pt` onto CUDA via `torch.jit.load`."""
+    import torch
+
+    sam_mhr_env = os.environ.get("BYOMOCAP_SAM_MHR_PT", "").strip()
+    if not sam_mhr_env:
+        drive_root = os.environ.get("BYOMOCAP_DRIVE_ROOT", "").strip()
+        if drive_root:
+            cand = Path(drive_root) / "01_models/flowhmr/ckpts/sam-3d-body-dinov3/assets/mhr_model.pt"
+            if cand.is_file():
+                sam_mhr_env = str(cand)
+    if not sam_mhr_env:
+        pytest.skip("Set BYOMOCAP_SAM_MHR_PT or BYOMOCAP_DRIVE_ROOT with staged SAM mhr_model.pt to run real MHR load.")
+
+    sam_mhr_path = Path(sam_mhr_env)
+    assert sam_mhr_path.is_file(), f"Missing staged SAM mhr_model.pt: {sam_mhr_path}"
+    flowhmr_extract_module.verify_flowhmr_torch_runtime()
+    mhr_mod = torch.jit.load(str(sam_mhr_path), map_location="cuda")
+    assert isinstance(mhr_mod, torch.jit.ScriptModule)
+
