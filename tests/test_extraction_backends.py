@@ -2069,3 +2069,504 @@ def test_flowhmr_real_sam_mhr_deserialization_smoke(flowhmr_extract_module) -> N
     mhr_mod = torch.jit.load(str(sam_mhr_path), map_location="cuda")
     assert isinstance(mhr_mod, torch.jit.ScriptModule)
 
+
+def _write_synthetic_dinov3_zip(
+    zip_path: Path,
+    *,
+    root_name: str = "facebookresearch-dinov3-abc1234",
+    include_hubconf: bool = True,
+    include_dinov3_pkg: bool = True,
+    include_hub_backbones: bool = True,
+    extra_entries: dict[str, str] | None = None,
+) -> Path:
+    import zipfile
+
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if include_hubconf:
+            zf.writestr(
+                f"{root_name}/hubconf.py",
+                (
+                    "from dinov3.hub.backbones import dinov3_vitl16\n"
+                    "__all__ = ['dinov3_vitl16']\n"
+                ),
+            )
+        if include_dinov3_pkg:
+            zf.writestr(f"{root_name}/dinov3/__init__.py", "__all__ = ['hub']\n")
+            zf.writestr(f"{root_name}/dinov3/hub/__init__.py", "__all__ = ['backbones']\n")
+            if include_hub_backbones:
+                zf.writestr(
+                    f"{root_name}/dinov3/hub/backbones.py",
+                    (
+                        "def dinov3_vitl16(*args, **kwargs):\n"
+                        "    return {'entrypoint': 'dinov3_vitl16', 'args': args, 'kwargs': kwargs}\n"
+                    ),
+                )
+        for rel_name, content in (extra_entries or {}).items():
+            zf.writestr(rel_name, content)
+    return zip_path
+
+
+def test_resolve_torch_hub_dir_precedence(tmp_path: Path, flowhmr_extract_module) -> None:
+    rf = flowhmr_extract_module
+    torch_home = tmp_path / "custom_torch"
+    xdg_home = tmp_path / "custom_xdg"
+    assert rf.resolve_torch_hub_dir({"TORCH_HOME": str(torch_home), "XDG_CACHE_HOME": str(xdg_home)}) == (
+        torch_home / "hub"
+    )
+    assert rf.resolve_torch_hub_dir({"TORCH_HOME": "", "XDG_CACHE_HOME": str(xdg_home)}) == (
+        xdg_home / "torch" / "hub"
+    )
+    assert rf.resolve_torch_hub_dir({}) == (Path.home() / ".cache" / "torch" / "hub")
+
+
+def test_dinov3_cache_cold_stage_and_warm_reuse_preserves_drive_and_siblings(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #81: cold start extracts verified DINOv3 tree; warm start reuses it with zero Drive writes."""
+    import hashlib
+    from unittest import mock
+
+    rf = flowhmr_extract_module
+    drive_root = tmp_path / "drive"
+    archive_path = _write_synthetic_dinov3_zip(
+        drive_root / rf.DINOV3_ARCHIVE_REL_PATH,
+        root_name="facebookresearch-dinov3-deadbeef",
+    )
+    archive_bytes = archive_path.read_bytes()
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    os.chmod(archive_path, 0o444)
+
+    torch_home = tmp_path / "torch_home"
+    sibling_file = torch_home / "hub" / "unrelated_repo_main" / "sentinel.txt"
+    sibling_file.parent.mkdir(parents=True)
+    sibling_file.write_text("keep-me", encoding="utf-8")
+
+    try:
+        cold = rf.stage_dinov3_torch_hub_cache(
+            drive_root=drive_root,
+            env={"TORCH_HOME": str(torch_home)},
+        )
+        assert cold["status"] == "staged_from_archive"
+        assert cold["extracted_root_name"] == "facebookresearch-dinov3-deadbeef"
+        assert cold["archive_sha256"] == archive_sha
+        expected_dir = (torch_home / "hub" / rf.DINOV3_HUB_DIRNAME).resolve()
+        assert cold["repo_dir"] == expected_dir
+        assert (expected_dir / "hubconf.py").is_file()
+        assert (expected_dir / "dinov3" / "hub" / "backbones.py").is_file()
+        assert archive_path.read_bytes() == archive_bytes
+        assert sibling_file.read_text(encoding="utf-8") == "keep-me"
+
+        # Warm reuse must NOT touch Drive or re-validate/re-extract the archive.
+        with mock.patch.object(rf, "validate_dinov3_archive", side_effect=AssertionError("should not re-read zip")):
+            warm = rf.stage_dinov3_torch_hub_cache(
+                drive_root=drive_root,
+                env={"TORCH_HOME": str(torch_home)},
+            )
+        assert warm["status"] == "warm_hit"
+        assert warm["repo_dir"] == expected_dir
+        assert archive_path.read_bytes() == archive_bytes
+        assert sibling_file.read_text(encoding="utf-8") == "keep-me"
+    finally:
+        os.chmod(archive_path, 0o644)
+
+
+def test_dinov3_cache_corrupt_incomplete_missing_and_zipslip_rejection(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #81: missing/corrupt/incomplete/unsafe inputs never false-hit and preserve unrelated Hub entries."""
+    import zipfile
+
+    rf = flowhmr_extract_module
+    torch_home = tmp_path / "torch_home"
+    hub_dir = torch_home / "hub"
+    sibling = hub_dir / "other_hub_repo" / "keep.txt"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("intact", encoding="utf-8")
+
+    # 1. Missing archive
+    empty_drive = tmp_path / "empty_drive"
+    res_missing = rf.stage_dinov3_torch_hub_cache(drive_root=empty_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_missing["status"] == "cache_absent"
+    assert res_missing["repo_dir"] is None
+    assert "cache_models_to_drive.py" in str(res_missing["error"])
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+    # 2. Corrupt non-ZIP archive
+    corrupt_drive = tmp_path / "corrupt_drive"
+    corrupt_zip = corrupt_drive / rf.DINOV3_ARCHIVE_REL_PATH
+    corrupt_zip.parent.mkdir(parents=True)
+    corrupt_zip.write_bytes(b"<html>not a zip archive</html>")
+    res_corrupt = rf.stage_dinov3_torch_hub_cache(drive_root=corrupt_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_corrupt["status"] == "archive_invalid"
+    assert res_corrupt["repo_dir"] is None
+    assert not (hub_dir / rf.DINOV3_HUB_DIRNAME).exists()
+
+    # 3. Incomplete ZIP (missing hubconf.py)
+    no_hubconf_drive = tmp_path / "no_hubconf_drive"
+    _write_synthetic_dinov3_zip(
+        no_hubconf_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        include_hubconf=False,
+        include_dinov3_pkg=True,
+    )
+    res_no_hub = rf.stage_dinov3_torch_hub_cache(drive_root=no_hubconf_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_no_hub["status"] == "archive_invalid"
+    assert res_no_hub["repo_dir"] is None
+    assert "hubconf.py" in str(res_no_hub["error"])
+
+    # 4. Zipslip traversal and symlink rejection
+    slip_drive = tmp_path / "slip_drive"
+    _write_synthetic_dinov3_zip(
+        slip_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        extra_entries={"../escaped.py": "pwned = True\n"},
+    )
+    res_slip = rf.stage_dinov3_torch_hub_cache(drive_root=slip_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_slip["status"] == "archive_invalid"
+    assert res_slip["repo_dir"] is None
+    assert not (torch_home / "escaped.py").exists()
+
+    symlink_drive = tmp_path / "symlink_drive"
+    symlink_zip = symlink_drive / rf.DINOV3_ARCHIVE_REL_PATH
+    symlink_zip.parent.mkdir(parents=True)
+    with zipfile.ZipFile(symlink_zip, "w") as zf:
+        zf.writestr("facebookresearch-dinov3-abc/hubconf.py", "pass\n")
+        zf.writestr("facebookresearch-dinov3-abc/dinov3/__init__.py", "")
+        zinfo = zipfile.ZipInfo("facebookresearch-dinov3-abc/link")
+        zinfo.external_attr = (0o120777 << 16)
+        zf.writestr(zinfo, "/etc/passwd")
+    res_sym = rf.stage_dinov3_torch_hub_cache(drive_root=symlink_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_sym["status"] == "archive_invalid"
+    assert res_sym["repo_dir"] is None
+
+    # 5. Incomplete pre-existing target dir + missing archive -> corrupt target removed, sibling untouched
+    bad_target = hub_dir / rf.DINOV3_HUB_DIRNAME
+    bad_target.mkdir(parents=True)
+    (bad_target / "partial.tmp").write_text("broken", encoding="utf-8")
+    res_clean = rf.stage_dinov3_torch_hub_cache(drive_root=empty_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_clean["status"] == "cache_absent"
+    assert res_clean["repo_dir"] is None
+    assert not bad_target.exists()
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+    # 6. Incomplete pre-existing target dir + valid archive -> repaired atomically, sibling untouched
+    bad_target.mkdir(parents=True)
+    (bad_target / "stale.tmp").write_text("broken", encoding="utf-8")
+    good_drive = tmp_path / "good_drive"
+    _write_synthetic_dinov3_zip(good_drive / rf.DINOV3_ARCHIVE_REL_PATH)
+    res_repair = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_repair["status"] == "staged_from_archive"
+    assert res_repair["repo_dir"] == bad_target.resolve()
+    assert (bad_target / "hubconf.py").is_file()
+    assert not (bad_target / "stale.tmp").exists()
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+    # 7. P2-1: Incomplete warm directory missing a module imported by hubconf.py must NOT false-hit;
+    #    valid Drive archive must repair it so the entry point is importable again.
+    backbones_py = bad_target / "dinov3" / "hub" / "backbones.py"
+    assert backbones_py.is_file()
+    backbones_py.unlink()
+    res_warm_repair = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_warm_repair["status"] == "staged_from_archive"
+    assert res_warm_repair["repo_dir"] == bad_target.resolve()
+    assert backbones_py.is_file()
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+    # 8. P2-1: Incomplete ZIP missing a module imported by hubconf.py (while still containing dinov3/__init__.py)
+    #    must fail validation for both consumer staging and Drive prefetch.
+    missing_mod_drive = tmp_path / "missing_mod_drive"
+    missing_mod_zip = _write_synthetic_dinov3_zip(
+        missing_mod_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        include_hub_backbones=False,
+    )
+    with pytest.raises(ValueError, match=r"dinov3\.hub\.backbones"):
+        rf.validate_dinov3_archive(missing_mod_zip)
+    shutil.rmtree(bad_target)
+    res_missing_mod = rf.stage_dinov3_torch_hub_cache(
+        drive_root=missing_mod_drive,
+        env={"TORCH_HOME": str(torch_home)},
+    )
+    assert res_missing_mod["status"] == "archive_invalid"
+    assert res_missing_mod["repo_dir"] is None
+    assert "dinov3.hub.backbones" in str(res_missing_mod["error"])
+    assert not bad_target.exists()
+
+    # 8b. P2-1-R: Truncated/empty hubconf.py (0 bytes) and non-dinov3 stub hubconf.py must NOT pass
+    #     vacuously — warm cache must rebuild from valid Drive ZIP, and damaged CRC-valid ZIP must fail.
+    res_restage = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_restage["status"] == "staged_from_archive"
+    (bad_target / "hubconf.py").write_text("", encoding="utf-8")
+    res_empty_warm = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_empty_warm["status"] == "staged_from_archive"
+    assert res_empty_warm["repo_dir"] == bad_target.resolve()
+    assert (bad_target / "hubconf.py").read_text(encoding="utf-8").strip() != ""
+
+    (bad_target / "hubconf.py").write_text("dependencies = ['torch']\n", encoding="utf-8")
+    res_stub_warm = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_stub_warm["status"] == "staged_from_archive"
+    assert res_stub_warm["repo_dir"] == bad_target.resolve()
+
+    shutil.rmtree(bad_target)
+    empty_hubconf_drive = tmp_path / "empty_hubconf_drive"
+    empty_hubconf_zip = _write_synthetic_dinov3_zip(
+        empty_hubconf_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        include_hubconf=False,
+        extra_entries={"facebookresearch-dinov3-abc1234/hubconf.py": ""},
+    )
+    with zipfile.ZipFile(empty_hubconf_zip, "r") as zf:
+        assert zf.testzip() is None
+    res_empty_zip = rf.stage_dinov3_torch_hub_cache(
+        drive_root=empty_hubconf_drive,
+        env={"TORCH_HOME": str(torch_home)},
+    )
+    assert res_empty_zip["status"] == "archive_invalid"
+    assert res_empty_zip["repo_dir"] is None
+    assert "hubconf.py" in str(res_empty_zip["error"])
+    assert not bad_target.exists()
+
+    # 9. P2-2: Corrupt DEFLATE stream inside a readable ZIP raises zlib.error in testzip();
+    #    staging must catch it, return archive_invalid with remediation, and preserve online fallback.
+    import zlib
+
+    deflate_drive = tmp_path / "deflate_drive"
+    deflate_zip = _write_synthetic_dinov3_zip(
+        deflate_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        extra_entries={
+            "facebookresearch-dinov3-abc1234/dinov3/hub/padding.py": (
+                "DATA = " + repr("dinov3_deflate_block_payload_" * 64) + "\n"
+            ),
+        },
+    )
+    with zipfile.ZipFile(deflate_zip, "r") as zf:
+        target_info = zf.getinfo("facebookresearch-dinov3-abc1234/dinov3/hub/padding.py")
+        data_offset = target_info.header_offset + 30 + len(target_info.filename.encode("utf-8")) + len(target_info.extra)
+    raw = bytearray(deflate_zip.read_bytes())
+    corrupted = False
+    for delta in range(target_info.compress_size):
+        cand = bytearray(raw)
+        cand[data_offset + delta] ^= 0xFF
+        deflate_zip.write_bytes(bytes(cand))
+        try:
+            with zipfile.ZipFile(deflate_zip, "r") as zf:
+                zf.testzip()
+        except zlib.error:
+            corrupted = True
+            break
+    assert corrupted, "Failed to construct a synthetic ZIP triggering zlib.error in testzip()"
+
+    res_deflate = rf.stage_dinov3_torch_hub_cache(
+        drive_root=deflate_drive,
+        env={"TORCH_HOME": str(torch_home)},
+    )
+    assert res_deflate["status"] == "archive_invalid"
+    assert res_deflate["repo_dir"] is None
+    assert "cache_models_to_drive.py" in str(res_deflate["error"])
+    assert not bad_target.exists()
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+
+def test_dinov3_local_hub_sitecustomize_zero_network_and_scoping(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #81: generated sitecustomize redirects only verified DINOv3 default/main loads to source='local'."""
+    rf = flowhmr_extract_module
+
+    drive_root = tmp_path / "drive"
+    _write_synthetic_dinov3_zip(drive_root / rf.DINOV3_ARCHIVE_REL_PATH)
+    torch_home = tmp_path / "torch_home"
+    staged = rf.stage_dinov3_torch_hub_cache(drive_root=drive_root, env={"TORCH_HOME": str(torch_home)})
+    verified_dir = staged["repo_dir"]
+    assert isinstance(verified_dir, Path)
+
+    # Simulate an incomplete warm cache (missing module imported by hubconf.py) and verify repair loads cleanly.
+    (verified_dir / "dinov3" / "hub" / "backbones.py").unlink()
+    repaired = rf.stage_dinov3_torch_hub_cache(drive_root=drive_root, env={"TORCH_HOME": str(torch_home)})
+    assert repaired["status"] == "staged_from_archive"
+    assert repaired["repo_dir"] == verified_dir
+
+    # Stub torch.hub that blocks any non-local call (simulating GitHub disabled) and counts calls.
+    stub_pkg_dir = tmp_path / "stub_pkgs"
+    (stub_pkg_dir / "torch").mkdir(parents=True)
+    (stub_pkg_dir / "torch" / "__init__.py").write_text("from . import hub\n", encoding="utf-8")
+    (stub_pkg_dir / "torch" / "hub.py").write_text(
+        (
+            "import importlib.util, os, sys\n"
+            "GITHUB_CALLS = []\n"
+            "LOCAL_CALLS = []\n"
+            "def load(repo_or_dir, model, *args, source='github', force_reload=False, **kwargs):\n"
+            "    if str(source).lower() != 'local':\n"
+            "        GITHUB_CALLS.append((repo_or_dir, model, source, force_reload))\n"
+            "        raise RuntimeError(f'GITHUB_NETWORK_BLOCKED:{repo_or_dir}:{source}:{force_reload}')\n"
+            "    LOCAL_CALLS.append((repo_or_dir, model, source))\n"
+            "    sys.path.insert(0, repo_or_dir)\n"
+            "    try:\n"
+            "        spec = importlib.util.spec_from_file_location('_dinov3_hubconf', os.path.join(repo_or_dir, 'hubconf.py'))\n"
+            "        mod = importlib.util.module_from_spec(spec)\n"
+            "        spec.loader.exec_module(mod)\n"
+            "        return getattr(mod, model)(*args, **kwargs)\n"
+            "    finally:\n"
+            "        if sys.path and sys.path[0] == repo_or_dir:\n"
+            "            sys.path.pop(0)\n"
+        ),
+        encoding="utf-8",
+    )
+
+    # Downstream sitecustomize.py that must remain chained.
+    downstream_dir = tmp_path / "downstream_site"
+    downstream_dir.mkdir(parents=True)
+    (downstream_dir / "sitecustomize.py").write_text(
+        "import os\nos.environ['BYOMOCAP_CHAINED_SITECUSTOMIZE'] = 'ok'\n",
+        encoding="utf-8",
+    )
+
+    bootstrap_dir = tmp_path / "bootstrap"
+    rf.write_dinov3_sitecustomize(bootstrap_dir, verified_dir)
+
+    sub_env = os.environ.copy()
+    sub_env[rf.DINOV3_LOCAL_DIR_ENV] = str(verified_dir)
+    sub_env["PYTHONPATH"] = os.pathsep.join([str(bootstrap_dir), str(stub_pkg_dir), str(downstream_dir)])
+
+    probe_code = """
+import json, os, torch.hub
+
+assert os.environ.get('BYOMOCAP_CHAINED_SITECUSTOMIZE') == 'ok'
+
+r1 = torch.hub.load('facebookresearch/dinov3', 'dinov3_vitl16', source='github', pretrained=False)
+r2 = torch.hub.load('facebookresearch/dinov3:main', 'dinov3_vitl16', pretrained=False)
+r3 = torch.hub.load(repo_or_dir='facebookresearch/dinov3', model='dinov3_vitl16', source='github', pretrained=False)
+assert len(torch.hub.GITHUB_CALLS) == 0, f'Unexpected GitHub calls: {torch.hub.GITHUB_CALLS}'
+assert len(torch.hub.LOCAL_CALLS) == 3
+
+blocked = []
+for label, fn in [
+    ('other_ref', lambda: torch.hub.load('facebookresearch/dinov3:v2', 'dinov3_vitl16', source='github')),
+    ('force_reload', lambda: torch.hub.load('facebookresearch/dinov3', 'dinov3_vitl16', source='github', force_reload=True)),
+    ('other_repo', lambda: torch.hub.load('pytorch/vision', 'resnet18', source='github')),
+]:
+    try:
+        fn()
+    except RuntimeError as exc:
+        assert 'GITHUB_NETWORK_BLOCKED' in str(exc)
+        blocked.append(label)
+    else:
+        raise AssertionError(f'{label} should not have been hijacked')
+
+print(json.dumps({
+    'r1': r1['entrypoint'],
+    'r2': r2['entrypoint'],
+    'r3': r3['entrypoint'],
+    'local_calls': len(torch.hub.LOCAL_CALLS),
+    'blocked': blocked,
+}))
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    payload = json.loads(proc.stdout.strip())
+    assert payload == {
+        "r1": "dinov3_vitl16",
+        "r2": "dinov3_vitl16",
+        "r3": "dinov3_vitl16",
+        "local_calls": 3,
+        "blocked": ["other_ref", "force_reload", "other_repo"],
+    }
+
+
+def test_export_flowhmr_variants_wires_dinov3_local_bootstrap_env(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #81: export_flowhmr_variants injects private sitecustomize PYTHONPATH only when dinov3_local_dir is set."""
+    import hashlib
+    from unittest import mock
+
+    rf = flowhmr_extract_module
+    drive_root = tmp_path / "drive"
+    _write_synthetic_dinov3_zip(drive_root / rf.DINOV3_ARCHIVE_REL_PATH)
+    staged = rf.stage_dinov3_torch_hub_cache(
+        drive_root=drive_root,
+        env={"TORCH_HOME": str(tmp_path / "torch_home")},
+    )
+    verified_dir = staged["repo_dir"]
+    assert isinstance(verified_dir, Path)
+
+    repo = tmp_path / "FlowHMR"
+    repo.mkdir(parents=True)
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"synthetic-video-payload")
+    smplh_npz = tmp_path / "smplh.npz"
+    np.savez(
+        smplh_npz,
+        v_template=np.zeros((10, 3), dtype=np.float32),
+        shapedirs=np.zeros((10, 3, 10), dtype=np.float32),
+        J_regressor=np.zeros((52, 10), dtype=np.float32),
+        kintree_table=np.vstack([np.arange(-1, 51, dtype=np.int64), np.arange(52, dtype=np.int64)]),
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir(parents=True)
+
+    captured_envs: list[dict[str, str]] = []
+    captured_hook_present: list[bool] = []
+
+    def _fake_run(cmd: list[str], *, cwd: Path | None = None, env: dict | None = None, check: bool = True) -> None:
+        assert env is not None
+        captured_envs.append(dict(env))
+        pp_entries = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+        captured_hook_present.append(bool(pp_entries and (Path(pp_entries[0]) / "sitecustomize.py").is_file()))
+        video_p = Path(cmd[2]).resolve()
+        sha = hashlib.sha256(video_p.read_bytes()).hexdigest()
+        out_folder = repo / "output" / f"{video_p.stem}-{sha[:12]}"
+        out_folder.mkdir(parents=True, exist_ok=True)
+        (out_folder / ".source.sha256").write_text(sha, encoding="utf-8")
+        np.savez(
+            out_folder / "flowhmr_base.npz",
+            poses=np.zeros((4, 52, 3), dtype=np.float32),
+            trans=np.zeros((4, 3), dtype=np.float32),
+            betas=np.zeros((10,), dtype=np.float32),
+            mocap_framerate=np.asarray(30.0, dtype=np.float32),
+        )
+
+    base_env = {"PYTHONPATH": "/existing/path"}
+    with mock.patch.object(rf, "run", side_effect=_fake_run):
+        rf.export_flowhmr_variants(
+            repo=repo,
+            video=video,
+            tag="with_cache",
+            selected_variants=("base",),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir,
+            out_tar=tmp_path / "with_cache.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env=base_env,
+            dinov3_local_dir=verified_dir,
+        )
+        rf.export_flowhmr_variants(
+            repo=repo,
+            video=video,
+            tag="no_cache",
+            selected_variants=("base",),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir,
+            out_tar=tmp_path / "no_cache.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env=base_env,
+            dinov3_local_dir=None,
+        )
+
+    assert captured_hook_present == [True, False]
+    assert captured_envs[0][rf.DINOV3_LOCAL_DIR_ENV] == str(verified_dir)
+    assert captured_envs[0]["PYTHONPATH"].endswith(f"{os.pathsep}/existing/path")
+    assert rf.DINOV3_LOCAL_DIR_ENV not in captured_envs[1]
+    assert captured_envs[1]["PYTHONPATH"] == "/existing/path"
+    assert base_env == {"PYTHONPATH": "/existing/path"}
+
+
