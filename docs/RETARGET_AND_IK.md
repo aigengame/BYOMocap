@@ -13,6 +13,18 @@ In monocular 3D human recovery, even a small `2–3 cm` relative Z-depth error b
 
 ---
 
+### Diagnosing a hand orientation failure
+
+1. Separate repeatability, agreement with a saved clip and physical correctness. Keep the video, extraction settings, rig, recipe, plugin, timing and gate fixed. Save the camera, hand observations and scorecard for each run. A historical clip without extrinsics cannot calibrate a camera.
+2. On diagnostic copies, swap the hand group in both directions. Restart from the originals for each single-channel swap. Use confidence and the other axes as controls. A change in verdict identifies the sensitive input. Trace where the first incorrect decision occurs.
+3. Record the timestamp, units, frame owner and expected direction at every boundary. For example, use mirrored hands with known camera directions, a non-identity camera and a separate world yaw. Verify that an intentionally wrong transform fails. Follow confidence gaps through interpolation, smoothing, fusion, CanonicalMotion reload and the actual retiming grid. Compare the Blender palm preference, grip point in metres and solved wrist in degrees.
+4. Test a fitted rotation on held-out poses. Even a good fit can describe two different camera estimates. Require independent evidence before changing a shared transform. If the vectors check out, compare solver candidates and their costs **before** the first visible failure.
+5. Change the earliest demonstrated error. Keep a small regression at that boundary and a separate video-to-export check. Verify both hands, a previously passing clip and a strict failure that writes no GLB.
+
+In [#80](https://github.com/aigengame/BYOMocap/issues/80), the first error occurred during the unseeded grip search in [`solve_arm_on_weapon_closed_loop`](../scripts/local/ik_core.py). The lowest coarse cost need not identify the lowest refined cost. The solver now searches every fine window on the circular palm grid before it records the first palm and elbow pole. Once a previous palm exists, tracking retains its single refinement window.
+
+For a reproducible check, run `BYOMOCAP_RUN_BLENDER_TESTS=1 pytest tests/test_blender_integration.py -k unseeded_weapon_ik`. For the real clip, use [README Step 7](../README.md#step-7--headless-blender-retargeting-with-coupled-weapon-hand-ik-qa--decoupled-gltf-20-export) with separate outputs for fresh `base`, fresh `both` (base FK) and the bundled thrust. Keep the [32° gate](../configs/examples/action_presets/combat_quality_gates.example.json) enabled.
+
 ## 2. Adapting to Your Own Character Rig (`RigProfile` JSON)
 
 Generic unarmed skeleton templates live in `configs/rig_profiles/*.json` (strictly `weapon_spec.enabled: false`). For a concrete weapon-equipped character (such as the `my_hero_rig` snippet below or a `BYORig` auto-emitted `rig_profile.json`), save the per-asset profile in your own character/game directory (bundled weapon reference/smoke-test instances live in `configs/examples/rig_profiles/*.example.json`):
