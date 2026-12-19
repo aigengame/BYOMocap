@@ -3693,6 +3693,41 @@ def register(registry: strat.StrategyRegistry) -> None:
     assert "test:bad_sep" in (bad_hook_proc.stdout + bad_hook_proc.stderr)
 
 
+def test_unseeded_weapon_ik_refines_competing_palm_minima(tmp_path: Path) -> None:
+    """A coarse runner-up has the lower fine-grid cost on this mirrored, single-pose solve."""
+    blender = _resolve_blender()
+    rig = tmp_path / "palm.blend"
+    profile = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
+    _run_blender(blender, [
+        "--python", str(SCRIPTS_LOCAL / "generate_test_rig.py"), "--",
+        "--rig-profile", str(profile), "--out", str(rig),
+    ])
+    probe = tmp_path / "palm.py"
+    probe.write_text(f"""
+import sys
+from mathutils import Vector
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as ik
+
+profile = ik.load_rig_profile({str(profile)!r})
+arm = ik.resolve_armature(profile)
+for side, sign in [("L", 1), ("R", -1)]:
+    grip = ik.measure_curled_grip_data(arm, side, grip_radius_m=profile.weapon_spec.grip_radius_m)
+    shoulder = arm.matrix_world @ arm.pose.bones["DEF-upper_arm." + side].head
+    palm, pole, bend, _ = ik.solve_arm_on_weapon_closed_loop(
+        arm, side, shoulder + Vector((sign * 0.271, 0.096, -0.216)),
+        Vector((0, -1, -0.026)), grip, Vector((-sign * 0.153, 0.973, 0.173)),
+        pref_palm_w=Vector((-sign * 0.52, -0.366, -0.784)), max_swivel_deg=56,
+        palm_weight=70, tw_free_deg=155, iters=1,
+    )
+    # Enumerating every fine window gives a minimum cost of 21.53 on both
+    # sides. Check that branch (elevated elbow, inward palm) without pinning floats.
+    # Both branches have <1 degree of bend, so a wrist limit cannot tell them apart.
+    assert pole.z > 0 and sign * palm.x < 0 and bend < 1, (side, palm, pole, bend)
+""", encoding="utf-8")
+    _run_blender(blender, [str(rig), "--python", str(probe)])
+
+
 def test_documented_strict_flowhmr_thrust_export_and_foot_contact_continuity(tmp_path: Path) -> None:
     """P1-1 & P1-4: Verify documented README Step 7 strict FlowHMR Thrust GLB export AND asymmetric foot contact C1 continuity."""
     blender_bin = _resolve_blender()
