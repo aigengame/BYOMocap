@@ -14,6 +14,7 @@ Model resolution order:
 from __future__ import annotations
 
 import argparse
+import ast
 import glob
 import hashlib
 import importlib
@@ -28,6 +29,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
+import zlib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
@@ -399,6 +401,26 @@ def resolve_torch_hub_dir(env: Mapping[str, str] | None = None) -> Path:
     return Path.home() / ".cache" / "torch" / "hub"
 
 
+def _required_dinov3_modules_from_hubconf(hubconf_source: str, source_label: str) -> tuple[tuple[str, ...], ...]:
+    """Return top-level `dinov3.*` module paths imported by `hubconf.py`."""
+    try:
+        tree = ast.parse(hubconf_source, filename=source_label)
+    except SyntaxError as exc:
+        raise ValueError(f"Unparseable hubconf.py ({source_label}): {exc}") from exc
+    modules: list[tuple[str, ...]] = []
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            parts = tuple(node.module.split("."))
+            if parts[0] == "dinov3":
+                modules.append(parts)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = tuple(alias.name.split("."))
+                if parts[0] == "dinov3":
+                    modules.append(parts)
+    return tuple(dict.fromkeys(modules))
+
+
 def verify_dinov3_source_tree(repo_dir: Path) -> Path:
     """Verify an extracted DINOv3 Torch Hub repository tree is structurally loadable."""
     if not repo_dir.is_dir():
@@ -409,6 +431,18 @@ def verify_dinov3_source_tree(repo_dir: Path) -> Path:
     pkg_dir = repo_dir / "dinov3"
     if not pkg_dir.is_dir() or not any(pkg_dir.rglob("*.py")):
         raise ValueError(f"Incomplete DINOv3 Hub directory {repo_dir}: missing dinov3 Python package")
+    try:
+        hubconf_source = hubconf.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Unreadable hubconf.py in {repo_dir}: {exc}") from exc
+    for mod_parts in _required_dinov3_modules_from_hubconf(hubconf_source, str(hubconf)):
+        mod_file = repo_dir.joinpath(*mod_parts).with_suffix(".py")
+        pkg_init = repo_dir.joinpath(*mod_parts, "__init__.py")
+        if not (mod_file.is_file() or pkg_init.is_file()):
+            raise ValueError(
+                f"Incomplete DINOv3 Hub directory {repo_dir}: missing module imported by hubconf.py "
+                f"({'.'.join(mod_parts)})"
+            )
     return repo_dir.resolve()
 
 
@@ -439,7 +473,7 @@ def validate_dinov3_archive(zip_path: Path) -> tuple[str, str]:
         if not infos:
             raise ValueError(f"Empty DINOv3 ZIP archive: {zip_path}")
         roots: set[str] = set()
-        has_hubconf = False
+        file_member_parts: set[tuple[str, ...]] = set()
         has_dinov3_py = False
         for info in infos:
             mode = (info.external_attr >> ZIP_UNIX_MODE_SHIFT) & ZIP_FILETYPE_MASK
@@ -448,21 +482,33 @@ def validate_dinov3_archive(zip_path: Path) -> tuple[str, str]:
             parts = _validate_zip_member_parts(info.filename)
             roots.add(parts[0])
             if not info.is_dir():
-                if len(parts) == 2 and parts[1] == "hubconf.py":
-                    has_hubconf = True
-                elif len(parts) >= 3 and parts[1] == "dinov3" and parts[-1].endswith(".py"):
+                rel_parts = parts[1:]
+                file_member_parts.add(rel_parts)
+                if len(rel_parts) >= 2 and rel_parts[0] == "dinov3" and rel_parts[-1].endswith(".py"):
                     has_dinov3_py = True
         if len(roots) != 1:
             raise ValueError(
                 f"Expected a single top-level directory in {zip_path}, found {sorted(roots)!r}"
             )
         root_name = next(iter(roots))
-        if not has_hubconf:
+        if ("hubconf.py",) not in file_member_parts:
             raise ValueError(f"Incomplete DINOv3 archive {zip_path}: missing {root_name}/hubconf.py")
         if not has_dinov3_py:
             raise ValueError(
                 f"Incomplete DINOv3 archive {zip_path}: missing Python modules under {root_name}/dinov3/"
             )
+        try:
+            hubconf_source = zf.read(f"{root_name}/hubconf.py").decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"Unreadable {root_name}/hubconf.py in {zip_path}: {exc}") from exc
+        for mod_parts in _required_dinov3_modules_from_hubconf(hubconf_source, f"{zip_path}:{root_name}/hubconf.py"):
+            mod_file_parts = (*mod_parts[:-1], f"{mod_parts[-1]}.py")
+            pkg_init_parts = (*mod_parts, "__init__.py")
+            if mod_file_parts not in file_member_parts and pkg_init_parts not in file_member_parts:
+                raise ValueError(
+                    f"Incomplete DINOv3 archive {zip_path}: missing module imported by hubconf.py "
+                    f"({'.'.join(mod_parts)})"
+                )
     return root_name, archive_sha256
 
 
@@ -503,7 +549,7 @@ def stage_dinov3_torch_hub_cache(
     if target_dir.exists() or target_dir.is_symlink():
         try:
             verified_dir = verify_dinov3_source_tree(target_dir)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             prior_error = str(exc)
             print(
                 f"[DINOV3-CACHE] Local Torch Hub entry {target_dir} is incomplete/corrupt ({exc}); "
@@ -586,7 +632,7 @@ def stage_dinov3_torch_hub_cache(
                 raise
 
             verified_dir = verify_dinov3_source_tree(target_dir)
-        except (zipfile.BadZipFile, ValueError, OSError) as exc:
+        except (zipfile.BadZipFile, zlib.error, ValueError, OSError) as exc:
             if prior_error is not None:
                 _remove_corrupt_target()
             msg = (

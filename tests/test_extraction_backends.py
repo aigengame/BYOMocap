@@ -2076,6 +2076,7 @@ def _write_synthetic_dinov3_zip(
     root_name: str = "facebookresearch-dinov3-abc1234",
     include_hubconf: bool = True,
     include_dinov3_pkg: bool = True,
+    include_hub_backbones: bool = True,
     extra_entries: dict[str, str] | None = None,
 ) -> Path:
     import zipfile
@@ -2086,13 +2087,21 @@ def _write_synthetic_dinov3_zip(
             zf.writestr(
                 f"{root_name}/hubconf.py",
                 (
-                    "def dinov3_vitl16(*args, **kwargs):\n"
-                    "    return {'entrypoint': 'dinov3_vitl16', 'args': args, 'kwargs': kwargs}\n"
+                    "from dinov3.hub.backbones import dinov3_vitl16\n"
+                    "__all__ = ['dinov3_vitl16']\n"
                 ),
             )
         if include_dinov3_pkg:
-            zf.writestr(f"{root_name}/dinov3/__init__.py", "__all__ = ['backbones']\n")
-            zf.writestr(f"{root_name}/dinov3/backbones.py", "MODEL_READY = True\n")
+            zf.writestr(f"{root_name}/dinov3/__init__.py", "__all__ = ['hub']\n")
+            zf.writestr(f"{root_name}/dinov3/hub/__init__.py", "__all__ = ['backbones']\n")
+            if include_hub_backbones:
+                zf.writestr(
+                    f"{root_name}/dinov3/hub/backbones.py",
+                    (
+                        "def dinov3_vitl16(*args, **kwargs):\n"
+                        "    return {'entrypoint': 'dinov3_vitl16', 'args': args, 'kwargs': kwargs}\n"
+                    ),
+                )
         for rel_name, content in (extra_entries or {}).items():
             zf.writestr(rel_name, content)
     return zip_path
@@ -2145,7 +2154,7 @@ def test_dinov3_cache_cold_stage_and_warm_reuse_preserves_drive_and_siblings(
         expected_dir = (torch_home / "hub" / rf.DINOV3_HUB_DIRNAME).resolve()
         assert cold["repo_dir"] == expected_dir
         assert (expected_dir / "hubconf.py").is_file()
-        assert (expected_dir / "dinov3" / "backbones.py").is_file()
+        assert (expected_dir / "dinov3" / "hub" / "backbones.py").is_file()
         assert archive_path.read_bytes() == archive_bytes
         assert sibling_file.read_text(encoding="utf-8") == "keep-me"
 
@@ -2253,6 +2262,76 @@ def test_dinov3_cache_corrupt_incomplete_missing_and_zipslip_rejection(
     assert not (bad_target / "stale.tmp").exists()
     assert sibling.read_text(encoding="utf-8") == "intact"
 
+    # 7. P2-1: Incomplete warm directory missing a module imported by hubconf.py must NOT false-hit;
+    #    valid Drive archive must repair it so the entry point is importable again.
+    backbones_py = bad_target / "dinov3" / "hub" / "backbones.py"
+    assert backbones_py.is_file()
+    backbones_py.unlink()
+    res_warm_repair = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_warm_repair["status"] == "staged_from_archive"
+    assert res_warm_repair["repo_dir"] == bad_target.resolve()
+    assert backbones_py.is_file()
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+    # 8. P2-1: Incomplete ZIP missing a module imported by hubconf.py (while still containing dinov3/__init__.py)
+    #    must fail validation for both consumer staging and Drive prefetch.
+    missing_mod_drive = tmp_path / "missing_mod_drive"
+    missing_mod_zip = _write_synthetic_dinov3_zip(
+        missing_mod_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        include_hub_backbones=False,
+    )
+    with pytest.raises(ValueError, match=r"dinov3\.hub\.backbones"):
+        rf.validate_dinov3_archive(missing_mod_zip)
+    shutil.rmtree(bad_target)
+    res_missing_mod = rf.stage_dinov3_torch_hub_cache(
+        drive_root=missing_mod_drive,
+        env={"TORCH_HOME": str(torch_home)},
+    )
+    assert res_missing_mod["status"] == "archive_invalid"
+    assert res_missing_mod["repo_dir"] is None
+    assert "dinov3.hub.backbones" in str(res_missing_mod["error"])
+    assert not bad_target.exists()
+
+    # 9. P2-2: Corrupt DEFLATE stream inside a readable ZIP raises zlib.error in testzip();
+    #    staging must catch it, return archive_invalid with remediation, and preserve online fallback.
+    import zlib
+
+    deflate_drive = tmp_path / "deflate_drive"
+    deflate_zip = _write_synthetic_dinov3_zip(
+        deflate_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        extra_entries={
+            "facebookresearch-dinov3-abc1234/dinov3/hub/padding.py": (
+                "DATA = " + repr("dinov3_deflate_block_payload_" * 64) + "\n"
+            ),
+        },
+    )
+    with zipfile.ZipFile(deflate_zip, "r") as zf:
+        target_info = zf.getinfo("facebookresearch-dinov3-abc1234/dinov3/hub/padding.py")
+        data_offset = target_info.header_offset + 30 + len(target_info.filename.encode("utf-8")) + len(target_info.extra)
+    raw = bytearray(deflate_zip.read_bytes())
+    corrupted = False
+    for delta in range(target_info.compress_size):
+        cand = bytearray(raw)
+        cand[data_offset + delta] ^= 0xFF
+        deflate_zip.write_bytes(bytes(cand))
+        try:
+            with zipfile.ZipFile(deflate_zip, "r") as zf:
+                zf.testzip()
+        except zlib.error:
+            corrupted = True
+            break
+    assert corrupted, "Failed to construct a synthetic ZIP triggering zlib.error in testzip()"
+
+    res_deflate = rf.stage_dinov3_torch_hub_cache(
+        drive_root=deflate_drive,
+        env={"TORCH_HOME": str(torch_home)},
+    )
+    assert res_deflate["status"] == "archive_invalid"
+    assert res_deflate["repo_dir"] is None
+    assert "cache_models_to_drive.py" in str(res_deflate["error"])
+    assert not bad_target.exists()
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
 
 def test_dinov3_local_hub_sitecustomize_zero_network_and_scoping(
     tmp_path: Path,
@@ -2268,13 +2347,19 @@ def test_dinov3_local_hub_sitecustomize_zero_network_and_scoping(
     verified_dir = staged["repo_dir"]
     assert isinstance(verified_dir, Path)
 
+    # Simulate an incomplete warm cache (missing module imported by hubconf.py) and verify repair loads cleanly.
+    (verified_dir / "dinov3" / "hub" / "backbones.py").unlink()
+    repaired = rf.stage_dinov3_torch_hub_cache(drive_root=drive_root, env={"TORCH_HOME": str(torch_home)})
+    assert repaired["status"] == "staged_from_archive"
+    assert repaired["repo_dir"] == verified_dir
+
     # Stub torch.hub that blocks any non-local call (simulating GitHub disabled) and counts calls.
     stub_pkg_dir = tmp_path / "stub_pkgs"
     (stub_pkg_dir / "torch").mkdir(parents=True)
     (stub_pkg_dir / "torch" / "__init__.py").write_text("from . import hub\n", encoding="utf-8")
     (stub_pkg_dir / "torch" / "hub.py").write_text(
         (
-            "import importlib.util, os\n"
+            "import importlib.util, os, sys\n"
             "GITHUB_CALLS = []\n"
             "LOCAL_CALLS = []\n"
             "def load(repo_or_dir, model, *args, source='github', force_reload=False, **kwargs):\n"
@@ -2282,10 +2367,15 @@ def test_dinov3_local_hub_sitecustomize_zero_network_and_scoping(
             "        GITHUB_CALLS.append((repo_or_dir, model, source, force_reload))\n"
             "        raise RuntimeError(f'GITHUB_NETWORK_BLOCKED:{repo_or_dir}:{source}:{force_reload}')\n"
             "    LOCAL_CALLS.append((repo_or_dir, model, source))\n"
-            "    spec = importlib.util.spec_from_file_location('_dinov3_hubconf', os.path.join(repo_or_dir, 'hubconf.py'))\n"
-            "    mod = importlib.util.module_from_spec(spec)\n"
-            "    spec.loader.exec_module(mod)\n"
-            "    return getattr(mod, model)(*args, **kwargs)\n"
+            "    sys.path.insert(0, repo_or_dir)\n"
+            "    try:\n"
+            "        spec = importlib.util.spec_from_file_location('_dinov3_hubconf', os.path.join(repo_or_dir, 'hubconf.py'))\n"
+            "        mod = importlib.util.module_from_spec(spec)\n"
+            "        spec.loader.exec_module(mod)\n"
+            "        return getattr(mod, model)(*args, **kwargs)\n"
+            "    finally:\n"
+            "        if sys.path and sys.path[0] == repo_or_dir:\n"
+            "            sys.path.pop(0)\n"
         ),
         encoding="utf-8",
     )

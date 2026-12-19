@@ -72,7 +72,7 @@ FLOWHMR_URL_ITEMS: tuple[tuple[str, str, int], ...] = (
     ),
     (
         "https://github.com/facebookresearch/dinov3/zipball/main",
-        "01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip",
+        DINOV3_ARCHIVE_REL_PATH,
         100_000,
     ),
     SPAN_SR_SPEC,
