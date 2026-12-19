@@ -2292,6 +2292,39 @@ def test_dinov3_cache_corrupt_incomplete_missing_and_zipslip_rejection(
     assert "dinov3.hub.backbones" in str(res_missing_mod["error"])
     assert not bad_target.exists()
 
+    # 8b. P2-1-R: Truncated/empty hubconf.py (0 bytes) and non-dinov3 stub hubconf.py must NOT pass
+    #     vacuously — warm cache must rebuild from valid Drive ZIP, and damaged CRC-valid ZIP must fail.
+    res_restage = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_restage["status"] == "staged_from_archive"
+    (bad_target / "hubconf.py").write_text("", encoding="utf-8")
+    res_empty_warm = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_empty_warm["status"] == "staged_from_archive"
+    assert res_empty_warm["repo_dir"] == bad_target.resolve()
+    assert (bad_target / "hubconf.py").read_text(encoding="utf-8").strip() != ""
+
+    (bad_target / "hubconf.py").write_text("dependencies = ['torch']\n", encoding="utf-8")
+    res_stub_warm = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_stub_warm["status"] == "staged_from_archive"
+    assert res_stub_warm["repo_dir"] == bad_target.resolve()
+
+    shutil.rmtree(bad_target)
+    empty_hubconf_drive = tmp_path / "empty_hubconf_drive"
+    empty_hubconf_zip = _write_synthetic_dinov3_zip(
+        empty_hubconf_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        include_hubconf=False,
+        extra_entries={"facebookresearch-dinov3-abc1234/hubconf.py": ""},
+    )
+    with zipfile.ZipFile(empty_hubconf_zip, "r") as zf:
+        assert zf.testzip() is None
+    res_empty_zip = rf.stage_dinov3_torch_hub_cache(
+        drive_root=empty_hubconf_drive,
+        env={"TORCH_HOME": str(torch_home)},
+    )
+    assert res_empty_zip["status"] == "archive_invalid"
+    assert res_empty_zip["repo_dir"] is None
+    assert "hubconf.py" in str(res_empty_zip["error"])
+    assert not bad_target.exists()
+
     # 9. P2-2: Corrupt DEFLATE stream inside a readable ZIP raises zlib.error in testzip();
     #    staging must catch it, return archive_invalid with remediation, and preserve online fallback.
     import zlib

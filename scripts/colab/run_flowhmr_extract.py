@@ -418,6 +418,10 @@ def _required_dinov3_modules_from_hubconf(hubconf_source: str, source_label: str
                 parts = tuple(alias.name.split("."))
                 if parts[0] == "dinov3":
                     modules.append(parts)
+    if not modules:
+        raise ValueError(
+            f"Empty or incomplete hubconf.py ({source_label}): expected at least one top-level dinov3.* import"
+        )
     return tuple(dict.fromkeys(modules))
 
 
