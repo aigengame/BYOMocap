@@ -312,7 +312,7 @@
         0
       ],
       "tag": "e2e_leap_slam",
-      "also_latest": false,
+      "checkpoint": "base",
       "out_dir": "outputs/byomocap_comfy/flowhmr",
       "work_dir": "",
       "smplh_npz": "",

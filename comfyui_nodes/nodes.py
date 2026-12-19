@@ -14,6 +14,7 @@ import ntpath
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from .common import (
@@ -26,6 +27,12 @@ from .common import (
     resolve_repo_path,
     run_cli,
 )
+
+_SCRIPTS_LOCAL_DIR = str(REPO_ROOT / "scripts" / "local")
+if _SCRIPTS_LOCAL_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_LOCAL_DIR)
+
+import contract_schemas as cs  # noqa: E402
 
 UINT8_MAX_I = 255
 FFMPEG_STDERR_TAIL_CHARS = 1000
@@ -266,7 +273,7 @@ class BYOMocapSpanSR:
 
 
 class BYOMocapFlowHMR:
-    """Step 4: Full-body 3D motion recovery via FlowHMR (base_static + optional --also-latest)."""
+    """Step 4: Full-body 3D motion recovery via FlowHMR (`--checkpoint base|rl_smooth|both`)."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -274,7 +281,7 @@ class BYOMocapFlowHMR:
             "required": {
                 "video_path": ("STRING", {"default": ""}),
                 "tag": ("STRING", {"default": "clip"}),
-                "also_latest": ("BOOLEAN", {"default": False}),
+                "checkpoint": (list(cs.VALID_FLOWHMR_CHECKPOINTS), {"default": cs.DEFAULT_FLOWHMR_CHECKPOINT}),
                 "out_dir": ("STRING", {"default": "outputs/byomocap_comfy/flowhmr"}),
             },
             "optional": {
@@ -288,7 +295,7 @@ class BYOMocapFlowHMR:
         }
 
     RETURN_TYPES = ("STRING", "STRING", "STRING")
-    RETURN_NAMES = ("flowhmr_fk_npz", "flowhmr_latest_fk_npz", "meta_json")
+    RETURN_NAMES = ("flowhmr_fk_npz", "flowhmr_rl_smooth_fk_npz", "meta_json")
     FUNCTION = "run_flowhmr"
     CATEGORY = "BYOMocap/3D Recovery"
 
@@ -296,7 +303,7 @@ class BYOMocapFlowHMR:
         self,
         video_path: str,
         tag: str,
-        also_latest: bool,
+        checkpoint: str,
         out_dir: str,
         work_dir: str = "",
         smplh_npz: str = "",
@@ -305,6 +312,7 @@ class BYOMocapFlowHMR:
         python_exe: str = "",
         free_comfy_vram: bool = True,
     ):
+        primary_variant = cs.resolve_flowhmr_primary_variant(checkpoint)
         if free_comfy_vram:
             release_comfy_vram()
 
@@ -321,11 +329,10 @@ class BYOMocapFlowHMR:
             script,
             "--video", vid,
             "--tag", tag,
+            "--checkpoint", checkpoint,
             "--out-dir", str(od.resolve()),
             "--out-tar", str(out_tar),
         ]
-        if also_latest:
-            cmd.append("--also-latest")
         if work_dir.strip():
             cmd.extend(["--work-dir", resolve_repo_path(work_dir)])
         if smplh_npz.strip():
@@ -337,13 +344,13 @@ class BYOMocapFlowHMR:
 
         run_cli(cmd, label="BYOMocapFlowHMR")
 
-        base_fk = (od / f"{tag}_flowhmr_base_static_fk.npz").resolve()
-        latest_fk = (od / f"{tag}_flowhmr_latest_static_fk.npz").resolve()
+        primary_fk = (od / f"{tag}_flowhmr_{primary_variant}_static_fk.npz").resolve()
+        rl_smooth_fk = (od / f"{tag}_flowhmr_rl_smooth_static_fk.npz").resolve()
         meta_path = (od / f"{tag}_flowhmr_meta.json").resolve()
         meta_text = meta_path.read_text(encoding="utf-8") if meta_path.exists() else "{}"
         return (
-            str(base_fk),
-            str(latest_fk) if (also_latest and latest_fk.exists()) else "",
+            str(primary_fk),
+            str(rl_smooth_fk) if (checkpoint in ("rl_smooth", "both") and rl_smooth_fk.exists()) else "",
             meta_text,
         )
 
@@ -503,7 +510,7 @@ def _resolve_profile_export_names(rig_profile_path: str) -> tuple[str, str]:
 
 
 class BYOMocapBlenderCoupledIK:
-    """Step 7: Headless Blender coupled weapon-hand IK, Gate-4 QA, and decoupled glTF 2.0 export."""
+    """Step 7: Headless Blender coupled weapon-hand IK, Motion Quality Gate, and decoupled glTF 2.0 export."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -637,7 +644,7 @@ class BYOMocapBlenderCoupledIK:
 
 
 class BYOMocapExtract3D:
-    """Unified pluggable Domain 2 extractor wrapping `scripts/local/run_extract.py`.
+    """Unified pluggable Motion Recovery extractor wrapping `scripts/local/run_extract.py`.
 
     Supports both commercial-clean SMPL-free extraction (`gem_soma`) and research baseline
     (`flowhmr_wilor`) as well as third-party `--plugin` extractors, isolated from ComfyUI's

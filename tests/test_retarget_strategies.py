@@ -143,32 +143,32 @@ def test_weapon_spec_resolution_and_validation() -> None:
             strat.resolve_weapon_spec({"weapon_spec": {**armed_base, **bad_override}})
 
 
-def test_gate4_contract_presets_and_inline_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_quality_gate_presets_and_inline_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reg = strat.create_default_registry()
-    assert reg.list_gate4_contracts() == ("unarmed", "weapon_carry", "weapon_2hand")
-    assert set(reg.list_gate4_contracts()) == set(strat.BUILTIN_GATE4_CONTRACTS)
+    assert reg.list_quality_gate_contracts() == ("unarmed", "weapon_carry", "weapon_2hand")
+    assert set(reg.list_quality_gate_contracts()) == set(strat.BUILTIN_QUALITY_GATE_CONTRACTS)
 
-    unarmed = reg.resolve_gate4_contract("unarmed")
-    assert isinstance(unarmed, strat.Gate4Contract)
+    unarmed = reg.resolve_quality_gate_contract("unarmed")
+    assert isinstance(unarmed, strat.QualityGateContract)
     assert unarmed.require_weapon is False
     assert unarmed.weapon_hands == "none"
 
-    carry = reg.resolve_gate4_contract("weapon_carry")
+    carry = reg.resolve_quality_gate_contract("weapon_carry")
     assert carry.require_weapon is True
     assert carry.weapon_hands == "R"
 
-    w2h = reg.resolve_gate4_contract("weapon_2hand")
+    w2h = reg.resolve_quality_gate_contract("weapon_2hand")
     assert w2h.require_weapon is True
     assert w2h.weapon_hands == "both"
 
     # Retired concrete combat names fail closed unless loaded via --contract-pack or '<pack.json>#<name>'
     for retired_name in ("single_hand_carry", "linear_thrust", "horizontal_sweep"):
-        with pytest.raises(ValueError, match="Unknown gate4_contract"):
-            reg.resolve_gate4_contract(retired_name)
+        with pytest.raises(ValueError, match="Unknown quality_gate"):
+            reg.resolve_quality_gate_contract(retired_name)
 
     # External JSON contract pack via '<pack.json>#<name>' and inline override dict
-    pack_ref = "configs/examples/action_presets/combat_gate4_contracts.example.json#horizontal_sweep"
-    custom = reg.resolve_gate4_contract({"preset": pack_ref, "min_sweep_az_deg": 110.0, "max_wb_deg": 35.0})
+    pack_ref = "configs/examples/action_presets/combat_quality_gates.example.json#horizontal_sweep"
+    custom = reg.resolve_quality_gate_contract({"preset": pack_ref, "min_sweep_az_deg": 110.0, "max_wb_deg": 35.0})
     assert custom.min_sweep_az_deg == 110.0
     assert custom.max_wb_deg == 35.0
     assert custom.min_peak_angvel_dps == 220.0
@@ -179,26 +179,26 @@ def test_gate4_contract_presets_and_inline_overrides(tmp_path: Path, monkeypatch
         json.dumps({"require_weapon": True, "weapon_hands": "both", "max_wb_deg": 38.0, "max_ge_cm": 1.4}),
         encoding="utf-8",
     )
-    single_c = reg.resolve_gate4_contract(str(single_json))
+    single_c = reg.resolve_quality_gate_contract(str(single_json))
     assert single_c.name == "boss_cleave"
     assert single_c.max_wb_deg == 38.0
 
     # External pack loaded via create_default_registry(contract_packs=[...])
     reg_with_pack = strat.create_default_registry(
-        contract_packs=["configs/examples/action_presets/combat_gate4_contracts.example.json"]
+        contract_packs=["configs/examples/action_presets/combat_quality_gates.example.json"]
     )
-    thrust = reg_with_pack.resolve_gate4_contract("linear_thrust")
+    thrust = reg_with_pack.resolve_quality_gate_contract("linear_thrust")
     assert thrust.max_active_elev_deg == 25.0
 
-    inline_only = reg.resolve_gate4_contract({"name": "inline_custom", "max_wb_deg": 40.0, "require_weapon": False})
+    inline_only = reg.resolve_quality_gate_contract({"name": "inline_custom", "max_wb_deg": 40.0, "require_weapon": False})
     assert inline_only.name == "inline_custom"
     assert inline_only.max_wb_deg == 40.0
     assert inline_only.require_weapon is False
 
-    with pytest.raises(ValueError, match="Unknown gate4_contract"):
-        reg.resolve_gate4_contract("nonexistent_contract")
+    with pytest.raises(ValueError, match="Unknown quality_gate"):
+        reg.resolve_quality_gate_contract("nonexistent_contract")
 
-    # P1-4: base_dir (recipe_dir) takes precedence over CWD for relative gate4_contract paths
+    # P1-4: base_dir (recipe_dir) takes precedence over CWD for relative quality_gate paths
     cwd_dir = tmp_path / "cwd_sim"
     rec_dir = tmp_path / "rec_sim"
     cwd_dir.mkdir()
@@ -206,35 +206,35 @@ def test_gate4_contract_presets_and_inline_overrides(tmp_path: Path, monkeypatch
     (cwd_dir / "c.json").write_text(json.dumps({"name": "from_cwd", "max_wb_deg": 11.0}), encoding="utf-8")
     (rec_dir / "c.json").write_text(json.dumps({"name": "from_rec", "max_wb_deg": 22.0}), encoding="utf-8")
     monkeypatch.chdir(cwd_dir)
-    resolved_rec = reg.resolve_gate4_contract("c.json", base_dir=rec_dir)
+    resolved_rec = reg.resolve_quality_gate_contract("c.json", base_dir=rec_dir)
     assert resolved_rec.name == "from_rec" and resolved_rec.max_wb_deg == 22.0
-    resolved_cwd = reg.resolve_gate4_contract("c.json", base_dir=None)
+    resolved_cwd = reg.resolve_quality_gate_contract("c.json", base_dir=None)
     assert resolved_cwd.name == "from_cwd" and resolved_cwd.max_wb_deg == 11.0
 
     # P2-2: inline dict without "preset" inherits mode-aware default_contract (unarmed / weapon_carry L)
-    unarmed_override = reg.resolve_gate4_contract(
+    unarmed_override = reg.resolve_quality_gate_contract(
         {"max_wb_deg": 45.0},
-        default_contract=strat.default_gate4_contract_for_arm_mode("fk"),
+        default_contract=strat.default_quality_gate_contract_for_arm_mode("fk"),
     )
     assert unarmed_override.require_weapon is False
     assert unarmed_override.weapon_hands == "none"
     assert unarmed_override.max_wb_deg == 45.0
 
-    carry_l_override = reg.resolve_gate4_contract(
+    carry_l_override = reg.resolve_quality_gate_contract(
         {"max_wb_deg": 50.0},
-        default_contract=strat.default_gate4_contract_for_arm_mode("weapon-carry", carry_hand="L"),
+        default_contract=strat.default_quality_gate_contract_for_arm_mode("weapon-carry", carry_hand="L"),
     )
     assert carry_l_override.require_weapon is True
     assert carry_l_override.weapon_hands == "L"
     assert carry_l_override.max_wb_deg == 50.0
 
-    # P2-4: register_gate4_contract supports external JSON path in `preset`
-    reg.register_gate4_contract(
+    # P2-4: register_quality_gate_contract supports external JSON path in `preset`
+    reg.register_quality_gate_contract(
         "game:custom_sweep",
         {"preset": pack_ref, "min_sweep_az_deg": 125.0},
     )
-    assert reg.resolve_gate4_contract("game:custom_sweep").min_sweep_az_deg == 125.0
-    assert reg.resolve_gate4_contract("game:custom_sweep").min_peak_angvel_dps == 220.0
+    assert reg.resolve_quality_gate_contract("game:custom_sweep").min_sweep_az_deg == 125.0
+    assert reg.resolve_quality_gate_contract("game:custom_sweep").min_peak_angvel_dps == 220.0
 
 
 def test_plugin_loader_injects_custom_strategy_modifier_and_contract(tmp_path: Path) -> None:
@@ -259,7 +259,7 @@ def _custom_mod(arm, ctx):
 def register(registry):
     registry.register_weapon_strategy("game:fixed_forward", _fixed_forward_strategy)
     registry.register_posture_modifier("game:custom_mod", _custom_mod)
-    registry.register_gate4_contract("game:boss_cleave", {"min_sweep_az_deg": 90.0, "max_active_elev_deg": 45.0})
+    registry.register_quality_gate_contract("game:boss_cleave", {"min_sweep_az_deg": 90.0, "max_active_elev_deg": 45.0})
 """,
         encoding="utf-8",
     )
@@ -272,19 +272,19 @@ def register(registry):
     mods = strat.resolve_posture_modifiers({"posture_modifiers": ["weapon_floor_clamp", "game:custom_mod"]}, reg)
     assert mods == ["weapon_floor_clamp", "game:custom_mod"]
 
-    c = reg.resolve_gate4_contract("game:boss_cleave")
-    assert isinstance(c, strat.Gate4Contract)
+    c = reg.resolve_quality_gate_contract("game:boss_cleave")
+    assert isinstance(c, strat.QualityGateContract)
     assert c.min_sweep_az_deg == 90.0
     assert c.max_active_elev_deg == 45.0
 
-    # Custom strategy, posture modifier & gate4 contract all validate cleanly inside retarget_fbx ActionRecipe!
+    # Custom strategy, posture modifier & QualityGateContract all validate cleanly inside retarget_fbx ActionRecipe!
     norm = rfbx.validate_clip_config(
         {
             "fbx": "slash.fbx",
             "arm_mode": "weapon-2hand",
             "weapon_strategy": "game:fixed_forward",
             "posture_modifiers": ["weapon_floor_clamp", "game:custom_mod"],
-            "gate4_contract": "game:boss_cleave",
+            "quality_gate": "game:boss_cleave",
         },
         registry=reg,
     )
@@ -294,8 +294,8 @@ def register(registry):
 
     with pytest.raises(ValueError, match="Unknown posture_modifier"):
         rfbx.validate_clip_config({"fbx": "slash.fbx", "posture_modifiers": ["nonexistent_mod"]}, registry=reg)
-    with pytest.raises(ValueError, match="Unknown gate4_contract"):
-        rfbx.validate_clip_config({"fbx": "slash.fbx", "gate4_contract": "nonexistent_contract"}, registry=reg)
+    with pytest.raises(ValueError, match="Unknown quality_gate"):
+        rfbx.validate_clip_config({"fbx": "slash.fbx", "quality_gate": "nonexistent_contract"}, registry=reg)
 
 
 def test_plugin_loader_supports_future_annotations_dataclass_and_deduplicates(tmp_path: Path) -> None:
@@ -602,7 +602,7 @@ def test_testrig54_profile_strict_subset_of_byorig64() -> None:
     assert set(testrig_p.keys()) - set(byorig_p.keys()) == set()
 
 
-def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4_strict() -> None:
+def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_quality_gate_strict() -> None:
     reg = strat.create_default_registry()
 
     # REV-1 regression guard: omitted front_hand MUST default to "L" on both coupled_ik and fbx
@@ -716,11 +716,11 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_gate4
     )
     assert ok_fbx["action"] == "sweep"
 
-    # enforce_gate4_strict raises SystemExit(1) when strict=True and failed list is non-empty
-    strat.enforce_gate4_strict([], strict=True)
-    strat.enforce_gate4_strict(["bad_clip"], strict=False)
+    # enforce_quality_gate_strict raises SystemExit(1) when strict=True and failed list is non-empty
+    strat.enforce_quality_gate_strict([], strict=True)
+    strat.enforce_quality_gate_strict(["bad_clip"], strict=False)
     with pytest.raises(SystemExit) as exc_info:
-        strat.enforce_gate4_strict(["bad_clip"], strict=True)
+        strat.enforce_quality_gate_strict(["bad_clip"], strict=True)
     assert exc_info.value.code == 1
 
 
@@ -908,21 +908,21 @@ def test_clavicle_mode_recipe_validation() -> None:
         assert validated[1]["clavicle_mode"] == "ik_elevate"
         assert "clavicle_shrug" not in validated[1]["posture_modifiers"]
 
-    # P2-6: gate4_contract={'preset': bad} must fail closed for false/0/null/blank in inline resolution,
+    # P2-6: quality_gate={'preset': bad} must fail closed for false/0/null/blank in inline resolution,
     # recipe validation, AND direct plugin registration (while absent 'preset' keeps default base).
     for bad_preset in (False, 0, None, "", "   "):
         with pytest.raises(ValueError, match="preset"):
-            reg.resolve_gate4_contract({"preset": bad_preset}, default_name="weapon_2hand")
+            reg.resolve_quality_gate_contract({"preset": bad_preset}, default_name="weapon_2hand")
         with pytest.raises(ValueError, match="preset"):
-            reg.register_gate4_contract("bad_plugin_contract", {"preset": bad_preset})
+            reg.register_quality_gate_contract("bad_plugin_contract", {"preset": bad_preset})
         with pytest.raises(ValueError, match="preset"):
             strat.validate_action_recipe(
-                {"action": "a", "npz": "x.npz", "gate4_contract": {"preset": bad_preset}},
+                {"action": "a", "npz": "x.npz", "quality_gate": {"preset": bad_preset}},
                 solver="coupled_ik",
                 registry=reg,
             )
-    reg.register_gate4_contract("valid_no_preset", {"max_wb_deg": 40.0})
-    assert reg.resolve_gate4_contract("valid_no_preset").max_wb_deg == 40.0
+    reg.register_quality_gate_contract("valid_no_preset", {"max_wb_deg": 40.0})
+    assert reg.resolve_quality_gate_contract("valid_no_preset").max_wb_deg == 40.0
 
 
 def _rot_axis_angle_np(axis: tuple[float, float, float], deg: float) -> np.ndarray:
@@ -1216,7 +1216,7 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
 
 
 def test_pre_weapon_solve_validator_and_polearm_combat_plugin_registration() -> None:
-    """Issue #56: validate_pre_weapon_solve_inputs fails closed; polearm_combat_plugin registers modifier & Gate-4 pack."""
+    """Issue #56: validate_pre_weapon_solve_inputs fails closed; polearm_combat_plugin registers modifier & Motion Quality Gate pack."""
     valid_solve = {
         "r_tgt": (0.2, -0.4, 1.3),
         "sep": 0.30,
@@ -1338,19 +1338,19 @@ def test_pre_weapon_solve_validator_and_polearm_combat_plugin_registration() -> 
     assert seen_by_second["s_r_rail"] == pytest.approx(-1.22)
     assert res_flip_chain["s_r_rail"] == pytest.approx(-0.82 - 0.50)
 
-    # Standalone reference plugin loads cleanly in pure Python (zero bpy) and registers modifier + combat Gate-4 pack
+    # Standalone reference plugin loads cleanly in pure Python (zero bpy) and registers modifier + combat Motion Quality Gate pack
     plugin_path = REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"
     reg = strat.create_default_registry(plugins=[plugin_path])
     assert "polearm:overhead_torso_align" in reg.list_posture_modifiers()
     for cname in ("horizontal_sweep", "linear_thrust", "vertical_cleave", "guard_stance"):
-        assert cname in reg.list_gate4_contracts()
+        assert cname in reg.list_quality_gate_contracts()
 
     # P1-3: user --contract-pack override registered before --plugin must NOT be clobbered by polearm_combat_plugin
     reg_override = strat.create_default_registry()
-    reg_override.register_gate4_contract("vertical_cleave", {"max_ge_cm": 0.77})
+    reg_override.register_quality_gate_contract("vertical_cleave", {"max_ge_cm": 0.77})
     reg_override.load_plugin(plugin_path)
-    assert reg_override.resolve_gate4_contract("vertical_cleave").max_ge_cm == pytest.approx(0.77)
-    assert "linear_thrust" in reg_override.list_gate4_contracts()
+    assert reg_override.resolve_quality_gate_contract("vertical_cleave").max_ge_cm == pytest.approx(0.77)
+    assert "linear_thrust" in reg_override.list_quality_gate_contracts()
 
     # Bundled Leap Slam recipes validate cleanly against the standalone plugin (zero core privilege)
     for rec_file in ("thrust_leap_slam.json", "thrust_leap_slam_gem_soma.json"):

@@ -152,15 +152,19 @@ def test_build_fbx_sample_times_resamples_30fps_to_60fps_cleanly() -> None:
         with pytest.raises(ValueError, match="timing_knots"):
             rfbx.build_fbx_sample_times(1.0, 31.0, src_fps=30.0, fps_out=60.0, target_frames=20, timing_knots=bad_knots)
 
-    # CLI parser exposes --strict-gate4 and requires --rig-profile
+    # CLI parser exposes --strict-quality-gate, requires --rig-profile, and rejects legacy Gate-4 flags
     ap = rfbx.build_arg_parser()
     with pytest.raises(SystemExit) as exc:
-        ap.parse_args(["--blend-in", "a.blend", "--fbx", "clip.fbx", "--strict-gate4"])
+        ap.parse_args(["--blend-in", "a.blend", "--fbx", "clip.fbx", "--strict-quality-gate"])
     assert exc.value.code == 2
+    for legacy_flag in ("--run-gate4", "--strict-gate4"):
+        with pytest.raises(SystemExit) as exc_legacy:
+            ap.parse_args(["--blend-in", "a.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", legacy_flag])
+        assert exc_legacy.value.code == 2
     parsed = ap.parse_args(
-        ["--blend-in", "a.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--strict-gate4"]
+        ["--blend-in", "a.blend", "--rig-profile", "prof.json", "--fbx", "clip.fbx", "--strict-quality-gate"]
     )
-    assert parsed.strict_gate4 is True
+    assert parsed.strict_quality_gate is True
     assert parsed.rig_profile == "prof.json"
 
 
@@ -515,14 +519,14 @@ def test_fbx_cli_policy_and_contract_pack_precedence(tmp_path: Path) -> None:
                     "action": "slash_a",
                     "fbx": "slash.fbx",
                     "arm_mode": "weapon-2hand",
-                    "gate4_contract": "horizontal_sweep",
+                    "quality_gate": "horizontal_sweep",
                     "max_wrist_bend_deg": 31.0,
                 }
             ]
         ),
         encoding="utf-8",
     )
-    pack_path = REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_gate4_contracts.example.json"
+    pack_path = REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_quality_gates.example.json"
     args_batch = ap.parse_args(
         [
             "--blend-in", "rig.blend",
@@ -536,8 +540,8 @@ def test_fbx_cli_policy_and_contract_pack_precedence(tmp_path: Path) -> None:
     recs_batch = rfbx._load_clip_configs_from_args(args_batch, ap, registry=reg_pack, base_policy=pol)
     assert recs_batch[0].fps_out == 30.0  # inherited from --policy
     assert recs_batch[0].max_wrist_bend_deg == 31.0  # overridden by ActionRecipe
-    assert recs_batch[0].gate4_contract == "horizontal_sweep"
-    assert reg_pack.resolve_gate4_contract(recs_batch[0].gate4_contract).min_sweep_az_deg == 140.0
+    assert recs_batch[0].quality_gate == "horizontal_sweep"
+    assert reg_pack.resolve_quality_gate_contract(recs_batch[0].quality_gate).min_sweep_az_deg == 140.0
 
     # 4. P1-1: explicit CLI --fps-out / --clavicle-mode override BOTH --policy AND batch --config ActionRecipe
     cfg_override = tmp_path / "batch_override.json"
@@ -569,7 +573,7 @@ def test_fbx_cli_policy_and_contract_pack_precedence(tmp_path: Path) -> None:
     assert recs_batch_cli[0].fps_out == 24.0
     assert recs_batch_cli[0].clavicle.mode == "ik_elevate"
 
-    # 5. P0-1: config-relative gate4_contract survives both _load_clip_configs_from_args and retarget_fbx_action config_dir
+    # 5. P0-1: config-relative quality_gate survives both _load_clip_configs_from_args and retarget_fbx_action config_dir
     import inspect
 
     assert "config_dir" in inspect.signature(rfbx.retarget_fbx_action).parameters
@@ -588,7 +592,7 @@ def test_fbx_cli_policy_and_contract_pack_precedence(tmp_path: Path) -> None:
                     "action": "boss_a",
                     "fbx": "boss.fbx",
                     "arm_mode": "weapon-2hand",
-                    "gate4_contract": "../contracts/boss.json#boss_slash",
+                    "quality_gate": "../contracts/boss.json#boss_slash",
                 }
             ]
         ),

@@ -1,6 +1,7 @@
 """Unit tests for CanonicalMotion v3 contract, SOMA-77 adapter, and pluggable ExtractionBackendRegistry."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import os
@@ -446,17 +447,51 @@ def test_extraction_backend_registry_and_flowhmr_config_preservation(tmp_path: P
             out_dir=tmp_path / "out",
             tag="thrust",
             config_path=str(REPO_ROOT / "configs" / "pipeline.example.yaml"),
-            extra_options={"use_latest": True},
+            extra_options={"checkpoint": "rl_smooth"},
         )
     )
-    assert "--also-latest" in cmds_cfg[0]
+    assert "--checkpoint" in cmds_cfg[0]
+    assert cmds_cfg[0][cmds_cfg[0].index("--checkpoint") + 1] == "rl_smooth"
     assert "--config" in cmds_cfg[1]
     assert "--det-imgsz-max" not in cmds_cfg[1]
     assert "--wrist-roi" not in cmds_cfg[1]
-    assert cmds_cfg[1][cmds_cfg[1].index("--gvhmr-npz") + 1].endswith("thrust_flowhmr_latest_static_fk.npz")
+    assert cmds_cfg[1][cmds_cfg[1].index("--gvhmr-npz") + 1].endswith("thrust_flowhmr_rl_smooth_static_fk.npz")
+
+    # checkpoint='both' passes --checkpoint both while routing 'base' downstream to WiLoR + fusion
+    cmds_both = fh.build_commands(
+        eb.ExtractionRequest(
+            video_path=tmp_path / "v.mp4",
+            out_dir=tmp_path / "out",
+            tag="thrust",
+            extra_options={"checkpoint": "both"},
+        )
+    )
+    assert cmds_both[0][cmds_both[0].index("--checkpoint") + 1] == "both"
+    assert cmds_both[1][cmds_both[1].index("--gvhmr-npz") + 1].endswith("thrust_flowhmr_base_static_fk.npz")
+
+    # CLI parsers accept --checkpoint / --skip-rl-smooth and reject legacy --also-latest / --skip-latest
+    for script_name, ok_args, legacy_args in (
+        ("run_flowhmr_extract.py", ["--video", "v.mp4", "--checkpoint", "both"], ["--video", "v.mp4", "--also-latest"]),
+        ("cache_models_to_drive.py", ["--skip-rl-smooth"], ["--skip-latest"]),
+    ):
+        cli_spec = importlib.util.spec_from_file_location(
+            f"cli_test_{script_name.replace('.', '_')}",
+            REPO_ROOT / "scripts" / "colab" / script_name,
+        )
+        assert cli_spec and cli_spec.loader
+        cli_mod = importlib.util.module_from_spec(cli_spec)
+        cli_spec.loader.exec_module(cli_mod)
+        ap = cli_mod.build_arg_parser()
+        ap.parse_args(ok_args)
+        with pytest.raises(SystemExit) as exc_legacy:
+            ap.parse_args(legacy_args)
+        assert exc_legacy.value.code == 2
 
     # REV-4: FlowHMRWiLoRBackend validates extra_options through FlowHMRWiLoROptions
     for bad_fh_opts in (
+        {"checkpoint": "latest"},
+        {"also_latest": True},
+        {"use_latest": True},
         {"det_imgsz_max": True},
         {"wrist_roi": "INVALID"},
         {"bogus_opt": 123},
@@ -779,30 +814,227 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
 
     # REV-5: explicit nonexistent meta/scorecard must fail closed with FileNotFoundError
     with pytest.raises(FileNotFoundError, match="metadata JSON"):
-        ce.compute_domain2_metrics(thrust_gem, meta_path=tmp_path / "missing_meta.json")
+        ce.compute_recovery_metrics(thrust_gem, meta_path=tmp_path / "missing_meta.json")
     with pytest.raises(FileNotFoundError, match="scorecard JSON"):
-        ce.compute_domain2_metrics(thrust_gem, scorecard_path=tmp_path / "missing_sc.json")
+        ce.compute_recovery_metrics(thrust_gem, scorecard_path=tmp_path / "missing_sc.json")
 
-    # REV-5 & REV-3: mixed Gate-4 table renders '—' (never false 'FAIL') for unevaluated rows and includes Min Chest
+    # REV-5 & REV-3: mixed Motion Quality Gate table renders '—' (never false 'FAIL') for unevaluated rows and includes Min Chest
     sc_file = tmp_path / "sc.json"
     sc_file.write_text(
         json.dumps(
             {
-                "OVERALL_HARD_PASS": True,
-                "G1_gameplay_contract": {"pass": True},
-                "G2_biomechanics": {"pass": True, "max_wb_R_deg": 20.0, "max_wb_L_deg": 22.0, "min_chest_cm": 31.0, "min_sole_cm": 0.2},
-                "G3_weapon_lock": {"pass": True, "max_ge_R_cm": 0.0, "max_ge_L_cm": None},
+                "overall_pass": True,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": True, "max_wb_R_deg": 20.0, "max_wb_L_deg": 22.0, "min_chest_cm": 31.0, "min_sole_cm": 0.2},
+                "weapon_lock": {"pass": True, "max_ge_R_cm": 0.0, "max_ge_L_cm": None},
             }
         ),
         encoding="utf-8",
     )
-    row_with_sc = ce.compute_domain2_metrics(thrust_fh, label="fh", scorecard_path=sc_file)
-    row_no_sc = ce.compute_domain2_metrics(thrust_gem, label="gem")
+    row_with_sc = ce.compute_recovery_metrics(thrust_fh, label="fh", scorecard_path=sc_file)
+    assert row_with_sc["quality_gate"]["overall_pass"] is True
+    assert row_with_sc["quality_gate"]["gameplay_pass"] is True
+    assert row_with_sc["quality_gate"]["biomechanics_pass"] is True
+    assert row_with_sc["quality_gate"]["weapon_lock_pass"] is True
+    row_no_sc = ce.compute_recovery_metrics(thrust_gem, label="gem")
     md_mixed = ce.format_markdown_table([row_with_sc, row_no_sc], clip_name="Mixed")
+    assert "| Quality Gate |" in md_mixed
     assert "Min Chest (cm)" in md_mixed
     assert "0.0 / —" in md_mixed
     gem_line = next(line for line in md_mixed.splitlines() if "`gem`" in line)
     assert "| FAIL |" not in gem_line and gem_line.endswith("| — |")
+
+    # S1: valid JSON false scorecard preserves FAIL and exits 0; malformed string/missing/null booleans fail closed
+    sc_fail = tmp_path / "sc_fail.json"
+    sc_fail.write_text(
+        json.dumps(
+            {
+                "overall_pass": False,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": False, "max_wb_R_deg": 48.0, "max_wb_L_deg": 22.0, "min_chest_cm": 31.0, "min_sole_cm": 0.2},
+                "weapon_lock": {"pass": True, "max_ge_R_cm": 0.0, "max_ge_L_cm": 0.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    row_fail = ce.compute_recovery_metrics(thrust_fh, label="fail_row", scorecard_path=sc_fail)
+    assert row_fail["quality_gate"]["overall_pass"] is False
+    assert row_fail["quality_gate"]["biomechanics_pass"] is False
+    md_fail = ce.format_markdown_table([row_fail], clip_name="FailCheck")
+    assert "| FAIL |" in md_fail and "**PASS**" not in md_fail
+
+    bad_cases = [
+        (
+            "string_false.json",
+            {
+                "overall_pass": "false",
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": "false"},
+                "weapon_lock": {"pass": True},
+            },
+            "overall_pass",
+        ),
+        (
+            "null_overall.json",
+            {
+                "overall_pass": None,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": True},
+                "weapon_lock": {"pass": True},
+            },
+            "overall_pass",
+        ),
+        (
+            "missing_pillar_pass.json",
+            {
+                "overall_pass": True,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {},
+                "weapon_lock": {"pass": True},
+            },
+            "biomechanics.pass",
+        ),
+        (
+            "int_pillar_pass.json",
+            {
+                "overall_pass": True,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": True},
+                "weapon_lock": {"pass": 1},
+            },
+            "weapon_lock.pass",
+        ),
+    ]
+    for fname, payload, expected_field in bad_cases:
+        bad_p = tmp_path / fname
+        bad_p.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError) as exc_info:
+            ce.compute_recovery_metrics(thrust_fh, label="bad", scorecard_path=bad_p)
+        assert fname in str(exc_info.value) and expected_field in str(exc_info.value)
+
+    # CLI exits nonzero and names path + field on string "false" (never reports false PASS)
+    proc_bad = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_LOCAL / "compare_extractions.py"),
+            "--entry", f"boolean={thrust_fh},scorecard={sc_fail}",
+            "--entry", f"string={thrust_fh},scorecard={tmp_path / 'string_false.json'}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_bad.returncode != 0
+    assert "string_false.json" in proc_bad.stderr and "overall_pass" in proc_bad.stderr
+    assert "**PASS**" not in proc_bad.stdout
+
+    # Colab E2E summary reader also rejects missing / non-boolean scorecard fields fail-closed
+    e2e_spec = importlib.util.spec_from_file_location(
+        "run_comfyui_e2e_verify_test_mod",
+        REPO_ROOT / "scripts" / "colab" / "run_comfyui_e2e_verify.py",
+    )
+    assert e2e_spec and e2e_spec.loader
+    e2e_mod = importlib.util.module_from_spec(e2e_spec)
+    e2e_spec.loader.exec_module(e2e_mod)
+    assert e2e_mod._load_validated_scorecard(sc_fail)["overall_pass"] is False
+    for fname, _payload, expected_field in bad_cases:
+        with pytest.raises(ValueError) as exc_e2e:
+            e2e_mod._load_validated_scorecard(tmp_path / fname)
+        assert fname in str(exc_e2e.value) and expected_field in str(exc_e2e.value)
+
+    # N1: contradictory boolean conjunction fails closed in BOTH directions across comparator, CLI, and Colab E2E reader
+    mismatch_cases = [
+        (
+            "overall_true_bio_false.json",
+            {
+                "overall_pass": True,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": False},
+                "weapon_lock": {"pass": True},
+            },
+            "biomechanics.pass=False",
+        ),
+        (
+            "overall_false_all_true.json",
+            {
+                "overall_pass": False,
+                "gameplay_contract": {"pass": True},
+                "biomechanics": {"pass": True},
+                "weapon_lock": {"pass": True},
+            },
+            "expected overall_pass=True",
+        ),
+    ]
+    for fname, payload, expected_detail in mismatch_cases:
+        mis_p = tmp_path / fname
+        mis_p.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError) as exc_ce:
+            ce.compute_recovery_metrics(thrust_fh, label="mis", scorecard_path=mis_p)
+        assert fname in str(exc_ce.value) and "overall_pass" in str(exc_ce.value) and expected_detail in str(exc_ce.value)
+        with pytest.raises(ValueError) as exc_e2e_mis:
+            e2e_mod._load_validated_scorecard(mis_p)
+        assert fname in str(exc_e2e_mis.value) and "overall_pass" in str(exc_e2e_mis.value) and expected_detail in str(exc_e2e_mis.value)
+        proc_mis = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_LOCAL / "compare_extractions.py"),
+                "--entry", f"mis={thrust_fh},scorecard={mis_p}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_mis.returncode != 0
+        assert fname in proc_mis.stderr and "overall_pass" in proc_mis.stderr
+        assert "**PASS**" not in proc_mis.stdout
+
+    # S1 multi-action E2E: validates ALL matched scorecards (both file orders) while preserving valid FAIL cards
+    eval_multi = tmp_path / "multi_eval"
+    eval_multi.mkdir()
+    valid_pass_card = {
+        "action": "staff_light_thrust",
+        "overall_pass": True,
+        "gameplay_contract": {"pass": True},
+        "biomechanics": {"pass": True},
+        "weapon_lock": {"pass": True},
+    }
+    valid_fail_card = {
+        "action": "staff_skill_leap_slam",
+        "overall_pass": False,
+        "gameplay_contract": {"pass": True},
+        "biomechanics": {"pass": False},
+        "weapon_lock": {"pass": True},
+    }
+    malformed_card = {
+        "action": "staff_skill_leap_slam",
+        "overall_pass": "false",
+        "gameplay_contract": {"pass": True},
+        "biomechanics": {"pass": False},
+        "weapon_lock": {"pass": True},
+    }
+    c1 = eval_multi / "paired_staff_light_thrust_scorecard.json"
+    c2 = eval_multi / "paired_staff_skill_leap_slam_scorecard.json"
+
+    # Both valid (one PASS + one ordinary valid FAIL) -> both accepted
+    c1.write_text(json.dumps(valid_pass_card), encoding="utf-8")
+    c2.write_text(json.dumps(valid_fail_card), encoding="utf-8")
+    loaded_both = e2e_mod._load_and_validate_all_scorecards(eval_multi, tag="paired", action_filter="")
+    assert [p.name for p, _ in loaded_both] == [c1.name, c2.name]
+    assert [sc["overall_pass"] for _, sc in loaded_both] == [True, False]
+
+    # Second card malformed -> rejected naming second file + field
+    c1.write_text(json.dumps(valid_pass_card), encoding="utf-8")
+    c2.write_text(json.dumps(malformed_card), encoding="utf-8")
+    with pytest.raises(ValueError) as exc_second:
+        e2e_mod._load_and_validate_all_scorecards(eval_multi, tag="paired", action_filter="")
+    assert c2.name in str(exc_second.value) and "overall_pass" in str(exc_second.value)
+
+    # First card malformed -> rejected naming first file + field
+    c1.write_text(json.dumps(malformed_card), encoding="utf-8")
+    c2.write_text(json.dumps(valid_pass_card), encoding="utf-8")
+    with pytest.raises(ValueError) as exc_first:
+        e2e_mod._load_and_validate_all_scorecards(eval_multi, tag="paired", action_filter="")
+    assert c1.name in str(exc_first.value) and "overall_pass" in str(exc_first.value)
 
     # Run compare_extractions.py end-to-end CLI on real bundled clips (REV-1 FPS-normalized assertions)
     out_json = tmp_path / "ab_report.json"
@@ -830,12 +1062,12 @@ def test_bundled_gem_soma_v3_clips_and_compare_extractions_cli(tmp_path: Path) -
     assert rep["rows"][1]["body_jitter_mps2"] > rep["rows"][0]["body_jitter_mps2"]
     assert out_md.is_file() and "| `gem_soma`" in out_md.read_text(encoding="utf-8")
 
-    # Verify bundled summary JSON (including ART-2 Domain 3 peak fields) and GEM-SOMA example recipes
+    # Verify bundled summary JSON (including Retargeting peak fields) and GEM-SOMA example recipes
     ab_summary = json.loads((REPO_ROOT / "showcase" / "data" / "extraction_ab_summary.json").read_text(encoding="utf-8"))
     assert "staff_thrust_1080p" in ab_summary["clips"]
     leap_rows = ab_summary["clips"]["leap_slam_1080p_pure3d"]["rows"]
-    assert leap_rows[0]["domain3_retargeted_foot_peak_z_m"] == 0.317
-    assert leap_rows[1]["domain3_retargeted_foot_peak_z_m"] == 0.319
+    assert leap_rows[0]["retargeted_foot_peak_z_m"] == 0.317
+    assert leap_rows[1]["retargeted_foot_peak_z_m"] == 0.319
     gem_recipes = json.loads((REPO_ROOT / "configs" / "examples" / "thrust_leap_slam_gem_soma.json").read_text(encoding="utf-8"))
     assert len(gem_recipes) == 2
     assert "polearm:overhead_torso_align" in gem_recipes[1]["posture_modifiers"]
@@ -1084,4 +1316,1257 @@ def test_canonical_motion_rejects_bad_fps_and_reordered_canonical22(tmp_path: Pa
     np.savez(custom_p, **payload_custom)
     loaded_custom = mc.load_canonical_motion(custom_p)
     assert loaded_custom.joint_names[1] == "spine.002"
+
+
+def test_flowhmr_source_bound_output_resolution_and_archive_isolation(tmp_path: Path) -> None:
+    """PR #78 S1/S2/S3: bind FlowHMR exports cryptographically to input video SHA-256 and archive only current-run files."""
+    import hashlib
+    import tarfile
+    from unittest import mock
+
+    import contract_schemas as cs
+
+    # S3: SSOT checkpoint helpers validate and map all modes consistently
+    assert cs.resolve_flowhmr_selected_variants("base") == ("base",)
+    assert cs.resolve_flowhmr_selected_variants("rl_smooth") == ("rl_smooth",)
+    assert cs.resolve_flowhmr_selected_variants("both") == ("base", "rl_smooth")
+    assert cs.resolve_flowhmr_primary_variant("base") == "base"
+    assert cs.resolve_flowhmr_primary_variant("rl_smooth") == "rl_smooth"
+    assert cs.resolve_flowhmr_primary_variant("both") == "base"
+    with pytest.raises(ValueError):
+        cs.resolve_flowhmr_primary_variant("latest")
+
+    rf_spec = importlib.util.spec_from_file_location(
+        "run_flowhmr_extract_s1_s2_mod",
+        REPO_ROOT / "scripts" / "colab" / "run_flowhmr_extract.py",
+    )
+    assert rf_spec and rf_spec.loader
+    rf = importlib.util.module_from_spec(rf_spec)
+    rf_spec.loader.exec_module(rf)
+
+    # Minimal synthetic 52-joint SMPL-H body model for real NumPy export_smplh_fk execution
+    smplh_npz = tmp_path / "smplh_neutral.npz"
+    v_count = 52
+    j_count = 52
+    parents = np.array([-1] + [0] * (j_count - 1), dtype=np.int64)
+    np.savez(
+        smplh_npz,
+        v_template=np.zeros((v_count, 3), dtype=np.float32),
+        shapedirs=np.zeros((v_count, 3, 10), dtype=np.float32),
+        J_regressor=np.eye(j_count, v_count, dtype=np.float32),
+        kintree_table=np.vstack([parents, np.arange(j_count, dtype=np.int64)]),
+    )
+
+    # Exact upstream flowhmr.utils.video_cache.video_output_name directory allocator semantics
+    def upstream_video_output_name(video: Path, output_root: Path) -> str:
+        stem = video.stem
+        key = hashlib.sha256(video.read_bytes()).hexdigest()
+
+        def matches(folder: Path) -> bool:
+            marker = folder / ".source.sha256"
+            return marker.is_file() and marker.read_bytes().strip() == key.encode("ascii")
+
+        alternate = f"{stem}-{key[:12]}"
+        if matches(output_root / alternate):
+            return alternate
+        for name in (stem, alternate):
+            folder = output_root / name
+            try:
+                folder.mkdir(parents=True)
+            except FileExistsError:
+                if not matches(folder):
+                    continue
+            else:
+                (folder / ".source.sha256").write_text(key + "\n", encoding="ascii")
+            return name
+        raise FileExistsError(f"Cannot allocate output dir for {video}")
+
+    # Two distinct videos sharing the exact same stem `clip.mp4`
+    vid_a = tmp_path / "A" / "clip.mp4"
+    vid_b = tmp_path / "B" / "clip.mp4"
+    vid_a.parent.mkdir(parents=True)
+    vid_b.parent.mkdir(parents=True)
+    src_thrust = REPO_ROOT / "showcase" / "videos" / "input_thrust_1080p.mp4"
+    src_leap = REPO_ROOT / "showcase" / "videos" / "input_leap_slam_1080p.mp4"
+    if src_thrust.is_file() and src_leap.is_file():
+        shutil.copy2(src_thrust, vid_a)
+        shutil.copy2(src_leap, vid_b)
+    else:
+        vid_a.write_bytes(b"video-A-payload")
+        vid_b.write_bytes(b"video-B-payload")
+
+    sha_a = hashlib.sha256(vid_a.read_bytes()).hexdigest()
+    sha_b = hashlib.sha256(vid_b.read_bytes()).hexdigest()
+    markers_by_sha = {sha_a: 1.0, sha_b: 2.0}
+
+    def _make_fake_upstream_run(repo_dir: Path, *, after_write=None):
+        def _fake_run(cmd: list[str], *, cwd: Path | None = None, env: dict | None = None, check: bool = True) -> None:
+            video_p = Path(cmd[2]).resolve()
+            ckpt_arg = cmd[cmd.index("--ckpt") + 1]
+            upstream_id = Path(ckpt_arg).stem
+            out_name = upstream_video_output_name(video_p, repo_dir / "output")
+            marker_val = markers_by_sha[hashlib.sha256(video_p.read_bytes()).hexdigest()]
+            raw_out = repo_dir / "output" / out_name / f"{upstream_id}.npz"
+            np.savez(
+                raw_out,
+                poses=np.zeros((10, 52, 3), dtype=np.float32),
+                trans=np.full((10, 3), marker_val, dtype=np.float32),
+                betas=np.zeros((10,), dtype=np.float32),
+                mocap_framerate=np.asarray(30.0, dtype=np.float32),
+            )
+            if after_write is not None:
+                after_write(video_p, upstream_id)
+
+        return _fake_run
+
+    # S1 Sequence 1: A (--tag a --checkpoint both) then B (--tag b --checkpoint rl_smooth) in shared work-dir
+    repo1 = tmp_path / "work1" / "FlowHMR"
+    repo1.mkdir(parents=True)
+    out_dir1 = tmp_path / "exports1"
+    out_dir1.mkdir(parents=True)
+    with mock.patch.object(rf, "run", side_effect=_make_fake_upstream_run(repo1)):
+        rf.export_flowhmr_variants(
+            repo=repo1,
+            video=vid_a,
+            tag="a",
+            selected_variants=cs.resolve_flowhmr_selected_variants("both"),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir1,
+            out_tar=tmp_path / "tar_a_both.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+        rf.export_flowhmr_variants(
+            repo=repo1,
+            video=vid_b,
+            tag="b",
+            selected_variants=cs.resolve_flowhmr_selected_variants("rl_smooth"),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir1,
+            out_tar=tmp_path / "tar_b_rl.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+    b_raw = np.load(out_dir1 / "b_flowhmr_rl_smooth_static.npz")
+    b_fk = np.load(out_dir1 / "b_flowhmr_rl_smooth_static_fk.npz")
+    assert np.allclose(b_raw["trans"], 2.0)
+    assert np.allclose(b_fk["trans"], 2.0)
+    assert np.allclose(b_fk["joints_3d"][:, 0, :], 2.0)
+
+    # S1 Sequence 2: fresh work-dir, A (--checkpoint base only) then B (--checkpoint rl_smooth)
+    repo2 = tmp_path / "work2" / "FlowHMR"
+    repo2.mkdir(parents=True)
+    out_dir2 = tmp_path / "exports2"
+    out_dir2.mkdir(parents=True)
+    with mock.patch.object(rf, "run", side_effect=_make_fake_upstream_run(repo2)):
+        rf.export_flowhmr_variants(
+            repo=repo2,
+            video=vid_a,
+            tag="a",
+            selected_variants=cs.resolve_flowhmr_selected_variants("base"),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir2,
+            out_tar=tmp_path / "tar2_a_base.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+        rf.export_flowhmr_variants(
+            repo=repo2,
+            video=vid_b,
+            tag="b",
+            selected_variants=cs.resolve_flowhmr_selected_variants("rl_smooth"),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir2,
+            out_tar=tmp_path / "tar2_b_rl.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+    assert np.allclose(np.load(out_dir2 / "b_flowhmr_rl_smooth_static.npz")["trans"], 2.0)
+    assert np.allclose(np.load(out_dir2 / "b_flowhmr_rl_smooth_static_fk.npz")["trans"], 2.0)
+
+    # S1 fail-closed: unmarked bare stem output directory is rejected (never silently reused)
+    repo3 = tmp_path / "work3" / "FlowHMR"
+    bare = repo3 / "output" / "clip"
+    bare.mkdir(parents=True)
+    (bare / "flowhmr_latest.npz").write_bytes(b"stale")
+    with pytest.raises(RuntimeError, match=r"\.source\.sha256"):
+        rf.resolve_flowhmr_output_npz(repo3, vid_b, "flowhmr_latest")
+
+    # S2: TAR contains ONLY current-run artifacts (same tag successive runs AND different tags in shared out_dir)
+    shared_out = tmp_path / "shared_exports"
+    shared_out.mkdir(parents=True)
+    tar_1 = tmp_path / "s2_a_both.tar"
+    tar_2 = tmp_path / "s2_a_rl.tar"
+    tar_3 = tmp_path / "s2_b_base.tar"
+    with mock.patch.object(rf, "run", side_effect=_make_fake_upstream_run(repo1)):
+        rf.export_flowhmr_variants(
+            repo=repo1,
+            video=vid_a,
+            tag="a",
+            selected_variants=cs.resolve_flowhmr_selected_variants("both"),
+            smplh_dst=smplh_npz,
+            out_dir=shared_out,
+            out_tar=tar_1,
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+        rf.export_flowhmr_variants(
+            repo=repo1,
+            video=vid_a,
+            tag="a",
+            selected_variants=cs.resolve_flowhmr_selected_variants("rl_smooth"),
+            smplh_dst=smplh_npz,
+            out_dir=shared_out,
+            out_tar=tar_2,
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+        rf.export_flowhmr_variants(
+            repo=repo1,
+            video=vid_b,
+            tag="b",
+            selected_variants=cs.resolve_flowhmr_selected_variants("base"),
+            smplh_dst=smplh_npz,
+            out_dir=shared_out,
+            out_tar=tar_3,
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+    with tarfile.open(tar_2, "r") as tf2:
+        assert sorted(tf2.getnames()) == [
+            "a_flowhmr_meta.json",
+            "a_flowhmr_rl_smooth_static.npz",
+            "a_flowhmr_rl_smooth_static_fk.npz",
+        ]
+    # Earlier base files remain untouched on disk even though excluded from tar_2
+    assert (shared_out / "a_flowhmr_base_static.npz").is_file()
+    assert (shared_out / "a_flowhmr_base_static_fk.npz").is_file()
+    with tarfile.open(tar_3, "r") as tf3:
+        assert sorted(tf3.getnames()) == [
+            "b_flowhmr_base_static.npz",
+            "b_flowhmr_base_static_fk.npz",
+            "b_flowhmr_meta.json",
+        ]
+
+    # N1 Case 1 (in-flight replacement between pass 1 and pass 2 of --checkpoint both):
+    # Atomically replacing clip.mp4 with B right after pass 1's export_smplh_fk must NOT mix A and B in the TAR.
+    repo_n1 = tmp_path / "work_n1" / "FlowHMR"
+    repo_n1.mkdir(parents=True)
+    out_n1 = tmp_path / "exports_n1"
+    out_n1.mkdir(parents=True)
+    tar_n1 = tmp_path / "tar_n1_both.tar"
+    mutable_clip = tmp_path / "mutable_dir" / "clip.mp4"
+    mutable_clip.parent.mkdir(parents=True)
+    shutil.copy2(vid_a, mutable_clip)
+    staged_b = tmp_path / "mutable_dir" / "staged_b.mp4"
+    shutil.copy2(vid_b, staged_b)
+
+    real_export_fk = rf.export_smplh_fk
+    fk_calls = 0
+
+    def _replace_after_first_fk(raw_npz: Path, smplh_p: Path, out_fk_npz: Path) -> dict:
+        nonlocal fk_calls
+        res = real_export_fk(raw_npz, smplh_p, out_fk_npz)
+        fk_calls += 1
+        if fk_calls == 1:
+            os.replace(staged_b, mutable_clip)
+        return res
+
+    with (
+        mock.patch.object(rf, "run", side_effect=_make_fake_upstream_run(repo_n1)),
+        mock.patch.object(rf, "export_smplh_fk", side_effect=_replace_after_first_fk),
+    ):
+        rf.export_flowhmr_variants(
+            repo=repo_n1,
+            video=mutable_clip,
+            tag="n1",
+            selected_variants=cs.resolve_flowhmr_selected_variants("both"),
+            smplh_dst=smplh_npz,
+            out_dir=out_n1,
+            out_tar=tar_n1,
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+    assert hashlib.sha256(mutable_clip.read_bytes()).hexdigest() == sha_b
+    with tarfile.open(tar_n1, "r") as tf_n1:
+        assert sorted(tf_n1.getnames()) == [
+            "n1_flowhmr_base_static.npz",
+            "n1_flowhmr_base_static_fk.npz",
+            "n1_flowhmr_meta.json",
+            "n1_flowhmr_rl_smooth_static.npz",
+            "n1_flowhmr_rl_smooth_static_fk.npz",
+        ]
+        for member in (
+            "n1_flowhmr_base_static.npz",
+            "n1_flowhmr_base_static_fk.npz",
+            "n1_flowhmr_rl_smooth_static.npz",
+            "n1_flowhmr_rl_smooth_static_fk.npz",
+        ):
+            extracted = tf_n1.extractfile(member)
+            assert extracted is not None
+            arr = np.load(extracted)
+            assert np.allclose(arr["trans"], 1.0), f"Expected pure A marker 1.0 in {member}"
+
+    # N1 Case 2 (in-flight restore of cached A after B's upstream inference returns, before NPZ resolution):
+    # Must export B's marker 2.0 (never stale cached A marker 1.0).
+    repo_n2 = tmp_path / "work_n2" / "FlowHMR"
+    repo_n2.mkdir(parents=True)
+    out_n2 = tmp_path / "exports_n2"
+    out_n2.mkdir(parents=True)
+    clip_n2 = tmp_path / "mutable_dir2" / "clip.mp4"
+    clip_n2.parent.mkdir(parents=True)
+    shutil.copy2(vid_a, clip_n2)
+    with mock.patch.object(rf, "run", side_effect=_make_fake_upstream_run(repo_n2)):
+        rf.export_flowhmr_variants(
+            repo=repo_n2,
+            video=clip_n2,
+            tag="cached_a",
+            selected_variants=cs.resolve_flowhmr_selected_variants("rl_smooth"),
+            smplh_dst=smplh_npz,
+            out_dir=out_n2,
+            out_tar=tmp_path / "tar_n2_a.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+    shutil.copy2(vid_b, clip_n2)
+    staged_a_restore = tmp_path / "mutable_dir2" / "staged_a.mp4"
+    shutil.copy2(vid_a, staged_a_restore)
+    tar_n2_b = tmp_path / "tar_n2_b.tar"
+
+    def _restore_a_after_b_inference(_vp: Path, _uid: str) -> None:
+        os.replace(staged_a_restore, clip_n2)
+
+    with mock.patch.object(
+        rf,
+        "run",
+        side_effect=_make_fake_upstream_run(repo_n2, after_write=_restore_a_after_b_inference),
+    ):
+        rf.export_flowhmr_variants(
+            repo=repo_n2,
+            video=clip_n2,
+            tag="run_b",
+            selected_variants=cs.resolve_flowhmr_selected_variants("rl_smooth"),
+            smplh_dst=smplh_npz,
+            out_dir=out_n2,
+            out_tar=tar_n2_b,
+            vram_mb=24000,
+            chunk_sz="32",
+            env={},
+        )
+    assert hashlib.sha256(clip_n2.read_bytes()).hexdigest() == sha_a
+    with tarfile.open(tar_n2_b, "r") as tf_n2:
+        assert sorted(tf_n2.getnames()) == [
+            "run_b_flowhmr_meta.json",
+            "run_b_flowhmr_rl_smooth_static.npz",
+            "run_b_flowhmr_rl_smooth_static_fk.npz",
+        ]
+        for member in ("run_b_flowhmr_rl_smooth_static.npz", "run_b_flowhmr_rl_smooth_static_fk.npz"):
+            extracted = tf_n2.extractfile(member)
+            assert extracted is not None
+            arr = np.load(extracted)
+            assert np.allclose(arr["trans"], 2.0), f"Expected pure B marker 2.0 in {member}"
+
+
+@pytest.fixture
+def flowhmr_extract_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "run_flowhmr_extract_test_mod",
+        REPO_ROOT / "scripts" / "colab" / "run_flowhmr_extract.py",
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_flowhmr_torch_runtime_preflight_and_doc_alignment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #79: fail closed before downloads on missing jit.load/CUDA, target active python, and keep docs aligned."""
+    import shlex
+    import types
+    from unittest import mock
+
+    rf = flowhmr_extract_module
+    custom_py = tmp_path / "custom env" / "bin" / "python"
+    monkeypatch.chdir(tmp_path)
+    expected_cmd = rf.format_flowhmr_torch_install_cmd(custom_py)
+    assert f"--python {shlex.quote(str(custom_py))}" in expected_cmd
+    assert "--python .venv" not in expected_cmd
+
+    tv_stub = types.SimpleNamespace(__version__="0.29.2+cu132")
+    cuda_ok = types.SimpleNamespace(is_available=lambda: True)
+    cuda_off = types.SimpleNamespace(is_available=lambda: False)
+
+    # 1. Missing torch.jit.load (PyTorch 2.16+ regression) names SAM 3D Body & active interpreter recovery command
+    torch_216 = types.SimpleNamespace(
+        __version__="2.16.0+cu132",
+        version=types.SimpleNamespace(cuda="13.2"),
+        cuda=cuda_ok,
+        jit=types.SimpleNamespace(),
+    )
+    with pytest.raises(RuntimeError) as exc_info:
+        rf.verify_flowhmr_torch_runtime(torch_mod=torch_216, torchvision_mod=tv_stub, python_exe=custom_py)
+    msg = str(exc_info.value)
+    assert "2.16.0+cu132" in msg
+    assert "SAM 3D Body" in msg
+    assert "mhr_head.py" in msg
+    assert "torch.jit.load" in msg
+    assert expected_cmd in msg
+    assert "gem_soma" in msg
+
+    # Non-callable / absent jit attribute also fails closed
+    for bad_torch in (
+        types.SimpleNamespace(__version__="2.16.0", cuda=cuda_ok, jit=None),
+        types.SimpleNamespace(__version__="2.16.0", cuda=cuda_ok, jit=types.SimpleNamespace(load=None)),
+    ):
+        with pytest.raises(RuntimeError, match="torch.jit.load"):
+            rf.verify_flowhmr_torch_runtime(torch_mod=bad_torch, torchvision_mod=tv_stub, python_exe=custom_py)
+
+    # Missing torch or broken torchvision ABI fails closed with active interpreter recovery command
+    with mock.patch.object(rf.importlib, "import_module", side_effect=ModuleNotFoundError("No module named 'torch'")):
+        with pytest.raises(RuntimeError) as exc_missing:
+            rf.verify_flowhmr_torch_runtime(python_exe=custom_py)
+        assert expected_cmd in str(exc_missing.value)
+
+    torch_215 = types.SimpleNamespace(
+        __version__="2.15.0+cu132",
+        version=types.SimpleNamespace(cuda="13.2"),
+        cuda=cuda_ok,
+        jit=types.SimpleNamespace(load=lambda *a, **kw: None),
+    )
+    with mock.patch.object(rf.importlib, "import_module", side_effect=OSError("libtorch_cuda.so ABI mismatch")):
+        with pytest.raises(RuntimeError) as exc_tv:
+            rf.verify_flowhmr_torch_runtime(torch_mod=torch_215, python_exe=custom_py)
+        assert "torchvision" in str(exc_tv.value)
+        assert expected_cmd in str(exc_tv.value)
+
+    # CPU-only wheel fails closed and provides recovery command
+    torch_215_cpu = types.SimpleNamespace(
+        __version__="2.15.0+cpu",
+        version=types.SimpleNamespace(cuda=None),
+        cuda=cuda_off,
+        jit=types.SimpleNamespace(load=lambda *a, **kw: None),
+    )
+    with pytest.raises(RuntimeError) as exc_cpu:
+        rf.verify_flowhmr_torch_runtime(
+            torch_mod=torch_215_cpu,
+            torchvision_mod=types.SimpleNamespace(__version__="0.29.2+cpu"),
+            python_exe=custom_py,
+        )
+    cpu_msg = str(exc_cpu.value)
+    assert "CUDA is unavailable" in cpu_msg
+    assert "CPU-only PyTorch wheel" in cpu_msg
+    assert expected_cmd in cpu_msg
+
+    # CUDA-built wheel with unavailable GPU directs driver/device visibility checks first
+    torch_215_cu_no_dev = types.SimpleNamespace(
+        __version__="2.15.0+cu132",
+        version=types.SimpleNamespace(cuda="13.2"),
+        cuda=cuda_off,
+        jit=types.SimpleNamespace(load=lambda *a, **kw: None),
+    )
+    with pytest.raises(RuntimeError) as exc_cu_off:
+        rf.verify_flowhmr_torch_runtime(
+            torch_mod=torch_215_cu_no_dev,
+            torchvision_mod=tv_stub,
+            python_exe=custom_py,
+        )
+    cu_off_msg = str(exc_cu_off.value)
+    assert "already includes CUDA support" in cu_off_msg
+    assert "nvidia-smi" in cu_off_msg
+    assert expected_cmd in cu_off_msg
+
+    # Healthy CUDA runtime passes and returns full diagnostic metadata
+    info = rf.verify_flowhmr_torch_runtime(torch_mod=torch_215, torchvision_mod=tv_stub)
+    assert info == {
+        "torch_version": "2.15.0+cu132",
+        "torchvision_version": "0.29.2+cu132",
+        "cuda_version": "13.2",
+        "cuda_available": True,
+        "has_torch_jit_load": True,
+    }
+
+    # 2. main() fails closed BEFORE running nvidia-smi, git clone, pip install, or checkpoint downloads
+    fake_video = tmp_path / "thrust.mp4"
+    fake_video.write_bytes(b"fake-video")
+    with (
+        mock.patch.object(rf, "verify_flowhmr_torch_runtime", side_effect=RuntimeError("incompatible torch 2.16")),
+        mock.patch.object(rf, "run") as m_run,
+    ):
+        with pytest.raises(RuntimeError, match="incompatible torch 2.16"):
+            rf.main(["--video", str(fake_video), "--work-dir", str(tmp_path / "work")])
+        m_run.assert_not_called()
+
+    # 3. Installation docs agree with Option B constants while keeping Option A (gem_soma) independent
+    for doc_rel in ("README.md", "README_zh-CN.md", "docs/MODEL_DOWNLOADS.md"):
+        doc_text = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
+        assert f'"{rf.FLOWHMR_TORCH_SPEC}" "{rf.FLOWHMR_TORCHVISION_SPEC}"' in doc_text, (
+            f"{doc_rel} must specify {rf.FLOWHMR_TORCH_SPEC} and {rf.FLOWHMR_TORCHVISION_SPEC} for Option B"
+        )
+        assert '"torch>=2.10,<3.0" "torchvision>=0.25,<1.0"' in doc_text, (
+            f"{doc_rel} must keep Option A (gem_soma) independently installable"
+        )
+
+
+def test_option_b_intentional_exceptions_and_chumpy_stub(flowhmr_extract_module) -> None:
+    """Issue #79: verify the five documented Option B overrides align with pyproject.toml and the chumpy stub works."""
+    import tomllib
+
+    rf = flowhmr_extract_module
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    gpu_deps = set(pyproject["project"]["optional-dependencies"]["gpu"])
+    excluded = set(pyproject["tool"]["uv"]["exclude-dependencies"])
+
+    assert rf.FLOWHMR_ULTRALYTICS_SPEC in gpu_deps
+    assert rf.FLOWHMR_OPENCV_HEADLESS_SPEC in gpu_deps
+    assert "opencv-python" in excluded
+
+    guide_text = (REPO_ROOT / "docs" / "MODEL_DOWNLOADS.md").read_text(encoding="utf-8")
+    for expected_entry in (
+        "`wilor-mini` -> `torch`",
+        "`wilor-mini` -> `ultralytics`",
+        "`wilor-mini` -> `opencv-python`",
+        "`wilor-mini` -> `chumpy`",
+        "`ultralytics` -> `opencv-python`",
+    ):
+        assert expected_entry in guide_text, f"Missing documented Option B exception in docs/MODEL_DOWNLOADS.md: {expected_entry}"
+
+    # Verify the intentional WiLoR pure-Python chumpy unpickling stub in extract_wilor_hands.py works
+    stub_probe = (
+        "import ast, pickle, sys, types\n"
+        "from pathlib import Path\n"
+        "import numpy as np\n"
+        f"src = Path({str(REPO_ROOT / 'scripts' / 'local' / 'extract_wilor_hands.py')!r}).read_text(encoding='utf-8')\n"
+        "tree = ast.parse(src)\n"
+        "# Execute up through the chumpy stub block (stops before `import torch`)\n"
+        "body = []\n"
+        "for node in tree.body:\n"
+        "    if isinstance(node, ast.Import) and any(a.name == 'torch' for a in node.names):\n"
+        "        break\n"
+        "    body.append(node)\n"
+        "ns = {}\n"
+        "exec(compile(ast.Module(body=body, type_ignores=[]), '<chumpy_stub>', 'exec'), ns)\n"
+        "ch = sys.modules['chumpy.ch'].Ch()\n"
+        "ch.__setstate__({'x': np.array([1.0, 2.0, 3.0], dtype=np.float32)})\n"
+        "assert np.allclose(np.asarray(ch), [1.0, 2.0, 3.0])\n"
+        "sel = sys.modules['chumpy.reordering'].Select()\n"
+        "sel.__setstate__({'a': np.arange(6, dtype=np.float32), 'idxs': [5, 3, 1, 0], 'preferred_shape': (2, 2)})\n"
+        "assert np.allclose(sel.r, [[5.0, 3.0], [1.0, 0.0]])\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", stub_probe], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"chumpy stub probe failed:\n{proc.stderr}"
+
+
+def test_flowhmr_fallback_installer_constraints_and_fresh_subprocess_check(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #79: fallback install passes torch/vision constraints and verifies in a fresh subprocess."""
+    import importlib
+    from unittest import mock
+
+    rf = flowhmr_extract_module
+    site_dir = tmp_path / "disposable_site"
+    site_dir.mkdir()
+
+    torch_215_src = (
+        "__version__ = '2.15.0+cu132'\n"
+        "class _Ver:\n"
+        "    cuda = '13.2'\n"
+        "version = _Ver()\n"
+        "class _Cuda:\n"
+        "    @staticmethod\n"
+        "    def is_available():\n"
+        "        return True\n"
+        "cuda = _Cuda()\n"
+        "class _Jit:\n"
+        "    @staticmethod\n"
+        "    def load(*a, **kw):\n"
+        "        return None\n"
+        "jit = _Jit()\n"
+    )
+    torch_216_src = (
+        "__version__ = '2.16.0+cu132'\n"
+        "class _Ver:\n"
+        "    cuda = '13.2'\n"
+        "version = _Ver()\n"
+        "class _Cuda:\n"
+        "    @staticmethod\n"
+        "    def is_available():\n"
+        "        return True\n"
+        "cuda = _Cuda()\n"
+        "class _Jit:\n"
+        "    pass\n"
+        "jit = _Jit()\n"
+    )
+    (site_dir / "torch.py").write_text(torch_215_src, encoding="utf-8")
+    (site_dir / "torchvision.py").write_text("__version__ = '0.29.2+cu132'\n", encoding="utf-8")
+
+    child_env = os.environ.copy()
+    child_env["PYTHONPATH"] = f"{site_dir}{os.pathsep}{child_env['PYTHONPATH']}" if child_env.get("PYTHONPATH") else str(site_dir)
+
+    # Simulate first in-process preflight importing torch 2.15 before fallback install runs
+    sys.path.insert(0, str(site_dir))
+    saved_torch = sys.modules.pop("torch", None)
+    saved_tv = sys.modules.pop("torchvision", None)
+    try:
+        in_proc_torch = importlib.import_module("torch")
+        assert in_proc_torch.__version__ == "2.15.0+cu132"
+        rf.verify_flowhmr_torch_runtime()
+
+        # Case 1: Installer mutates on-disk torch to 2.16 (without jit.load); fresh subprocess MUST fail
+        # and MUST NOT write `.flowhmr_deps_ok` even though in-process sys.modules["torch"] is still 2.15.
+        work_fail = tmp_path / "work_fail"
+        work_fail.mkdir()
+        seen_constraints: list[str] = []
+
+        def _mutating_installer(cmd: list[str], *, cwd=None, env=None, check=True) -> None:
+            assert "-c" in cmd, f"Fallback install must pass -c constraints file: {cmd}"
+            c_path = Path(cmd[cmd.index("-c") + 1])
+            seen_constraints.append(c_path.read_text(encoding="utf-8"))
+            (site_dir / "torch.py").write_text(torch_216_src, encoding="utf-8")
+
+        with (
+            mock.patch.object(rf.importlib.util, "find_spec", side_effect=lambda name: None if name == "roma" else object()),
+            mock.patch.object(rf, "run", side_effect=_mutating_installer),
+        ):
+            with pytest.raises(RuntimeError, match=r"2\.16\.0\+cu132|torch\.jit\.load"):
+                rf.ensure_flowhmr_fallback_deps(work_fail, python_exe=sys.executable, env=child_env)
+
+        assert seen_constraints and rf.FLOWHMR_TORCH_SPEC in seen_constraints[0]
+        assert rf.FLOWHMR_TORCHVISION_SPEC in seen_constraints[0]
+        assert not (work_fail / ".flowhmr_deps_ok").exists()
+
+        # Case 2: On-disk torch remains healthy 2.15; fresh subprocess passes and writes `.flowhmr_deps_ok`
+        (site_dir / "torch.py").write_text(torch_215_src, encoding="utf-8")
+        work_ok = tmp_path / "work_ok"
+        work_ok.mkdir()
+        with (
+            mock.patch.object(rf.importlib.util, "find_spec", side_effect=lambda name: None if name == "roma" else object()),
+            mock.patch.object(rf, "run", return_value=None),
+        ):
+            assert rf.ensure_flowhmr_fallback_deps(work_ok, python_exe=sys.executable, env=child_env) is True
+        assert (work_ok / ".flowhmr_deps_ok").is_file()
+    finally:
+        if str(site_dir) in sys.path:
+            sys.path.remove(str(site_dir))
+        sys.modules.pop("torch", None)
+        sys.modules.pop("torchvision", None)
+        if saved_torch is not None:
+            sys.modules["torch"] = saved_torch
+        if saved_tv is not None:
+            sys.modules["torchvision"] = saved_tv
+
+
+@pytest.mark.skipif(
+    os.environ.get("BYOMOCAP_RUN_GPU_TESTS", "").strip().lower() not in {"1", "true", "yes"},
+    reason="Set BYOMOCAP_RUN_GPU_TESTS=1 on a CUDA runtime to run FlowHMR/SAM GPU smoke tests.",
+)
+def test_flowhmr_gpu_runtime_and_synthetic_jit_smoke(tmp_path: Path, flowhmr_extract_module) -> None:
+    """Issue #79 GPU smoke test: verifies CUDA torch/torchvision ABI, synthetic TorchScript roundtrip, and Option B packages."""
+    import importlib.metadata as md
+
+    import cv2
+    import torch
+    import torchvision.ops
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
+
+    rf = flowhmr_extract_module
+    info = rf.verify_flowhmr_torch_runtime()
+    assert info["has_torch_jit_load"] is True
+    assert info["cuda_available"] is True
+    assert hasattr(cv2, "solvePnPRansac")
+
+    # Exercise torchvision CUDA C++ ABI
+    boxes = torch.tensor([[0.0, 0.0, 10.0, 10.0], [1.0, 1.0, 11.0, 11.0]], device="cuda")
+    scores = torch.tensor([0.9, 0.8], device="cuda")
+    keep = torchvision.ops.nms(boxes, scores, 0.5)
+    assert keep.numel() >= 1
+
+    # Exercise synthetic TorchScript serialization/deserialization on CUDA
+    class _TinyMhrProbe(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return x * 2.0 + 1.0
+
+    probe_pt = tmp_path / "tiny_probe.pt"
+    torch.jit.save(torch.jit.script(_TinyMhrProbe()), str(probe_pt))
+    loaded_probe = torch.jit.load(str(probe_pt), map_location="cuda")
+    probe_out = loaded_probe(torch.tensor([3.0], device="cuda"))
+    assert float(probe_out.item()) == pytest.approx(7.0)
+
+    # Verify the five documented Option B package/override invariants directly in the live GPU venv
+    for req_spec in (
+        rf.FLOWHMR_TORCH_SPEC,
+        rf.FLOWHMR_TORCHVISION_SPEC,
+        rf.FLOWHMR_ULTRALYTICS_SPEC,
+        rf.FLOWHMR_OPENCV_HEADLESS_SPEC,
+        "wilor-mini",
+    ):
+        req = Requirement(req_spec)
+        installed_ver = md.version(req.name)
+        assert req.specifier.contains(Version(installed_ver), prereleases=True), (
+            f"Installed {req.name}=={installed_ver} does not satisfy {req_spec}"
+        )
+    for excluded_pkg in ("opencv-python", "chumpy"):
+        with pytest.raises(md.PackageNotFoundError):
+            md.version(excluded_pkg)
+
+    wilor_reqs = {
+        Requirement(r).name.lower(): Requirement(r)
+        for r in (md.distribution("wilor-mini").requires or ())
+        if Requirement(r).marker is None or Requirement(r).marker.evaluate({"extra": ""})
+    }
+    assert wilor_reqs["torch"].specifier == SpecifierSet(">=2.0,<=2.5")
+    assert wilor_reqs["ultralytics"].specifier == SpecifierSet("==8.1.34")
+    assert wilor_reqs["opencv-python"].specifier == SpecifierSet("")
+    assert (wilor_reqs["chumpy"].url or "").rstrip("/").removesuffix(".git") == "git+https://github.com/mattloper/chumpy"
+
+    ultra_reqs = {
+        Requirement(r).name.lower(): Requirement(r)
+        for r in (md.distribution("ultralytics").requires or ())
+        if Requirement(r).marker is None or Requirement(r).marker.evaluate({"extra": ""})
+    }
+    assert ultra_reqs["opencv-python"].specifier == SpecifierSet(">=4.7.0,!=4.13.0.90")
+
+
+@pytest.mark.skipif(
+    os.environ.get("BYOMOCAP_RUN_GPU_TESTS", "").strip().lower() not in {"1", "true", "yes"},
+    reason="Set BYOMOCAP_RUN_GPU_TESTS=1 on a CUDA runtime to run real SAM MHR deserialization smoke test.",
+)
+def test_flowhmr_real_sam_mhr_deserialization_smoke(flowhmr_extract_module) -> None:
+    """Issue #79 real-asset GPU smoke test: loads staged SAM 3D Body `mhr_model.pt` onto CUDA via `torch.jit.load`."""
+    import torch
+
+    sam_mhr_env = os.environ.get("BYOMOCAP_SAM_MHR_PT", "").strip()
+    if not sam_mhr_env:
+        drive_root = os.environ.get("BYOMOCAP_DRIVE_ROOT", "").strip()
+        if drive_root:
+            cand = Path(drive_root) / "01_models/flowhmr/ckpts/sam-3d-body-dinov3/assets/mhr_model.pt"
+            if cand.is_file():
+                sam_mhr_env = str(cand)
+    if not sam_mhr_env:
+        pytest.skip("Set BYOMOCAP_SAM_MHR_PT or BYOMOCAP_DRIVE_ROOT with staged SAM mhr_model.pt to run real MHR load.")
+
+    sam_mhr_path = Path(sam_mhr_env)
+    assert sam_mhr_path.is_file(), f"Missing staged SAM mhr_model.pt: {sam_mhr_path}"
+    flowhmr_extract_module.verify_flowhmr_torch_runtime()
+    mhr_mod = torch.jit.load(str(sam_mhr_path), map_location="cuda")
+    assert isinstance(mhr_mod, torch.jit.ScriptModule)
+
+
+def _write_synthetic_dinov3_zip(
+    zip_path: Path,
+    *,
+    root_name: str = "facebookresearch-dinov3-abc1234",
+    include_hubconf: bool = True,
+    include_dinov3_pkg: bool = True,
+    include_hub_backbones: bool = True,
+    extra_entries: dict[str, str] | None = None,
+) -> Path:
+    import zipfile
+
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if include_hubconf:
+            zf.writestr(
+                f"{root_name}/hubconf.py",
+                (
+                    "from dinov3.hub.backbones import dinov3_vitl16\n"
+                    "__all__ = ['dinov3_vitl16']\n"
+                ),
+            )
+        if include_dinov3_pkg:
+            zf.writestr(f"{root_name}/dinov3/__init__.py", "__all__ = ['hub']\n")
+            zf.writestr(f"{root_name}/dinov3/hub/__init__.py", "__all__ = ['backbones']\n")
+            if include_hub_backbones:
+                zf.writestr(
+                    f"{root_name}/dinov3/hub/backbones.py",
+                    (
+                        "def dinov3_vitl16(*args, **kwargs):\n"
+                        "    return {'entrypoint': 'dinov3_vitl16', 'args': args, 'kwargs': kwargs}\n"
+                    ),
+                )
+        for rel_name, content in (extra_entries or {}).items():
+            zf.writestr(rel_name, content)
+    return zip_path
+
+
+def test_resolve_torch_hub_dir_precedence(tmp_path: Path, flowhmr_extract_module) -> None:
+    rf = flowhmr_extract_module
+    torch_home = tmp_path / "custom_torch"
+    xdg_home = tmp_path / "custom_xdg"
+    assert rf.resolve_torch_hub_dir({"TORCH_HOME": str(torch_home), "XDG_CACHE_HOME": str(xdg_home)}) == (
+        torch_home / "hub"
+    )
+    assert rf.resolve_torch_hub_dir({"TORCH_HOME": "", "XDG_CACHE_HOME": str(xdg_home)}) == (
+        xdg_home / "torch" / "hub"
+    )
+    assert rf.resolve_torch_hub_dir({}) == (Path.home() / ".cache" / "torch" / "hub")
+
+
+def test_dinov3_cache_cold_stage_and_warm_reuse_preserves_drive_and_siblings(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #81: cold start extracts verified DINOv3 tree; warm start reuses it with zero Drive writes."""
+    import hashlib
+    from unittest import mock
+
+    rf = flowhmr_extract_module
+    drive_root = tmp_path / "drive"
+    archive_path = _write_synthetic_dinov3_zip(
+        drive_root / rf.DINOV3_ARCHIVE_REL_PATH,
+        root_name="facebookresearch-dinov3-deadbeef",
+    )
+    archive_bytes = archive_path.read_bytes()
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    os.chmod(archive_path, 0o444)
+
+    torch_home = tmp_path / "torch_home"
+    sibling_file = torch_home / "hub" / "unrelated_repo_main" / "sentinel.txt"
+    sibling_file.parent.mkdir(parents=True)
+    sibling_file.write_text("keep-me", encoding="utf-8")
+
+    try:
+        cold = rf.stage_dinov3_torch_hub_cache(
+            drive_root=drive_root,
+            env={"TORCH_HOME": str(torch_home)},
+        )
+        assert cold["status"] == "staged_from_archive"
+        assert cold["extracted_root_name"] == "facebookresearch-dinov3-deadbeef"
+        assert cold["archive_sha256"] == archive_sha
+        expected_dir = (torch_home / "hub" / rf.DINOV3_HUB_DIRNAME).resolve()
+        assert cold["repo_dir"] == expected_dir
+        assert (expected_dir / "hubconf.py").is_file()
+        assert (expected_dir / "dinov3" / "hub" / "backbones.py").is_file()
+        assert archive_path.read_bytes() == archive_bytes
+        assert sibling_file.read_text(encoding="utf-8") == "keep-me"
+
+        # Warm reuse must NOT touch Drive or re-validate/re-extract the archive.
+        with mock.patch.object(rf, "validate_dinov3_archive", side_effect=AssertionError("should not re-read zip")):
+            warm = rf.stage_dinov3_torch_hub_cache(
+                drive_root=drive_root,
+                env={"TORCH_HOME": str(torch_home)},
+            )
+        assert warm["status"] == "warm_hit"
+        assert warm["repo_dir"] == expected_dir
+        assert archive_path.read_bytes() == archive_bytes
+        assert sibling_file.read_text(encoding="utf-8") == "keep-me"
+    finally:
+        os.chmod(archive_path, 0o644)
+
+
+def test_dinov3_cache_corrupt_incomplete_missing_and_zipslip_rejection(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #81: missing/corrupt/incomplete/unsafe inputs never false-hit and preserve unrelated Hub entries."""
+    import zipfile
+
+    rf = flowhmr_extract_module
+    torch_home = tmp_path / "torch_home"
+    hub_dir = torch_home / "hub"
+    sibling = hub_dir / "other_hub_repo" / "keep.txt"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("intact", encoding="utf-8")
+
+    # 1. Missing archive
+    empty_drive = tmp_path / "empty_drive"
+    res_missing = rf.stage_dinov3_torch_hub_cache(drive_root=empty_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_missing["status"] == "cache_absent"
+    assert res_missing["repo_dir"] is None
+    assert "cache_models_to_drive.py" in str(res_missing["error"])
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+    # 2. Corrupt non-ZIP archive
+    corrupt_drive = tmp_path / "corrupt_drive"
+    corrupt_zip = corrupt_drive / rf.DINOV3_ARCHIVE_REL_PATH
+    corrupt_zip.parent.mkdir(parents=True)
+    corrupt_zip.write_bytes(b"<html>not a zip archive</html>")
+    res_corrupt = rf.stage_dinov3_torch_hub_cache(drive_root=corrupt_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_corrupt["status"] == "archive_invalid"
+    assert res_corrupt["repo_dir"] is None
+    assert not (hub_dir / rf.DINOV3_HUB_DIRNAME).exists()
+
+    # 3. Incomplete ZIP (missing hubconf.py)
+    no_hubconf_drive = tmp_path / "no_hubconf_drive"
+    _write_synthetic_dinov3_zip(
+        no_hubconf_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        include_hubconf=False,
+        include_dinov3_pkg=True,
+    )
+    res_no_hub = rf.stage_dinov3_torch_hub_cache(drive_root=no_hubconf_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_no_hub["status"] == "archive_invalid"
+    assert res_no_hub["repo_dir"] is None
+    assert "hubconf.py" in str(res_no_hub["error"])
+
+    # 4. Zipslip traversal and symlink rejection
+    slip_drive = tmp_path / "slip_drive"
+    _write_synthetic_dinov3_zip(
+        slip_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        extra_entries={"../escaped.py": "pwned = True\n"},
+    )
+    res_slip = rf.stage_dinov3_torch_hub_cache(drive_root=slip_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_slip["status"] == "archive_invalid"
+    assert res_slip["repo_dir"] is None
+    assert not (torch_home / "escaped.py").exists()
+
+    symlink_drive = tmp_path / "symlink_drive"
+    symlink_zip = symlink_drive / rf.DINOV3_ARCHIVE_REL_PATH
+    symlink_zip.parent.mkdir(parents=True)
+    with zipfile.ZipFile(symlink_zip, "w") as zf:
+        zf.writestr("facebookresearch-dinov3-abc/hubconf.py", "pass\n")
+        zf.writestr("facebookresearch-dinov3-abc/dinov3/__init__.py", "")
+        zinfo = zipfile.ZipInfo("facebookresearch-dinov3-abc/link")
+        zinfo.external_attr = (0o120777 << 16)
+        zf.writestr(zinfo, "/etc/passwd")
+    res_sym = rf.stage_dinov3_torch_hub_cache(drive_root=symlink_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_sym["status"] == "archive_invalid"
+    assert res_sym["repo_dir"] is None
+
+    # 5. Incomplete pre-existing target dir + missing archive -> corrupt target removed, sibling untouched
+    bad_target = hub_dir / rf.DINOV3_HUB_DIRNAME
+    bad_target.mkdir(parents=True)
+    (bad_target / "partial.tmp").write_text("broken", encoding="utf-8")
+    res_clean = rf.stage_dinov3_torch_hub_cache(drive_root=empty_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_clean["status"] == "cache_absent"
+    assert res_clean["repo_dir"] is None
+    assert not bad_target.exists()
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+    # 6. Incomplete pre-existing target dir + valid archive -> repaired atomically, sibling untouched
+    bad_target.mkdir(parents=True)
+    (bad_target / "stale.tmp").write_text("broken", encoding="utf-8")
+    good_drive = tmp_path / "good_drive"
+    _write_synthetic_dinov3_zip(good_drive / rf.DINOV3_ARCHIVE_REL_PATH)
+    res_repair = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_repair["status"] == "staged_from_archive"
+    assert res_repair["repo_dir"] == bad_target.resolve()
+    assert (bad_target / "hubconf.py").is_file()
+    assert not (bad_target / "stale.tmp").exists()
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+    # 7. P2-1: Incomplete warm directory missing a module imported by hubconf.py must NOT false-hit;
+    #    valid Drive archive must repair it so the entry point is importable again.
+    backbones_py = bad_target / "dinov3" / "hub" / "backbones.py"
+    assert backbones_py.is_file()
+    backbones_py.unlink()
+    res_warm_repair = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_warm_repair["status"] == "staged_from_archive"
+    assert res_warm_repair["repo_dir"] == bad_target.resolve()
+    assert backbones_py.is_file()
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+    # 8. P2-1: Incomplete ZIP missing a module imported by hubconf.py (while still containing dinov3/__init__.py)
+    #    must fail validation for both consumer staging and Drive prefetch.
+    missing_mod_drive = tmp_path / "missing_mod_drive"
+    missing_mod_zip = _write_synthetic_dinov3_zip(
+        missing_mod_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        include_hub_backbones=False,
+    )
+    with pytest.raises(ValueError, match=r"dinov3\.hub\.backbones"):
+        rf.validate_dinov3_archive(missing_mod_zip)
+    shutil.rmtree(bad_target)
+    res_missing_mod = rf.stage_dinov3_torch_hub_cache(
+        drive_root=missing_mod_drive,
+        env={"TORCH_HOME": str(torch_home)},
+    )
+    assert res_missing_mod["status"] == "archive_invalid"
+    assert res_missing_mod["repo_dir"] is None
+    assert "dinov3.hub.backbones" in str(res_missing_mod["error"])
+    assert not bad_target.exists()
+
+    # 8b. P2-1-R: Truncated/empty hubconf.py (0 bytes) and non-dinov3 stub hubconf.py must NOT pass
+    #     vacuously — warm cache must rebuild from valid Drive ZIP, and damaged CRC-valid ZIP must fail.
+    res_restage = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_restage["status"] == "staged_from_archive"
+    (bad_target / "hubconf.py").write_text("", encoding="utf-8")
+    res_empty_warm = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_empty_warm["status"] == "staged_from_archive"
+    assert res_empty_warm["repo_dir"] == bad_target.resolve()
+    assert (bad_target / "hubconf.py").read_text(encoding="utf-8").strip() != ""
+
+    (bad_target / "hubconf.py").write_text("dependencies = ['torch']\n", encoding="utf-8")
+    res_stub_warm = rf.stage_dinov3_torch_hub_cache(drive_root=good_drive, env={"TORCH_HOME": str(torch_home)})
+    assert res_stub_warm["status"] == "staged_from_archive"
+    assert res_stub_warm["repo_dir"] == bad_target.resolve()
+
+    shutil.rmtree(bad_target)
+    empty_hubconf_drive = tmp_path / "empty_hubconf_drive"
+    empty_hubconf_zip = _write_synthetic_dinov3_zip(
+        empty_hubconf_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        include_hubconf=False,
+        extra_entries={"facebookresearch-dinov3-abc1234/hubconf.py": ""},
+    )
+    with zipfile.ZipFile(empty_hubconf_zip, "r") as zf:
+        assert zf.testzip() is None
+    res_empty_zip = rf.stage_dinov3_torch_hub_cache(
+        drive_root=empty_hubconf_drive,
+        env={"TORCH_HOME": str(torch_home)},
+    )
+    assert res_empty_zip["status"] == "archive_invalid"
+    assert res_empty_zip["repo_dir"] is None
+    assert "hubconf.py" in str(res_empty_zip["error"])
+    assert not bad_target.exists()
+
+    # 9. P2-2: Corrupt DEFLATE stream inside a readable ZIP raises zlib.error in testzip();
+    #    staging must catch it, return archive_invalid with remediation, and preserve online fallback.
+    import zlib
+
+    deflate_drive = tmp_path / "deflate_drive"
+    deflate_zip = _write_synthetic_dinov3_zip(
+        deflate_drive / rf.DINOV3_ARCHIVE_REL_PATH,
+        extra_entries={
+            "facebookresearch-dinov3-abc1234/dinov3/hub/padding.py": (
+                "DATA = " + repr("dinov3_deflate_block_payload_" * 64) + "\n"
+            ),
+        },
+    )
+    with zipfile.ZipFile(deflate_zip, "r") as zf:
+        target_info = zf.getinfo("facebookresearch-dinov3-abc1234/dinov3/hub/padding.py")
+        data_offset = target_info.header_offset + 30 + len(target_info.filename.encode("utf-8")) + len(target_info.extra)
+    raw = bytearray(deflate_zip.read_bytes())
+    corrupted = False
+    for delta in range(target_info.compress_size):
+        cand = bytearray(raw)
+        cand[data_offset + delta] ^= 0xFF
+        deflate_zip.write_bytes(bytes(cand))
+        try:
+            with zipfile.ZipFile(deflate_zip, "r") as zf:
+                zf.testzip()
+        except zlib.error:
+            corrupted = True
+            break
+    assert corrupted, "Failed to construct a synthetic ZIP triggering zlib.error in testzip()"
+
+    res_deflate = rf.stage_dinov3_torch_hub_cache(
+        drive_root=deflate_drive,
+        env={"TORCH_HOME": str(torch_home)},
+    )
+    assert res_deflate["status"] == "archive_invalid"
+    assert res_deflate["repo_dir"] is None
+    assert "cache_models_to_drive.py" in str(res_deflate["error"])
+    assert not bad_target.exists()
+    assert sibling.read_text(encoding="utf-8") == "intact"
+
+
+def test_dinov3_local_hub_sitecustomize_zero_network_and_scoping(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #81: generated sitecustomize redirects only verified DINOv3 default/main loads to source='local'."""
+    rf = flowhmr_extract_module
+
+    drive_root = tmp_path / "drive"
+    _write_synthetic_dinov3_zip(drive_root / rf.DINOV3_ARCHIVE_REL_PATH)
+    torch_home = tmp_path / "torch_home"
+    staged = rf.stage_dinov3_torch_hub_cache(drive_root=drive_root, env={"TORCH_HOME": str(torch_home)})
+    verified_dir = staged["repo_dir"]
+    assert isinstance(verified_dir, Path)
+
+    # Simulate an incomplete warm cache (missing module imported by hubconf.py) and verify repair loads cleanly.
+    (verified_dir / "dinov3" / "hub" / "backbones.py").unlink()
+    repaired = rf.stage_dinov3_torch_hub_cache(drive_root=drive_root, env={"TORCH_HOME": str(torch_home)})
+    assert repaired["status"] == "staged_from_archive"
+    assert repaired["repo_dir"] == verified_dir
+
+    # Stub torch.hub that blocks any non-local call (simulating GitHub disabled) and counts calls.
+    stub_pkg_dir = tmp_path / "stub_pkgs"
+    (stub_pkg_dir / "torch").mkdir(parents=True)
+    (stub_pkg_dir / "torch" / "__init__.py").write_text("from . import hub\n", encoding="utf-8")
+    (stub_pkg_dir / "torch" / "hub.py").write_text(
+        (
+            "import importlib.util, os, sys\n"
+            "GITHUB_CALLS = []\n"
+            "LOCAL_CALLS = []\n"
+            "def load(repo_or_dir, model, *args, source='github', force_reload=False, **kwargs):\n"
+            "    if str(source).lower() != 'local':\n"
+            "        GITHUB_CALLS.append((repo_or_dir, model, source, force_reload))\n"
+            "        raise RuntimeError(f'GITHUB_NETWORK_BLOCKED:{repo_or_dir}:{source}:{force_reload}')\n"
+            "    LOCAL_CALLS.append((repo_or_dir, model, source))\n"
+            "    sys.path.insert(0, repo_or_dir)\n"
+            "    try:\n"
+            "        spec = importlib.util.spec_from_file_location('_dinov3_hubconf', os.path.join(repo_or_dir, 'hubconf.py'))\n"
+            "        mod = importlib.util.module_from_spec(spec)\n"
+            "        spec.loader.exec_module(mod)\n"
+            "        return getattr(mod, model)(*args, **kwargs)\n"
+            "    finally:\n"
+            "        if sys.path and sys.path[0] == repo_or_dir:\n"
+            "            sys.path.pop(0)\n"
+        ),
+        encoding="utf-8",
+    )
+
+    # Downstream sitecustomize.py that must remain chained.
+    downstream_dir = tmp_path / "downstream_site"
+    downstream_dir.mkdir(parents=True)
+    (downstream_dir / "sitecustomize.py").write_text(
+        "import os\nos.environ['BYOMOCAP_CHAINED_SITECUSTOMIZE'] = 'ok'\n",
+        encoding="utf-8",
+    )
+
+    bootstrap_dir = tmp_path / "bootstrap"
+    rf.write_dinov3_sitecustomize(bootstrap_dir, verified_dir)
+
+    sub_env = os.environ.copy()
+    sub_env[rf.DINOV3_LOCAL_DIR_ENV] = str(verified_dir)
+    sub_env["PYTHONPATH"] = os.pathsep.join([str(bootstrap_dir), str(stub_pkg_dir), str(downstream_dir)])
+
+    probe_code = """
+import json, os, torch.hub
+
+assert os.environ.get('BYOMOCAP_CHAINED_SITECUSTOMIZE') == 'ok'
+
+r1 = torch.hub.load('facebookresearch/dinov3', 'dinov3_vitl16', source='github', pretrained=False)
+r2 = torch.hub.load('facebookresearch/dinov3:main', 'dinov3_vitl16', pretrained=False)
+r3 = torch.hub.load(repo_or_dir='facebookresearch/dinov3', model='dinov3_vitl16', source='github', pretrained=False)
+assert len(torch.hub.GITHUB_CALLS) == 0, f'Unexpected GitHub calls: {torch.hub.GITHUB_CALLS}'
+assert len(torch.hub.LOCAL_CALLS) == 3
+
+blocked = []
+for label, fn in [
+    ('other_ref', lambda: torch.hub.load('facebookresearch/dinov3:v2', 'dinov3_vitl16', source='github')),
+    ('force_reload', lambda: torch.hub.load('facebookresearch/dinov3', 'dinov3_vitl16', source='github', force_reload=True)),
+    ('other_repo', lambda: torch.hub.load('pytorch/vision', 'resnet18', source='github')),
+]:
+    try:
+        fn()
+    except RuntimeError as exc:
+        assert 'GITHUB_NETWORK_BLOCKED' in str(exc)
+        blocked.append(label)
+    else:
+        raise AssertionError(f'{label} should not have been hijacked')
+
+print(json.dumps({
+    'r1': r1['entrypoint'],
+    'r2': r2['entrypoint'],
+    'r3': r3['entrypoint'],
+    'local_calls': len(torch.hub.LOCAL_CALLS),
+    'blocked': blocked,
+}))
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    payload = json.loads(proc.stdout.strip())
+    assert payload == {
+        "r1": "dinov3_vitl16",
+        "r2": "dinov3_vitl16",
+        "r3": "dinov3_vitl16",
+        "local_calls": 3,
+        "blocked": ["other_ref", "force_reload", "other_repo"],
+    }
+
+
+def test_export_flowhmr_variants_wires_dinov3_local_bootstrap_env(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #81: export_flowhmr_variants injects private sitecustomize PYTHONPATH only when dinov3_local_dir is set."""
+    import hashlib
+    from unittest import mock
+
+    rf = flowhmr_extract_module
+    drive_root = tmp_path / "drive"
+    _write_synthetic_dinov3_zip(drive_root / rf.DINOV3_ARCHIVE_REL_PATH)
+    staged = rf.stage_dinov3_torch_hub_cache(
+        drive_root=drive_root,
+        env={"TORCH_HOME": str(tmp_path / "torch_home")},
+    )
+    verified_dir = staged["repo_dir"]
+    assert isinstance(verified_dir, Path)
+
+    repo = tmp_path / "FlowHMR"
+    repo.mkdir(parents=True)
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"synthetic-video-payload")
+    smplh_npz = tmp_path / "smplh.npz"
+    np.savez(
+        smplh_npz,
+        v_template=np.zeros((10, 3), dtype=np.float32),
+        shapedirs=np.zeros((10, 3, 10), dtype=np.float32),
+        J_regressor=np.zeros((52, 10), dtype=np.float32),
+        kintree_table=np.vstack([np.arange(-1, 51, dtype=np.int64), np.arange(52, dtype=np.int64)]),
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir(parents=True)
+
+    captured_envs: list[dict[str, str]] = []
+    captured_hook_present: list[bool] = []
+
+    def _fake_run(cmd: list[str], *, cwd: Path | None = None, env: dict | None = None, check: bool = True) -> None:
+        assert env is not None
+        captured_envs.append(dict(env))
+        pp_entries = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+        captured_hook_present.append(bool(pp_entries and (Path(pp_entries[0]) / "sitecustomize.py").is_file()))
+        video_p = Path(cmd[2]).resolve()
+        sha = hashlib.sha256(video_p.read_bytes()).hexdigest()
+        out_folder = repo / "output" / f"{video_p.stem}-{sha[:12]}"
+        out_folder.mkdir(parents=True, exist_ok=True)
+        (out_folder / ".source.sha256").write_text(sha, encoding="utf-8")
+        np.savez(
+            out_folder / "flowhmr_base.npz",
+            poses=np.zeros((4, 52, 3), dtype=np.float32),
+            trans=np.zeros((4, 3), dtype=np.float32),
+            betas=np.zeros((10,), dtype=np.float32),
+            mocap_framerate=np.asarray(30.0, dtype=np.float32),
+        )
+
+    base_env = {"PYTHONPATH": "/existing/path"}
+    with mock.patch.object(rf, "run", side_effect=_fake_run):
+        rf.export_flowhmr_variants(
+            repo=repo,
+            video=video,
+            tag="with_cache",
+            selected_variants=("base",),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir,
+            out_tar=tmp_path / "with_cache.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env=base_env,
+            dinov3_local_dir=verified_dir,
+        )
+        rf.export_flowhmr_variants(
+            repo=repo,
+            video=video,
+            tag="no_cache",
+            selected_variants=("base",),
+            smplh_dst=smplh_npz,
+            out_dir=out_dir,
+            out_tar=tmp_path / "no_cache.tar",
+            vram_mb=24000,
+            chunk_sz="32",
+            env=base_env,
+            dinov3_local_dir=None,
+        )
+
+    assert captured_hook_present == [True, False]
+    assert captured_envs[0][rf.DINOV3_LOCAL_DIR_ENV] == str(verified_dir)
+    assert captured_envs[0]["PYTHONPATH"].endswith(f"{os.pathsep}/existing/path")
+    assert rf.DINOV3_LOCAL_DIR_ENV not in captured_envs[1]
+    assert captured_envs[1]["PYTHONPATH"] == "/existing/path"
+    assert base_env == {"PYTHONPATH": "/existing/path"}
+
 

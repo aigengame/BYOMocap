@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GPU Runner (Colab L4/A100 or Local CUDA): NVIDIA GEM-X (`GEM-SOMA`, 77-joint SOMA) extractor.
 
-Part of BYOMocap's commercial-clean SMPL-free Domain 2 pipeline (Issue #32):
+Part of BYOMocap's commercial-clean SMPL-free Motion Recovery Domain pipeline (Issue #32):
   Jet 1080p Slow-Mo MP4 -> `gem-infer motion-video --task body` (YOLOX HumanArt Apache-2.0
   + Body Pose + ViTPose77 + Body Motion + optional Contact/IK) -> SOMA-X 0.3.3 IEEE FP32 FK
   -> lossless `*_gem_soma_raw.npz` sidecar + `CanonicalMotion v3` (`*_gem_soma_canonical_v3.npz`)
@@ -758,8 +758,8 @@ def export_gem_motion_pt_to_canonical_v3(
     )
     mc.save_canonical_motion_v3(motion_v3, out_canonical_npz)
 
-    # Standardized Domain 2 telemetry via shared SSOT helper (`compare_extractions`)
-    meta = ce.compute_domain2_metrics_from_motion(motion_v3, label="gem_soma")
+    # Standardized Motion Recovery telemetry via shared SSOT helper (`compare_extractions`)
+    meta = ce.compute_recovery_metrics_from_motion(motion_v3, label="gem_soma")
     meta["postprocessed"] = bool(saved.get("postprocessing"))
     meta["has_camera"] = motion_v3.has_camera
     meta["has_foot_contact"] = motion_v3.has_foot_contact

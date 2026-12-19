@@ -1,4 +1,4 @@
-"""Pluggable Domain 2 3D Motion Extraction Backend Registry for BYOMocap.
+"""Pluggable Motion Recovery 3D Extraction Backend Registry for BYOMocap.
 
 Mirrors the `StrategyRegistry` pattern in `retarget_strategies.py`:
   - Tier 1 (Config): Select `extraction.backend` in YAML or `--backend <name>` on CLI.
@@ -82,7 +82,7 @@ class ExtractionResult:
 
 @runtime_checkable
 class ExtractionBackend(Protocol):
-    """Protocol implemented by all built-in and third-party Domain 2 extractors."""
+    """Protocol implemented by all built-in and third-party Motion Recovery extractors."""
 
     capabilities: BackendCapabilities
 
@@ -126,7 +126,7 @@ class FlowHMRWiLoRBackend:
     def _artifact_paths(self, req: ExtractionRequest) -> dict[str, Path]:
         od = req.out_dir.resolve()
         opts = cs.FlowHMRWiLoROptions.from_dict(req.extra_options)
-        body_variant = "latest" if opts.use_latest else "base"
+        body_variant = cs.resolve_flowhmr_primary_variant(opts.checkpoint)
         return {
             "flowhmr_dir": od / "flowhmr",
             "body_fk_npz": od / "flowhmr" / f"{req.tag}_flowhmr_{body_variant}_static_fk.npz",
@@ -155,8 +155,8 @@ class FlowHMRWiLoRBackend:
         ]
         if request.work_dir:
             cmd_body.extend(["--work-dir", request.work_dir])
-        if opts.also_latest or opts.use_latest:
-            cmd_body.append("--also-latest")
+        if opts.checkpoint != cs.DEFAULT_FLOWHMR_CHECKPOINT:
+            cmd_body.extend(["--checkpoint", opts.checkpoint])
         if opts.smplh_npz is not None:
             cmd_body.extend(["--smplh-npz", opts.smplh_npz])
         if opts.drive_root is not None:
@@ -319,7 +319,7 @@ class GemSomaBackend:
 
 
 class ExtractionBackendRegistry:
-    """Registry for built-in and `--plugin` Domain 2 extraction backends."""
+    """Registry for built-in and `--plugin` Motion Recovery extraction backends."""
 
     def __init__(self) -> None:
         self._backends: dict[str, ExtractionBackend] = {}
@@ -386,7 +386,7 @@ class ExtractionBackendRegistry:
 
 
 def create_default_registry() -> ExtractionBackendRegistry:
-    """Create the default registry containing built-in Domain 2 extractors."""
+    """Create the default registry containing built-in Motion Recovery extractors."""
     reg = ExtractionBackendRegistry()
     reg.register_backend(FlowHMRWiLoRBackend())
     reg.register_backend(GemSomaBackend())

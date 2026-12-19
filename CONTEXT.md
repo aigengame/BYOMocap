@@ -1,0 +1,71 @@
+# BYOMocap
+
+Modular motion-asset production pipeline that turns slow-motion virtual-actor videos or optical-mocap FBX clips into skeleton-agnostic 3D canonical motions, coupled weapon-hand IK retargets, automated quality-gate scorecards, and engine-ready glTF 2.0 animation assets.
+
+## Language
+
+### Pipeline Domains
+
+**Video Production Domain**:
+The upstream capture stage that produces high-resolution slow-motion performance footage from the virtual mocap actor `Jet` via generative video models and deterministic super-resolution.
+_Avoid_: Domain 1, domain1
+
+**Motion Recovery Domain**:
+The 3D pose-estimation and fusion stage that converts monocular performance video into a skeleton-agnostic `CanonicalMotion` clip with optional hand orientations, virtual camera parameters, and foot-contact probabilities.
+_Avoid_: Domain 2, domain2
+
+**Retargeting Domain**:
+The downstream rig retargeting, coupled IK, quality validation, and engine export stage that transfers `CanonicalMotion` or FBX source clips onto a target character rig and emits game-ready assets.
+_Avoid_: Domain 3, domain3
+
+### Motion & Rig Contracts
+
+**CanonicalMotion**:
+The skeleton-agnostic, Y-up 22-joint world-space intermediate motion contract (`v3`) exchanged between the `Motion Recovery Domain` and the `Retargeting Domain`.
+_Avoid_: body npz, raw smpl clip, v2 motion
+
+**ExtractionBackend**:
+A pluggable 3D motion recovery implementation registered under a declared license tier that transforms source video into a `CanonicalMotion` clip.
+_Avoid_: hmr runner, pose model wrapper
+
+**RigProfile**:
+The Single Source of Truth target-rig contract describing an armature's deform and control bone mappings, weapon geometry, and engine handoff metadata consumed by the `Retargeting Domain` (matching BYORig's emitted `RigProfile`).
+_Avoid_: rig config, bone map, mocap profile
+
+**SourceProfile**:
+The declarative mapping contract that translates an external optical-mocap or Mixamo FBX skeleton's bone hierarchy and axis conventions into the `Retargeting Domain`.
+_Avoid_: fbx map, source rig json
+
+**ActionRecipe**:
+A declarative per-clip retargeting specification defining input motion paths, arm and clavicle control modes, weapon-solving strategy, denoising, grounding, and quality thresholds.
+_Avoid_: move config, clip preset, action dict
+
+**HumanoidRetargetPolicy**:
+The move-agnostic baseline policy defining generic humanoid solver, denoising, contact-grounding, and clavicle-swing defaults layered beneath project overrides and `ActionRecipe` entries.
+_Avoid_: global defaults, solver constants
+
+### Retargeting & Quality Gate
+
+**StrategyPlugin**:
+An external module supplying custom `ExtractionBackend`, weapon-solving strategy, denoise strategy, posture modifier, weapon tracker, or quality-gate contract definitions without modifying BYOMocap core.
+_Avoid_: hook script, custom patch
+
+**Pure-LBS**:
+Linear Blend Skinning with volume preservation disabled and at most four bone influences per vertex so deformation matches 1:1 between Blender retargeting and real-time game engines.
+_Avoid_: PureLBS, basic skinning, non-DQS
+
+**TestRig54**:
+The bundled MIT-licensed procedural 45° A-pose humanoid test rig (54 deform `DEF` bones plus 54 `CTRL` and 2 `MCH` bones; 110 bones total) maintained as a contract-compatible subset of production `BYORig64` for automated headless verification.
+_Avoid_: dummy rig, smoke armature
+
+**SourceCam**:
+The matched virtual-camera QA sheet that overlays or juxtaposes a retargeted Blender render against the original source video using recovered camera intrinsics and extrinsics.
+_Avoid_: cam overlay, video preview
+
+**Motion Quality Gate**:
+The automated biomechanical, gameplay-contract, and weapon-lock validation stage in the `Retargeting Domain`, distinct from pre-solve `ActionRecipe` validation and optional strict export blocking. In the BYORig-to-BYOMocap pipeline it serves as the downstream motion validation counterpart after BYORig's `Gate-3B`.
+_Avoid_: Gate-4, gate4, mocap check, animation gate
+
+**QualityGateContract**:
+A named set of quantitative tolerances and structural thresholds governing `Motion Quality Gate` validation (`gameplay_contract`, `biomechanics`, and `weapon_lock`) for a contact topology or `ActionRecipe`.
+_Avoid_: Gate4Contract, gate4_contract, qa thresholds, audit preset

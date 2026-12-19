@@ -18,8 +18,8 @@ Registered capabilities:
       Squares torso/gaze toward the sagittal plane (`pre_arm`) and blends overhead mid-hand anchor,
       grip separation, palm normals, and elbow poles (`pre_weapon_solve`) driven by optional
       `ctx["video_weapon_pitch_deg"]` (a clean no-op when `video_weapon_pitch_deg` is `None`).
-  - Gate-4 combat gameplay contracts loaded dynamically at runtime from
-    `configs/examples/action_presets/combat_gate4_contracts.example.json` (non-clobbering).
+  - Motion Quality Gate combat gameplay contracts loaded dynamically at runtime from
+    `configs/examples/action_presets/combat_quality_gates.example.json` (non-clobbering).
 """
 from __future__ import annotations
 
@@ -36,8 +36,8 @@ import contract_schemas as cs
 import retarget_strategies as strat
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-COMBAT_GATE4_PACK_PATH = (
-    _REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_gate4_contracts.example.json"
+COMBAT_QUALITY_GATES_PACK_PATH = (
+    _REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_quality_gates.example.json"
 )
 POLEARM_WEAPON_STRATEGIES_PATH = (
     _REPO_ROOT / "configs" / "examples" / "action_presets" / "polearm_weapon_strategies.example.json"
@@ -861,7 +861,7 @@ def overhead_torso_align_modifier(arm: Any, ctx: dict[str, Any]) -> None:
 
 
 def register(registry: strat.StrategyRegistry) -> None:
-    """Register all 7 polearm combat strategies, posture modifier, and non-clobbering Gate-4 contracts."""
+    """Register all 7 polearm combat strategies, posture modifier, and non-clobbering QualityGateContract entries."""
     load_polearm_strategy_presets()
     strategy_map: tuple[tuple[str, strat.WeaponStrategyFn], ...] = (
         ("polearm:hand_faithful", _strategy_hand_faithful),
@@ -879,7 +879,7 @@ def register(registry: strat.StrategyRegistry) -> None:
             params_validator=lambda p, _n=name: validate_polearm_strategy_params(_n, p),
         )
     registry.register_posture_modifier("polearm:overhead_torso_align", overhead_torso_align_modifier)
-    existing = set(registry.list_gate4_contracts())
-    for cname, contract in strat.load_gate4_contracts_json(COMBAT_GATE4_PACK_PATH).items():
+    existing = set(registry.list_quality_gate_contracts())
+    for cname, contract in strat.load_quality_gate_contracts_json(COMBAT_QUALITY_GATES_PACK_PATH).items():
         if cname not in existing:
-            registry.register_gate4_contract(cname, contract)
+            registry.register_quality_gate_contract(cname, contract)

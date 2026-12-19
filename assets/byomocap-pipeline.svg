@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 348" width="780" height="277" role="img" aria-label="BYOMocap Dual-Mode Pipeline: Full ComfyUI E2E Custom Nodes (Steps 2–7) or Standalone Modular CLI across Synthetic Video Capture, Pluggable 3D HMR (GEM-SOMA or FlowHMR+WiLoR), and Retarget/Export">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 348" width="780" height="277" role="img" aria-label="BYOMocap Dual-Mode Pipeline: Full ComfyUI E2E Custom Nodes (Steps 2–7) or Standalone Modular CLI across Video Production Domain, Motion Recovery Domain (GEM-SOMA or FlowHMR+WiLoR), and Retargeting Domain">
   <defs>
     <linearGradient id="pBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#090E1A"/>
@@ -39,21 +39,21 @@
   </text>
 
   <!-- ================= MIDDLE LAYER: 3 FUNCTIONAL DOMAINS ================= -->
-  <!-- Domain 1: Synthetic Video Capture -->
+  <!-- Video Production Domain -->
   <rect x="18" y="58" width="404" height="240" rx="12" fill="#101327" stroke="#312E81" stroke-dasharray="4 4"/>
-  <text x="30" y="76" fill="#A5B4FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.3">DOMAIN 1 · SYNTHETIC VIDEO CAPTURE</text>
+  <text x="30" y="76" fill="#A5B4FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.3">VIDEO PRODUCTION DOMAIN</text>
   <text x="410" y="76" text-anchor="end" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="600">Output: 1080p MP4</text>
   <text x="220" y="287" text-anchor="middle" fill="#818CF8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2" font-weight="600">Virtual-Actor Stage (Jet) · Fixed 35° Rig · 0.5× Slow-Mo</text>
 
-  <!-- Domain 2: Pluggable 3D HMR -->
+  <!-- Motion Recovery Domain -->
   <rect x="434" y="58" width="322" height="240" rx="12" fill="#0C1928" stroke="#155E75" stroke-dasharray="4 4"/>
-  <text x="446" y="76" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.3">DOMAIN 2 · PLUGGABLE 3D HMR</text>
+  <text x="446" y="76" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.3">MOTION RECOVERY DOMAIN</text>
   <text x="744" y="76" text-anchor="end" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9" font-weight="600">Output: CanonicalMotion</text>
   <text x="595" y="287" text-anchor="middle" fill="#22D3EE" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.7" font-weight="600">Dispatch: Backend Registry (--commercial-only / --plugin)</text>
 
-  <!-- Domain 3: Rig Retargeting, QA & Engine Export -->
+  <!-- Retargeting Domain -->
   <rect x="768" y="58" width="194" height="240" rx="12" fill="#0B1819" stroke="#164E3F" stroke-dasharray="4 4"/>
-  <text x="780" y="76" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.3">DOMAIN 3 · RETARGET &amp; EXPORT</text>
+  <text x="780" y="76" fill="#6EE7B7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.3">RETARGETING DOMAIN</text>
   <text x="865" y="287" text-anchor="middle" fill="#34D399" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.2" font-weight="600">Profile-Driven Headless Blender</text>
 
   <!-- ================= CARD: Jet (Virtual Mocap Actor v2) ================= -->
@@ -123,7 +123,7 @@
     <text x="57" y="18.6" text-anchor="middle" fill="#67E8F9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="7.8" font-weight="700">RESEARCH DEFAULT</text>
     <text x="10" y="38" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.3" font-weight="700">FlowHMR + WiLoR</text>
     <text x="10" y="53" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.8">SMPL-H + 3D Wrist ROI</text>
-    <text x="10" y="68" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="600">-80% drift · world fusion</text>
+    <text x="10" y="68" fill="#7DD3FC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.6" font-weight="600">-80% span · world fusion</text>
   </g>
 
   <!-- Converge Arrows Backends -> CanonicalMotion v3 Contract -->
@@ -146,7 +146,7 @@
   <!-- Arrow Fusion -> Coupled IK -->
   <line x1="746" y1="168" x2="780" y2="168" stroke="#34D399" stroke-width="2" marker-end="url(#arrGreen)"/>
 
-  <!-- ================= CARD: Coupled IK + QA + glTF (Domain 3) ================= -->
+  <!-- ================= CARD: Coupled IK + QA + glTF (Retargeting Domain) ================= -->
   <g transform="translate(784, 96)">
     <rect x="0" y="0" width="164" height="168" rx="11" fill="#0F2622" stroke="#34D399" stroke-width="1.8" filter="url(#pGlow)"/>
     <rect x="12" y="10" width="76" height="16" rx="8" fill="#065F46"/>
@@ -156,7 +156,7 @@
     <text x="12" y="65" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• 2-Bone Arm/Leg IK</text>
     <text x="12" y="80" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Sub-4mm grip lock</text>
     <text x="12" y="95" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Timing-knot 60fps</text>
-    <text x="12" y="110" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Gate-4 Scorecard</text>
+    <text x="12" y="110" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Quality Gate Scorecard</text>
 
     <!-- Engine Export Pill -->
     <rect x="12" y="126" width="140" height="29" rx="8" fill="#064E3B" stroke="#34D399" stroke-opacity="0.7"/>

@@ -32,7 +32,7 @@
     "plant_both_feet": true,
     "clavicle_mode": "source_2dof",
     "posture_modifiers": ["weapon_floor_clamp"],
-    "gate4_contract": "configs/examples/action_presets/combat_gate4_contracts.example.json#linear_thrust"
+    "quality_gate": "configs/examples/action_presets/combat_quality_gates.example.json#linear_thrust"
   },
   {
     "tag": "showcase_leap_slam",
@@ -66,6 +66,6 @@
     "plant_both_feet": true,
     "clavicle_mode": "ik_elevate",
     "posture_modifiers": ["polearm:overhead_torso_align", "weapon_floor_clamp"],
-    "gate4_contract": "configs/examples/action_presets/combat_gate4_contracts.example.json#vertical_cleave"
+    "quality_gate": "configs/examples/action_presets/combat_quality_gates.example.json#vertical_cleave"
   }
 ]
