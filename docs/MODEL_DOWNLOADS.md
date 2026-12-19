@@ -93,7 +93,7 @@ Zero SMPL-H, zero MANO, zero WiLoR-mini, zero Ultralytics AGPL, and **zero gated
 | 3 | **FlowHMR Checkpoints** (`base` / `flowhmr_base.ckpt`, `rl_smooth` / `flowhmr_latest.ckpt`) | HuggingFace [`fafsaf1/flowhmr-0.46B`](https://huggingface.co/fafsaf1/flowhmr-0.46B) | `1.84 GB` each | Public HF download. **Extraction** (`run_flowhmr_extract.py`) fetches only the selected `--checkpoint` (`base`, `rl_smooth`, or `both`, so standalone `rl_smooth` skips `flowhmr_base.ckpt`). **Drive prefetch** (`cache_models_to_drive.py`) always caches `flowhmr_base.ckpt` and also caches `flowhmr_latest.ckpt` unless `--skip-rl-smooth` is passed. |
 | 4 | **YOLO26m Detector** (`yolo26m.pt`) | HuggingFace [`Ultralytics/YOLO26`](https://huggingface.co/Ultralytics/YOLO26) | `44.3 MB` | Auto-downloaded by cacher/runner |
 | 5 | **SMPL Neutral J_regressor** | GitHub (`zju3dv/GVHMR`) | `662 KB` | Auto-downloaded by cacher/runner |
-| 6 | **DINOv3 Torch Hub Zip** | GitHub (`facebookresearch/dinov3`) | `13.5 MB` | Auto-cached to avoid cold GitHub fetch on Colab |
+| 6 | **DINOv3 Torch Hub Archive** | GitHub (`facebookresearch/dinov3`) | `~13.5 MB` | Verified and extracted into `<TORCH_HOME\|XDG_CACHE_HOME\|~/.cache>/torch/hub/facebookresearch_dinov3_main/` by `run_flowhmr_extract.py` and loaded locally (`source="local"`) so cold and warm FlowHMR starts make zero GitHub requests |
 | 7 | **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | `8.9 MB` | CC BY 4.0; used in both ComfyUI (`models/upscale_models/`) and `run_span_sr_1080p.py` |
 | 8 | **WiLoR-mini** | GitHub [`warmshao/WiLoR-mini`](https://github.com/warmshao/WiLoR-mini) | `~250 MB` | Auto-downloaded when installing `wilor-mini` |
 
@@ -142,7 +142,7 @@ Then run `scripts/colab/cache_models_to_drive.py` on a **free Colab CPU runtime*
     └── flowhmr/
         ├── flowhmr_drive_manifest.json
         ├── assets/body_models/smpl_neutral_J_regressor.pt
-        ├── torch_hub/facebookresearch_dinov3_main.zip
+        ├── torch_hub/facebookresearch_dinov3_main.zip   # validated and extracted into Torch Hub dir on cold start
         ├── ckpts/yolo26m/yolo26m.pt
         ├── ckpts/sam-3d-body-dinov3/
         └── checkpoints/
