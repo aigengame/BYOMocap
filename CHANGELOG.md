@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.8.0](https://github.com/aigengame/BYOMocap/compare/v0.7.0...v0.8.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* **extraction:** Replaces ambiguous --also-latest / --skip-latest CLI flags and coupled also_latest/use_latest booleans with canonical --checkpoint base|rl_smooth|both and --skip-rl-smooth, isolating upstream flowhmr_latest.ckpt at the model-loader boundary (zero pre-v1.0 compat shims).
+* **contracts:** Removes all legacy Gate-4 / gate4 / G1-G4 / OVERALL_HARD_PASS contracts, CLI flags, stdout markers, scorecard JSON keys, and Blender G4_* datablocks in favor of Motion Quality Gate (QualityGateContract) with zero backward-compatibility shims (pre-v1.0 clean-cut).
+
+### Bug Fixes
+
+* address PR [#75](https://github.com/aigengame/BYOMocap/issues/75) promotion review findings (scorecard validation, benchmarks, and docs) ([#76](https://github.com/aigengame/BYOMocap/issues/76)) ([227f6a8](https://github.com/aigengame/BYOMocap/commit/227f6a88668a3416f5f15c80ae4238a564dade76))
+* **colab:** constrain Option B PyTorch &lt;2.16 and preflight torch.jit.load ([#79](https://github.com/aigengame/BYOMocap/issues/79)) ([#82](https://github.com/aigengame/BYOMocap/issues/82)) ([0758b0e](https://github.com/aigengame/BYOMocap/commit/0758b0edff08ef146b3bc9ae8b44beaafbbf99e9))
+* **colab:** drop legacy singular scorecard key from E2E summary ([#77](https://github.com/aigengame/BYOMocap/issues/77)) ([497069e](https://github.com/aigengame/BYOMocap/commit/497069e72f868d218e622561649a1373d406a689))
+* **colab:** load verified DINOv3 Torch Hub cache offline without GitHub lookups ([#85](https://github.com/aigengame/BYOMocap/issues/85)) ([1cceece](https://github.com/aigengame/BYOMocap/commit/1cceece8419fa98defaa9688e7bb3f12a33ee431))
+* **ik:** search every palm window before seeding arm continuity ([#86](https://github.com/aigengame/BYOMocap/issues/86)) ([0931a79](https://github.com/aigengame/BYOMocap/commit/0931a79203b1696dc31954edc1d9fb2b77389c23)), closes [#80](https://github.com/aigengame/BYOMocap/issues/80)
+
+
+### Documentation
+
+* **domain:** establish CONTEXT.md, AGENTS.md, and replace Domain 1/2/3 & Layer-2 terms ([#71](https://github.com/aigengame/BYOMocap/issues/71)) ([#73](https://github.com/aigengame/BYOMocap/issues/73)) ([2b89c83](https://github.com/aigengame/BYOMocap/commit/2b89c83b8287d69e7c7a8f04bf1d5809b4851f36))
+* **readme:** unify 3D extraction benchmarks with GEM-SOMA telemetry and trim changelog prose ([#70](https://github.com/aigengame/BYOMocap/issues/70)) ([0110b4d](https://github.com/aigengame/BYOMocap/commit/0110b4d16a74d354c227d75e345d61b1edefd292))
+
+
+### Code Refactoring
+
+* **contracts:** replace Gate-4, G1-G4, and OVERALL_HARD_PASS with Motion Quality Gate ([#72](https://github.com/aigengame/BYOMocap/issues/72)) ([#74](https://github.com/aigengame/BYOMocap/issues/74)) ([cd1395d](https://github.com/aigengame/BYOMocap/commit/cd1395dc73c2abf16e1e5aa7936f050d3c4aed45))
+* **extraction:** replace --also-latest with --checkpoint base|rl_smooth|both ([#78](https://github.com/aigengame/BYOMocap/issues/78)) ([6aa62b7](https://github.com/aigengame/BYOMocap/commit/6aa62b71c47eab19fd17136710e0f63c0a78407b))
+
 ## [0.7.0](https://github.com/aigengame/BYOMocap/compare/v0.6.1...v0.7.0) (2026-12-16)
 
 
