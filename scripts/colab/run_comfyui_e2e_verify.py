@@ -15,7 +15,7 @@ Followed by shared downstream 3D nodes:
   -> ``BYOMocapFuseBodyHands`` (circular-mean world-yaw fusion -> ``motion_fullbody_v2.npz``)
   -> ``BYOMocapBlenderCoupledIK`` (Headless Blender -> Motion Quality Gate + decoupled ``.glb``)
 
-Usage (Colab L4 with Drive or rclone cache):
+Usage (Colab L4 with mounted Google Drive cache):
     python3 scripts/colab/run_comfyui_e2e_verify.py \
         --mode flf2v_2stage \
         --repo-dir /content/BYOMocap \
@@ -158,20 +158,7 @@ def http_json(url: str, payload: dict | None = None, timeout: int = DEFAULT_HTTP
         raise
 
 
-def rclone_pull(rclone_conf: Path, remote_path: str, dst: Path) -> bool:
-    if not rclone_conf.exists():
-        return False
-    if not shutil.which("rclone"):
-        run(["bash", "-c", "curl -fsSL https://rclone.org/install.sh | bash"], check=False)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    res = subprocess.run(
-        ["rclone", "--config", str(rclone_conf), "copyto", remote_path, str(dst)],
-        check=False,
-    )
-    return res.returncode == 0 and dst.exists()
-
-
-def ensure_blender(blender_dir: Path, drive_root: Path, rclone_conf: Path, drive_blender_remote: str) -> Path:
+def ensure_blender(blender_dir: Path, drive_root: Path) -> Path:
     exe = blender_dir / "blender"
     if exe.exists():
         return exe
@@ -189,8 +176,6 @@ def ensure_blender(blender_dir: Path, drive_root: Path, rclone_conf: Path, drive
         drive_cand = drive_root / "00_infra/blender" / BLENDER_TARBALL
         if drive_cand.exists():
             shutil.copy2(drive_cand, tar_p)
-        elif drive_blender_remote and rclone_pull(rclone_conf, drive_blender_remote, tar_p):
-            pass
         else:
             run(["aria2c", "-x", "16", "-s", "16", "-d", "/tmp", "-o", BLENDER_TARBALL, BLENDER_URL])
 
@@ -241,7 +226,7 @@ def ensure_comfy_and_deps(comfy_dir: Path, repo_dir: Path, wilor_dir: Path) -> N
     run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "-e", str(wilor_dir)])
 
 
-def ensure_span_model(comfy_dir: Path, drive_root: Path, rclone_conf: Path, remote_root: str) -> str:
+def ensure_span_model(comfy_dir: Path, drive_root: Path) -> str:
     fname = "2xNomosUni_span_multijpg_ldl.safetensors"
     dst = comfy_dir / "models/upscale_models" / fname
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -250,8 +235,6 @@ def ensure_span_model(comfy_dir: Path, drive_root: Path, rclone_conf: Path, remo
     cand = drive_root / "01_models/upscale_models" / fname
     if cand.exists():
         shutil.copy2(cand, dst)
-        return fname
-    if rclone_pull(rclone_conf, f"{remote_root}/01_models/upscale_models/{fname}", dst):
         return fname
     run(["curl", "-fsSL", SPAN_URL, "-o", str(dst)])
     return fname
@@ -275,7 +258,6 @@ def build_full_e2e_graph(
     out_root: Path,
     work_dir: Path,
     drive_root: Path,
-    remote_root: str,
     smplh_npz: str,
     blender_exe: Path,
     blend_in: str,
@@ -523,7 +505,6 @@ def build_full_e2e_graph(
                 "work_dir": str(work_dir.resolve()),
                 "smplh_npz": smplh_npz,
                 "drive_root": str(drive_root),
-                "rclone_remote": remote_root,
                 "python_exe": "",
                 "free_comfy_vram": True,
             },
@@ -622,9 +603,6 @@ def main() -> None:
     ap.add_argument("--wilor-dir", default="/content/WiLoR-mini")
     ap.add_argument("--work-dir", default="/content")
     ap.add_argument("--drive-root", default="/content/drive/MyDrive/byomocap")
-    ap.add_argument("--remote-root", default="gdrive:byomocap")
-    ap.add_argument("--blender-remote", default="")
-    ap.add_argument("--rclone-conf", default="/content/.rclone.conf")
     ap.add_argument("--smplh-npz", default="")
     ap.add_argument("--blend-in", default="AUTO_TEST_RIG")
     ap.add_argument("--mode", choices=("single_i2v", "flf2v_2stage"), default="single_i2v", help="Pattern A (single_i2v) or Pattern B (flf2v_2stage + splice)")
@@ -659,16 +637,15 @@ def main() -> None:
     wilor_dir = Path(args.wilor_dir).resolve()
     work_dir = Path(args.work_dir).resolve()
     drive_root = Path(args.drive_root)
-    rclone_conf = Path(args.rclone_conf)
     out_root = Path(args.out_root).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
 
     sys.path.insert(0, str(repo_dir / "scripts/colab"))
     import run_minimax_h3_video as h3_mod
 
-    blender_exe = ensure_blender(blender_dir, drive_root, rclone_conf, args.blender_remote)
+    blender_exe = ensure_blender(blender_dir, drive_root)
     ensure_comfy_and_deps(comfy_dir, repo_dir, wilor_dir)
-    span_name = ensure_span_model(comfy_dir, drive_root, rclone_conf, args.remote_root)
+    span_name = ensure_span_model(comfy_dir, drive_root)
 
     in_dir = comfy_dir / "input"
     in_dir.mkdir(parents=True, exist_ok=True)
@@ -715,7 +692,6 @@ def main() -> None:
             out_root=out_root,
             work_dir=work_dir,
             drive_root=drive_root,
-            remote_root=args.remote_root,
             smplh_npz=args.smplh_npz,
             blender_exe=blender_exe,
             blend_in=args.blend_in,

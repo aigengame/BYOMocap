@@ -288,7 +288,6 @@ class BYOMocapFlowHMR:
                 "work_dir": ("STRING", {"default": ""}),
                 "smplh_npz": ("STRING", {"default": ""}),
                 "drive_root": ("STRING", {"default": ""}),
-                "rclone_remote": ("STRING", {"default": ""}),
                 "python_exe": ("STRING", {"default": ""}),
                 "free_comfy_vram": ("BOOLEAN", {"default": True}),
             },
@@ -308,7 +307,6 @@ class BYOMocapFlowHMR:
         work_dir: str = "",
         smplh_npz: str = "",
         drive_root: str = "",
-        rclone_remote: str = "",
         python_exe: str = "",
         free_comfy_vram: bool = True,
     ):
@@ -339,8 +337,6 @@ class BYOMocapFlowHMR:
             cmd.extend(["--smplh-npz", resolve_repo_path(smplh_npz)])
         if drive_root.strip():
             cmd.extend(["--drive-root", resolve_repo_path(drive_root)])
-        if rclone_remote.strip():
-            cmd.extend(["--remote", rclone_remote.strip()])
 
         run_cli(cmd, label="BYOMocapFlowHMR")
 

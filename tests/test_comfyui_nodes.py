@@ -469,7 +469,6 @@ class TestThinWrapperDelegation(unittest.TestCase):
                     out_root=Path("/tmp/byomocap_test"),
                     work_dir=Path("/tmp/work"),
                     drive_root=Path("/tmp/drive"),
-                    remote_root="",
                     smplh_npz="",
                     blender_exe=Path("/usr/bin/blender"),
                     blend_in="AUTO_TEST_RIG",
@@ -957,9 +956,10 @@ class TestThinWrapperDelegation(unittest.TestCase):
         self.assertEqual(ap.parse_args([]).backend, "flowhmr")
         self.assertEqual(ap.parse_args(["--backend", "gem_soma"]).backend, "gem_soma")
         self.assertEqual(ap.parse_args(["--backend", "all"]).backend, "all")
-        # REV-4: persistent user ~/.rclone.conf must NEVER be treated as ephemeral
-        self.assertFalse(mod._is_ephemeral_secret_path(Path.home() / ".rclone.conf", Path("/tmp/stage")))
-        self.assertTrue(mod._is_ephemeral_secret_path(Path("/content/.rclone.conf"), Path("/tmp/stage")))
+        # Persistent user ~/.hf_token must NEVER be treated as ephemeral
+        self.assertFalse(mod._is_ephemeral_secret_path(Path.home() / ".hf_token", Path("/tmp/stage")))
+        self.assertTrue(mod._is_ephemeral_secret_path(Path("/content/.hf_token"), Path("/tmp/stage")))
+        self.assertNotIn("rclone_remote", BYOMocapFlowHMR.INPUT_TYPES()["optional"])
 
 
 if __name__ == "__main__":

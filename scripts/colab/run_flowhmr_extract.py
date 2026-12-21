@@ -7,9 +7,8 @@ Part of the BYOMocap pipeline:
   -> Body-Hand Fusion -> Coupled Weapon-Hand IK
 
 Model resolution order:
-  1. Direct `--smplh-npz` path (for SMPL-H) or local/Drive model cache (`--drive-root`)
-  2. `rclone` remote (`--remote`, if `--rclone-conf` exists)
-  3. HuggingFace / GitHub fallback (uses `HF_TOKEN` or `--hf-token-file`)
+  1. Direct `--smplh-npz` path (for SMPL-H) or local/mounted Drive model cache (`--drive-root`)
+  2. HuggingFace / GitHub fallback (uses `HF_TOKEN` or `--hf-token-file`)
 """
 from __future__ import annotations
 
@@ -30,7 +29,7 @@ import tempfile
 import time
 import zipfile
 import zlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
 _SCRIPTS_LOCAL_DIR = Path(__file__).resolve().parents[1] / "local"
@@ -538,7 +537,6 @@ def stage_dinov3_torch_hub_cache(
     drive_root: Path,
     hub_dir: Path | None = None,
     env: Mapping[str, str] | None = None,
-    rclone_pull_fn: Callable[[str, Path], bool] | None = None,
 ) -> dict[str, object]:
     """Ensure `<hub_dir>/facebookresearch_dinov3_main` holds a verified DINOv3 source tree.
 
@@ -583,17 +581,9 @@ def stage_dinov3_torch_hub_cache(
             shutil.rmtree(target_dir)
 
     drive_archive = drive_root / DINOV3_ARCHIVE_REL_PATH
-    pulled_tmp_dir: Path | None = None
     staging_tmp: Path | None = None
     try:
-        archive_src: Path | None = None
-        if drive_archive.is_file():
-            archive_src = drive_archive
-        elif rclone_pull_fn is not None:
-            pulled_tmp_dir = Path(tempfile.mkdtemp(prefix="byomocap_dinov3_pull_"))
-            pulled_zip = pulled_tmp_dir / Path(DINOV3_ARCHIVE_REL_PATH).name
-            if rclone_pull_fn(DINOV3_ARCHIVE_REL_PATH, pulled_zip) and pulled_zip.is_file():
-                archive_src = pulled_zip
+        archive_src: Path | None = drive_archive if drive_archive.is_file() else None
 
         if archive_src is None:
             if prior_error is not None:
@@ -672,8 +662,6 @@ def stage_dinov3_torch_hub_cache(
     finally:
         if staging_tmp is not None:
             shutil.rmtree(staging_tmp, ignore_errors=True)
-        if pulled_tmp_dir is not None:
-            shutil.rmtree(pulled_tmp_dir, ignore_errors=True)
 
 
 def write_dinov3_sitecustomize(bootstrap_dir: Path, repo_dir: Path) -> Path:
@@ -916,9 +904,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--work-dir", default=str(d_work), help="Working directory for FlowHMR checkout and markers (defaults to /content on Colab, ./work_flowhmr locally)")
     ap.add_argument("--smplh-npz", default=None, help="Direct path to AMASS SMPL-H neutral/model.npz (useful on local workstations without Drive layout)")
-    ap.add_argument("--drive-root", default=os.environ.get("BYOMOCAP_DRIVE_ROOT", d_drive), help="Model cache root (Colab Drive mount or local cache directory)")
-    ap.add_argument("--remote", default=os.environ.get("BYOMOCAP_RCLONE_REMOTE", "gdrive:byomocap"))
-    ap.add_argument("--rclone-conf", default=None, help="Optional ephemeral rclone.conf path (defaults to <work-dir>/.rclone.conf)")
+    ap.add_argument("--drive-root", default=os.environ.get("BYOMOCAP_DRIVE_ROOT", d_drive), help="Model cache root (mounted Colab Drive or local cache directory)")
     ap.add_argument("--hf-token-file", default=None, help="Optional ephemeral HF token file (defaults to <work-dir>/.hf_token; else uses HF_TOKEN env)")
     ap.add_argument("--out-dir", default=None, help="Output directory for FK/raw NPZ exports (defaults to <work-dir>/flowhmr_exports)")
     ap.add_argument("--out-tar", default=None, help="Optional tar archive path (defaults to <work-dir>/flowhmr_export.tar)")
@@ -934,7 +920,6 @@ def main(argv: list[str] | None = None) -> None:
     repo = work_dir / "FlowHMR"
     video = Path(args.video).resolve()
     drive_root = Path(args.drive_root)
-    rclone_conf = Path(args.rclone_conf) if args.rclone_conf else (work_dir / ".rclone.conf")
     token_file = Path(args.hf_token_file) if args.hf_token_file else (work_dir / ".hf_token")
     out_dir = Path(args.out_dir).resolve() if args.out_dir else (work_dir / "flowhmr_exports")
     out_tar = Path(args.out_tar).resolve() if args.out_tar else (work_dir / "flowhmr_export.tar")
@@ -949,19 +934,6 @@ def main(argv: list[str] | None = None) -> None:
         "torch.jit.load=ok",
         flush=True,
     )
-
-    def rclone_pull(rel_path: str, dst: Path, is_dir: bool = False) -> bool:
-        if not rclone_conf.exists():
-            return False
-        if not shutil.which("rclone"):
-            run(["bash", "-c", "curl -fsSL https://rclone.org/install.sh | bash"])
-        if is_dir:
-            dst.mkdir(parents=True, exist_ok=True)
-            res = subprocess.run(["rclone", "--config", str(rclone_conf), "copy", f"{args.remote}/{rel_path}", str(dst), "--transfers=4"], check=False)
-        else:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            res = subprocess.run(["rclone", "--config", str(rclone_conf), "copyto", f"{args.remote}/{rel_path}", str(dst)], check=False)
-        return res.returncode == 0 and dst.exists()
 
     def link_or_copy(rel_path: str, dst: Path, is_dir: bool = False) -> bool:
         src = drive_root / rel_path
@@ -1010,25 +982,21 @@ def main(argv: list[str] | None = None) -> None:
             elif not (
                 link_or_copy("01_models/body_models/smplh/neutral/model.npz", smplh_dst)
                 or link_or_copy("body_models/smplh/neutral/model.npz", smplh_dst)
-                or rclone_pull("01_models/body_models/smplh/neutral/model.npz", smplh_dst)
-                or rclone_pull("body_models/smplh/neutral/model.npz", smplh_dst)
             ):
                 raise FileNotFoundError("Missing SMPL-H neutral/model.npz; pass --smplh-npz or see docs/MODEL_DOWNLOADS.md")
 
         jreg_dst = repo / "assets/body_models/smpl_neutral_J_regressor.pt"
         if not jreg_dst.exists():
             if not link_or_copy("01_models/flowhmr/assets/body_models/smpl_neutral_J_regressor.pt", jreg_dst):
-                if not rclone_pull("01_models/flowhmr/assets/body_models/smpl_neutral_J_regressor.pt", jreg_dst):
-                    run([
-                        "curl", "-sSL",
-                        "https://raw.githubusercontent.com/zju3dv/GVHMR/main/hmr4d/utils/body_model/smpl_neutral_J_regressor.pt",
-                        "-o", str(jreg_dst),
-                    ])
+                run([
+                    "curl", "-sSL",
+                    "https://raw.githubusercontent.com/zju3dv/GVHMR/main/hmr4d/utils/body_model/smpl_neutral_J_regressor.pt",
+                    "-o", str(jreg_dst),
+                ])
 
         dinov3_cache_info = stage_dinov3_torch_hub_cache(
             drive_root=drive_root,
             env=env,
-            rclone_pull_fn=lambda rel, dst: rclone_pull(rel, dst, is_dir=False),
         )
         dinov3_local_dir = dinov3_cache_info["repo_dir"]
         assert dinov3_local_dir is None or isinstance(dinov3_local_dir, Path)
@@ -1038,39 +1006,33 @@ def main(argv: list[str] | None = None) -> None:
         yolo_dst = repo / "ckpts/yolo26m/yolo26m.pt"
         if not yolo_dst.exists():
             if not link_or_copy("01_models/flowhmr/ckpts/yolo26m/yolo26m.pt", yolo_dst):
-                if not rclone_pull("01_models/flowhmr/ckpts/yolo26m/yolo26m.pt", yolo_dst):
-                    yolo_dst.parent.mkdir(parents=True, exist_ok=True)
-                    hf_hub_download("Ultralytics/YOLO26", "yolo26m.pt", local_dir=str(yolo_dst.parent), token=hf_token)
+                yolo_dst.parent.mkdir(parents=True, exist_ok=True)
+                hf_hub_download("Ultralytics/YOLO26", "yolo26m.pt", local_dir=str(yolo_dst.parent), token=hf_token)
 
         sam_dir = repo / "ckpts/sam-3d-body-dinov3"
         if not (sam_dir / "model.ckpt").exists():
             if not link_or_copy("01_models/flowhmr/ckpts/sam-3d-body-dinov3", sam_dir, is_dir=True):
-                if not rclone_pull("01_models/flowhmr/ckpts/sam-3d-body-dinov3", sam_dir, is_dir=True):
-                    snapshot_download("facebook/sam-3d-body-dinov3", local_dir=str(sam_dir), token=hf_token)
+                snapshot_download("facebook/sam-3d-body-dinov3", local_dir=str(sam_dir), token=hf_token)
 
         cfg_dst = repo / "checkpoints/config.json"
         if not cfg_dst.exists():
-            if not link_or_copy("01_models/flowhmr/checkpoints/config.json", cfg_dst):
-                rclone_pull("01_models/flowhmr/checkpoints/config.json", cfg_dst)
+            link_or_copy("01_models/flowhmr/checkpoints/config.json", cfg_dst)
 
         for variant in selected_variants:
             upstream_id = FLOWHMR_CHECKPOINT_UPSTREAM_IDS[variant]
             ck_dst = repo / f"checkpoints/{upstream_id}/{upstream_id}.ckpt"
             if not ck_dst.exists():
                 if not link_or_copy(f"01_models/flowhmr/checkpoints/{upstream_id}", repo / f"checkpoints/{upstream_id}", is_dir=True):
-                    if not rclone_pull(f"01_models/flowhmr/checkpoints/{upstream_id}", repo / f"checkpoints/{upstream_id}", is_dir=True):
-                        snapshot_download(
-                            "fafsaf1/flowhmr-0.46B",
-                            allow_patterns=[f"{upstream_id}/*", "config.json"],
-                            local_dir=str(repo / "checkpoints"),
-                            token=hf_token,
-                        )
+                    snapshot_download(
+                        "fafsaf1/flowhmr-0.46B",
+                        allow_patterns=[f"{upstream_id}/*", "config.json"],
+                        local_dir=str(repo / "checkpoints"),
+                        token=hf_token,
+                    )
     finally:
         # Only remove ephemeral credential files placed inside work_dir (never user's persistent ~/.config files)
         if token_file.exists() and token_file.resolve().parent == work_dir:
             token_file.unlink(missing_ok=True)
-        if rclone_conf.exists() and rclone_conf.resolve().parent == work_dir:
-            rclone_conf.unlink(missing_ok=True)
         env.pop("HF_TOKEN", None)
         env.pop("HUGGING_FACE_HUB_TOKEN", None)
 

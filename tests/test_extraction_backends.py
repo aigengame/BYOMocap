@@ -19,6 +19,7 @@ SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
 if str(SCRIPTS_LOCAL) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_LOCAL))
 
+import contract_schemas as cs  # noqa: E402
 import extraction_backends as eb  # noqa: E402
 import motion_contract as mc  # noqa: E402
 
@@ -671,7 +672,7 @@ def test_gem_soma_runner_cli_and_fk_alignment_guard(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         ap.parse_args(["--video", "clip.mp4", "--camera-mode", "dynamic"])
 
-    # GemSomaBackend forwards drive_root, remote, rclone_conf, rejects dynamic, and exposes native_fps == 30.0
+    # GemSomaBackend forwards drive_root, rejects dynamic & retired rclone keys, and exposes native_fps == 30.0
     gem = eb.create_default_registry().get("gem_soma", commercial_only=True)
     assert gem.capabilities.native_fps == 30.0
     assert eb.create_default_registry().get("flowhmr_wilor").capabilities.native_fps is None
@@ -690,15 +691,12 @@ def test_gem_soma_runner_cli_and_fk_alignment_guard(tmp_path: Path) -> None:
             camera_mode="static",
             extra_options={
                 "drive_root": str(tmp_path / "drive"),
-                "remote": "gdrive:byomocap",
-                "rclone_conf": str(tmp_path / ".rclone.conf"),
             },
         )
     )
     assert "--camera-mode" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--camera-mode") + 1] == "static"
     assert "--drive-root" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--drive-root") + 1] == str(tmp_path / "drive")
-    assert "--remote" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--remote") + 1] == "gdrive:byomocap"
-    assert "--rclone-conf" in cmds_stat[0] and cmds_stat[0][cmds_stat[0].index("--rclone-conf") + 1] == str(tmp_path / ".rclone.conf")
+    assert "--remote" not in cmds_stat[0] and "--rclone-conf" not in cmds_stat[0]
 
     # Verify run_extract.py emits non-blocking FPS advisory (without contradicting optical-flow ban),
     # supports --result-json & --no-postprocess, and warns when --postprocess is passed to flowhmr_wilor
@@ -1159,7 +1157,6 @@ def test_cache_models_to_drive_preserves_unrelated_user_hf_cache(tmp_path: Path,
         "--drive-root", str(drive_root),
         "--stage-dir", str(stage_dir),
         "--hf-token-file", str(tmp_path / "no_token"),
-        "--rclone-conf", str(tmp_path / "no_rclone"),
     ]
     with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf_fail}):
         cmd_mod.main(argv)
@@ -2568,5 +2565,114 @@ def test_export_flowhmr_variants_wires_dinov3_local_bootstrap_env(
     assert rf.DINOV3_LOCAL_DIR_ENV not in captured_envs[1]
     assert captured_envs[1]["PYTHONPATH"] == "/existing/path"
     assert base_env == {"PYTHONPATH": "/existing/path"}
+
+
+def test_colab_rclone_retired_fail_closed_and_zero_invocations(
+    tmp_path: Path,
+    flowhmr_extract_module,
+) -> None:
+    """Issue #88: retired rclone options fail closed and production scripts/configs contain zero rclone invocations."""
+    # 1. GemSomaOptions rejects legacy rclone keys fail-closed
+    for bad_key in ("remote", "rclone_conf"):
+        with pytest.raises(ValueError, match=bad_key):
+            cs.GemSomaOptions.from_dict({bad_key: "legacy"})
+
+    # 2. All Colab script CLIs reject removed rclone flags via argparse (exit 2)
+    def _load_colab(name: str):
+        spec = importlib.util.spec_from_file_location(f"test_issue88_{name}", REPO_ROOT / "scripts/colab" / f"{name}.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    for flag, val in (("--rclone-conf", "/tmp/c"), ("--remote", "gdrive:byomocap")):
+        with pytest.raises(SystemExit) as exc_f:
+            flowhmr_extract_module.build_arg_parser().parse_args(["--video", "clip.mp4", flag, val])
+        assert exc_f.value.code == 2
+
+    gem_mod = _load_colab("run_gem_soma_extract")
+    for flag, val in (("--rclone-conf", "/tmp/c"), ("--remote", "gdrive:byomocap")):
+        with pytest.raises(SystemExit) as exc_g:
+            gem_mod.build_arg_parser().parse_args(["--video", "clip.mp4", flag, val])
+        assert exc_g.value.code == 2
+
+    cache_mod = _load_colab("cache_models_to_drive")
+    for flag, val in (("--rclone-conf", "/tmp/c"), ("--remote", "gdrive:byomocap")):
+        with pytest.raises(SystemExit) as exc_c:
+            cache_mod.build_arg_parser().parse_args([flag, val])
+        assert exc_c.value.code == 2
+
+    # Missing or non-directory --drive-root fails fast BEFORE creating --stage-dir or installing deps
+    def _fail_if_deps_reached() -> None:
+        raise AssertionError("ensure_huggingface_hub must not run before --drive-root is validated")
+
+    orig_ensure_hf = cache_mod.ensure_huggingface_hub
+    cache_mod.ensure_huggingface_hub = _fail_if_deps_reached
+    try:
+        # 2a. Separate --stage-dir with absent --drive-root
+        unmounted_root = tmp_path / "unmounted_drive"
+        separate_stage = tmp_path / "separate_stage"
+        with pytest.raises(FileNotFoundError, match=r"colab drivemount"):
+            cache_mod.main([
+                "--backend", "gem_soma",
+                "--drive-root", str(unmounted_root),
+                "--stage-dir", str(separate_stage),
+            ])
+        assert not unmounted_root.exists()
+        assert not separate_stage.exists()
+
+        # 2b. Nested --stage-dir inside absent --drive-root (P1-2: staging must not create --drive-root)
+        mydrive = tmp_path / "MyDrive"
+        mydrive.mkdir()
+        nested_root = mydrive / "byomocap"
+        nested_stage = nested_root / "stage"
+        with pytest.raises(FileNotFoundError, match=r"colab drivemount"):
+            cache_mod.main([
+                "--backend", "gem_soma",
+                "--drive-root", str(nested_root),
+                "--stage-dir", str(nested_stage),
+            ])
+        assert not nested_root.exists()
+        assert not nested_stage.exists()
+
+        # 2c. Regular file path passed as --drive-root must also fail fast
+        file_as_root = tmp_path / "not_a_dir"
+        file_as_root.write_text("file", encoding="utf-8")
+        file_stage = tmp_path / "file_stage"
+        with pytest.raises(FileNotFoundError, match=r"colab drivemount"):
+            cache_mod.main([
+                "--backend", "gem_soma",
+                "--drive-root", str(file_as_root),
+                "--stage-dir", str(file_stage),
+            ])
+        assert not file_stage.exists()
+    finally:
+        cache_mod.ensure_huggingface_hub = orig_ensure_hf
+
+    for flag in ("--rclone-conf", "--remote-root", "--blender-remote"):
+        proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts/colab/run_comfyui_e2e_verify.py"), flag, "legacy"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 2, f"Expected exit 2 for {flag}, got {proc.returncode}: {proc.stderr}"
+
+    # 3. Static repo guard: zero rclone references in production code, pipeline config, or ComfyUI workflow JSONs
+    checked_files: list[Path] = [
+        *sorted((REPO_ROOT / "scripts").rglob("*.py")),
+        *sorted((REPO_ROOT / "comfyui_nodes").rglob("*.py")),
+        REPO_ROOT / "configs" / "pipeline.example.yaml",
+        *sorted((REPO_ROOT / "workflows" / "comfyui").glob("*.json")),
+    ]
+    offenders = [
+        p.relative_to(REPO_ROOT).as_posix()
+        for p in checked_files
+        if "__pycache__" not in p.parts and "rclone" in p.read_text(encoding="utf-8").lower()
+    ]
+    assert offenders == [], f"Unexpected rclone references remain in production files: {offenders}"
+
+    # 4. Protective .gitignore rule stays intact
+    assert "*rclone*.conf" in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
 
 
