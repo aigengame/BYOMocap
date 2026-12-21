@@ -54,6 +54,8 @@ git clone https://github.com/aigengame/BYOMocap.git
 | [`byomocap_gem_soma_extract.json`](byomocap_gem_soma_extract.json) | **Steps 3–7 Commercial-Clean SMPL-Free E2E** (`BYOMocapSpanSR` → `BYOMocapExtract3D (gem_soma, commercial_only=true)` → `BYOMocapBlenderCoupledIK`) | **Schema & CLI-verified** (underlying `run_gem_soma_extract.py` + Blender Coupled IK live-verified on Colab L4) | Zero SMPL-H / MANO / WiLoR / Ultralytics AGPL. Outputs `CanonicalMotion v3` (`somaskel77`) directly into `BYOMocapBlenderCoupledIK` (`thrust_leap_slam_gem_soma.json`). Pass an isolated `python_exe` if running `GEM-X` in a separate venv from ComfyUI. |
 | [`span_1080p_upscale.json`](span_1080p_upscale.json) | **Step 3 Only** (Optional UI template) | Reference UI template | Uses native `UpscaleModelLoader` + `ImageUpscaleWithModel` + `VHS_LoadVideo` / `VHS_VideoCombine` (requires [`ComfyUI-VideoHelperSuite`](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite); for low host-RAM GPUs, prefer `BYOMocapSpanSR`). |
 
+> **Colab Model Cache Note:** The legacy `rclone_remote` input on `BYOMocapFlowHMR` and all headless `rclone` paths have been retired (do not use `rclone` on Colab; see `googlecolab/google-colab-cli#364`). On Colab, mount Google Drive natively and pass `drive_root`—see [`docs/MODEL_DOWNLOADS.md`](../../docs/MODEL_DOWNLOADS.md) for setup instructions.
+
 ---
 
 ## 4. Choosing Pattern A vs. Pattern B & Swapping Video Generators

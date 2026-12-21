@@ -2602,13 +2602,52 @@ def test_colab_rclone_retired_fail_closed_and_zero_invocations(
             cache_mod.build_arg_parser().parse_args([flag, val])
         assert exc_c.value.code == 2
 
-    # Missing mounted --drive-root fails fast with actionable mount guidance
-    with pytest.raises(FileNotFoundError, match=r"colab drivemount"):
-        cache_mod.main([
-            "--backend", "gem_soma",
-            "--drive-root", str(tmp_path / "unmounted_drive"),
-            "--stage-dir", str(tmp_path / "stage"),
-        ])
+    # Missing or non-directory --drive-root fails fast BEFORE creating --stage-dir or installing deps
+    def _fail_if_deps_reached() -> None:
+        raise AssertionError("ensure_huggingface_hub must not run before --drive-root is validated")
+
+    orig_ensure_hf = cache_mod.ensure_huggingface_hub
+    cache_mod.ensure_huggingface_hub = _fail_if_deps_reached
+    try:
+        # 2a. Separate --stage-dir with absent --drive-root
+        unmounted_root = tmp_path / "unmounted_drive"
+        separate_stage = tmp_path / "separate_stage"
+        with pytest.raises(FileNotFoundError, match=r"colab drivemount"):
+            cache_mod.main([
+                "--backend", "gem_soma",
+                "--drive-root", str(unmounted_root),
+                "--stage-dir", str(separate_stage),
+            ])
+        assert not unmounted_root.exists()
+        assert not separate_stage.exists()
+
+        # 2b. Nested --stage-dir inside absent --drive-root (P1-2: staging must not create --drive-root)
+        mydrive = tmp_path / "MyDrive"
+        mydrive.mkdir()
+        nested_root = mydrive / "byomocap"
+        nested_stage = nested_root / "stage"
+        with pytest.raises(FileNotFoundError, match=r"colab drivemount"):
+            cache_mod.main([
+                "--backend", "gem_soma",
+                "--drive-root", str(nested_root),
+                "--stage-dir", str(nested_stage),
+            ])
+        assert not nested_root.exists()
+        assert not nested_stage.exists()
+
+        # 2c. Regular file path passed as --drive-root must also fail fast
+        file_as_root = tmp_path / "not_a_dir"
+        file_as_root.write_text("file", encoding="utf-8")
+        file_stage = tmp_path / "file_stage"
+        with pytest.raises(FileNotFoundError, match=r"colab drivemount"):
+            cache_mod.main([
+                "--backend", "gem_soma",
+                "--drive-root", str(file_as_root),
+                "--stage-dir", str(file_stage),
+            ])
+        assert not file_stage.exists()
+    finally:
+        cache_mod.ensure_huggingface_hub = orig_ensure_hf
 
     for flag in ("--rclone-conf", "--remote-root", "--blender-remote"):
         proc = subprocess.run(

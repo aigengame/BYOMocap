@@ -151,10 +151,13 @@ Then run `scripts/colab/cache_models_to_drive.py` on a **free Colab CPU runtime*
             └── flowhmr_latest/flowhmr_latest.ckpt
 ```
 
-### Option A — Inside a Colab CPU Notebook (Mounted Drive, Zero Rate Limits)
+### Option A — Inside a Colab CPU Notebook (Mounted Drive)
 ```python
+import os
 from google.colab import drive
 drive.mount('/content/drive')
+# Create the project cache root once after mounting (required on first run if you skip uploading SMPL-H):
+os.makedirs('/content/drive/MyDrive/byomocap', exist_ok=True)
 
 # Commercial-clean GEM-SOMA weights only (zero HF_TOKEN, zero SMPL-H required):
 !uv run --no-sync python scripts/colab/cache_models_to_drive.py --backend gem_soma --drive-root /content/drive/MyDrive/byomocap
@@ -166,14 +169,19 @@ drive.flush_and_unmount()
 
 ### Option B — Headless Colab CLI (Native Drive Mount)
 
-Mount Google Drive through the official Colab CLI before running `cache_models_to_drive.py` or an extraction runner, then pass the mounted `--drive-root`:
+Mount Google Drive onto your active Colab VM from your workstation, then run `cache_models_to_drive.py` **inside that same mounted Colab VM** (not on your local workstation):
 
-```bash
-colab drivemount
-uv run --no-sync python scripts/colab/cache_models_to_drive.py \
-  --backend gem_soma \
-  --drive-root /content/drive/MyDrive/byomocap
-```
+1. **Local workstation** — mount Drive onto your named Colab session `<session>`:
+   ```bash
+   colab drivemount -s <session>
+   ```
+2. **Remote Colab VM** — in that same `<session>` (via `colab ssh -s <session>` or a script run through `colab exec -s <session> -f <script.py>`), from your prepared BYOMocap repository directory on the VM, create the cache root once after confirming `/content/drive/MyDrive` is mounted (required on first run if you skip uploading SMPL-H) and run the prefetcher:
+   ```bash
+   mkdir -p /content/drive/MyDrive/byomocap
+   python3 scripts/colab/cache_models_to_drive.py \
+     --backend gem_soma \
+     --drive-root /content/drive/MyDrive/byomocap
+   ```
 
 > **Retired `rclone` path (do not use `rclone` on Colab):** BYOMocap previously documented an `rclone` cache path (`--rclone-conf` / `--remote`). Controlled Colab runs and [googlecolab/google-colab-cli#364](https://github.com/googlecolab/google-colab-cli/issues/364) correlate `rclone` transfers with rapid runtime assignment loss on Colab. The `rclone` prefetch and pull options have been removed without compatibility shims; use native Drive mount (`drive.mount('/content/drive')` or `colab drivemount` → `--drive-root`) or direct upstream downloads instead, and do not rename or wrap `rclone` to circumvent Colab controls. Non-interactive Drive authentication for unattended CLI runs is tracked separately in [#89](https://github.com/aigengame/BYOMocap/issues/89).
 

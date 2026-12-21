@@ -149,6 +149,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
+    drive_mount = Path(args.drive_root)
+    if not drive_mount.is_dir():
+        raise FileNotFoundError(
+            f"Drive cache root directory not found: {drive_mount}. "
+            "Mount Google Drive first (`drive.mount('/content/drive')` in a Colab notebook or "
+            "`colab drivemount` in headless CLI), create the target cache directory once if needed "
+            "(for example `mkdir -p /content/drive/MyDrive/byomocap`), and pass `--drive-root`."
+        )
     root = Path(args.stage_dir)
     root.mkdir(parents=True, exist_ok=True)
     # The caller owns root. Every disposable file, including HF local_dir and
@@ -160,15 +168,6 @@ def main(argv: list[str] | None = None) -> None:
 def _cache_models(args: argparse.Namespace, stage: Path) -> None:
     drive_mount = Path(args.drive_root)
     token_file = Path(args.hf_token_file)
-
-    def ensure_tools() -> None:
-        if not drive_mount.exists():
-            raise FileNotFoundError(
-                f"Drive cache root not found: {drive_mount}. "
-                "Mount Google Drive first (`drive.mount('/content/drive')` in a Colab notebook or "
-                "`colab drivemount` in headless CLI) and create/pass `--drive-root`."
-            )
-        ensure_huggingface_hub()
 
     def drive_file_size(rel_path: str) -> int:
         p = drive_mount / rel_path
@@ -207,7 +206,7 @@ def _cache_models(args: argparse.Namespace, stage: Path) -> None:
             shutil.rmtree(hf_cache_dir, ignore_errors=True)
 
     t_all = time.time()
-    ensure_tools()
+    ensure_huggingface_hub()
     hf_token = token_file.read_text().strip() if token_file.exists() else os.environ.get("HF_TOKEN", "")
     from huggingface_hub import hf_hub_download, snapshot_download
 
