@@ -6,7 +6,6 @@
 
 drive_cache:
   mount_root: "/content/drive/MyDrive/byomocap"
-  rclone_remote: "gdrive:byomocap"
   paths:
     smplh_neutral: "01_models/body_models/smplh/neutral/model.npz"
     j_regressor: "01_models/flowhmr/assets/body_models/smpl_neutral_J_regressor.pt"

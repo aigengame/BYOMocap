@@ -1051,8 +1051,6 @@ class GemSomaOptions:
     postprocess: bool = True
     device: str = DEFAULT_GEM_SOMA_DEVICE
     drive_root: str | None = None
-    remote: str | None = None
-    rclone_conf: str | None = None
     soma_assets: str | None = None
     gem_config: str | None = None
 
@@ -1061,7 +1059,7 @@ class GemSomaOptions:
         if not isinstance(self.device, str) or not self.device.strip():
             raise ValueError(f"extraction.backends.gem_soma.device must be a non-empty string, got {self.device!r}")
         object.__setattr__(self, "device", self.device.strip())
-        for key in ("drive_root", "remote", "rclone_conf", "soma_assets", "gem_config"):
+        for key in ("drive_root", "soma_assets", "gem_config"):
             object.__setattr__(
                 self,
                 key,
@@ -1087,7 +1085,7 @@ class GemSomaOptions:
                     f"extraction.backends.gem_soma.device{ctx} must be a non-empty string, got {raw['device']!r}"
                 )
             kwargs["device"] = raw["device"].strip()
-        for key in ("drive_root", "remote", "rclone_conf", "soma_assets", "gem_config"):
+        for key in ("drive_root", "soma_assets", "gem_config"):
             if key in raw:
                 kwargs[key] = raw[key]
         return cls(**kwargs)
@@ -1097,7 +1095,7 @@ class GemSomaOptions:
             "postprocess": self.postprocess,
             "device": self.device,
         }
-        for key in ("drive_root", "remote", "rclone_conf", "soma_assets", "gem_config"):
+        for key in ("drive_root", "soma_assets", "gem_config"):
             val = getattr(self, key)
             if val is not None:
                 out[key] = val

@@ -253,7 +253,8 @@ uv pip install --python .venv --torch-backend=auto "torch>=2.10,<3.0" "torchvisi
    并按所选 3D HMR 后端获取模型权重（商用友好 `gem_soma` 需公开 `nvidia/GEM-X` + `SOMA-X@v0.3.3` + `YOLOX-X HumanArt ONNX`，研究默认 `flowhmr_wilor` 需 `AMASS SMPL-H / MANO` + `SAM 3D Body` + `FlowHMR` + `YOLO26m`）。本地 GPU 与 Colab Drive 路径详见 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)。
 3. **如使用 Colab 部署 — 将下游 3D HMR 与 SPAN SR 模型一次性缓存至个人 Google Drive（可选，零 GPU 额度）**：
 ```bash
-# 仅在 Colab 挂载 Google Drive 后需要（本地 GPU 部署跳过此步）：
+# 仅在 Colab 原生挂载 Google Drive 后需要（`drive.mount('/content/drive')` 或 `colab drivemount`；
+# 请勿在 Colab 上使用 `rclone`，详见 docs/MODEL_DOWNLOADS.md 与 googlecolab/google-colab-cli#364）：
 # 默认缓存 FlowHMR + SPAN SR；传 --backend gem_soma 仅缓存商用友好 GEM-SOMA + SPAN SR（无需 HF_TOKEN / SMPL-H）；传 --backend all 缓存全部
 uv run --no-sync python scripts/colab/cache_models_to_drive.py \
   --drive-root /content/drive/MyDrive/byomocap

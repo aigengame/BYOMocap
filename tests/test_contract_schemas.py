@@ -170,7 +170,6 @@ def test_shipped_default_and_workflow_rig_profile_paths_resolve_and_load() -> No
             out_root=Path("/tmp/out"),
             work_dir=Path("/tmp/work"),
             drive_root=Path("/tmp/drive"),
-            remote_root="",
             smplh_npz="/tmp/smplh.npz",
             blender_exe=Path("/usr/bin/blender"),
             blend_in="AUTO_TEST_RIG",

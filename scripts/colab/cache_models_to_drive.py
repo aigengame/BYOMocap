@@ -2,12 +2,12 @@
 """Zero-CU Colab CPU Model Cacher for BYOMocap.
 
 Caches BYOMocap extraction models (FlowHMR + 1080p SPAN SR and/or commercial-clean GEM-SOMA
-weights & SOMA-X v0.3.3 assets) into Google Drive (`01_models/`) so future Colab GPU runs can
-mount/pull directly from Drive without re-downloading from HuggingFace/OpenMMLab on every run.
+weights & SOMA-X v0.3.3 assets) into a mounted Google Drive (or local cache directory) under
+`01_models/` so future Colab GPU runs can read directly from `--drive-root` without re-downloading
+from HuggingFace/OpenMMLab on every run.
 
-Supports two automatic transfer modes:
-  1. Native mounted Drive (`/content/drive/MyDrive/<root>`) — fastest, zero API rate limits.
-  2. `rclone` remote (`<remote>`) with a personal Google Cloud OAuth `client_id` in rclone.conf.
+Mount Google Drive first (`drive.mount('/content/drive')` in a Colab notebook or `colab drivemount`
+in headless CLI) and pass `--drive-root /content/drive/MyDrive/byomocap`.
 
 Prerequisites:
   - For `--backend flowhmr` (or `all`):
@@ -137,8 +137,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Which model family to cache into 01_models/ (default: flowhmr)",
     )
     ap.add_argument("--drive-root", default=os.environ.get("BYOMOCAP_DRIVE_ROOT", "/content/drive/MyDrive/byomocap"))
-    ap.add_argument("--remote", default=os.environ.get("BYOMOCAP_RCLONE_REMOTE", "gdrive:byomocap"))
-    ap.add_argument("--rclone-conf", default="/content/.rclone.conf")
     ap.add_argument("--hf-token-file", default="/content/.hf_token")
     ap.add_argument("--stage-dir", default="/content/byomocap_dl_stage")
     ap.add_argument(
@@ -161,52 +159,32 @@ def main(argv: list[str] | None = None) -> None:
 
 def _cache_models(args: argparse.Namespace, stage: Path) -> None:
     drive_mount = Path(args.drive_root)
-    conf = Path(args.rclone_conf)
     token_file = Path(args.hf_token_file)
-    use_mount = drive_mount.exists()
 
     def ensure_tools() -> None:
-        if not use_mount:
-            if not shutil.which("rclone"):
-                run(["bash", "-c", "curl -fsSL https://rclone.org/install.sh | bash"])
-            assert conf.exists(), f"Missing {conf}; mount Drive at {drive_mount} or provide --rclone-conf"
+        if not drive_mount.exists():
+            raise FileNotFoundError(
+                f"Drive cache root not found: {drive_mount}. "
+                "Mount Google Drive first (`drive.mount('/content/drive')` in a Colab notebook or "
+                "`colab drivemount` in headless CLI) and create/pass `--drive-root`."
+            )
         ensure_huggingface_hub()
 
     def drive_file_size(rel_path: str) -> int:
-        if use_mount:
-            p = drive_mount / rel_path
-            return p.stat().st_size if p.exists() else 0
-        res = subprocess.run(
-            ["rclone", "--config", str(conf), "lsjson", f"{args.remote}/{rel_path}"],
-            capture_output=True, text=True, check=False,
-        )
-        if res.returncode != 0 or not res.stdout.strip():
-            return 0
-        try:
-            items = json.loads(res.stdout)
-            return int(items[0].get("Size", 0)) if items else 0
-        except Exception:
-            return 0
+        p = drive_mount / rel_path
+        return p.stat().st_size if p.exists() else 0
 
     def push_file(local_path: Path, rel_path: str) -> None:
-        if use_mount:
-            dst = drive_mount / rel_path
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=dst.parent, suffix=".tmp", delete=False) as tmp:
-                tmp_dst = Path(tmp.name)
-            try:
-                shutil.copy2(local_path, tmp_dst)
-                os.replace(tmp_dst, dst)
-            finally:
-                tmp_dst.unlink(missing_ok=True)
-            print(f"[MOUNT-COPY] {local_path.name} -> {dst} ({local_path.stat().st_size / BYTES_PER_MB:.2f} MB)", flush=True)
-            return
-        run([
-            "rclone", "--config", str(conf), "copyto", str(local_path), f"{args.remote}/{rel_path}",
-            "--drive-chunk-size=256M", "--tpslimit=2", "--drive-pacer-min-sleep=200ms",
-            "--timeout=15m", "--contimeout=60s", "--low-level-retries=15", "--retries=3",
-            "--stats=15s", "--stats-one-line", "-v",
-        ])
+        dst = drive_mount / rel_path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=dst.parent, suffix=".tmp", delete=False) as tmp:
+            tmp_dst = Path(tmp.name)
+        try:
+            shutil.copy2(local_path, tmp_dst)
+            os.replace(tmp_dst, dst)
+        finally:
+            tmp_dst.unlink(missing_ok=True)
+        print(f"[MOUNT-COPY] {local_path.name} -> {dst} ({local_path.stat().st_size / BYTES_PER_MB:.2f} MB)", flush=True)
 
     def push_dir(local_dir: Path, rel_dir: str) -> None:
         for p in sorted(local_dir.rglob("*")):
@@ -236,7 +214,7 @@ def _cache_models(args: argparse.Namespace, stage: Path) -> None:
     def cache_url_item(url: str, rel: str, min_b: int, target_manifest: list[dict]) -> None:
         sz = drive_file_size(rel)
         if sz >= min_b:
-            if use_mount and rel == DINOV3_ARCHIVE_REL_PATH:
+            if rel == DINOV3_ARCHIVE_REL_PATH:
                 try:
                     root_name, archive_sha = validate_dinov3_archive(drive_mount / rel)
                 except Exception as exc:
@@ -368,7 +346,7 @@ def _cache_models(args: argparse.Namespace, stage: Path) -> None:
             # 6. Write FlowHMR manifest
             mpath = stage / "flowhmr_drive_manifest.json"
             payload = {
-                "mode": "mount" if use_mount else "rclone",
+                "mode": "mount",
                 "updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "items": manifest,
             }
@@ -453,7 +431,7 @@ def _cache_models(args: argparse.Namespace, stage: Path) -> None:
             gmpath = stage / "gem_soma_drive_manifest.json"
             gpayload = {
                 "backend": "gem_soma",
-                "mode": "mount" if use_mount else "rclone",
+                "mode": "mount",
                 "updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "items": gem_manifest,
             }
@@ -464,8 +442,6 @@ def _cache_models(args: argparse.Namespace, stage: Path) -> None:
         root = Path(args.stage_dir)
         if _is_ephemeral_secret_path(token_file, root):
             token_file.unlink(missing_ok=True)
-        if _is_ephemeral_secret_path(conf, root):
-            conf.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
