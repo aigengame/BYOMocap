@@ -42,7 +42,7 @@ Usage (batch JSON recipe):
         --blend-in hero_rigged.blend \\
         --rig-profile path/to/your_rig_profile.json \\
         --config path/to/your_fbx_recipe.json \\
-        --strict-gate4 \\
+        --strict-quality-gate \\
         --anims-out outputs/anim_pack.glb
 """
 from __future__ import annotations
@@ -2426,7 +2426,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--rig-profile", required=True, help="Required target RigProfile JSON (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
     ap.add_argument("--source-profile", default="", help="Optional SourceProfile JSON (default: mixamo_humanoid.json)")
     ap.add_argument("--policy", action="append", default=[], help="Optional HumanoidRetargetPolicy JSON override(s) layered on SSOT before ActionRecipe/CLI flags")
-    ap.add_argument("--contract-pack", action="append", default=[], help="Optional Gate-4 contract JSON file(s) (single contract or named pack) registered before recipe parsing")
+    ap.add_argument("--contract-pack", action="append", default=[], help="Optional QualityGateContract JSON file(s) (single contract or named pack) registered before recipe parsing")
     ap.add_argument("--plugin", action="append", default=[], help="Optional StrategyPlugin .py path registering custom strategies/contracts")
     ap.add_argument("--config", default="", help="Batch ActionRecipe JSON (single dict or list of dicts); mutually exclusive with --fbx")
     ap.add_argument("--action-filter", default="", help="Optional comma-separated action names or tags to process from --config")
@@ -2496,11 +2496,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--anims-out", default="", help="Recommended animation-only .glb output path (0 meshes, pure DEF-* 60fps clips)")
     ap.add_argument("--export-glb-dir", default="", help="Optional output dir exporting both model and animation .glb files")
     ap.add_argument("--eval-dir", default="", help="Optional directory to write per-action JSON telemetry reports")
-    ap.add_argument("--run-gate4", action="store_true", help="Also run validate_motion.evaluate_action with the recipe's Gate4Contract (or mode-aware default)")
+    ap.add_argument("--run-quality-gate", action="store_true", help="Also run validate_motion.evaluate_action with the recipe's QualityGateContract (or mode-aware default)")
     ap.add_argument(
-        "--strict-gate4",
+        "--strict-quality-gate",
         action="store_true",
-        help="Implies --run-gate4; abort with exit code 1 before writing .glb/.blend outputs if any clip fails Gate-4 OVERALL_HARD_PASS",
+        help="Implies --run-quality-gate; abort with exit code 1 before writing .glb/.blend outputs if any clip fails Motion Quality Gate overall_pass",
     )
     ap.add_argument("--tag", default="fbx", help="Telemetry file prefix tag")
     return ap
@@ -2640,8 +2640,8 @@ def main() -> None:
             pass
 
     built_actions: list[str] = []
-    failed_gate4: list[str] = []
-    run_gate4 = bool(args.run_gate4 or args.strict_gate4)
+    failed_quality_gate: list[str] = []
+    run_quality_gate = bool(args.run_quality_gate or args.strict_quality_gate)
     for recipe in recipes:
         sp = load_source_profile(recipe.source_profile) if recipe.source_profile else default_src_profile
         _, rep = retarget_fbx_action(
@@ -2658,12 +2658,12 @@ def main() -> None:
         )
         built_actions.append(recipe.action)
 
-        if run_gate4:
-            import validate_motion as g4
+        if run_quality_gate:
+            import validate_motion as qa_gate
 
-            default_contract = cs.default_gate4_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
-            contract_spec = recipe.gate4_contract if recipe.gate4_contract is not None else default_contract
-            rep["gate4"] = g4.evaluate_action(
+            default_contract = cs.default_quality_gate_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
+            contract_spec = recipe.quality_gate if recipe.quality_gate is not None else default_contract
+            rep["quality_gate"] = qa_gate.evaluate_action(
                 arm,
                 recipe.action,
                 contract=contract_spec,
@@ -2672,8 +2672,8 @@ def main() -> None:
                 registry=registry,
                 base_dir=cfg_dir,
             )
-            if not rep["gate4"].get("OVERALL_HARD_PASS", False):
-                failed_gate4.append(recipe.action)
+            if not rep["quality_gate"].get("overall_pass", False):
+                failed_quality_gate.append(recipe.action)
 
         if args.eval_dir.strip():
             os.makedirs(args.eval_dir, exist_ok=True)
@@ -2683,7 +2683,7 @@ def main() -> None:
         print(f"\n=== FBX TELEMETRY [{args.tag} / {recipe.action}] ===", flush=True)
         print(json.dumps(rep, indent=2), flush=True)
 
-    strat.enforce_gate4_strict(failed_gate4, strict=bool(args.strict_gate4))
+    strat.enforce_quality_gate_strict(failed_quality_gate, strict=bool(args.strict_quality_gate))
 
     anims_out = args.anims_out.strip()
     export_glb_dir = args.export_glb_dir.strip()

@@ -12,7 +12,7 @@ Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably o
 |---|---|---|---|
 | **Full ComfyUI E2E Pipeline (Steps 2–7)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** + built-in **BYOMocap Custom Nodes** | Local CUDA GPU or Colab L4/A100 | `git clone` BYOMocap directly into `ComfyUI/custom_nodes/BYOMocap` (zero external ComfyUI extensions required; on 24 GB VRAM / 52 GB RAM GPUs such as Colab L4, launch ComfyUI with `--fast-disk --cache-none`) |
 | **Standalone Modular CLI (Steps 2–6)** | **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA GPU or Colab T4/L4 (identical setup) | Core declared in `pyproject.toml` and locked in `uv.lock` (`numpy`, `scipy`, `pillow`, `pyyaml`, `imageio`, `imageio-ffmpeg`); on-demand `--extra gpu` + `--torch-backend=auto` + `wilor-mini` covers Steps 3 (SPAN), 4 (FlowHMR), and 5 (WiLoR) |
-| **IK Retargeting & glTF Export (Domain 3)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
+| **IK Retargeting & glTF Export (Retargeting Domain)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
 
 ### Python Environment Setup with `uv` (Identical on Local GPU & Colab)
 
@@ -31,15 +31,25 @@ uv sync
 #     `run_gem_soma_extract.py` auto-installs `NVlabs/GEM-X` + `soma` into this venv on first run):
 uv pip install --python .venv --torch-backend=auto "torch>=2.10,<3.0" "torchvision>=0.25,<1.0" "huggingface_hub>=1.31.0,<3.0"
 
-# 2b. Optional research-default GPU stack for FlowHMR + WiLoR-mini (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini):
+# 2b. Optional research-default GPU stack for FlowHMR + WiLoR-mini (pulls AGPL ultralytics & CC-BY-NC-ND wilor-mini;
+#     upstream SAM 3D Body requires torch.jit.load, which PyTorch 2.16+ removed):
 uv sync --extra gpu --no-install-package torch --no-install-package torchvision
-uv pip install --python .venv --torch-backend=auto "torch>=2.5" "torchvision>=0.20"
+uv pip install --python .venv --torch-backend=auto "torch>=2.5,<2.16" "torchvision>=0.20,<0.30"
 uv pip install --python .venv --no-deps "wilor-mini @ git+https://github.com/warmshao/WiLoR-mini.git"
 
 # After adding torch/wilor-mini into .venv, invoke CLI scripts with --no-sync
 # (or re-sync with --extra gpu --no-install-package torch --no-install-package torchvision --inexact)
 uv run --no-sync python scripts/local/splice_video_segments.py --help
 ```
+
+- **Option B Runtime Preflight & Documented `uv pip check` Exceptions (`flowhmr_wilor`)**:
+  - **Automatic runtime preflight**: Upstream `facebookresearch/sam-3d-body` (`mhr_head.py`) deserializes `assets/mhr_model.pt` via `torch.jit.load`, which PyTorch `2.16+` removed. On every `run_flowhmr_extract.py` run, `verify_flowhmr_torch_runtime()` checks `torch`, `torch.jit.load`, `torchvision`, and CUDA availability before cloning repositories or downloading checkpoints (and re-runs in a fresh subprocess if fallback package installation executes). Option A (`gem_soma`) does **not** use `torch.jit.load` and remains independently unconstrained (`torch>=2.10,<3.0`).
+  - **Expected `uv pip check` exceptions**: On the verified Option B package set (`--extra gpu` + `torch>=2.5,<2.16` + `torchvision>=0.20,<0.30` + `wilor-mini --no-deps`), running `uv pip check --python .venv/bin/python` surfaces five intentional upstream declaration overrides (verified by focused tests in `tests/test_extraction_backends.py`):
+    1. `wilor-mini` -> `torch` (`>=2.0,<=2.5` vs installed `torch>=2.5,<2.16` with callable `torch.jit.load`, paired with the `weights_only=False` `torch.load` shim in `scripts/local/extract_wilor_hands.py`).
+    2. `wilor-mini` -> `ultralytics` (`==8.1.34` vs installed `ultralytics==8.4.216`, required by FlowHMR's YOLO26m detector and compatible with WiLoR-mini's YOLOv8 hand detector).
+    3. `wilor-mini` -> `opencv-python` (excluded in `pyproject.toml` `[tool.uv].exclude-dependencies` and replaced by `opencv-python-headless>=4.10.0`).
+    4. `wilor-mini` -> `chumpy` (fails to build/import on Python 3.12 / NumPy 2.x; `scripts/local/extract_wilor_hands.py` installs a pure-Python `chumpy` unpickling stub for `MANO_RIGHT.pkl`).
+    5. `ultralytics` -> `opencv-python` (`>=4.7.0,!=4.13.0.90`, excluded in `pyproject.toml` and replaced by `opencv-python-headless>=4.10.0`).
 
 - **Mode A (`ComfyUI` Host)** runs inside ComfyUI's own Python venv (`/path/to/comfyui-venv/bin/python`); `BYOMocap` custom nodes default to `sys.executable` unless `python_exe` is explicitly set (and Step 2 `run_minimax_h3_video.py` accepts `--comfy-python` to auto-start ComfyUI inside that venv).
 
@@ -61,7 +71,7 @@ BYOMocap ships with a live-verified default configuration using the **open-sourc
 
 ## 3. Required Downstream 3D Vision & Body Models
 
-Choose your **Domain 2 extraction backend** based on your licensing requirements (see [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) for the full upstream license audit and FPS-normalized A/B benchmark):
+Choose your **Motion Recovery Domain extraction backend** based on your licensing requirements (see [EXTRACTION_BACKENDS.md](EXTRACTION_BACKENDS.md) for the full upstream license audit and FPS-normalized A/B benchmark):
 
 ### Option A — Commercial-Clean SMPL-Free Stack (`--backend gem_soma --commercial-only`)
 
@@ -80,10 +90,10 @@ Zero SMPL-H, zero MANO, zero WiLoR-mini, zero Ultralytics AGPL, and **zero gated
 |---|---|---|---|---|
 | 1 | **AMASS Extended SMPL-H (16-beta)** (`neutral/model.npz`) | [mano.is.tue.mpg.de](https://mano.is.tue.mpg.de/) | `87.3 MB` | Free academic registration required; download **Extended SMPL+H (used in AMASS)** (`smplh.tar.xz`), unpack `neutral/model.npz` |
 | 2 | **SAM 3D Body (DINOv3)** | HuggingFace [`facebook/sam-3d-body-dinov3`](https://huggingface.co/facebook/sam-3d-body-dinov3) | `~2.81 GB` | Gated Meta repo — click "Request Access" on HuggingFace and wait for approval |
-| 3 | **FlowHMR Checkpoints** (`flowhmr_base` + optional `flowhmr_latest`) | HuggingFace [`fafsaf1/flowhmr-0.46B`](https://huggingface.co/fafsaf1/flowhmr-0.46B) | `1.84 GB` each | Public HF download (`flowhmr_base` required; `flowhmr_latest` optional for smooth flat-ground moves) |
+| 3 | **FlowHMR Checkpoints** (`base` / `flowhmr_base.ckpt`, `rl_smooth` / `flowhmr_latest.ckpt`) | HuggingFace [`fafsaf1/flowhmr-0.46B`](https://huggingface.co/fafsaf1/flowhmr-0.46B) | `1.84 GB` each | Public HF download. **Extraction** (`run_flowhmr_extract.py`) fetches only the selected `--checkpoint` (`base`, `rl_smooth`, or `both`, so standalone `rl_smooth` skips `flowhmr_base.ckpt`). **Drive prefetch** (`cache_models_to_drive.py`) always caches `flowhmr_base.ckpt` and also caches `flowhmr_latest.ckpt` unless `--skip-rl-smooth` is passed. |
 | 4 | **YOLO26m Detector** (`yolo26m.pt`) | HuggingFace [`Ultralytics/YOLO26`](https://huggingface.co/Ultralytics/YOLO26) | `44.3 MB` | Auto-downloaded by cacher/runner |
 | 5 | **SMPL Neutral J_regressor** | GitHub (`zju3dv/GVHMR`) | `662 KB` | Auto-downloaded by cacher/runner |
-| 6 | **DINOv3 Torch Hub Zip** | GitHub (`facebookresearch/dinov3`) | `13.5 MB` | Auto-cached to avoid cold GitHub fetch on Colab |
+| 6 | **DINOv3 Torch Hub Archive** | GitHub (`facebookresearch/dinov3`) | `~13.5 MB` | With other FlowHMR prerequisites in place, Torch Hub loads DINOv3 from a valid cache without GitHub requests on cold and warm starts. The runner uses `$TORCH_HOME/hub` when `TORCH_HOME` is set, or `${XDG_CACHE_HOME:-~/.cache}/torch/hub` otherwise, under `facebookresearch_dinov3_main/` |
 | 7 | **2xNomosUni SPAN SR** | HuggingFace [`Phips/2xNomosUni_span_multijpg_ldl`](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) | `8.9 MB` | CC BY 4.0; used in both ComfyUI (`models/upscale_models/`) and `run_span_sr_1080p.py` |
 | 8 | **WiLoR-mini** | GitHub [`warmshao/WiLoR-mini`](https://github.com/warmshao/WiLoR-mini) | `~250 MB` | Auto-downloaded when installing `wilor-mini` |
 
@@ -132,7 +142,7 @@ Then run `scripts/colab/cache_models_to_drive.py` on a **free Colab CPU runtime*
     └── flowhmr/
         ├── flowhmr_drive_manifest.json
         ├── assets/body_models/smpl_neutral_J_regressor.pt
-        ├── torch_hub/facebookresearch_dinov3_main.zip
+        ├── torch_hub/facebookresearch_dinov3_main.zip   # validated and extracted into Torch Hub dir on cold start
         ├── ckpts/yolo26m/yolo26m.pt
         ├── ckpts/sam-3d-body-dinov3/
         └── checkpoints/

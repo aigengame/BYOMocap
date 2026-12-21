@@ -33,6 +33,12 @@ from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZipFile
 
+_SCRIPTS_COLAB_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_COLAB_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_COLAB_DIR))
+
+from run_flowhmr_extract import DINOV3_ARCHIVE_REL_PATH, validate_dinov3_archive  # noqa: E402
+
 # Minimum byte-size guards prevent skipping truncated or partial uploads on Drive.
 GEM_WEIGHT_SPECS: tuple[tuple[str, int], ...] = (
     ("body_s240000.ckpt", 1_000_000_000),
@@ -66,7 +72,7 @@ FLOWHMR_URL_ITEMS: tuple[tuple[str, str, int], ...] = (
     ),
     (
         "https://github.com/facebookresearch/dinov3/zipball/main",
-        "01_models/flowhmr/torch_hub/facebookresearch_dinov3_main.zip",
+        DINOV3_ARCHIVE_REL_PATH,
         100_000,
     ),
     SPAN_SR_SPEC,
@@ -74,6 +80,7 @@ FLOWHMR_URL_ITEMS: tuple[tuple[str, str, int], ...] = (
 YOLO26M_MIN_BYTES = 20_000_000
 SAM3D_MIN_BYTES = 500_000_000
 FLOWHMR_CKPT_MIN_BYTES = 500_000_000
+SHA256_DISPLAY_PREFIX_LEN = 12
 YOLOX_MIN_BYTES = 50_000_000
 
 
@@ -134,7 +141,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--rclone-conf", default="/content/.rclone.conf")
     ap.add_argument("--hf-token-file", default="/content/.hf_token")
     ap.add_argument("--stage-dir", default="/content/byomocap_dl_stage")
-    ap.add_argument("--skip-latest", action="store_true", help="Skip caching optional flowhmr_latest checkpoint")
+    ap.add_argument(
+        "--skip-rl-smooth",
+        action="store_true",
+        help="Skip caching optional RL-smoothed FlowHMR checkpoint (upstream flowhmr_latest.ckpt)",
+    )
     return ap
 
 
@@ -225,16 +236,47 @@ def _cache_models(args: argparse.Namespace, stage: Path) -> None:
     def cache_url_item(url: str, rel: str, min_b: int, target_manifest: list[dict]) -> None:
         sz = drive_file_size(rel)
         if sz >= min_b:
-            print(f"[SKIP] Already cached: {rel} ({sz / BYTES_PER_MB:.2f} MB)", flush=True)
-            target_manifest.append({"path": rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "cached"})
-            return
+            if use_mount and rel == DINOV3_ARCHIVE_REL_PATH:
+                try:
+                    root_name, archive_sha = validate_dinov3_archive(drive_mount / rel)
+                except Exception as exc:
+                    print(
+                        f"[REPAIR] Cached {rel} failed integrity check ({exc}); re-downloading.",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"[SKIP] Already cached & verified: {rel} ({sz / BYTES_PER_MB:.2f} MB, "
+                        f"root={root_name}, sha256={archive_sha[:SHA256_DISPLAY_PREFIX_LEN]})",
+                        flush=True,
+                    )
+                    target_manifest.append({
+                        "path": rel,
+                        "size_mb": round(sz / BYTES_PER_MB, 2),
+                        "sha256": archive_sha,
+                        "root": root_name,
+                        "status": "cached",
+                    })
+                    return
+            else:
+                print(f"[SKIP] Already cached: {rel} ({sz / BYTES_PER_MB:.2f} MB)", flush=True)
+                target_manifest.append({"path": rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "cached"})
+                return
         dst = stage / Path(rel).name
         try:
             run(["curl", "-fsSL", url, "-o", str(dst)])
             sz = dst.stat().st_size
             assert sz >= min_b, f"Downloaded {rel} too small ({sz} bytes)"
+            extra: dict[str, object] = {}
+            if rel == DINOV3_ARCHIVE_REL_PATH:
+                root_name, archive_sha = validate_dinov3_archive(dst)
+                extra = {"sha256": archive_sha, "root": root_name}
+                print(
+                    f"[VERIFY-OK] {rel}: root={root_name}, sha256={archive_sha[:SHA256_DISPLAY_PREFIX_LEN]}",
+                    flush=True,
+                )
             push_file(dst, rel)
-            target_manifest.append({"path": rel, "size_mb": round(sz / BYTES_PER_MB, 2), "status": "uploaded"})
+            target_manifest.append({"path": rel, "size_mb": round(sz / BYTES_PER_MB, 2), **extra, "status": "uploaded"})
         finally:
             dst.unlink(missing_ok=True)
 
@@ -300,8 +342,8 @@ def _cache_models(args: argparse.Namespace, stage: Path) -> None:
                 clear_hf_cache()
                 manifest.append({"path": "01_models/flowhmr/ckpts/sam-3d-body-dinov3/", "sentinel_mb": round(sz / BYTES_PER_MB, 1), "status": "uploaded"})
 
-            # 5. FlowHMR base (+ optional latest) checkpoints
-            variants = ["flowhmr_base"] if args.skip_latest else ["flowhmr_base", "flowhmr_latest"]
+            # 5. FlowHMR base (+ optional RL-smoothed `flowhmr_latest`) checkpoints
+            variants = ["flowhmr_base"] if args.skip_rl_smooth else ["flowhmr_base", "flowhmr_latest"]
             for variant in variants:
                 rel_ckpt = f"01_models/flowhmr/checkpoints/{variant}/{variant}.ckpt"
                 sz = drive_file_size(rel_ckpt)

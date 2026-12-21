@@ -361,7 +361,7 @@ def test_shared_primitive_validators_and_def_bone_prefix_resolution() -> None:
     assert cs.coerce_rig_profile({"name": "coerced"}).name == "coerced"
 
 
-def test_domain2_configs_match_pipeline_example_yaml_ssot() -> None:
+def test_recovery_configs_match_pipeline_example_yaml_ssot() -> None:
     """ExtractionConfig and WiLoRHandsConfig defaults must stay 1:1 locked to `configs/pipeline.example.yaml`."""
     import yaml
 
@@ -372,7 +372,7 @@ def test_domain2_configs_match_pipeline_example_yaml_ssot() -> None:
     ext_parsed = cs.ExtractionConfig.from_dict(ext_yaml)
     assert ext_parsed == cs.ExtractionConfig()
     assert ext_parsed.to_yaml_dict() == ext_yaml
-    assert ext_parsed.options_for_backend("flowhmr_wilor") == {"also_latest": False, "use_latest": False}
+    assert ext_parsed.options_for_backend("flowhmr_wilor") == {"checkpoint": "base"}
     assert ext_parsed.options_for_backend("gem_soma") == {"postprocess": True, "device": "cuda"}
 
     wilor_yaml = pipeline_yaml["wilor_hands"]
@@ -381,7 +381,7 @@ def test_domain2_configs_match_pipeline_example_yaml_ssot() -> None:
     assert wilor_parsed.to_dict() == wilor_yaml
 
 
-def test_domain2_configs_fail_closed_validation() -> None:
+def test_recovery_configs_fail_closed_validation() -> None:
     # ExtractionConfig accepts custom third-party plugin backends cleanly
     custom = cs.ExtractionConfig.from_dict(
         {
@@ -389,7 +389,7 @@ def test_domain2_configs_fail_closed_validation() -> None:
             "camera_mode": "dynamic",
             "backends": {
                 "flowhmr_wilor": {
-                    "use_latest": True,
+                    "checkpoint": "rl_smooth",
                     "det_imgsz": 1920,
                     "det_imgsz_max": 1920,
                     "wrist_roi": "always",
@@ -419,8 +419,11 @@ def test_domain2_configs_fail_closed_validation() -> None:
         {"backends": "not_a_dict"},
         {"backends": None},
         {"backends": {"flowhmr_wilor": None}},
-        {"backends": {"flowhmr_wilor": {"also_latest": None}}},
-        {"backends": {"flowhmr_wilor": {"use_latest": "true"}}},
+        {"backends": {"flowhmr_wilor": {"checkpoint": None}}},
+        {"backends": {"flowhmr_wilor": {"checkpoint": "latest"}}},
+        {"backends": {"flowhmr_wilor": {"checkpoint": ""}}},
+        {"backends": {"flowhmr_wilor": {"also_latest": True}}},
+        {"backends": {"flowhmr_wilor": {"use_latest": True}}},
         {"backends": {"flowhmr_wilor": {"det_imgsz_max": 0}}},
         {"backends": {"flowhmr_wilor": {"wrist_roi": "never"}}},
         {"backends": {"flowhmr_wilor": {"bogus": 1}}},
@@ -505,14 +508,14 @@ def test_domain2_configs_fail_closed_validation() -> None:
             cs.WeaponPriorConfig.from_dict(bad_wp)
 
 
-def test_humanoid_policy_and_combat_gate4_json_taxonomy_and_boundaries() -> None:
+def test_humanoid_policy_and_combat_quality_gate_json_taxonomy_and_boundaries() -> None:
     """Issue #55: `configs/defaults/` is retired; generic `humanoid_base.json` stays 1:1 with SSOT and zero weapon/combat keys."""
     assert not (REPO_ROOT / "configs" / "defaults").exists(), "Retired configs/defaults/ directory must not exist."
 
     policy_path = REPO_ROOT / "configs" / "retarget_policies" / "humanoid_base.json"
-    combat_pack_path = REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_gate4_contracts.example.json"
+    combat_pack_path = REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_quality_gates.example.json"
     assert policy_path.is_file(), f"Missing generic humanoid policy: {policy_path}"
-    assert combat_pack_path.is_file(), f"Missing combat Gate-4 example pack: {combat_pack_path}"
+    assert combat_pack_path.is_file(), f"Missing combat Motion Quality Gate example pack: {combat_pack_path}"
 
     policy_json = json.loads(policy_path.read_text(encoding="utf-8"))
     assert policy_json == cs.DEFAULT_HUMANOID_POLICY.to_json_dict()
@@ -551,19 +554,19 @@ def test_humanoid_policy_and_combat_gate4_json_taxonomy_and_boundaries() -> None
     leaked = [k for k in all_policy_keys if any(tok in k.lower() for tok in forbidden_substrings)]
     assert leaked == [], f"Generic humanoid_base.json leaked weapon/combat/clip keys: {leaked}"
 
-    # Core built-in Gate-4 contracts are strictly the 3 physical contact topologies
-    assert cs.BUILTIN_GATE4_CONTRACTS == ("unarmed", "weapon_carry", "weapon_2hand")
-    assert set(cs.CORE_GATE4_CONTRACTS.keys()) == {"unarmed", "weapon_carry", "weapon_2hand"}
-    assert cs.default_gate4_contract_for_arm_mode("fk") == "unarmed"
-    assert cs.default_gate4_contract_for_arm_mode("ik-hand") == "unarmed"
-    assert cs.default_gate4_contract_for_arm_mode("weapon-carry", carry_hand="L") == {
+    # Core built-in Motion Quality Gate contracts are strictly the 3 physical contact topologies
+    assert cs.BUILTIN_QUALITY_GATE_CONTRACTS == ("unarmed", "weapon_carry", "weapon_2hand")
+    assert set(cs.CORE_QUALITY_GATE_CONTRACTS.keys()) == {"unarmed", "weapon_carry", "weapon_2hand"}
+    assert cs.default_quality_gate_contract_for_arm_mode("fk") == "unarmed"
+    assert cs.default_quality_gate_contract_for_arm_mode("ik-hand") == "unarmed"
+    assert cs.default_quality_gate_contract_for_arm_mode("weapon-carry", carry_hand="L") == {
         "preset": "weapon_carry",
         "weapon_hands": "L",
     }
-    assert cs.default_gate4_contract_for_arm_mode("weapon-2hand") == "weapon_2hand"
+    assert cs.default_quality_gate_contract_for_arm_mode("weapon-2hand") == "weapon_2hand"
 
-    # Concrete combat Gate-4 contracts live in configs/examples/action_presets/ and load cleanly at runtime
-    combat_contracts = cs.load_gate4_contracts_json(combat_pack_path)
+    # Concrete combat Motion Quality Gate contracts live in configs/examples/action_presets/ and load cleanly at runtime
+    combat_contracts = cs.load_quality_gate_contracts_json(combat_pack_path)
     assert set(combat_contracts.keys()) == {"horizontal_sweep", "linear_thrust", "vertical_cleave", "guard_stance"}
     assert combat_contracts["horizontal_sweep"].min_sweep_az_deg == 140.0
     assert combat_contracts["horizontal_sweep"].min_peak_angvel_dps == 220.0
@@ -572,8 +575,8 @@ def test_humanoid_policy_and_combat_gate4_json_taxonomy_and_boundaries() -> None
     assert combat_contracts["guard_stance"].max_active_elev_deg == 60.0
 
 
-def test_domain3_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> None:
-    """Validate frozen Domain 3 `SourceProfile`, `Gate4Contract`, rail ratios, and policy layering."""
+def test_retargeting_source_profile_quality_gate_and_policy_contracts(tmp_path: Path) -> None:
+    """Validate frozen Retargeting Domain `SourceProfile`, `QualityGateContract`, rail ratios, and policy layering."""
     # SourceProfile round-trip against mixamo_humanoid.json + fail-closed checks
     sp_path = REPO_ROOT / "configs" / "source_profiles" / "mixamo_humanoid.json"
     sp = cs.SourceProfile.from_json_file(sp_path)
@@ -594,18 +597,18 @@ def test_domain3_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> No
         with pytest.raises(ValueError):
             cs.SourceProfile.from_dict(bad_sp)
 
-    # Core Gate4Contract topology baselines, overrides, effective_weapon_hands, and fail-closed validation
-    w2h = cs.CORE_GATE4_CONTRACTS["weapon_2hand"]
+    # Core QualityGateContract topology baselines, overrides, effective_weapon_hands, and fail-closed validation
+    w2h = cs.CORE_QUALITY_GATE_CONTRACTS["weapon_2hand"]
     assert w2h.require_weapon is True
     assert w2h.effective_weapon_hands(True) == "both"
-    assert cs.Gate4Contract(name="auto_hands").effective_weapon_hands(False) == "none"
+    assert cs.QualityGateContract(name="auto_hands").effective_weapon_hands(False) == "none"
     overridden = w2h.with_overrides({"min_sweep_az_deg": 110.0, "max_wb_deg": 35.0, "min_peak_angvel_dps": 220.0})
     assert overridden.min_sweep_az_deg == 110.0
     assert overridden.max_wb_deg == 35.0
     assert overridden.min_peak_angvel_dps == 220.0
-    assert cs.Gate4Contract.from_dict(overridden.to_json_dict()) == overridden
+    assert cs.QualityGateContract.from_dict(overridden.to_json_dict()) == overridden
 
-    for bad_g4, err_pat in (
+    for bad_qg, err_pat in (
         ("not_a_dict", "mapping"),
         ({"name": ""}, "name"),
         ({"name": "x", "require_weapon": "yes"}, "require_weapon"),
@@ -617,9 +620,15 @@ def test_domain3_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> No
         ({"name": "x", "unknown_key": 1}, "unknown_key"),
     ):
         with pytest.raises(ValueError, match=err_pat):
-            cs.Gate4Contract.from_dict(bad_g4)
+            cs.QualityGateContract.from_dict(bad_qg)
     with pytest.raises(ValueError, match="max_active_elev_deg"):
-        cs.Gate4Contract(name="x", max_active_elev_deg=90.1)
+        cs.QualityGateContract(name="x", max_active_elev_deg=90.1)
+
+    # Legacy "gate4_contract" recipe key fails closed via standard unknown-key rejection (zero compat shims)
+    with pytest.raises(ValueError, match="Unknown"):
+        cs.CoupledIKRecipe.from_dict({"action": "a", "npz": "x.npz", "gate4_contract": "unarmed"})
+    with pytest.raises(ValueError, match="Unknown"):
+        cs.FbxActionRecipe.from_dict({"action": "a", "fbx": "x.fbx", "gate4_contract": "unarmed"})
 
     # Dimensionless rail ratio resolution on WeaponSpec scales across weapon lengths
     staff_spec = cs.RigProfile.from_json_file(
@@ -660,7 +669,7 @@ def test_domain3_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> No
     with pytest.raises(ValueError, match="unknown_solver_key"):
         cs.DEFAULT_HUMANOID_POLICY.with_overrides({"solver": {"unknown_solver_key": 1}})
 
-    # Generic move-agnostic Domain 3 weapon strategy defaults (combat moves extracted to polearm_combat_plugin in #57)
+    # Generic move-agnostic Retargeting Domain weapon strategy defaults (combat moves extracted to polearm_combat_plugin in #57)
     ws_pol = cs.DEFAULT_WEAPON_STRATEGY_POLICY
     assert cs.BUILTIN_WEAPON_STRATEGIES == ("wrist_diff", "planar_fit")
     assert ws_pol.arc_radius == 0.41
@@ -693,7 +702,7 @@ def test_domain3_source_profile_gate4_and_policy_contracts(tmp_path: Path) -> No
         cs.FootContactPolicy(foot_contact_low=0.7, foot_contact_high=0.3)
 
 
-def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin_abi() -> None:
+def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_plugin_abi() -> None:
     """CoupledIKRecipe & FbxActionRecipe preserve context-dependent `None`, inherit policy layers, and preserve plugin ABI."""
     staff_spec = cs.RigProfile.from_json_file(
         REPO_ROOT / "configs" / "examples" / "rig_profiles" / "biped_byorig_staff.example.json"
@@ -808,14 +817,14 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
             "action": "staff_arc",
             "npz": "clip.npz",
             "strategy_params": {"arc_radius": 0.42, "pelvis_share": 0.5, "nested": {"x": 1}},
-            "gate4_contract": {"preset": "weapon_2hand", "max_wb_deg": 35.0},
+            "quality_gate": {"preset": "weapon_2hand", "max_wb_deg": 35.0},
             "plugin_params": {"nested": {"k": 1}},
         }
     )
     with pytest.raises(TypeError):
         cik_nested.metadata["plugin_params"]["nested"]["k"] = 999  # type: ignore[index]
     with pytest.raises(TypeError):
-        cik_nested.gate4_contract["max_wb_deg"] = 999.0  # type: ignore[index]
+        cik_nested.quality_gate["max_wb_deg"] = 999.0  # type: ignore[index]
     with pytest.raises(TypeError):
         cik_nested.strategy_params["arc_radius"] = 9.0  # type: ignore[index]
     with pytest.raises(TypeError):
@@ -855,8 +864,8 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
         {"action": "a", "npz": "a.npz", "strategy_params": ["bad"]},
         {"action": "a", "npz": "a.npz", "strategy_params": {"k": 1, " k ": 2}},
         {"action": "a", "npz": "a.npz", "arm_mode": "fk", "strategy_params": {"k": 1}},
-        {"action": "a", "npz": "a.npz", "gate4_contract": ""},
-        {"action": "a", "npz": "a.npz", "gate4_contract": 12345},
+        {"action": "a", "npz": "a.npz", "quality_gate": ""},
+        {"action": "a", "npz": "a.npz", "quality_gate": 12345},
         {"action": "a", "npz": "a.npz", "timing_knots": "not_a_list"},
         {"action": "a", "npz": "a.npz", "clavicle_mode": "rig_auto", "clavicle_gain": 0.5},
         {"action": "a", "npz": "a.npz", "denoise_mode": "adaptive", "smooth_sigma": 1.2},
@@ -877,7 +886,7 @@ def test_domain3_typed_action_recipes_preserve_context_dependent_none_and_plugin
         {"fbx": "a.fbx", "guard_x_offset_m": 0.05},
         {"fbx": "a.fbx", "strategy_params": None},
         {"fbx": "a.fbx", "arm_mode": "fk", "strategy_params": {"k": 1}},
-        {"fbx": "a.fbx", "gate4_contract": ""},
+        {"fbx": "a.fbx", "quality_gate": ""},
         {"fbx": "a.fbx", "staff_elev_deg": 5.0},
     ):
         with pytest.raises(ValueError):
@@ -900,7 +909,7 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
             "--policy",
             str(REPO_ROOT / "configs" / "retarget_policies" / "humanoid_base.json"),
             "--contract-pack",
-            str(REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_gate4_contracts.example.json"),
+            str(REPO_ROOT / "configs" / "examples" / "action_presets" / "combat_quality_gates.example.json"),
             "--plugin",
             str(REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"),
             "--recipe",
@@ -919,7 +928,7 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
     assert summary["ok"] is True
     assert len(summary["rig_profiles"]) == 2
     assert len(summary["recipes"]) == 2
-    assert "linear_thrust" in summary["registered_gate4_contracts"]
+    assert "linear_thrust" in summary["registered_quality_gates"]
 
     # Validate bundled FBX example recipes via CLI (polearm_combat_plugin provides polearm:torso_whip)
     proc_fbx = subprocess.run(
@@ -1005,9 +1014,9 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
         assert "CONFIG_VALIDATION_FAILED" in proc_blank.stderr
 
     # P2-1: minimal single-contract JSON {"name": "..."} parses cleanly as a single contract
-    minimal_g4 = tmp_path / "minimal_contract.json"
-    minimal_g4.write_text(json.dumps({"name": "default_only"}), encoding="utf-8")
-    parsed_min = cs.load_gate4_contracts_json(minimal_g4)
+    minimal_qg = tmp_path / "minimal_contract.json"
+    minimal_qg.write_text(json.dumps({"name": "default_only"}), encoding="utf-8")
+    parsed_min = cs.load_quality_gate_contracts_json(minimal_qg)
     assert set(parsed_min.keys()) == {"default_only"}
     assert parsed_min["default_only"].name == "default_only"
 
@@ -1141,7 +1150,7 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
 
     assert cs.BUILTIN_WEAPON_STRATEGIES == ("wrist_diff", "planar_fit")
     assert cs.BUILTIN_POSTURE_MODIFIERS == ("head_forward_gaze", "weapon_floor_clamp")
-    assert set(cs.CORE_GATE4_CONTRACTS.keys()) == {"unarmed", "weapon_carry", "weapon_2hand"}
+    assert set(cs.CORE_QUALITY_GATE_CONTRACTS.keys()) == {"unarmed", "weapon_carry", "weapon_2hand"}
 
     removed_recipe_keys = {
         "thrust_pitch_deg",

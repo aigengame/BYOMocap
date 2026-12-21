@@ -45,7 +45,7 @@ super_resolution:
   target_resolution: "1920x1080"
   crf: 15
 
-# Pluggable Domain 2 3D extraction configuration (`scripts/local/run_extract.py --config`)
+# Pluggable Motion Recovery 3D extraction configuration (`scripts/local/run_extract.py --config`)
 # - "flowhmr_wilor": research_noncommercial default (SMPL-H + WiLoR-mini/MANO; WiLoR knobs owned by `wilor_hands:` below)
 # - "gem_soma": commercial_clean SMPL-free backend (NVIDIA GEM-X SOMA-77 whole-body)
 extraction:
@@ -53,19 +53,18 @@ extraction:
   camera_mode: "static"
   backends:
     flowhmr_wilor:
-      also_latest: false
-      use_latest: false
+      checkpoint: "base"           # "base" | "rl_smooth" | "both"
     gem_soma:
       postprocess: true
       device: "cuda"
 
 body_mocap:
   engine: "FlowHMR"
-  default_checkpoint: "flowhmr_base"
+  default_checkpoint: "base"       # upstream flowhmr_base.ckpt
   camera_mode: "static_camera"
-  # For flat-ground smooth moves (blocks, idles, transitions), pass `--also-latest`
-  # (+~1.3s reusing SAM features, ~-26% body jitter) and pick the best trade-off.
-  optional_smooth_checkpoint: "flowhmr_latest"
+  # For flat-ground smooth moves (blocks, idles, transitions), pass `--checkpoint rl_smooth`
+  # or `--checkpoint both` (+~1.3s reusing SAM features, ~-26% body jitter) and pick the best trade-off.
+  optional_rl_smooth_checkpoint: "rl_smooth"  # upstream flowhmr_latest.ckpt
 
 wilor_hands:
   # Empirically capped at 1280 (YOLO-hand sweet spot; 1920 triggers foot false-positives)

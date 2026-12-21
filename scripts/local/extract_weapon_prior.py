@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BYOMocap — Standalone 2D Weapon-Axis Prior Extractor (`extract_weapon_prior.py`).
 
-Backend-agnostic Domain 2 prior module that tracks the weapon axis directly from
+Backend-agnostic Motion Recovery prior module that tracks the weapon axis directly from
 monocular 2D video, unwraps continuous sagittal pitch modulo 180 degrees, resamples
 by normalized clip duration (handling 24 fps video -> 30 fps `gem_soma` cleanly),
 and injects `weapon_pitch_deg` into a `CanonicalMotion v3` `.npz` clip.

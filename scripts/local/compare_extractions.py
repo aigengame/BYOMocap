@@ -3,9 +3,10 @@
 
 Compares two or more `CanonicalMotion v3` extraction runs (e.g., `flowhmr_wilor` vs
 `gem_soma`) on the exact same Jet clip across:
-  1. Domain 2 raw extraction metrics (floor drift, floor span, pelvis lunge span,
+  1. Motion Recovery Domain raw extraction metrics (floor drift, floor span, pelvis lunge span,
      body jitter, wrist speed P95, hand valid ratios, palm-thumb orthogonality).
-  2. Domain 3 optional Blender Coupled-IK Gate-4 scorecards (`G1`, `G2`, `G3`, `OVERALL_HARD_PASS`).
+  2. Retargeting Domain optional Blender Coupled-IK Motion Quality Gate scorecards
+     (`gameplay_contract`, `biomechanics`, `weapon_lock`, `overall_pass`).
 Outputs both machine-readable JSON and a Markdown benchmark table.
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import contract_schemas as cs  # noqa: E402
 import motion_contract as mc  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -42,12 +44,12 @@ def _fmt_opt(val: Any, *, suffix: str = "") -> str:
     return f"{val}{suffix}"
 
 
-def compute_domain2_metrics_from_motion(
+def compute_recovery_metrics_from_motion(
     motion: mc.CanonicalMotion,
     *,
     label: str | None = None,
 ) -> dict[str, Any]:
-    """Compute FPS-normalized Domain 2 extraction telemetry from a `CanonicalMotion`."""
+    """Compute FPS-normalized Motion Recovery Domain telemetry from a `CanonicalMotion`."""
     pos = motion.joint_pos_world
     T = motion.num_frames
     fps = float(motion.fps)
@@ -125,7 +127,22 @@ def compute_domain2_metrics_from_motion(
     }
 
 
-def compute_domain2_metrics(
+def _parse_quality_gate_scorecard(sc: Any, *, source: Path) -> dict[str, Any]:
+    verdict = cs.validate_quality_gate_scorecard(sc, source=source)
+    bio = sc["biomechanics"]
+    wlock = sc["weapon_lock"]
+    return {
+        **verdict,
+        "max_ge_R_cm": wlock.get("max_ge_R_cm"),
+        "max_ge_L_cm": wlock.get("max_ge_L_cm"),
+        "max_wb_R_deg": bio.get("max_wb_R_deg"),
+        "max_wb_L_deg": bio.get("max_wb_L_deg"),
+        "min_sole_cm": bio.get("min_sole_cm"),
+        "min_chest_cm": bio.get("min_chest_cm"),
+    }
+
+
+def compute_recovery_metrics(
     npz_path: str | Path,
     *,
     label: str | None = None,
@@ -133,7 +150,7 @@ def compute_domain2_metrics(
     scorecard_path: str | Path | None = None,
 ) -> dict[str, Any]:
     motion = mc.load_canonical_motion(npz_path)
-    row = compute_domain2_metrics_from_motion(motion, label=label)
+    row = compute_recovery_metrics_from_motion(motion, label=label)
 
     if meta_path is not None:
         mp = Path(meta_path)
@@ -147,26 +164,18 @@ def compute_domain2_metrics(
     if scorecard_path is not None:
         sp = Path(scorecard_path)
         if not sp.is_file():
-            raise FileNotFoundError(f"Comparison Gate-4 scorecard JSON not found: {sp}")
-        sc = json.loads(sp.read_text(encoding="utf-8"))
-        row["gate4"] = {
-            "OVERALL_HARD_PASS": bool(sc.get("OVERALL_HARD_PASS")),
-            "G1_pass": bool((sc.get("G1_gameplay_contract") or {}).get("pass")),
-            "G2_pass": bool((sc.get("G2_biomechanics") or {}).get("pass")),
-            "G3_pass": bool((sc.get("G3_weapon_lock") or {}).get("pass")),
-            "max_ge_R_cm": (sc.get("G3_weapon_lock") or {}).get("max_ge_R_cm"),
-            "max_ge_L_cm": (sc.get("G3_weapon_lock") or {}).get("max_ge_L_cm"),
-            "max_wb_R_deg": (sc.get("G2_biomechanics") or {}).get("max_wb_R_deg"),
-            "max_wb_L_deg": (sc.get("G2_biomechanics") or {}).get("max_wb_L_deg"),
-            "min_sole_cm": (sc.get("G2_biomechanics") or {}).get("min_sole_cm"),
-            "min_chest_cm": (sc.get("G2_biomechanics") or {}).get("min_chest_cm"),
-        }
+            raise FileNotFoundError(f"Comparison Motion Quality Gate scorecard JSON not found: {sp}")
+        try:
+            sc = json.loads(sp.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Malformed Motion Quality Gate scorecard JSON ({sp}): {exc}") from exc
+        row["quality_gate"] = _parse_quality_gate_scorecard(sc, source=sp)
     return row
 
 
 def format_markdown_table(rows: list[dict[str, Any]], *, clip_name: str = "") -> str:
     header = f"### Extraction A/B Comparison{f' — `{clip_name}`' if clip_name else ''}\n\n"
-    has_g4 = any(r.get("gate4") is not None for r in rows)
+    has_quality_gate = any(r.get("quality_gate") is not None for r in rows)
     has_runtime = any(r.get("infer_runtime_s") is not None or r.get("total_runtime_s") is not None for r in rows)
     has_vram = any(r.get("peak_vram_gb") is not None for r in rows)
 
@@ -183,9 +192,9 @@ def format_markdown_table(rows: list[dict[str, Any]], *, clip_name: str = "") ->
         cols.append("Infer / Total (s)")
     if has_vram:
         cols.append("Peak VRAM (GB)")
-    if has_g4:
+    if has_quality_gate:
         cols.extend(
-            ["Lock R / L (cm)", "Max Wrist R / L (°)", "Min Chest (cm)", "Min Sole (cm)", "Gate-4"]
+            ["Lock R / L (cm)", "Max Wrist R / L (°)", "Min Chest (cm)", "Min Sole (cm)", "Quality Gate"]
         )
 
     lines = [
@@ -211,18 +220,18 @@ def format_markdown_table(rows: list[dict[str, Any]], *, clip_name: str = "") ->
                 vals.append(f"{_fmt_opt(inf)} / {_fmt_opt(tot)}")
         if has_vram:
             vals.append(_fmt_opt(r.get("peak_vram_gb")))
-        if has_g4:
-            g4 = r.get("gate4")
-            if g4 is None:
+        if has_quality_gate:
+            qg = r.get("quality_gate")
+            if qg is None:
                 vals.extend(["—", "—", "—", "—", "—"])
             else:
                 vals.extend(
                     [
-                        f"{_fmt_opt(g4.get('max_ge_R_cm'))} / {_fmt_opt(g4.get('max_ge_L_cm'))}",
-                        f"{_fmt_opt(g4.get('max_wb_R_deg'))} / {_fmt_opt(g4.get('max_wb_L_deg'))}",
-                        _fmt_opt(g4.get("min_chest_cm")),
-                        _fmt_opt(g4.get("min_sole_cm")),
-                        "**PASS**" if g4.get("OVERALL_HARD_PASS") else "FAIL",
+                        f"{_fmt_opt(qg.get('max_ge_R_cm'))} / {_fmt_opt(qg.get('max_ge_L_cm'))}",
+                        f"{_fmt_opt(qg.get('max_wb_R_deg'))} / {_fmt_opt(qg.get('max_wb_L_deg'))}",
+                        _fmt_opt(qg.get("min_chest_cm")),
+                        _fmt_opt(qg.get("min_sole_cm")),
+                        "**PASS**" if qg.get("overall_pass") else "FAIL",
                     ]
                 )
         lines.append("| " + " | ".join(vals) + " |")
@@ -251,7 +260,7 @@ def _parse_entry(spec: str) -> tuple[str, Path, Path | None, Path | None]:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="BYOMocap — Domain 2 & Domain 3 Extraction A/B Benchmark Comparator")
+    ap = argparse.ArgumentParser(description="BYOMocap — Motion Recovery & Retargeting A/B Benchmark Comparator")
     ap.add_argument("--clip-name", default="", help="Optional clip title for the comparison report")
     ap.add_argument(
         "--entry",
@@ -267,9 +276,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     rows = []
-    for spec in args.entry:
-        label, npz_p, meta_p, sc_p = _parse_entry(spec)
-        rows.append(compute_domain2_metrics(npz_p, label=label, meta_path=meta_p, scorecard_path=sc_p))
+    try:
+        for spec in args.entry:
+            label, npz_p, meta_p, sc_p = _parse_entry(spec)
+            rows.append(compute_recovery_metrics(npz_p, label=label, meta_path=meta_p, scorecard_path=sc_p))
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr, flush=True)
+        return 1
 
     md = format_markdown_table(rows, clip_name=args.clip_name)
     print(md, flush=True)
