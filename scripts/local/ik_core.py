@@ -830,27 +830,33 @@ def solve_arm_on_weapon_closed_loop(
             best = eval_cand(pref_palm_w.normalized(), list(range(-max_swivel_deg, max_swivel_deg + 1, 2)))
         elif it == 0:
             best = None
-            sw_c = list(range(-max_swivel_deg, max_swivel_deg + 1, ARM_SWIVEL_COARSE_STEP_DEG))
             cand_phis = [k * (2.0 * math.pi / float(ARM_PALM_COARSE_SAMPLES)) for k in range(ARM_PALM_COARSE_SAMPLES)]
+            # The first palm and elbow pole seed continuity for the whole action.
+            # A coarse sample can reverse the ranking of two grip branches, so
+            # search every fine window once. With a prior, track one window.
             if prev_palm_n is not None:
                 p_proj = prev_palm_n - s_ax * prev_palm_n.dot(s_ax)
                 if p_proj.length > EPS_NORM:
                     p_proj.normalize()
                     cand_phis.append(math.atan2(p_proj.dot(v_perp), p_proj.dot(u_perp)))
-            best_phi = 0.0
-            for phi in cand_phis:
-                pc = (u_perp * math.cos(phi) + v_perp * math.sin(phi)).normalized()
-                c = eval_cand(pc, sw_c)
-                if best is None or c[0] < best[0]:
-                    best = c
-                    best_phi = phi
-            sw_f = list(range(-max_swivel_deg, max_swivel_deg + 1, 2))
-            for dd in range(-ARM_PALM_FINE_HALF_RANGE_DEG, ARM_PALM_FINE_HALF_RANGE_DEG + 1, 2):
-                phi = best_phi + math.radians(dd)
-                pc = (u_perp * math.cos(phi) + v_perp * math.sin(phi)).normalized()
-                c = eval_cand(pc, sw_f)
-                if c[0] < best[0]:
-                    best = c
+                sw_c = range(-max_swivel_deg, max_swivel_deg + 1, ARM_SWIVEL_COARSE_STEP_DEG)
+                best_phi = 0.0
+                for phi in cand_phis:
+                    pc = (u_perp * math.cos(phi) + v_perp * math.sin(phi)).normalized()
+                    c = eval_cand(pc, sw_c)
+                    if best is None or c[0] < best[0]:
+                        best = c
+                        best_phi = phi
+                cand_phis = [best_phi]
+
+            sw_f = range(-max_swivel_deg, max_swivel_deg + 1, 2)
+            for center in cand_phis:
+                for dd in range(-ARM_PALM_FINE_HALF_RANGE_DEG, ARM_PALM_FINE_HALF_RANGE_DEG + 1, 2):
+                    phi = center + math.radians(dd)
+                    pc = (u_perp * math.cos(phi) + v_perp * math.sin(phi)).normalized()
+                    c = eval_cand(pc, sw_f)
+                    if best is None or c[0] < best[0]:
+                        best = c
             best_palm = best[1]
         else:
             best = eval_cand(best_palm, list(range(-max_swivel_deg, max_swivel_deg + 1, 2)))
