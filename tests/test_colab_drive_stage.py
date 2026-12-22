@@ -5,9 +5,11 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import secrets
 import subprocess
 import sys
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -147,6 +149,41 @@ def test_auth_error_never_discloses_raw_token_from_exception_body(
     assert leaked_marker not in str(exc_info.value)
     assert "RuntimeError" in str(exc_info.value)
     assert "--auth-mode hitl_drivemount" in str(exc_info.value)
+
+    # S-5: Exercise inner refresh boundary inside mint_readonly_drive_token() directly
+    fake_google = types.ModuleType("google")
+    fake_auth = types.ModuleType("google.auth")
+    fake_imp = types.ModuleType("google.auth.impersonated_credentials")
+    fake_transport = types.ModuleType("google.auth.transport")
+    fake_requests = types.ModuleType("google.auth.transport.requests")
+
+    class _FakeCreds:
+        def __init__(self, **_kw) -> None:
+            self.token = None
+            self.expiry = None
+
+        def refresh(self, _req) -> None:
+            raise RuntimeError(f'{{"accessToken": "{leaked_marker}", "expireTime": "2026-12-22T00:00:00.123456Z"}}')
+
+    fake_auth.default = lambda **_kw: (object(), "proj")
+    fake_auth.impersonated_credentials = fake_imp
+    fake_imp.Credentials = _FakeCreds
+    fake_requests.Request = lambda: object()
+    fake_google.auth = fake_auth
+    fake_transport.requests = fake_requests
+    for name, module in (
+        ("google", fake_google),
+        ("google.auth", fake_auth),
+        ("google.auth.impersonated_credentials", fake_imp),
+        ("google.auth.transport", fake_transport),
+        ("google.auth.transport.requests", fake_requests),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    with pytest.raises(mod.DriveAuthError) as inner_exc:
+        mod.mint_readonly_drive_token("byomocap-drive-ro@example.iam.gserviceaccount.com")
+    assert leaked_marker not in str(inner_exc.value)
+    assert "RuntimeError" in str(inner_exc.value)
 
     # Also verify CLI main() redaction end-to-end
     monkeypatch.setattr(
@@ -302,6 +339,19 @@ def test_colab_ssh_transport_marker_isolation_expiry_recheck_and_timeout() -> No
         mod.stage_files_via_colab_ssh(cfg, tok, specs, subprocess_run=_timeout_run, monotonic_fn=lambda: 1000.0)
     assert len(str(timeout_exc.value)) < 300
 
+    # P2-3-R: Non-zero staging exit includes consistent fresh --remote-drive-root recovery guidance
+    def _nonzero_run(cmd, **kw):
+        if cmd[0] == "ssh-keygen":
+            kp = Path(cmd[cmd.index("-f") + 1])
+            kp.write_text("k", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 1, b"", b"RuntimeError: Network/transport error downloading b.bin.")
+
+    with pytest.raises(mod.DriveTransferError) as fail_exc:
+        mod.stage_files_via_colab_ssh(cfg, tok, specs, subprocess_run=_nonzero_run, monotonic_fn=lambda: 1000.0)
+    assert "rerun with a fresh `--remote-drive-root`" in str(fail_exc.value)
+    assert "Previously completed files have been preserved." in str(fail_exc.value)
+
 
 def test_remote_drive_pull_script_e2e_semantics_and_error_modes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Execute the generated remote pure-stdlib Drive v3 puller against an in-process stub Drive transport."""
@@ -368,6 +418,8 @@ def test_remote_drive_pull_script_e2e_semantics_and_error_modes(tmp_path: Path, 
             raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b'{"error": {"message": "File not found"}}'))
         if mode == "network_err":
             raise urllib.error.URLError("connection reset")
+        if mode == "partial_401" and "/drive/v3/files/id_b" in url:
+            raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(b'{"error": {"message": "Expired"}}'))
 
         parsed = urllib.parse.urlparse(url)
         qs = urllib.parse.parse_qs(parsed.query)
@@ -476,6 +528,25 @@ def test_remote_drive_pull_script_e2e_semantics_and_error_modes(tmp_path: Path, 
         if err_mode.startswith("truncated"):
             assert not (fresh_root / "01_models/flowhmr/ckpt.bin").exists()
             assert list((fresh_root / "01_models/flowhmr").glob("*.tmp")) == []
+
+    # 4. P2-3-R: Partial run preserves first file and avoids conflicting same-root retry advice
+    state["mode"] = "partial_401"
+    partial_root = tmp_path / "partial_401"
+    _out_p, _err_p, exc_p = _run_remote(partial_root, expected_token)
+    assert exc_p is not None and "HTTP 401" in str(exc_p)
+    assert "Re-run to mint" not in str(exc_p)
+    assert (partial_root / "01_models/flowhmr/config.json").read_bytes() == file_a_bytes
+    assert not (partial_root / "01_models/flowhmr/ckpt.bin").exists()
+
+    # 5. P2-3-R: Local filesystem ENOSPC at os.replace() reports local filesystem error (never network error)
+    state["mode"] = "ok"
+    enospc_root = tmp_path / "enospc_cache"
+    monkeypatch.setattr(os, "replace", lambda *_a: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    _out_fs, _err_fs, exc_fs = _run_remote(enospc_root, expected_token)
+    assert exc_fs is not None
+    assert "Local filesystem error writing/publishing" in str(exc_fs)
+    assert "Network/transport" not in str(exc_fs)
+    assert list((enospc_root / "01_models/flowhmr").glob("*.tmp")) == []
 
 
 def test_downstream_runners_and_contracts_remain_free_of_drive_credentials() -> None:

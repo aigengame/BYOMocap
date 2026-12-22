@@ -113,6 +113,10 @@ DRIVE_AUTH_DENIED_REASONS: tuple[str, ...] = (
 
 MODELS_PREFIX = "01_models/"
 STAGE_RESULT_PREFIX = "BYOMOCAP_STAGE_RESULT_JSON="
+RETRY_FRESH_ROOT_GUIDANCE = (
+    "Cache preparation did not complete. Resolve the reported error and rerun with a fresh "
+    "`--remote-drive-root`. Previously completed files have been preserved."
+)
 
 
 class DriveAuthError(RuntimeError):
@@ -520,7 +524,7 @@ def build_remote_drive_pull_script(
         f"    if code == {HTTP_TOO_MANY_REQUESTS} or (reasons & QUOTA_REASONS):",
         "        return RuntimeError(f'Google Drive API quota/rate limit error (HTTP {code}, reasons={sorted(reasons)}) for {ctx}: {snippet}')",
         f"    if code == {HTTP_UNAUTHORIZED}:",
-        "        return RuntimeError(f'Google Drive authorization expired or invalid (HTTP 401) for {ctx}. Re-run to mint a fresh short-lived token.')",
+        "        return RuntimeError(f'Google Drive authorization expired or invalid (HTTP 401) for {ctx}.')",
         f"    if code == {HTTP_FORBIDDEN}:",
         "        if reasons & AUTH_DENIED_REASONS:",
         "            return RuntimeError(f'Google Drive authorization denied or revoked (HTTP 403, reasons={sorted(reasons)}) for {ctx}. Verify Viewer sharing and impersonation credentials.')",
@@ -545,7 +549,7 @@ def build_remote_drive_pull_script(
         "        except urllib.error.HTTPError as exc:",
         "            raise _classify_http(exc, rel_ctx) from None",
         "        except (urllib.error.URLError, TimeoutError, OSError) as exc:",
-        "            raise RuntimeError(f'Network/transport error querying Drive for {rel_ctx} ({type(exc).__name__}); retry the command.') from None",
+        "            raise RuntimeError(f'Network/transport error querying Drive for {rel_ctx} ({type(exc).__name__}).') from None",
         "        matches.extend(page.get('files', []))",
         "        if len(matches) > 1:",
         "            raise RuntimeError(f'Ambiguous duplicate Drive entries ({len(matches)} matches) for {rel_ctx}; remove duplicate files in Google Drive.')",
@@ -584,16 +588,29 @@ def build_remote_drive_pull_script(
         f"    dl_url = f'{DRIVE_FILES_API_BASE}/{{cur_id}}?alt=media'",
         "    req = urllib.request.Request(dl_url, headers=headers)",
         "    try:",
-        "        with urllib.request.urlopen(req, timeout=DL_TIMEOUT) as r, tmp_path.open('wb') as f:",
-        "            cl_hdr = r.headers.get('Content-Length') if r.headers is not None else None",
-        "            content_length = int(cl_hdr) if (cl_hdr is not None and str(cl_hdr).isdigit()) else None",
-        "            while True:",
-        "                chunk = r.read(CHUNK)",
-        "                if not chunk:",
-        "                    break",
-        "                f.write(chunk)",
-        "                h.update(chunk)",
-        "                nbytes += len(chunk)",
+        "        try:",
+        "            out_f = tmp_path.open('wb')",
+        "        except OSError as exc:",
+        "            raise RuntimeError(f'Local filesystem error writing/publishing 01_models/{rel_under_models} ({type(exc).__name__}).') from None",
+        "        try:",
+        "            with out_f as f:",
+        "                with urllib.request.urlopen(req, timeout=DL_TIMEOUT) as r:",
+        "                    cl_hdr = r.headers.get('Content-Length') if r.headers is not None else None",
+        "                    content_length = int(cl_hdr) if (cl_hdr is not None and str(cl_hdr).isdigit()) else None",
+        "                    while True:",
+        "                        chunk = r.read(CHUNK)",
+        "                        if not chunk:",
+        "                            break",
+        "                        try:",
+        "                            f.write(chunk)",
+        "                        except OSError as exc:",
+        "                            raise RuntimeError(f'Local filesystem error writing/publishing 01_models/{rel_under_models} ({type(exc).__name__}).') from None",
+        "                        h.update(chunk)",
+        "                        nbytes += len(chunk)",
+        "        except urllib.error.HTTPError as exc:",
+        "            raise _classify_http(exc, f'01_models/{rel_under_models}') from None",
+        "        except (urllib.error.URLError, TimeoutError, OSError) as exc:",
+        "            raise RuntimeError(f'Network/transport error downloading 01_models/{rel_under_models} ({type(exc).__name__}).') from None",
         "        if meta_size is not None and nbytes != meta_size:",
         "            raise RuntimeError(f'Truncated download for 01_models/{rel_under_models}: received {nbytes} bytes, expected {meta_size} bytes from Drive metadata')",
         "        if content_length is not None and nbytes != content_length:",
@@ -602,11 +619,10 @@ def build_remote_drive_pull_script(
         "            raise RuntimeError(f'Downloaded 01_models/{rel_under_models} too small ({nbytes} bytes < {min_bytes} min_bytes)')",
         "        if dst.exists() or dst.is_symlink():",
         "            raise RuntimeError(f'Destination path already exists: {dst}. Pass a fresh --remote-drive-root so existing files are not overwritten.')",
-        "        os.replace(tmp_path, dst)",
-        "    except urllib.error.HTTPError as exc:",
-        "        raise _classify_http(exc, f'01_models/{rel_under_models}') from None",
-        "    except (urllib.error.URLError, TimeoutError, OSError) as exc:",
-        "        raise RuntimeError(f'Network/transport error downloading 01_models/{rel_under_models} ({type(exc).__name__}); retry the command.') from None",
+        "        try:",
+        "            os.replace(tmp_path, dst)",
+        "        except OSError as exc:",
+        "            raise RuntimeError(f'Local filesystem error writing/publishing 01_models/{rel_under_models} ({type(exc).__name__}).') from None",
         "    finally:",
         "        tmp_path.unlink(missing_ok=True)",
         "    dt_file = time.monotonic() - t_file",
@@ -697,6 +713,7 @@ def stage_files_via_colab_ssh(
         err_msg = (stderr.strip() or stdout.strip() or f"exit code {proc.returncode}")
         raise DriveTransferError(
             f"Remote Drive v3 staging failed (exit {proc.returncode}): {err_msg}\n"
+            f"{RETRY_FRESH_ROOT_GUIDANCE}\n"
             + _hitl_switch_hint(config.session, config.colab_config)
         )
 
