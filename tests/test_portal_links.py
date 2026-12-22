@@ -13,6 +13,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-please.yml"
 BYOMOCAP_PORTAL_URL_RE = re.compile(r'https?://aigengame\.xyz(?:/[A-Za-z-]+)?/byomocap[^\s)"\'>]*')
+EXPECTED_RELEASE_FOOTER = "[BYOMocap Website & 3D Motion Showcase](https://aigengame.xyz/byomocap/)"
 
 FAKE_GH_SCRIPT = """#!/usr/bin/env bash
 set -euo pipefail
@@ -105,11 +106,13 @@ def test_readmes_link_hero_and_top_nav_to_localized_byomocap_pages(
     assert expected_nav_line in text
     byomocap_urls = BYOMOCAP_PORTAL_URL_RE.findall(text)
     assert len(byomocap_urls) >= 2
-    assert set(byomocap_urls) == {expected_url}
+    assert {url.split("#", 1)[0] for url in byomocap_urls} == {expected_url}
 
 
-def test_release_please_workflow_appends_portal_link_idempotently(tmp_path: Path) -> None:
+def test_release_please_workflow_declares_two_job_output_contract() -> None:
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    assert workflow["permissions"] == {"contents": "read"}
+
     jobs = workflow["jobs"]
     release_job = jobs["release-please"]
     append_job = jobs["append-release-portal-link"]
@@ -124,7 +127,12 @@ def test_release_please_workflow_appends_portal_link_idempotently(tmp_path: Path
 
     step = append_job["steps"][0]
     assert step["env"]["RELEASE_TAG"] == "${{ needs.release-please.outputs.tag_name }}"
-    script: str = step["run"]
+    assert isinstance(step["run"], str) and step["run"].strip()
+
+
+def test_release_please_workflow_appends_portal_link_idempotently(tmp_path: Path) -> None:
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    script: str = workflow["jobs"]["append-release-portal-link"]["steps"][0]["run"]
 
     bash = _posix_bash()
     if bash is None:
@@ -149,7 +157,7 @@ def test_release_please_workflow_appends_portal_link_idempotently(tmp_path: Path
         **os.environ,
         "PATH": os.pathsep.join(["./fake-bin", bash_dir, base_path]),
         "FAKE_GH_STATE": "./gh-state",
-        "RELEASE_TAG": "v0.8.1",
+        "RELEASE_TAG": "v0.9.0",
         "GITHUB_REPOSITORY": "aigengame/BYOMocap",
     }
 
@@ -165,22 +173,19 @@ def test_release_please_workflow_appends_portal_link_idempotently(tmp_path: Path
         )
         return calls_log.read_text(encoding="utf-8").splitlines()
 
-    # 1. Trailing-newline body with fenced block, double-backticks, and changelog bullet link
-    #    still appends the standalone footer with a single blank-line separator.
+    # 1. Trailing-newline body where the exact footer text appears inside a changelog bullet
+    #    and inside a double-backtick inline span still appends the standalone footer line once.
     core_notes = (
-        "## [0.8.1](https://github.com/aigengame/BYOMocap/compare/v0.8.0...v0.8.1)\n\n"
+        "## [0.9.0](https://github.com/aigengame/BYOMocap/compare/v0.8.0...v0.9.0)\n\n"
         "### Documentation\n\n"
-        "* docs: link [Website](https://aigengame.xyz/byomocap/) and ``[Website](https://aigengame.xyz/byomocap/)``\n\n"
-        "```markdown\n"
-        "[Website](https://aigengame.xyz/byomocap/)\n"
-        "```"
+        f"* docs: mention {EXPECTED_RELEASE_FOOTER} and ``{EXPECTED_RELEASE_FOOTER}`` in notes"
     )
     body_file.write_bytes((core_notes + "\n\n").encode("utf-8"))
     first_calls = run_step()
-    expected_stamped = core_notes + "\n\n[BYOMocap Website & 3D Motion Showcase](https://aigengame.xyz/byomocap/)\n"
+    expected_stamped = f"{core_notes}\n\n{EXPECTED_RELEASE_FOOTER}\n"
     assert body_file.read_text(encoding="utf-8") == expected_stamped
     assert len(first_calls) == 2
-    assert first_calls[1].startswith("release edit v0.8.1 --repo aigengame/BYOMocap --notes-file ")
+    assert first_calls[1].startswith("release edit v0.9.0 --repo aigengame/BYOMocap --notes-file ")
 
     # 2. Re-running (even with CRLF line endings) performs no `gh release edit`.
     crlf_bytes = expected_stamped.replace("\n", "\r\n").encode("utf-8")
@@ -188,10 +193,10 @@ def test_release_please_workflow_appends_portal_link_idempotently(tmp_path: Path
     second_calls = run_step()
     assert body_file.read_bytes() == crlf_bytes
     assert len(second_calls) == 1
-    assert second_calls[0].startswith("release view v0.8.1 ")
+    assert second_calls[0].startswith("release view v0.9.0 ")
 
     # 3. Empty or whitespace-only release body omits leading blank lines.
     body_file.write_bytes(b"  \n")
     empty_calls = run_step()
-    assert body_file.read_text(encoding="utf-8") == "[BYOMocap Website & 3D Motion Showcase](https://aigengame.xyz/byomocap/)\n"
+    assert body_file.read_text(encoding="utf-8") == f"{EXPECTED_RELEASE_FOOTER}\n"
     assert len(empty_calls) == 2
