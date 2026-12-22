@@ -6,18 +6,56 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   release-please:
     name: Manage Release PR & GitHub Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - name: Run Google release-please
+        id: release
         uses: googleapis/release-please-action@v4
         with:
           # Configure optional secret RELEASE_PLEASE_TOKEN (Fine-grained PAT / GitHub App token
           # with contents:write + pull-requests:write) so Release PRs automatically trigger CI
           # checks on branch-protected `main`. Falls back cleanly to GITHUB_TOKEN when unset.
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+
+  append-release-portal-link:
+    name: Append Portal Link to GitHub Release
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Append portal link to published GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_TAG"
+          homepage='https://aigengame.xyz/byomocap/'
+          footer="[BYOMocap Website & 3D Motion Showcase]($homepage)"
+          notes_file="$(mktemp)"
+          trap 'rm -f "$notes_file"' EXIT
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json body --template '{{.body}}' > "$notes_file"
+          if ! tr -d '\r' < "$notes_file" | grep -Fx -- "$footer" > /dev/null; then
+            existing="$(tr -d '\r' < "$notes_file")"
+            if [[ -n "${existing//[[:space:]]/}" ]]; then
+              printf '%s\n\n%s\n' "$existing" "$footer" > "$notes_file"
+            else
+              printf '%s\n' "$footer" > "$notes_file"
+            fi
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes_file"
+          fi
