@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.9.0](https://github.com/aigengame/BYOMocap/compare/v0.8.0...v0.9.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **colab:** Retired `--rclone-conf`, `--remote`, `--remote-root`, `--blender-remote`, `GemSomaOptions.{remote,rclone_conf}`, and `BYOMocapFlowHMR.rclone_remote`; legacy options now fail closed.
+
+### Features
+
+* **colab:** reuse Google Drive model caches across fresh Colab runtimes without repeated manual approval ([#92](https://github.com/aigengame/BYOMocap/issues/92)) ([ddf8eed](https://github.com/aigengame/BYOMocap/commit/ddf8eed06a361f799a46a6f8f518b02a9d2a1a45))
+
+
+### Documentation
+
+* link English/Chinese READMEs and published GitHub Releases to /byomocap/ ([#93](https://github.com/aigengame/BYOMocap/issues/93)) ([0ec6e60](https://github.com/aigengame/BYOMocap/commit/0ec6e605649fd537d185fe6889f67c1db1277fa0))
+
+
+### Code Refactoring
+
+* **colab:** retire rclone paths and standardize model cache on --drive-root ([#90](https://github.com/aigengame/BYOMocap/issues/90)) ([4d4e63f](https://github.com/aigengame/BYOMocap/commit/4d4e63f18d43f0bec5005321633e3df87018df87))
+
 ## [0.8.0](https://github.com/aigengame/BYOMocap/compare/v0.7.0...v0.8.0) (2026-12-21)
 
 
