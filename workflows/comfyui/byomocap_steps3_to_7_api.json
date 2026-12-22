@@ -26,7 +26,6 @@
       "work_dir": "",
       "smplh_npz": "",
       "drive_root": "",
-      "rclone_remote": "",
       "python_exe": "",
       "free_comfy_vram": true
     }

@@ -276,10 +276,6 @@ class GemSomaBackend:
             cmd.extend(["--work-dir", request.work_dir])
         if opts.drive_root is not None:
             cmd.extend(["--drive-root", opts.drive_root])
-        if opts.remote is not None:
-            cmd.extend(["--remote", opts.remote])
-        if opts.rclone_conf is not None:
-            cmd.extend(["--rclone-conf", opts.rclone_conf])
         if opts.soma_assets is not None:
             cmd.extend(["--soma-assets", opts.soma_assets])
         if opts.gem_config is not None:

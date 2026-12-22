@@ -16,6 +16,8 @@ Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably o
 
 ### Python Environment Setup with `uv` (Identical on Local GPU & Colab)
 
+> **Colab credential-isolation ordering:** On a fresh Colab runtime using [Option C](#option-c--headless-colab-cli-without-repeated-browser-consent-personal-self-managed-keyless-impersonation), complete cache preparation **before** installing third-party model dependencies or starting a model runner. After the preparation process exits successfully, pass the returned `effective_drive_root` to the runner through `--drive-root`.
+
 BYOMocap uses **`pyproject.toml` + `uv.lock` (`[tool.uv] package = false`)** so Local GPU and Colab run the exact same setup and commands (the only difference on Colab is mounting Google Drive for optional model caching):
 
 ```bash
@@ -98,7 +100,7 @@ Zero SMPL-H, zero MANO, zero WiLoR-mini, zero Ultralytics AGPL, and **zero gated
 | 8 | **WiLoR-mini** | GitHub [`warmshao/WiLoR-mini`](https://github.com/warmshao/WiLoR-mini) | `~250 MB` | Auto-downloaded when installing `wilor-mini` |
 
 ### Local GPU Workstation Quick Path
-On a local CUDA machine, you do **not** need Google Drive or `rclone`:
+On a local CUDA machine, you do **not** need Google Drive:
 - `run_span_sr_1080p.py` automatically defaults `--model` to `models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors` (auto-downloading if absent).
 - **Commercial-clean (`gem_soma`)**: `run_gem_soma_extract.py` automatically defaults `--work-dir` to `./work/gem_soma` when `/content` is not writable — all `nvidia/GEM-X`, `nvidia/SOMA-X@v0.3.3`, and `YOLOX-X HumanArt` files download automatically with zero `HF_TOKEN` or SMPL-H setup.
 - **Research default (`flowhmr_wilor`)**: `run_flowhmr_extract.py` automatically defaults `--work-dir` to `./work_flowhmr` when `/content` is not writable. Export `HF_TOKEN` (for gated `facebook/sam-3d-body-dinov3`) and pass `--smplh-npz /path/to/smplh/neutral/model.npz --out-dir .` — all other FlowHMR checkpoints download automatically into `./work_flowhmr/FlowHMR/`.
@@ -151,10 +153,13 @@ Then run `scripts/colab/cache_models_to_drive.py` on a **free Colab CPU runtime*
             └── flowhmr_latest/flowhmr_latest.ckpt
 ```
 
-### Option A — Inside a Colab CPU Notebook (Mounted Drive, Zero Rate Limits)
+### Option A — Inside a Colab CPU Notebook (Mounted Drive)
 ```python
+import os
 from google.colab import drive
 drive.mount('/content/drive')
+# Create the project cache root once after mounting (required on first run if you skip uploading SMPL-H):
+os.makedirs('/content/drive/MyDrive/byomocap', exist_ok=True)
 
 # Commercial-clean GEM-SOMA weights only (zero HF_TOKEN, zero SMPL-H required):
 !uv run --no-sync python scripts/colab/cache_models_to_drive.py --backend gem_soma --drive-root /content/drive/MyDrive/byomocap
@@ -164,18 +169,52 @@ drive.mount('/content/drive')
 drive.flush_and_unmount()
 ```
 
-### Option B — Headless CLI via `rclone` (Personal Google Cloud OAuth `client_id` Strongly Recommended!)
-> **Tip**: `rclone`'s default shared Google Drive `client_id` frequently hits global `403 RATE_LIMIT_EXCEEDED` on multi-GB checkpoints and is scheduled for retirement. Create your own free Desktop App OAuth `client_id` in [Google Cloud Console](https://console.cloud.google.com/) (enable **Google Drive API**, add your Gmail to OAuth **Test users**), then update your local `rclone.conf`:
-> ```bash
-> rclone config update gdrive client_id "<YOUR_CLIENT_ID>" client_secret "<YOUR_CLIENT_SECRET>"
-> ```
-> With a personal `client_id`, `cache_models_to_drive.py` uploads all 3 large checkpoints (`~5.8 GB`) at `60+ MiB/s` with zero retries.
+### Option B — Headless Colab CLI (Native Drive Mount)
+
+Mount Google Drive onto your active Colab VM from your workstation, then run `cache_models_to_drive.py` **inside that same mounted Colab VM** (not on your local workstation):
+
+1. **Local workstation** — mount Drive onto your named Colab session `<session>`:
+   ```bash
+   colab drivemount -s <session>
+   ```
+2. **Remote Colab VM** — in that same `<session>` (via `colab ssh -s <session>` or a script run through `colab exec -s <session> -f <script.py>`), from your prepared BYOMocap repository directory on the VM, create the cache root once after confirming `/content/drive/MyDrive` is mounted (required on first run if you skip uploading SMPL-H) and run the prefetcher:
+   ```bash
+   mkdir -p /content/drive/MyDrive/byomocap
+   python3 scripts/colab/cache_models_to_drive.py \
+     --backend gem_soma \
+     --drive-root /content/drive/MyDrive/byomocap
+   ```
+
+> **Retired `rclone` path (do not use `rclone` on Colab):** BYOMocap previously documented an `rclone` cache path (`--rclone-conf` / `--remote`). Controlled Colab runs and [googlecolab/google-colab-cli#364](https://github.com/googlecolab/google-colab-cli/issues/364) correlate `rclone` transfers with rapid runtime assignment loss on Colab. The `rclone` prefetch and pull options have been removed without compatibility shims; use native Drive mount (`drive.mount('/content/drive')` or `colab drivemount` → `--drive-root`), Option C below, or direct upstream downloads instead, and do not rename or wrap `rclone` to circumvent Colab controls.
+
+### Option C — Headless Colab CLI Without Repeated Browser Consent (Personal Self-Managed Keyless Impersonation)
+
+For **personal, self-managed** Colab CLI runs where you want fresh runtimes to reuse your private `01_models/` Google Drive cache without repeating browser Drive consent on every allocation, use [`scripts/colab/stage_colab_drive_cache.py`](../scripts/colab/stage_colab_drive_cache.py) **before** installing third-party model dependencies or launching any model runner (see the ordering note in [Section 1](#python-environment-setup-with-uv-identical-on-local-gpu--colab)):
+
+- **Scope & policy boundary:** Intended strictly for personal, self-managed use with explicitly shared cache resources, subject to the [Google Drive API Terms](https://developers.google.com/workspace/drive/api/terms) and applicable verification rules (multi-user distribution is out of scope). Google Drive sharing permissions determine what the service account can read (`drive.readonly` covers all files shared with that identity; `--models-folder-id` sets the lookup root). Keep secrets outside the shared `01_models/` tree and leave Domain-Wide Delegation disabled.
+- **One-time setup (zero static JSON service-account keys):**
+  1. In your personal GCP project (with `drive.googleapis.com` and `iamcredentials.googleapis.com` enabled), create a dedicated Service Account (e.g., `byomocap-drive-ro@<your-gcp-project>.iam.gserviceaccount.com`) with **zero project IAM roles** and **Domain-Wide Delegation disabled**.
+  2. On that Service Account's **Permissions** tab only, grant your personal Google account **`Service Account Token Creator`** (`roles/iam.serviceAccountTokenCreator`).
+  3. In Google Drive, share **only** `<MyDrive>/byomocap/01_models` as **Viewer (read-only)** with that Service Account and note its Folder ID.
+  4. On your workstation (once): run `gcloud auth application-default login` and `gcloud auth application-default set-quota-project <your-gcp-project>`.
+- **Run from your local workstation (default `--auth-mode sa_impersonation`):**
+  ```bash
+  uv run --with google-auth --with requests python3 scripts/colab/stage_colab_drive_cache.py \
+    --session <session> \
+    --backend flowhmr --checkpoint base \
+    --service-account byomocap-drive-ro@<your-gcp-project>.iam.gserviceaccount.com \
+    --models-folder-id <YOUR_01_MODELS_FOLDER_ID> \
+    --remote-drive-root /content/byomocap_drive_cache
+  ```
+  - The script mints a 1-hour read-only token locally via `google-auth` impersonation, verifies `scope == drive.readonly` via `tokeninfo`, passes the token solely through `colab ssh` stdin (never `colab exec --env`, argv, env, or disk), stages only the selected backend's allowlisted files into a fresh `/content/byomocap_drive_cache/01_models/...` directory (refusing to overwrite pre-existing target files; downstream runners reuse the prepared directory within the runtime), and exits before any model runner starts. Pass `--drive-root /content/byomocap_drive_cache` to `run_flowhmr_extract.py` / `run_gem_soma_extract.py`.
+  - Pass `--verify-unshared-file-id <UNSHARED_PRIVATE_FILE_ID>` during initial setup to confirm an unshared file outside `01_models/` returns HTTP `404` (missing or inaccessible).
+  - If local keyless authentication fails before transfer starts, the script exits immediately with recovery steps; you can manually switch to interactive browser mount at any time with `--auth-mode hitl_drivemount`.
 
 ---
 
 ## 5. Security Hygiene
-- **Never** commit `.hf_token`, `rclone.conf`, `client_secret_*.json`, API keys, or SMPL-H/MANO files to Git (`.gitignore` already excludes all of them).
-- Check where you put the credentials before you run these scripts. If setup fails before cleanup begins, remove temporary credentials manually.
-  - `cache_models_to_drive.py` removes the selected token and rclone files only if each file’s resolved **immediate parent** equals `--stage-dir` or `/content`. Files in nested folders remain. Tool installation, token reading and dependency imports happen before credential cleanup starts. Downloads and temporary manifests use a private subdirectory of `--stage-dir` for each run. The script removes that subdirectory on normal return or exception. Uploaded manifests remain on Drive.
-  - `run_flowhmr_extract.py`: deletes `.hf_token` and `.rclone.conf` only when the resolved immediate parent directory equals `--work-dir` (a temporary file placed directly in `/content/` while using a different `--work-dir` is **not** auto-deleted and must be removed manually).
-  - `run_gem_soma_extract.py`: does **not** read or delete `.hf_token`, and deletes `rclone.conf` only inside its weight-setup `finally:` block when the resolved immediate parent directory equals `--work-dir`—if setup fails earlier (e.g., during `GEM-X` installation) or if you place `/content/.rclone.conf` outside `--work-dir`, remove it manually.
+- **Never** commit `.hf_token`, `rclone.conf`, `client_secret_*.json`, API keys, or SMPL-H/MANO files to Git (`.gitignore` excludes them).
+- Check where you put temporary credentials before you run these scripts. If setup fails before cleanup begins, remove temporary files manually.
+  - `cache_models_to_drive.py` removes the selected `.hf_token` file only if its resolved **immediate parent** equals `--stage-dir` or `/content`. Files in nested folders remain. Tool installation, token reading and dependency imports happen before credential cleanup starts. Downloads and temporary manifests use a private subdirectory of `--stage-dir` for each run. The script removes that subdirectory on normal return or exception. Uploaded manifests remain on Drive.
+  - `run_flowhmr_extract.py`: deletes `.hf_token` only when the resolved immediate parent directory equals `--work-dir` (a temporary file placed directly in `/content/` while using a different `--work-dir` is **not** auto-deleted and must be removed manually).
+  - `run_gem_soma_extract.py`: does **not** read or delete `.hf_token` (all `gem_soma` weights are public).
