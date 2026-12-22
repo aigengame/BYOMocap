@@ -5,7 +5,9 @@
 </p>
 
 <p align="center">
-  <img src="assets/byomocap-hero.svg" alt="BYOMocap — Build Your Own Mocap: AI Mocap Pipeline from Generative Video to Game-Ready 3D Motion" width="100%" />
+  <a href="https://aigengame.xyz/byomocap/">
+    <img src="assets/byomocap-hero.svg" alt="BYOMocap — Build Your Own Mocap: AI Mocap Pipeline from Generative Video to Game-Ready 3D Motion" width="100%" />
+  </a>
 </p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -16,7 +18,7 @@
 [![Python 3.10–3.12](https://img.shields.io/badge/Python-3.10%E2%80%933.12-blue.svg)](https://www.python.org/)
 [![Colab T4 / L4 Ready](https://img.shields.io/badge/Colab-T4%20%2F%20L4%20Ready-yellow.svg)](docs/MODEL_DOWNLOADS.md)
 
-**English** | [简体中文](README_zh-CN.md)
+**English** | [简体中文](README_zh-CN.md) | **[Website & Showcase](https://aigengame.xyz/byomocap/)**
 
 ---
 
