@@ -16,6 +16,8 @@ Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably o
 
 ### Python Environment Setup with `uv` (Identical on Local GPU & Colab)
 
+> **Colab credential-isolation ordering:** On a fresh Colab runtime using [Option C](#option-c--headless-colab-cli-without-repeated-browser-consent-personal-self-managed-keyless-impersonation), complete cache preparation **before** installing third-party model dependencies or starting a model runner. After the preparation process exits successfully, pass the returned `effective_drive_root` to the runner through `--drive-root`.
+
 BYOMocap uses **`pyproject.toml` + `uv.lock` (`[tool.uv] package = false`)** so Local GPU and Colab run the exact same setup and commands (the only difference on Colab is mounting Google Drive for optional model caching):
 
 ```bash
@@ -183,7 +185,30 @@ Mount Google Drive onto your active Colab VM from your workstation, then run `ca
      --drive-root /content/drive/MyDrive/byomocap
    ```
 
-> **Retired `rclone` path (do not use `rclone` on Colab):** BYOMocap previously documented an `rclone` cache path (`--rclone-conf` / `--remote`). Controlled Colab runs and [googlecolab/google-colab-cli#364](https://github.com/googlecolab/google-colab-cli/issues/364) correlate `rclone` transfers with rapid runtime assignment loss on Colab. The `rclone` prefetch and pull options have been removed without compatibility shims; use native Drive mount (`drive.mount('/content/drive')` or `colab drivemount` → `--drive-root`) or direct upstream downloads instead, and do not rename or wrap `rclone` to circumvent Colab controls. Non-interactive Drive authentication for unattended CLI runs is tracked separately in [#89](https://github.com/aigengame/BYOMocap/issues/89).
+> **Retired `rclone` path (do not use `rclone` on Colab):** BYOMocap previously documented an `rclone` cache path (`--rclone-conf` / `--remote`). Controlled Colab runs and [googlecolab/google-colab-cli#364](https://github.com/googlecolab/google-colab-cli/issues/364) correlate `rclone` transfers with rapid runtime assignment loss on Colab. The `rclone` prefetch and pull options have been removed without compatibility shims; use native Drive mount (`drive.mount('/content/drive')` or `colab drivemount` → `--drive-root`), Option C below, or direct upstream downloads instead, and do not rename or wrap `rclone` to circumvent Colab controls.
+
+### Option C — Headless Colab CLI Without Repeated Browser Consent (Personal Self-Managed Keyless Impersonation)
+
+For **personal, self-managed** Colab CLI runs where you want fresh runtimes to reuse your private `01_models/` Google Drive cache without repeating browser Drive consent on every allocation, use [`scripts/colab/stage_colab_drive_cache.py`](../scripts/colab/stage_colab_drive_cache.py) **before** installing third-party model dependencies or launching any model runner (see the ordering note in [Section 1](#python-environment-setup-with-uv-identical-on-local-gpu--colab)):
+
+- **Scope & policy boundary:** Intended strictly for personal, self-managed use with explicitly shared cache resources, subject to the [Google Drive API Terms](https://developers.google.com/workspace/drive/api/terms) and applicable verification rules (multi-user distribution is out of scope). Google Drive sharing permissions determine what the service account can read (`drive.readonly` covers all files shared with that identity; `--models-folder-id` sets the lookup root). Keep secrets outside the shared `01_models/` tree and leave Domain-Wide Delegation disabled.
+- **One-time setup (zero static JSON service-account keys):**
+  1. In your personal GCP project (with `drive.googleapis.com` and `iamcredentials.googleapis.com` enabled), create a dedicated Service Account (e.g., `byomocap-drive-ro@<your-gcp-project>.iam.gserviceaccount.com`) with **zero project IAM roles** and **Domain-Wide Delegation disabled**.
+  2. On that Service Account's **Permissions** tab only, grant your personal Google account **`Service Account Token Creator`** (`roles/iam.serviceAccountTokenCreator`).
+  3. In Google Drive, share **only** `<MyDrive>/byomocap/01_models` as **Viewer (read-only)** with that Service Account and note its Folder ID.
+  4. On your workstation (once): run `gcloud auth application-default login` and `gcloud auth application-default set-quota-project <your-gcp-project>`.
+- **Run from your local workstation (default `--auth-mode sa_impersonation`):**
+  ```bash
+  uv run --with google-auth --with requests python3 scripts/colab/stage_colab_drive_cache.py \
+    --session <session> \
+    --backend flowhmr --checkpoint base \
+    --service-account byomocap-drive-ro@<your-gcp-project>.iam.gserviceaccount.com \
+    --models-folder-id <YOUR_01_MODELS_FOLDER_ID> \
+    --remote-drive-root /content/byomocap_drive_cache
+  ```
+  - The script mints a 1-hour read-only token locally via `google-auth` impersonation, verifies `scope == drive.readonly` via `tokeninfo`, passes the token solely through `colab ssh` stdin (never `colab exec --env`, argv, env, or disk), stages only the selected backend's allowlisted files into a fresh `/content/byomocap_drive_cache/01_models/...` directory (refusing to overwrite pre-existing target files; downstream runners reuse the prepared directory within the runtime), and exits before any model runner starts. Pass `--drive-root /content/byomocap_drive_cache` to `run_flowhmr_extract.py` / `run_gem_soma_extract.py`.
+  - Pass `--verify-unshared-file-id <UNSHARED_PRIVATE_FILE_ID>` during initial setup to confirm an unshared file outside `01_models/` returns HTTP `404` (missing or inaccessible).
+  - If local keyless authentication fails before transfer starts, the script exits immediately with recovery steps; you can manually switch to interactive browser mount at any time with `--auth-mode hitl_drivemount`.
 
 ---
 
