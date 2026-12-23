@@ -138,7 +138,7 @@ def resolve_tela_binary(tela_bin: str = "") -> str:
     on_path = shutil.which("tela")
     if on_path:
         return on_path
-    if os.name == "nt":
+    if sys.platform == "win32":
         local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
         if local_app_data:
             candidate = Path(local_app_data) / "tela" / "bin" / "tela.exe"

@@ -138,13 +138,13 @@ def test_resolve_tela_binary_fallback_chain_and_tilde_expansion(
     with mock.patch.object(vb.shutil, "which", return_value="/usr/local/bin/tela"):
         assert vb.resolve_tela_binary("") == "/usr/local/bin/tela"
 
-    # 4. Windows %LOCALAPPDATA%\tela\bin\tela.exe probe
+    # 4. Windows %LOCALAPPDATA%\tela\bin\tela.exe probe (patch sys.platform so pathlib.Path stays native on Linux)
     fake_local = tmp_path / "LocalAppData"
     fake_exe = fake_local / "tela" / "bin" / "tela.exe"
     fake_exe.parent.mkdir(parents=True)
     fake_exe.write_bytes(b"exe")
     monkeypatch.setenv("LOCALAPPDATA", str(fake_local))
-    with mock.patch.object(vb.shutil, "which", return_value=None), mock.patch.object(vb.os, "name", "nt"):
+    with mock.patch.object(vb.shutil, "which", return_value=None), mock.patch.object(vb.sys, "platform", "win32"):
         assert vb.resolve_tela_binary("") == str(fake_exe)
 
     # 5. Bare "tela" fallback when nothing found
