@@ -74,9 +74,13 @@ def _link_or_copy(src: Path, dst: Path) -> None:
     """Link or copy a cached file safely across POSIX/Windows, cleaning broken symlinks first."""
     if dst.is_symlink() and not dst.exists():
         dst.unlink()
+    elif dst.exists():
+        if os.path.samefile(src, dst):
+            return
+        dst.unlink()
     if os.name == "nt":
         try:
-            os.link(src, dst)
+            os.link(src.resolve(), dst)
         except OSError:
             shutil.copy2(src, dst)
         return
@@ -191,9 +195,6 @@ def _ensure_gem_installed(work_dir: Path) -> Path:
     if importlib.util.find_spec("gem") is None or importlib.util.find_spec("soma") is None:
         _pip_install(["-e", ".[video]"], cwd=gem_repo)
         importlib.invalidate_caches()
-    if importlib.util.find_spec("huggingface_hub") is None:
-        _pip_install(["huggingface_hub"])
-        importlib.invalidate_caches()
     return gem_repo
 
 
@@ -208,6 +209,9 @@ def _ensure_weights_and_soma_assets(
     Canonical cache layout: `<drive_root>/01_models/gem_soma/{weights,soma_v0.3.3}`.
     """
     def _hf_download(**kwargs: object) -> str:
+        if importlib.util.find_spec("huggingface_hub") is None:
+            _pip_install(["huggingface_hub"])
+            importlib.invalidate_caches()
         from huggingface_hub import hf_hub_download
 
         return hf_hub_download(**kwargs)

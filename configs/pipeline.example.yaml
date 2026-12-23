@@ -3,7 +3,7 @@
 #   - `scripts/local/run_video_gen.py --config` parses the `video_generation:` section below.
 #   - `scripts/local/run_extract.py --config` parses the `extraction:` section below.
 #   - `scripts/local/extract_wilor_hands.py --config` parses the `wilor_hands:` section below.
-#   - `scripts/local/run_pipeline.py` consumes `super_resolution:` and `runtime:` bindings inside `PipelineRecipe` configs.
+#   - `scripts/local/run_pipeline.py --recipe` consumes standalone `PipelineRecipe` files reusing the `super_resolution:` and `runtime:` schemas below (it does not accept `pipeline.example.yaml` directly).
 #   - All other sections serve as pipeline reference metadata documenting canonical parameters and paths.
 
 drive_cache:

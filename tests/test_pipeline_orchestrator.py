@@ -19,7 +19,9 @@ for _d in (SCRIPTS_LOCAL, SCRIPTS_COLAB):
         sys.path.insert(0, str(_d))
 
 import contract_schemas as cs  # noqa: E402
+import run_extract as rext  # noqa: E402
 import run_pipeline as rp  # noqa: E402
+import run_video_gen as rvg  # noqa: E402
 
 
 def _write_sample_recipe(tmp_path: Path, **overrides: object) -> Path:
@@ -100,7 +102,7 @@ def test_pipeline_schemas_import_cleanly_under_stdlib_only_python() -> None:
     assert "PIPELINE_STDLIB_OK" in proc.stdout
 
 
-def test_four_stage_dry_run_summary_json_and_runtime_forwarding(
+def test_four_stage_dry_run_summary_json_parser_parity_and_runtime_forwarding(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recipe_path = _write_sample_recipe(tmp_path)
@@ -134,6 +136,7 @@ def test_four_stage_dry_run_summary_json_and_runtime_forwarding(
     stdout_data = json.loads(capsys.readouterr().out)
     file_data = json.loads(summary_json.read_text(encoding="utf-8"))
     assert stdout_data == file_data
+    assert "_temp_files" not in file_data
 
     assert file_data["active_stages"] == ["video_gen", "span_sr", "extract", "retarget"]
     assert file_data["runtime"]["tela_bin"] == "/custom/bin/tela"
@@ -144,11 +147,14 @@ def test_four_stage_dry_run_summary_json_and_runtime_forwarding(
 
     s1, s2, s3, s4 = file_data["stages"]
 
-    # Stage 1: video_gen forwards --tela-bin / --tela-models
+    # Stage 1: video_gen forwards --tela-bin / --tela-models & parses cleanly via run_video_gen.build_arg_parser()
     vg_cmd = s1["commands"][0]
     assert vg_cmd[1].endswith("run_video_gen.py")
     assert vg_cmd[vg_cmd.index("--tela-bin") + 1] == "/custom/bin/tela"
     assert vg_cmd[vg_cmd.index("--tela-models") + 1] == str(tela_models)
+    parsed_vg = rvg.build_arg_parser().parse_args(vg_cmd[2:])
+    assert parsed_vg.backend == "tela_minimax_h3"
+    assert parsed_vg.tela_bin == "/custom/bin/tela"
 
     # Stage 2: span_sr parses WxH and resolves bare filename under <model_cache_root>/01_models/upscale_models/
     sr_cmd = s2["commands"][0]
@@ -161,7 +167,7 @@ def test_four_stage_dry_run_summary_json_and_runtime_forwarding(
     expected_span = str(cache_root.resolve() / "01_models" / "upscale_models" / "2xNomosUni_span_multijpg_ldl.safetensors")
     assert sr_cmd[sr_cmd.index("--model") + 1] == expected_span
 
-    # Stage 3: extract forwards BYOMOCAP_DRIVE_ROOT, persistent work_dir, gpu_python, and filtered config
+    # Stage 3: extract forwards BYOMOCAP_DRIVE_ROOT, persistent work_dir, gpu_python & parses cleanly via run_extract
     ext_cmd = s3["commands"][0]
     assert ext_cmd[1].endswith("run_extract.py")
     assert ext_cmd[ext_cmd.index("--video") + 1] == s2["output_video"]
@@ -171,6 +177,9 @@ def test_four_stage_dry_run_summary_json_and_runtime_forwarding(
     assert ext_cmd[ext_cmd.index("--python-exe") + 1] == "/custom/venv-gpu/python"
     assert ext_cmd[ext_cmd.index("--work-dir") + 1] == str(work_dir.resolve() / "extract")
     assert s3["env_overrides"]["BYOMOCAP_DRIVE_ROOT"] == str(cache_root.resolve())
+    parsed_ext = rext.build_arg_parser().parse_args(ext_cmd[2:])
+    assert parsed_ext.backend == "gem_soma"
+    assert parsed_ext.commercial_only is True
 
     # Stage 4: AUTO_TEST_RIG emits generate_test_rig.py before retarget_coupled_ik.py with full wiring
     assert s4["auto_test_rig"] is True
@@ -189,6 +198,85 @@ def test_four_stage_dry_run_summary_json_and_runtime_forwarding(
     assert "--strict-quality-gate" not in ret_cmd
 
 
+def test_video_extra_options_forwarding_and_slice2_flag_guard_and_segments_unfreeze(tmp_path: Path) -> None:
+    # 1. video_gen.extra_options emits a filtered temp --config JSON for run_video_gen.py
+    recipe_extra = _write_sample_recipe(
+        tmp_path,
+        video_gen={
+            "backend": "comfyui_minimax_h3",
+            "mode": "i2v",
+            "start_image": str(tmp_path / "start.png"),
+            "prompt": "test",
+            "extra_options": {"port": 8199, "comfy_dir": "/opt/comfy"},
+        },
+    )
+    plan = rp.build_pipeline_plan(
+        rp.load_pipeline_recipe(recipe_extra),
+        recipe_dir=tmp_path,
+        from_stage="video_gen",
+        to_stage="video_gen",
+        dry_run=True,
+    )
+    vg_cmd = plan.summary["stages"][0]["commands"][0]
+    assert "--config" in vg_cmd
+    rvg.build_arg_parser().parse_args(vg_cmd[2:])
+    assert len(plan.temp_files) == 1
+    cfg_payload = plan.temp_files[0][1]
+    assert cfg_payload["video_generation"]["backends"]["comfyui_minimax_h3"] == {
+        "port": 8199,
+        "comfy_dir": "/opt/comfy",
+    }
+
+    # 2. Nested segments unfreeze cleanly and resolve relative paths; Slice-2 flags fail closed if unsupported by run_video_gen
+    (tmp_path / "key_a.png").write_bytes(b"png")
+    (tmp_path / "key_b.png").write_bytes(b"png")
+    recipe_seg = _write_sample_recipe(
+        tmp_path,
+        video_gen={
+            "backend": "tela_minimax_h3",
+            "mode": "flf2v",
+            "segments": [
+                {
+                    "start_image": "key_a.png",
+                    "end_image": "key_b.png",
+                    "prompt": "seg1",
+                    "nested_meta": {"k": [1, 2]},
+                }
+            ],
+        },
+    )
+    if "--segments-json" not in rp._video_gen_supported_flags():
+        with pytest.raises(ValueError, match="requires `--segments-json`"):
+            rp.build_pipeline_plan(
+                rp.load_pipeline_recipe(recipe_seg),
+                recipe_dir=tmp_path,
+                from_stage="video_gen",
+                to_stage="video_gen",
+                dry_run=True,
+            )
+    # When --segments-json IS supported, nested dicts serialize cleanly via json.dumps and paths resolve against recipe_dir
+    with mock.patch.object(rp, "_video_gen_supported_flags", return_value=frozenset({"--segments-json", "--ref"})):
+        plan_seg = rp.build_pipeline_plan(
+            rp.load_pipeline_recipe(recipe_seg),
+            recipe_dir=tmp_path,
+            from_stage="video_gen",
+            to_stage="video_gen",
+            dry_run=True,
+        )
+        seg_payload = plan_seg.temp_files[0][1]
+        assert json.dumps(seg_payload)  # proves recursive unfreeze (no MappingProxyType)
+        assert seg_payload["segments"][0]["start_image"] == str((tmp_path / "key_a.png").resolve())
+
+    # 3. _resolve_ref_spec handles relative paths, :modifiers, and POSIX colon parent dirs (without OS mkdir restriction)
+    sub = tmp_path / "media"
+    sub.mkdir()
+    (sub / "guide.mp4").write_bytes(b"mp4")
+    resolved_ref = rp._resolve_ref_spec("media/guide.mp4:0.23mp", base_dir=tmp_path)
+    assert resolved_ref == f"{(sub / 'guide.mp4').resolve()}:0.23mp"
+    colon_resolved = rp._resolve_ref_spec("dir:colon/guide.mp4:0.23mp", base_dir=tmp_path)
+    assert colon_resolved.endswith(":0.23mp") and "dir:colon" in colon_resolved
+
+
 def test_flowhmr_wilor_recipe_without_wilor_block_passes_filtered_config_parsing(tmp_path: Path) -> None:
     """M2 regression guard: PipelineRecipe metadata keys never break WiLoRHandsConfig.from_pipeline_dict()."""
     recipe_path = _write_sample_recipe(
@@ -202,10 +290,21 @@ def test_flowhmr_wilor_recipe_without_wilor_block_passes_filtered_config_parsing
     assert cs.WiLoRHandsConfig.from_pipeline_dict(filtered) == cs.WiLoRHandsConfig()
 
 
-def test_span_bypass_stage_slicing_and_fail_closed_guards(
+def test_span_model_resolution_bypass_stage_slicing_and_fail_closed_guards(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # 1. SPAN mode="off" cleanly bypasses Stage 2 and wires Stage 1 MP4 directly into Stage 3
+    # 1. Custom bare SPAN model filename without model_cache_root fails closed; relative path resolves against recipe_dir
+    custom_span = tmp_path / "models" / "custom_span.safetensors"
+    custom_span.parent.mkdir()
+    custom_span.write_bytes(b"w")
+    with pytest.raises(ValueError, match="custom bare filename"):
+        rp._resolve_span_model_arg("custom_span.safetensors", "", base_dir=tmp_path)
+    assert rp._resolve_span_model_arg(cs.DEFAULT_SUPER_RESOLUTION_MODEL, "", base_dir=tmp_path) == ""
+    assert rp._resolve_span_model_arg("models/custom_span.safetensors", "", base_dir=tmp_path) == str(
+        custom_span.resolve()
+    )
+
+    # 2. SPAN mode="off" cleanly bypasses Stage 2 and wires Stage 1 MP4 directly into Stage 3
     recipe_off = _write_sample_recipe(
         tmp_path,
         super_resolution={
@@ -224,7 +323,7 @@ def test_span_bypass_stage_slicing_and_fail_closed_guards(
     assert s2["output_video"] == s1["output_video"]
     assert s3["input_video"] == s1["output_video"]
 
-    # 2. Resuming at extract or retarget with existing artifacts works; omitting required input fails closed
+    # 3. Resuming at extract or retarget with existing artifacts works; omitting required input fails closed
     existing_mp4 = tmp_path / "existing_1080p.mp4"
     existing_mp4.write_bytes(b"mp4")
     existing_npz = tmp_path / "existing_v3.npz"
@@ -267,13 +366,29 @@ def test_span_bypass_stage_slicing_and_fail_closed_guards(
     assert resumed_ret["active_stages"] == ["retarget"]
     assert resumed_ret["stages"][0]["input_npz"] == str(existing_npz.resolve())
 
-    # Fail-closed checks
+    # Fail-closed checks (including tag traversal, prompt+prompt_file, Stage 4 missing rig_profile upfront)
+    with pytest.raises(ValueError, match="PipelineRecipe.tag"):
+        cs.PipelineRecipe(name="bad_tag", tag="../escape")
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        cs.PipelineVideoStageConfig(prompt="a", prompt_file="b.txt")
     with pytest.raises(ValueError, match="requires --input-video"):
         rp.main(["--recipe", str(recipe_path), "--from-stage", "extract", "--dry-run"])
     with pytest.raises(ValueError, match="requires --input-npz"):
         rp.main(["--recipe", str(recipe_path), "--from-stage", "retarget", "--dry-run"])
     with pytest.raises(ValueError, match="cannot come after"):
         rp.main(["--recipe", str(recipe_path), "--from-stage", "retarget", "--to-stage", "video_gen", "--dry-run"])
+    recipe_missing_rig = _write_sample_recipe(
+        tmp_path,
+        retarget={"rig_profile": str(tmp_path / "does_not_exist.json"), "action_config": str(tmp_path / "actions.json")},
+    )
+    with pytest.raises(FileNotFoundError, match="Retarget rig_profile not found"):
+        rp.build_pipeline_plan(
+            rp.load_pipeline_recipe(recipe_missing_rig),
+            from_stage="retarget",
+            to_stage="retarget",
+            input_npz_override=str(existing_npz),
+            dry_run=False,
+        )
 
     # Missing ffmpeg on PATH fails closed when SPAN is enabled (non-dry-run)
     with mock.patch.object(rp.shutil, "which", return_value=None):
@@ -317,7 +432,7 @@ def test_execute_pipeline_subprocess_boundary_and_temp_config_cleanup(tmp_path: 
         runtime_overrides={"model_cache_root": str(cache_root)},
         dry_run=False,
     )
-    filtered_cfg_path = Path(plan["stages"][0]["filtered_config_json"])
+    filtered_cfg_path = Path(plan.summary["stages"][0]["filtered_config_json"])
     with mock.patch.object(rp.subprocess, "run", side_effect=_fake_run):
         summary = rp.execute_pipeline(plan)
 
@@ -327,14 +442,14 @@ def test_execute_pipeline_subprocess_boundary_and_temp_config_cleanup(tmp_path: 
     assert retarget_cmd[retarget_cmd.index("--npz-override") + 1] == str(emitted_npz)
     assert summary["stages"][0]["status"] == "completed"
     assert summary["stages"][1]["status"] == "completed"
-    # Temporary filtered extraction config is cleaned up after run
     assert not filtered_cfg_path.exists()
 
 
-def test_gem_soma_offline_cache_requires_zero_huggingface_hub_import(
+def test_gem_soma_offline_cache_requires_zero_huggingface_hub_install_or_import_and_link_idempotency(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify minimal runner hardening: cached GEM-SOMA weights never import huggingface_hub."""
+    """Verify minimal runner hardening: cached GEM-SOMA runs skip pip/import of huggingface_hub and link idempotently."""
+    import importlib.util as ilu
     import run_gem_soma_extract as rgse
 
     drive_root = tmp_path / "drive"
@@ -347,9 +462,26 @@ def test_gem_soma_offline_cache_requires_zero_huggingface_hub_import(
     for fname in rgse.SOMA_ASSET_FILES:
         (cache_soma / fname).write_bytes(b"soma")
 
-    gem_repo = tmp_path / "work" / "GEM-X"
+    work_dir = tmp_path / "work"
+    gem_repo = work_dir / "GEM-X"
     gem_repo.mkdir(parents=True)
 
+    # 1. _ensure_gem_installed does NOT pip-install huggingface_hub when gem & soma exist
+    real_find_spec = ilu.find_spec
+
+    def _fake_find_spec(name: str, *args: object, **kwargs: object) -> object:
+        if name in ("gem", "soma"):
+            return object()
+        if name == "huggingface_hub":
+            return None
+        return real_find_spec(name, *args, **kwargs)
+
+    with mock.patch.object(rgse.importlib.util, "find_spec", side_effect=_fake_find_spec), mock.patch.object(
+        rgse, "_pip_install", side_effect=AssertionError("_pip_install must not run when offline cached")
+    ):
+        assert rgse._ensure_gem_installed(work_dir) == gem_repo
+
+    # 2. _ensure_weights_and_soma_assets does NOT import huggingface_hub when all weights are cached
     real_import = builtins.__import__
 
     def _forbid_hf(name: str, *args: object, **kwargs: object) -> object:
@@ -364,3 +496,11 @@ def test_gem_soma_offline_cache_requires_zero_huggingface_hub_import(
     assert (weights_dir / "yolox_humanart.onnx").is_file()
     for fname in rgse.SOMA_ASSET_FILES:
         assert (soma_dir / fname).is_file()
+
+    # 3. _link_or_copy is idempotent when dst is already linked to src
+    src_f = tmp_path / "src.bin"
+    dst_f = tmp_path / "dst.bin"
+    src_f.write_bytes(b"payload")
+    rgse._link_or_copy(src_f, dst_f)
+    rgse._link_or_copy(src_f, dst_f)
+    assert dst_f.read_bytes() == b"payload"

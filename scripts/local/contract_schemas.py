@@ -4381,6 +4381,8 @@ class PipelineVideoStageConfig:
             if not isinstance(val, str):
                 raise ValueError(f"video_gen.{sk} must be a string, got {type(val).__name__}")
             object.__setattr__(self, sk, val.strip())
+        if self.prompt and self.prompt_file:
+            raise ValueError("video_gen cannot specify both `prompt` and `prompt_file` (mutually exclusive).")
         object.__setattr__(self, "refs", _validate_str_tuple(self.refs, "video_gen.refs"))
         object.__setattr__(self, "plugin", _validate_opt_str_or_seq(self.plugin, "video_gen.plugin"))
         if isinstance(self.segments, (str, bytes)) or not isinstance(self.segments, Sequence):
@@ -4599,7 +4601,7 @@ class PipelineRecipe:
                 raise ValueError(f"PipelineRecipe.{sk} must be a string, got {type(val).__name__}")
             object.__setattr__(self, sk, val.strip())
         object.__setattr__(self, "name", self.name.strip())
-        object.__setattr__(self, "tag", self.tag.strip())
+        object.__setattr__(self, "tag", validate_single_segment_filename(self.tag, "PipelineRecipe.tag"))
         object.__setattr__(self, "out_dir", self.out_dir.strip())
         if not isinstance(self.video_gen, PipelineVideoStageConfig):
             raise ValueError(f"PipelineRecipe.video_gen must be PipelineVideoStageConfig, got {type(self.video_gen).__name__}")
@@ -4648,3 +4650,8 @@ class PipelineRecipe:
         if not p.is_file():
             raise FileNotFoundError(f"PipelineRecipe JSON not found: {p}")
         return cls.from_dict(json.loads(p.read_text(encoding="utf-8")), source=str(p))
+
+
+def unfreeze_json_value(val: Any) -> Any:
+    """Recursively convert frozen `MappingProxyType`/tuple values back to plain JSON-serializable dicts/lists."""
+    return _unfreeze_json_value(val)

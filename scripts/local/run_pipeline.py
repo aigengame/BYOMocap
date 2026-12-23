@@ -10,7 +10,7 @@ Composes all three BYOMocap domains end-to-end across isolated OS subprocesses:
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -27,9 +27,19 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import contract_schemas as cs  # noqa: E402
+import run_video_gen as rvg  # noqa: E402
 
 PIPELINE_STAGES = cs.PIPELINE_STAGES
 SPAN_CACHE_SUBDIR = Path("01_models") / "upscale_models"
+WINDOWS_DRIVE_PREFIX_LEN = 2
+
+
+@dataclass(frozen=True)
+class PipelinePlan:
+    """Resolved 4-stage execution plan separating JSON summary data from internal temp-file writes."""
+
+    summary: dict[str, Any]
+    temp_files: tuple[tuple[Path, dict[str, Any]], ...] = ()
 
 
 def load_pipeline_recipe(recipe_path: str | Path) -> cs.PipelineRecipe:
@@ -54,6 +64,30 @@ def _resolve_path(raw: str, *, base_dir: Path | None = None) -> Path:
     return (base_dir / p).resolve() if base_dir is not None else repo_cand
 
 
+def _resolve_ref_spec(spec: str, *, base_dir: Path | None = None) -> str:
+    """Resolve the path portion of a `<path>[:modifiers...]` ref spec while preserving `:modifiers` and Windows drives."""
+    cleaned = spec.strip()
+    if not cleaned:
+        raise ValueError("video_gen.refs entries must be non-empty.")
+    last_sep = max(cleaned.rfind("/"), cleaned.rfind("\\"))
+    search_start = last_sep + 1 if last_sep >= 0 else 0
+    if (
+        search_start == 0
+        and len(cleaned) >= WINDOWS_DRIVE_PREFIX_LEN
+        and cleaned[0].isalpha()
+        and cleaned[1] == ":"
+    ):
+        search_start = WINDOWS_DRIVE_PREFIX_LEN
+    colon_idx = cleaned.find(":", search_start)
+    if colon_idx == -1:
+        return str(_resolve_path(cleaned, base_dir=base_dir))
+    path_part = cleaned[:colon_idx].strip()
+    suffix = cleaned[colon_idx:]
+    if not path_part or suffix == ":":
+        raise ValueError(f"Malformed video_gen ref spec: {spec!r}")
+    return f"{_resolve_path(path_part, base_dir=base_dir)}{suffix}"
+
+
 def _resolve_output_path(raw: str, *, default_base: Path) -> Path:
     p = Path(raw).expanduser()
     if p.is_absolute():
@@ -61,24 +95,33 @@ def _resolve_output_path(raw: str, *, default_base: Path) -> Path:
     return (default_base / p).resolve()
 
 
-def _resolve_span_model_arg(model_spec: str, model_cache_root: str) -> str:
-    """Resolve bare SPAN filenames against `<model_cache_root>/01_models/upscale_models/<model>` when set."""
+def _resolve_span_model_arg(model_spec: str, model_cache_root: str, *, base_dir: Path | None = None) -> str:
+    """Resolve SPAN `--model`: bare names map under `<model_cache_root>/01_models/upscale_models/<model>`."""
     cleaned = model_spec.strip()
     is_bare_filename = "/" not in cleaned and "\\" not in cleaned and Path(cleaned).name == cleaned
     if is_bare_filename:
         if model_cache_root:
             return str((Path(model_cache_root).expanduser().resolve() / SPAN_CACHE_SUBDIR / cleaned))
-        return ""
-    return str(Path(cleaned).expanduser().resolve())
+        if cleaned == cs.DEFAULT_SUPER_RESOLUTION_MODEL:
+            return ""
+        raise ValueError(
+            f"super_resolution.model={cleaned!r} is a custom bare filename, which requires "
+            "`runtime.model_cache_root` (or an explicit path to the weights file)."
+        )
+    return str(_resolve_path(cleaned, base_dir=base_dir))
+
+
+def _expand_executable(raw: str) -> str:
+    cleaned = raw.strip()
+    return os.path.expanduser(cleaned) if cleaned.startswith("~") else cleaned
 
 
 def _resolve_blender_binary(blender_bin: str) -> str:
     if blender_bin and blender_bin.strip():
-        raw = blender_bin.strip()
-        return os.path.expanduser(raw) if raw.startswith("~") else raw
+        return _expand_executable(blender_bin)
     env_bin = os.environ.get("BLENDER_BIN", "").strip()
     if env_bin:
-        return os.path.expanduser(env_bin) if env_bin.startswith("~") else env_bin
+        return _expand_executable(env_bin)
     on_path = shutil.which("blender")
     if on_path:
         return on_path
@@ -87,9 +130,16 @@ def _resolve_blender_binary(blender_bin: str) -> str:
 
 def _resolve_gpu_python(gpu_python: str) -> str:
     if gpu_python and gpu_python.strip():
-        raw = gpu_python.strip()
-        return os.path.expanduser(raw) if raw.startswith("~") else raw
+        return _expand_executable(gpu_python)
     return sys.executable
+
+
+def _video_gen_supported_flags() -> frozenset[str]:
+    parser = rvg.build_arg_parser()
+    flags: set[str] = set()
+    for action in parser._actions:
+        flags.update(action.option_strings)
+    return frozenset(flags)
 
 
 def _expected_extract_npz(extract_out_dir: Path, tag: str, backend: str) -> Path:
@@ -143,7 +193,7 @@ def build_pipeline_plan(
     input_npz_override: str = "",
     runtime_overrides: dict[str, str] | None = None,
     dry_run: bool = False,
-) -> dict[str, Any]:
+) -> PipelinePlan:
     """Resolve the ordered 4-stage execution plan, commands, env overrides, and artifact handoffs."""
     active_stages = resolve_stage_slice(from_stage, to_stage)
     rt = recipe.runtime
@@ -166,6 +216,7 @@ def build_pipeline_plan(
     extract_out_dir = out_dir / "extract"
     retarget_out_dir = out_dir / "retarget"
     video_result_json = work_dir / f"{tag}_video_gen_result.json"
+    video_cfg_json = work_dir / f".{tag}_video_config.json"
     extract_result_json = work_dir / f"{tag}_extract_result.json"
     extract_cfg_json = work_dir / f".{tag}_extract_config.json"
     segments_tmp_json = work_dir / f".{tag}_video_segments.json"
@@ -200,6 +251,15 @@ def build_pipeline_plan(
     # Stage 1: video_gen (sole owner of multi-segment FLF2V splicing)
     if "video_gen" in active_stages:
         vg = recipe.video_gen
+        vg_flags = _video_gen_supported_flags()
+
+        def _require_vg_flag(flag: str, field_name: str) -> None:
+            if flag not in vg_flags:
+                raise ValueError(
+                    f"video_gen.{field_name} requires `{flag}` support in scripts/local/run_video_gen.py "
+                    "(available once Slice 2 / #98 is merged)."
+                )
+
         cmd_vg: list[str] = [
             sys.executable,
             str(REPO_ROOT / "scripts/local/run_video_gen.py"),
@@ -212,6 +272,20 @@ def build_pipeline_plan(
             "--result-json",
             str(video_result_json),
         ]
+        if vg.extra_options:
+            unfrozen_extra = cs.unfreeze_json_value(vg.extra_options)
+            temp_files.append(
+                (
+                    video_cfg_json,
+                    {
+                        "video_generation": {
+                            "backend": vg.backend,
+                            "backends": {vg.backend: unfrozen_extra},
+                        }
+                    },
+                )
+            )
+            cmd_vg.extend(["--config", str(video_cfg_json)])
         if vg.mode:
             cmd_vg.extend(["--mode", vg.mode])
         if vg.preset:
@@ -220,12 +294,23 @@ def build_pipeline_plan(
             cmd_vg.extend(["--start-image", str(_resolve_path(vg.start_image, base_dir=recipe_dir))])
         if vg.end_image:
             cmd_vg.extend(["--end-image", str(_resolve_path(vg.end_image, base_dir=recipe_dir))])
-        for ref in vg.refs:
-            cmd_vg.extend(["--ref", ref])
+        if vg.refs:
+            _require_vg_flag("--ref", "refs")
+            for ref in vg.refs:
+                cmd_vg.extend(["--ref", _resolve_ref_spec(ref, base_dir=recipe_dir)])
         if vg.pins:
+            _require_vg_flag("--pins", "pins")
             cmd_vg.extend(["--pins", vg.pins])
         if vg.segments:
-            temp_files.append((segments_tmp_json, {"segments": [dict(s) for s in vg.segments]}))
+            _require_vg_flag("--segments-json", "segments")
+            resolved_segs: list[dict[str, Any]] = []
+            for raw_seg in vg.segments:
+                seg_dict = cs.unfreeze_json_value(raw_seg)
+                for path_key in ("start_image", "end_image"):
+                    if isinstance(seg_dict.get(path_key), str) and seg_dict[path_key].strip():
+                        seg_dict[path_key] = str(_resolve_path(seg_dict[path_key].strip(), base_dir=recipe_dir))
+                resolved_segs.append(seg_dict)
+            temp_files.append((segments_tmp_json, {"segments": resolved_segs}))
             cmd_vg.extend(["--segments-json", str(segments_tmp_json)])
         if vg.prompt:
             cmd_vg.extend(["--prompt", vg.prompt])
@@ -244,10 +329,13 @@ def build_pipeline_plan(
         if vg.audio is not None:
             cmd_vg.extend(["--audio", vg.audio])
         if vg.spectral is not None:
+            _require_vg_flag("--spectral", "spectral")
             cmd_vg.extend(["--spectral", vg.spectral])
         if vg.keyframe_until is not None:
+            _require_vg_flag("--keyframe-until", "keyframe_until")
             cmd_vg.extend(["--keyframe-until", str(vg.keyframe_until)])
         if vg.drop_seam_frames is not None:
+            _require_vg_flag("--drop-seam-frames", "drop_seam_frames")
             cmd_vg.extend(["--drop-seam-frames", str(vg.drop_seam_frames)])
         if vg.vram_budget is not None:
             cmd_vg.extend(["--vram-budget", vg.vram_budget])
@@ -298,7 +386,7 @@ def build_pipeline_plan(
                     "install ffmpeg or set super_resolution.mode='off'."
                 )
             tw, th = sr.target_dimensions()
-            resolved_model = _resolve_span_model_arg(sr.model, model_cache_root)
+            resolved_model = _resolve_span_model_arg(sr.model, model_cache_root, base_dir=recipe_dir)
             cmd_sr: list[str] = [
                 gpu_py,
                 str(REPO_ROOT / "scripts/colab/run_span_sr_1080p.py"),
@@ -397,6 +485,11 @@ def build_pipeline_plan(
 
         resolved_rig_profile = _resolve_path(ret.rig_profile, base_dir=recipe_dir)
         resolved_action_config = _resolve_path(ret.action_config, base_dir=recipe_dir)
+        if not dry_run:
+            if not resolved_rig_profile.is_file():
+                raise FileNotFoundError(f"Retarget rig_profile not found: {resolved_rig_profile}")
+            if not resolved_action_config.is_file():
+                raise FileNotFoundError(f"Retarget action_config not found: {resolved_action_config}")
         eval_dir = (
             _resolve_output_path(ret.eval_dir, default_base=out_dir) if ret.eval_dir else (retarget_out_dir / "eval")
         )
@@ -477,6 +570,8 @@ def build_pipeline_plan(
         if ret.render_qa:
             cmd_ret.append("--render")
             src_vid = _resolve_path(ret.source_video, base_dir=recipe_dir) if ret.source_video else current_video
+            if ret.source_video and not dry_run and src_vid is not None and not src_vid.is_file():
+                raise FileNotFoundError(f"Retarget source_video not found: {src_vid}")
             if src_vid is not None:
                 cmd_ret.extend(["--source-video", str(src_vid)])
         if ret.strict_quality_gate:
@@ -499,7 +594,7 @@ def build_pipeline_plan(
             }
         )
 
-    return {
+    summary = {
         "recipe_name": recipe.name,
         "tag": tag,
         "from_stage": from_stage,
@@ -517,24 +612,24 @@ def build_pipeline_plan(
             "work_dir": str(work_dir),
         },
         "stages": stages_plan,
-        "_temp_files": temp_files,
     }
+    return PipelinePlan(summary=summary, temp_files=tuple(temp_files))
 
 
-def execute_pipeline(plan: dict[str, Any]) -> dict[str, Any]:
+def execute_pipeline(plan: PipelinePlan) -> dict[str, Any]:
     """Execute a resolved pipeline plan across isolated subprocesses (or return dry-run summary)."""
-    temp_files: list[tuple[Path, dict[str, Any]]] = plan.pop("_temp_files", [])
-    if plan["dry_run"]:
-        return plan
+    summary = plan.summary
+    if summary["dry_run"]:
+        return summary
 
-    Path(plan["out_dir"]).mkdir(parents=True, exist_ok=True)
-    Path(plan["work_dir"]).mkdir(parents=True, exist_ok=True)
-    for tpath, payload in temp_files:
+    Path(summary["out_dir"]).mkdir(parents=True, exist_ok=True)
+    Path(summary["work_dir"]).mkdir(parents=True, exist_ok=True)
+    for tpath, payload in plan.temp_files:
         _write_json_atomic(tpath, payload)
 
     resolved_npz: str = ""
     try:
-        for stage_entry in plan["stages"]:
+        for stage_entry in summary["stages"]:
             stage_name = stage_entry["stage"]
             cmds = stage_entry["commands"]
             if not cmds:
@@ -557,9 +652,9 @@ def execute_pipeline(plan: dict[str, Any]) -> dict[str, Any]:
                         stage_entry["canonical_npz"] = resolved_npz
             stage_entry["status"] = "completed"
     finally:
-        for tpath, _ in temp_files:
+        for tpath, _ in plan.temp_files:
             tpath.unlink(missing_ok=True)
-    return plan
+    return summary
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
