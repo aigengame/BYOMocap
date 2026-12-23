@@ -1,31 +1,31 @@
 # BYOMocap Declarative Mode B (Standalone Modular CLI) PipelineRecipe Example
-# Target Hardware Tier: 8 GB+ CUDA (Local Workstation or Cloud GPU via `runtime:` / CLI overrides)
+# Hardware Compatibility: Any CUDA GPU with 8 GB+ VRAM (Local Workstation or Cloud GPU via `runtime:` / CLI overrides)
 # Action: Jet Staff Thrust (tela FL2VA INT8 I2V -> 2xNomosUni SPAN 1080p -> commercial-clean GEM-SOMA -> TestRig54 Coupled IK)
 #
 # Dry-run preview (CPU-only, zero GPU / model weights required):
 #   uv run --no-sync python scripts/local/run_pipeline.py \
-#     --recipe configs/examples/tela_thrust_gemsoma_8gb.example.yaml \
-#     --dry-run --summary-json outputs/tela_thrust_gemsoma_8gb/dry_run_summary.json
+#     --recipe configs/examples/tela_thrust_gemsoma.example.yaml \
+#     --dry-run --summary-json outputs/tela_thrust_gemsoma/dry_run_summary.json
 #
 # Live execution with custom isolated per-stage runtimes (pass your own local/cloud paths via CLI flags):
 #   uv run --no-sync python scripts/local/run_pipeline.py \
-#     --recipe configs/examples/tela_thrust_gemsoma_8gb.example.yaml \
+#     --recipe configs/examples/tela_thrust_gemsoma.example.yaml \
 #     --tela-bin /path/to/tela \
 #     --tela-models /path/to/tela_models \
 #     --gpu-python /path/to/.venv-gpu/bin/python \
 #     --blender-bin /path/to/blender \
 #     --model-cache-root /path/to/byomocap_cache_parent \
 #     --work-dir /path/to/persistent_work_dir \
-#     --summary-json outputs/tela_thrust_gemsoma_8gb/run_summary.json
+#     --summary-json outputs/tela_thrust_gemsoma/run_summary.json
 
-name: "tela_thrust_gemsoma_8gb"
-tag: "thrust_8gb"
+name: "tela_thrust_gemsoma"
+tag: "tela_thrust"
 description: >-
-  Declarative Mode B CLI PipelineRecipe (8 GB+ CUDA, compute-agnostic) for Jet Staff Thrust:
+  Hardware-agnostic Mode B CLI PipelineRecipe for Jet Staff Thrust (runs on any 8 GB+ CUDA GPU):
   tela FL2VA INT8 single-stage I2V -> deterministic 2xNomosUni SPAN 1080p ->
   commercial-clean GEM-SOMA 3D extraction -> headless Blender AUTO_TEST_RIG (TestRig54)
   Coupled IK, Motion Quality Gate scorecard, QA render, and animation-only glTF 2.0 export.
-out_dir: "outputs/tela_thrust_gemsoma_8gb"
+out_dir: "outputs/tela_thrust_gemsoma"
 
 video_gen:
   backend: "tela_minimax_h3"

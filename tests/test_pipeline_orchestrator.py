@@ -506,18 +506,20 @@ def test_gem_soma_offline_cache_requires_zero_huggingface_hub_install_or_import_
     assert dst_f.read_bytes() == b"payload"
 
 
-def test_jet_staff_thrust_8gb_example_recipe_dry_run_and_stage1_parity(
+def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Verify Slice 4A (#100): bundled 8 GB Jet Staff Thrust PipelineRecipe loads cleanly and dry-runs end-to-end."""
-    example_path = REPO_ROOT / "configs" / "examples" / "tela_thrust_gemsoma_8gb.example.yaml"
+    """Verify Slice 4A (#100): bundled tela+GEM-SOMA Jet Staff Thrust PipelineRecipe loads cleanly and dry-runs end-to-end."""
+    example_path = REPO_ROOT / "configs" / "examples" / "tela_thrust_gemsoma.example.yaml"
     assert example_path.is_file()
 
-    # 1. Pure-stdlib PipelineRecipe schema contract & zero hardcoded runtime/personal paths
+    # 1. Pure-stdlib PipelineRecipe schema contract & zero hardcoded runtime/personal/hardware-tier paths
     recipe = rp.load_pipeline_recipe(example_path)
-    assert recipe.name == "tela_thrust_gemsoma_8gb"
+    assert recipe.name == "tela_thrust_gemsoma"
     assert recipe.video_gen.backend == "tela_minimax_h3"
     assert recipe.video_gen.mode == "i2v"
+    assert recipe.video_gen.vram_budget is None
+    assert recipe.video_gen.ram_budget is None
     assert recipe.super_resolution.mode == "span"
     assert recipe.extract.backend == "gem_soma"
     assert recipe.extract.commercial_only is True
