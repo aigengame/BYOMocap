@@ -68,9 +68,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--preset", default="", help="Optional VideoPreset JSON path (for preset-driven backends like tela)")
     ap.add_argument(
         "--mode",
-        default="i2v",
+        default=None,
         choices=tuple(sorted(cs.VALID_VIDEO_MODES)),
-        help="Video generation operating mode (default: i2v)",
+        help="Video generation operating mode override (inherits backend config or VideoPreset mode when omitted)",
     )
     ap.add_argument("--start-image", default="", help="Start anchor image path (I2V / FLF2V)")
     ap.add_argument("--end-image", default="", help="End anchor image path (FLF2V)")
@@ -151,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     req = VideoGenRequest(
         out_mp4=Path(args.out_mp4),
         prompt=prompt_text,
-        mode=args.mode,
+        mode=args.mode or "",
         start_image=Path(args.start_image) if args.start_image else None,
         end_image=Path(args.end_image) if args.end_image else None,
         preset_path=args.preset,

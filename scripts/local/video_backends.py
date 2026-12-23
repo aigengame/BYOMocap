@@ -66,7 +66,7 @@ class VideoGenRequest:
 
     out_mp4: Path
     prompt: str
-    mode: str = "i2v"
+    mode: str = ""
     start_image: Path | None = None
     end_image: Path | None = None
     refs: tuple[str, ...] = ()
@@ -121,13 +121,20 @@ def _resolve_python(python_exe: str) -> str:
     return python_exe.strip() if python_exe and python_exe.strip() else sys.executable
 
 
+def _expand_user_bin(raw: str) -> str:
+    cleaned = raw.strip()
+    if cleaned.startswith("~"):
+        return os.path.expanduser(cleaned)
+    return cleaned
+
+
 def resolve_tela_binary(tela_bin: str = "") -> str:
     """Resolve the `tela` executable from explicit flag -> `$TELA_BIN` -> `PATH` -> Windows `%LOCALAPPDATA%`."""
     if tela_bin and tela_bin.strip():
-        return tela_bin.strip()
+        return _expand_user_bin(tela_bin)
     env_bin = os.environ.get("TELA_BIN", "").strip()
     if env_bin:
-        return env_bin
+        return _expand_user_bin(env_bin)
     on_path = shutil.which("tela")
     if on_path:
         return on_path
@@ -174,7 +181,7 @@ class ComfyUIMiniMaxH3Backend:
     )
 
     def _validate_request(self, request: VideoGenRequest) -> tuple[str, cs.ComfyUIVideoOptions]:
-        mode = request.mode.strip().lower()
+        mode = (request.mode.strip() or "i2v").lower()
         if request.segments:
             raise ValueError(
                 "Backend 'comfyui_minimax_h3' does not support multi-segment requests; "
@@ -187,8 +194,14 @@ class ComfyUIMiniMaxH3Backend:
             )
         if request.start_image is None:
             raise ValueError(f"Backend 'comfyui_minimax_h3' mode={mode!r} requires --start-image.")
+        if mode == "i2v" and request.end_image is not None:
+            raise ValueError(
+                "Backend 'comfyui_minimax_h3' received --end-image in mode='i2v'; pass --mode flf2v for FLF2V."
+            )
         if mode == "flf2v" and request.end_image is None:
             raise ValueError("Backend 'comfyui_minimax_h3' mode='flf2v' requires --end-image.")
+        if request.refs or request.pins.strip():
+            raise ValueError("Backend 'comfyui_minimax_h3' does not support --ref or --pins inputs.")
         if not request.prompt or not request.prompt.strip():
             raise ValueError("Backend 'comfyui_minimax_h3' requires a non-empty prompt.")
         opts = cs.ComfyUIVideoOptions.from_dict(request.extra_options)
@@ -292,15 +305,29 @@ class TelaMiniMaxH3Backend:
         preset_ref = request.preset_path.strip() or opts.preset
         preset = cs.VideoPreset.from_json_file(_resolve_preset_path(preset_ref))
 
-        mode = (request.mode or opts.mode or preset.mode).strip().lower()
+        explicit_mode = (request.mode.strip() or (opts.mode or "").strip()).lower()
+        mode = explicit_mode or preset.mode
         if request.segments:
             raise ValueError(
                 "Multi-segment video generation is not yet enabled in `tela_minimax_h3` single-stage I2V mode."
+            )
+        if explicit_mode and explicit_mode != preset.mode:
+            raise ValueError(
+                f"Requested mode={explicit_mode!r} conflicts with VideoPreset {preset.name!r} mode={preset.mode!r}."
             )
         if mode not in self.capabilities.supported_modes:
             raise ValueError(
                 f"Backend 'tela_minimax_h3' does not support mode={mode!r} in this slice; "
                 f"supported modes: {list(self.capabilities.supported_modes)}."
+            )
+        if request.end_image is not None:
+            raise ValueError("Backend 'tela_minimax_h3' mode='i2v' does not accept --end-image.")
+        if request.refs or request.pins.strip():
+            raise ValueError("Backend 'tela_minimax_h3' mode='i2v' does not accept --ref or --pins inputs.")
+        if preset.window_frames > 0 or preset.guide_max_mp is not None or preset.keyframe_until is not None:
+            raise ValueError(
+                f"VideoPreset {preset.name!r} specifies Slice-2 fields "
+                "(window_frames/guide_max_mp/keyframe_until) unsupported in single-stage i2v."
             )
         if request.start_image is None:
             raise ValueError("Backend 'tela_minimax_h3' mode='i2v' requires --start-image.")
@@ -338,7 +365,7 @@ class TelaMiniMaxH3Backend:
             )
 
         seed = request.seed if request.seed is not None else opts.seed
-        cs.validate_int(seed, "seed")
+        cs.validate_int(seed, "seed", min_value=cs.TELA_SEED_MIN)
 
         steps_override = request.steps if request.steps is not None else opts.steps
         if steps_override is not None:
@@ -435,7 +462,10 @@ class TelaMiniMaxH3Backend:
             out_mp4.parent.mkdir(parents=True, exist_ok=True)
             prompt_file.parent.mkdir(parents=True, exist_ok=True)
             prompt_file.write_text(request.prompt, encoding="utf-8")
-            _run_subprocess(cmd, label="tela_minimax_h3", env_overrides=env_overrides)
+            try:
+                _run_subprocess(cmd, label="tela_minimax_h3", env_overrides=env_overrides)
+            finally:
+                prompt_file.unlink(missing_ok=True)
         return VideoGenResult(
             backend=self.capabilities.name,
             mode=mode,

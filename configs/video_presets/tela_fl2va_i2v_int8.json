@@ -21,6 +21,5 @@
   "knots": "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0",
   "spark": "on",
   "spectral": "off",
-  "vram_budget": "6.5gb",
-  "ram_budget": "32gb"
+  "vram_budget": "auto"
 }

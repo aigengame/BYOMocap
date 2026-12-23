@@ -126,8 +126,9 @@ DEFAULT_VIDEO_FRAMES = 73
 DEFAULT_VIDEO_SEED = 42
 DEFAULT_COMFYUI_H3_STEPS = 20
 DEFAULT_COMFYUI_PORT = 8188
-DEFAULT_COMFYUI_H3_TIMEOUT_S = 3600
+DEFAULT_COMFYUI_H3_TIMEOUT_S = 1800
 MAX_TCP_PORT = 65535
+TELA_SEED_MIN = -1  # tela accepts -1 (random) or non-negative integers
 
 # MiniMax-H3 in tela uses 17k + 5 frame cadence (5, 22, 39, 56, 73, 90, 107, 124, ...)
 H3_TELA_FRAME_MIN = 5
@@ -135,7 +136,7 @@ H3_TELA_FRAME_STRIDE = 17
 H3_TELA_DIMENSION_MULTIPLE = 32
 
 VALID_VIDEO_MODES: frozenset[str] = frozenset({"i2v", "flf2v", "ref2va", "viggle_swap"})
-VALID_TELA_AUDIO_MODES: frozenset[str] = frozenset({"none", "auto", "forced", "generate"})
+VALID_TELA_AUDIO_MODES: frozenset[str] = frozenset({"none", "forced", "generate"})
 VALID_TELA_SPARK_MODES: frozenset[str] = frozenset({"auto", "on", "off"})
 VALID_TELA_SPECTRAL_MODES: frozenset[str] = frozenset({"off", "on", "speed"})
 VALID_TELA_QUANT_PARTS: frozenset[str] = frozenset(
@@ -165,7 +166,6 @@ DEFAULT_TELA_PREVIEW_MODE = "off"
 DEFAULT_TELA_VRAM_BUDGET = "auto"
 DEFAULT_TELA_SAMPLER = "euler"
 DEFAULT_TELA_CFG = 1.0
-DEFAULT_TELA_SHIFT = "6/3"
 DEFAULT_TELA_I2V_PRESET_PATH = "configs/video_presets/tela_fl2va_i2v_int8.json"
 DEFAULT_TELA_DROP_SEAM_FRAMES = 1
 _RESOLUTION_RE = re.compile(r"^[1-9][0-9]*x[1-9][0-9]*$")
@@ -3708,9 +3708,9 @@ class VideoPreset:
     loras: tuple[str, ...] = ()
     quant: tuple[str, ...] = DEFAULT_TELA_QUANT
     audio: str = DEFAULT_TELA_AUDIO_MODE
-    width: int | None = DEFAULT_VIDEO_WIDTH
-    height: int | None = DEFAULT_VIDEO_HEIGHT
-    frames: int | None = DEFAULT_VIDEO_FRAMES
+    width: int | None = None
+    height: int | None = None
+    frames: int | None = None
     steps: int | None = None
     knots: str = ""
     sampler: str = DEFAULT_TELA_SAMPLER
@@ -3825,7 +3825,7 @@ class VideoPreset:
 
     @classmethod
     def from_json_file(cls, path: str | Path) -> VideoPreset:
-        p = Path(path)
+        p = Path(path).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"VideoPreset JSON not found: {p}")
         raw = json.loads(p.read_text(encoding="utf-8"))
@@ -3862,8 +3862,7 @@ class VideoPreset:
             out["knots"] = self.knots
         out["spark"] = self.spark
         out["spectral"] = self.spectral
-        if self.vram_budget:
-            out["vram_budget"] = self.vram_budget
+        out["vram_budget"] = self.vram_budget
         if self.ram_budget:
             out["ram_budget"] = self.ram_budget
         if self.guide_max_mp is not None:
@@ -3981,7 +3980,7 @@ class TelaVideoOptions:
             )
         if self.steps is not None:
             object.__setattr__(self, "steps", validate_int(self.steps, "tela_minimax_h3.steps", min_value=1))
-        object.__setattr__(self, "seed", validate_int(self.seed, "tela_minimax_h3.seed"))
+        object.__setattr__(self, "seed", validate_int(self.seed, "tela_minimax_h3.seed", min_value=TELA_SEED_MIN))
         if self.audio is not None:
             if not isinstance(self.audio, str) or self.audio.strip().lower() not in VALID_TELA_AUDIO_MODES:
                 raise ValueError(
@@ -4093,11 +4092,14 @@ class VideoGenerationConfig:
         for bk, bv in self.plugin_backends.items():
             if not isinstance(bk, str) or not bk.strip():
                 raise ValueError(f"video_generation.backends key must be a non-empty string, got {bk!r}")
+            norm_bk = bk.strip()
+            if norm_bk in frozen_plugins:
+                raise ValueError(f"Duplicate video_generation.backends key after trimming: {norm_bk!r}")
             if not isinstance(bv, Mapping):
                 raise ValueError(
                     f"Expected YAML mapping under `video_generation.backends.{bk}:`, got {type(bv).__name__}"
                 )
-            frozen_plugins[bk.strip()] = MappingProxyType(dict(bv))
+            frozen_plugins[norm_bk] = _freeze_json_value(dict(bv))
         object.__setattr__(self, "backend", self.backend.strip())
         object.__setattr__(self, "actor_reference_dir", self.actor_reference_dir.strip())
         object.__setattr__(self, "generator", self.generator.strip())
@@ -4189,7 +4191,7 @@ class VideoGenerationConfig:
         if backend_name == "tela_minimax_h3":
             return self.tela_minimax_h3.to_dict()
         if backend_name in self.plugin_backends:
-            return dict(self.plugin_backends[backend_name])
+            return _unfreeze_json_value(self.plugin_backends[backend_name])
         return {}
 
     def to_yaml_dict(self) -> dict[str, Any]:
@@ -4198,7 +4200,7 @@ class VideoGenerationConfig:
             "tela_minimax_h3": self.tela_minimax_h3.to_dict(),
         }
         for bk, bv in self.plugin_backends.items():
-            backends[bk] = dict(bv)
+            backends[bk] = _unfreeze_json_value(bv)
         out: dict[str, Any] = {
             "backend": self.backend,
         }

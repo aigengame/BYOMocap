@@ -1,5 +1,6 @@
 # BYOMocap Pipeline Configuration Template
 # NOTE:
+#   - `scripts/local/run_video_gen.py --config` parses the `video_generation:` section below.
 #   - `scripts/local/run_extract.py --config` parses the `extraction:` section below.
 #   - `scripts/local/extract_wilor_hands.py --config` parses the `wilor_hands:` section below.
 #   - All other sections serve as pipeline reference metadata documenting canonical parameters and paths.
@@ -23,7 +24,7 @@ orchestrator:
     span_sr_1080p: "workflows/comfyui/span_1080p_upscale.json"
     gem_soma_extract: "workflows/comfyui/byomocap_gem_soma_extract.json"
 
-# Pluggable Video Production generation configuration (`scripts/local/run_video_gen.py --config`)
+# Pluggable Video Production Domain generation configuration (`scripts/local/run_video_gen.py --config`)
 # - "comfyui_minimax_h3": backward-compatible ComfyUI HTTP MiniMax-H3 adapter (i2v / flf2v, 4n+1 frames)
 # - "tela_minimax_h3": local/cloud standalone tela MiniMax-H3 backend (17k+5 cadence, 8 GB+ CUDA)
 video_generation:
@@ -50,7 +51,7 @@ video_generation:
       steps: 20
       seed: 42
       port: 8188
-      timeout: 3600
+      timeout: 1800
     tela_minimax_h3:
       preset: "configs/video_presets/tela_fl2va_i2v_int8.json"
       seed: 42
