@@ -40,7 +40,7 @@ DEFAULT_TELA_MODE_PRESETS: dict[str, str] = {
     "viggle_swap": "configs/video_presets/tela_viggle_swap_int8.json",
 }
 
-# `tela` upfront compatibility rules (verified against upstream `models/h3/options.cpp` & `geometry.cpp`)
+# `tela` upfront compatibility rules (verified against upstream `models/h3/options.cpp`, `geometry.cpp`, `render_spec.cpp`)
 SPECTRAL_SUPPORTED_SAMPLERS: frozenset[str] = frozenset({"lcm", "euler", "piflow", "res_multistep", "dpmpp_2m"})
 SPECTRAL_CONFLICTING_EXTRA_FLAGS: frozenset[str] = frozenset(
     {
@@ -57,15 +57,22 @@ SPECTRAL_CONFLICTING_EXTRA_FLAGS: frozenset[str] = frozenset(
         "--stop-after-step",
         "--resume-step",
         "--diff-diffusion",
+        "--denoise",
     }
 )
+TELA_OFF_VALUES: frozenset[str] = frozenset({"off", "none", "false", "0"})
+TELA_ON_VALUES: frozenset[str] = frozenset({"on", "true", "1"})
 LOW_BIT_DIT_QUANTS: frozenset[str] = frozenset({"w4a4", "w4a8", "nvfp4", "nvfp4a8"})
+LOW_BIT_ALLOWED_LORA_MODES: frozenset[str] = frozenset({"branch", "ref"})
 UNPINNED_PIN_TOKENS: frozenset[str] = frozenset({"none", "off", "-", "x"})
-VIDEO_REF_EXTENSIONS: frozenset[str] = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"})
-IMAGE_REF_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"})
+# Exact media extensions accepted by upstream `tela` `render_spec.cpp:366-375`
+VIDEO_REF_EXTENSIONS: frozenset[str] = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
+IMAGE_REF_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
 AUDIO_REF_EXTENSIONS: frozenset[str] = frozenset({".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"})
+VALID_SEGMENT_KEYS: frozenset[str] = frozenset({"start_image", "end_image", "prompt", "frames", "seed"})
 MIN_SPLICE_SEGMENTS = 2  # Multi-segment splice activates when >= 2 FLF2V segments are rendered
 WINDOWS_DRIVE_PREFIX_LEN = 2  # Length of `C:` Windows drive prefix when splitting `:modifier` suffixes
+LORA_MODE_FIELD_COUNT = 3  # `file:strength:mode` LoRA spec token count
 
 
 @dataclass(frozen=True)
@@ -186,22 +193,27 @@ def resolve_tela_binary(tela_bin: str = "") -> str:
 
 
 def split_ref_spec(spec: str) -> tuple[str, str]:
-    """Split `<path>[:modifiers...]` into `(path_part, modifier_suffix)` preserving Windows drive prefixes."""
+    """Split `<path>[:modifiers...]` after the last path separator (matching upstream `render_spec.cpp:383`)."""
     cleaned = spec.strip()
     if not cleaned:
         raise ValueError("Reference spec must be non-empty.")
-    search_start = (
-        WINDOWS_DRIVE_PREFIX_LEN
-        if len(cleaned) >= WINDOWS_DRIVE_PREFIX_LEN and cleaned[0].isalpha() and cleaned[1] == ":"
-        else 0
-    )
+    last_sep = max(cleaned.rfind("/"), cleaned.rfind("\\"))
+    search_start = last_sep + 1 if last_sep >= 0 else 0
+    if (
+        search_start == 0
+        and len(cleaned) >= WINDOWS_DRIVE_PREFIX_LEN
+        and cleaned[0].isalpha()
+        and cleaned[1] == ":"
+    ):
+        search_start = WINDOWS_DRIVE_PREFIX_LEN
     colon_idx = cleaned.find(":", search_start)
     if colon_idx == -1:
         return cleaned, ""
     path_part = cleaned[:colon_idx].strip()
-    if not path_part:
-        raise ValueError(f"Reference spec {spec!r} has an empty file path before modifiers.")
-    return path_part, cleaned[colon_idx:]
+    suffix = cleaned[colon_idx:]
+    if not path_part or suffix == ":" or any(not tok for tok in suffix[1:].split(":")):
+        raise ValueError(f"Malformed reference spec {spec!r}; empty path or trailing colon modifier.")
+    return path_part, suffix
 
 
 def _classify_refs(refs: tuple[str, ...]) -> tuple[list[str], list[str], list[str], list[str]]:
@@ -225,13 +237,13 @@ def _classify_refs(refs: tuple[str, ...]) -> tuple[list[str], list[str], list[st
         else:
             raise ValueError(
                 f"Unsupported reference file extension {ext!r} in --ref {raw_spec!r}; "
-                "expected an image, video, or audio file."
+                "expected a tela-supported image, video, or audio extension."
             )
     return resolved_args, image_refs, video_refs, audio_refs
 
 
 def _extra_args_flag_map(extra_args: tuple[str, ...]) -> dict[str, list[str]]:
-    """Extract flag names and immediate values (if any) from `VideoPreset.extra_args`."""
+    """Extract normalized `--flag-name` keys (underscores mapped to hyphens) and immediate values."""
     flags: dict[str, list[str]] = {}
     idx = 0
     while idx < len(extra_args):
@@ -239,24 +251,64 @@ def _extra_args_flag_map(extra_args: tuple[str, ...]) -> dict[str, list[str]]:
         if tok.startswith("--"):
             if "=" in tok:
                 flag, val = tok.split("=", 1)
-                flags.setdefault(flag.lower(), []).append(val.strip().lower())
+                norm_flag = "--" + flag[2:].lower().replace("_", "-")
+                flags.setdefault(norm_flag, []).append(val.strip().lower())
             else:
+                norm_flag = "--" + tok[2:].lower().replace("_", "-")
                 val = ""
                 if idx + 1 < len(extra_args) and not extra_args[idx + 1].strip().startswith("--"):
                     val = extra_args[idx + 1].strip().lower()
                     idx += 1
-                flags.setdefault(tok.lower(), []).append(val)
+                flags.setdefault(norm_flag, []).append(val)
         idx += 1
     return flags
 
 
-def _is_low_bit_dit(preset: cs.VideoPreset) -> bool:
+def _is_low_bit_dit(preset: cs.VideoPreset, extra_flags: dict[str, list[str]]) -> bool:
     for q_spec in preset.quant:
         part, qtype = q_spec.split("=", 1)
         if part == "dit" and qtype in LOW_BIT_DIT_QUANTS:
             return True
+    for q_extra in extra_flags.get("--quant", []):
+        if "=" in q_extra:
+            part, qtype = q_extra.split("=", 1)
+            if part.strip() == "dit" and qtype.strip() in LOW_BIT_DIT_QUANTS:
+                return True
     ckpt_low = preset.checkpoint.lower()
-    return "int4" in ckpt_low or "nvfp4" in ckpt_low
+    return "int4" in ckpt_low or "nvfp4" in ckpt_low or "w4a4" in ckpt_low
+
+
+def _lora_apply_mode(lora_spec: str) -> str:
+    """Return effective `tela` LoRA apply mode (omitted 3rd field defaults to `fold` per `lora/lora.h:33`)."""
+    cleaned = lora_spec.strip()
+    last_sep = max(cleaned.rfind("/"), cleaned.rfind("\\"))
+    search_start = last_sep + 1 if last_sep >= 0 else 0
+    if (
+        search_start == 0
+        and len(cleaned) >= WINDOWS_DRIVE_PREFIX_LEN
+        and cleaned[0].isalpha()
+        and cleaned[1] == ":"
+    ):
+        search_start = WINDOWS_DRIVE_PREFIX_LEN
+    tail = cleaned[search_start:]
+    parts = tail.split(":")
+    if len(parts) >= LORA_MODE_FIELD_COUNT:
+        return parts[LORA_MODE_FIELD_COUNT - 1].strip().lower()
+    return "fold"
+
+
+def _is_positive_float_str(val: str) -> bool:
+    try:
+        return float(val) > 0.0
+    except ValueError:
+        return False
+
+
+def _is_less_than_one_float_str(val: str) -> bool:
+    try:
+        return float(val) < 1.0
+    except ValueError:
+        return False
 
 
 def _validate_pins(
@@ -388,17 +440,17 @@ class ComfyUIMiniMaxH3Backend:
             py,
             str(REPO_ROOT / "scripts/colab/run_minimax_h3_video.py"),
             "--start-image",
-            str(request.start_image.resolve()),
+            str(request.start_image.expanduser().resolve()),
         ]
         if mode == "flf2v" and request.end_image is not None:
-            cmd.extend(["--end-image", str(request.end_image.resolve())])
+            cmd.extend(["--end-image", str(request.end_image.expanduser().resolve())])
         # Preserve raw prompt text and exact 4n+1 --length untouched for 100% ComfyUI/Colab compatibility.
         cmd.extend(
             [
                 "--prompt",
                 request.prompt,
                 "--out-mp4",
-                str(request.out_mp4.resolve()),
+                str(request.out_mp4.expanduser().resolve()),
                 "--width",
                 str(width),
                 "--height",
@@ -427,7 +479,7 @@ class ComfyUIMiniMaxH3Backend:
         mode, opts = self._validate_request(request)
         cmds = self.build_commands(request)
         length = request.frames if request.frames is not None else opts.length
-        out_mp4 = request.out_mp4.resolve()
+        out_mp4 = request.out_mp4.expanduser().resolve()
         if not dry_run:
             out_mp4.parent.mkdir(parents=True, exist_ok=True)
             for cmd in cmds:
@@ -450,6 +502,7 @@ class _TelaExecPlan:
     preset: cs.VideoPreset
     commands: list[list[str]]
     prompt_writes: list[tuple[Path, str]]
+    temp_segment_mp4s: list[Path]
     env_overrides: dict[str, str]
     resolved_frames: int | None
     primary_prompt_file: Path | None
@@ -476,13 +529,25 @@ class TelaMiniMaxH3Backend:
     )
 
     def _select_preset(self, request: VideoGenRequest, opts: cs.TelaVideoOptions) -> tuple[str, cs.VideoPreset]:
-        explicit_mode = (request.mode.strip() or (opts.mode or "").strip()).lower()
-        if request.preset_path.strip():
+        req_mode = request.mode.strip().lower()
+        opts_mode = (opts.mode or "").strip().lower()
+        has_explicit_preset = bool(request.preset_path.strip())
+
+        if has_explicit_preset:
             preset_ref = request.preset_path.strip()
-        elif explicit_mode and explicit_mode in DEFAULT_TELA_MODE_PRESETS and opts.preset == cs.DEFAULT_TELA_I2V_PRESET_PATH:
-            preset_ref = DEFAULT_TELA_MODE_PRESETS[explicit_mode]
+            # Explicit CLI --preset overrides YAML opts.mode unless CLI --mode was also explicitly passed.
+            explicit_mode = req_mode
         else:
-            preset_ref = opts.preset
+            explicit_mode = req_mode or opts_mode
+            if (
+                explicit_mode
+                and explicit_mode in DEFAULT_TELA_MODE_PRESETS
+                and opts.preset == cs.DEFAULT_TELA_I2V_PRESET_PATH
+            ):
+                preset_ref = DEFAULT_TELA_MODE_PRESETS[explicit_mode]
+            else:
+                preset_ref = opts.preset
+
         preset = cs.VideoPreset.from_json_file(_resolve_preset_path(preset_ref))
         mode = explicit_mode or preset.mode
         if explicit_mode and explicit_mode != preset.mode:
@@ -506,61 +571,94 @@ class TelaMiniMaxH3Backend:
         steps_override: int | None,
         extra_flags: dict[str, list[str]],
     ) -> None:
-        # 1. --steps vs --knots mutual exclusion (including extra_args)
+        # 1. --steps vs --knots mutual exclusion (including extra_args & preset.steps)
         has_steps_extra = "--steps" in extra_flags
         has_knots_extra = "--knots" in extra_flags
         if has_steps_extra and has_knots_extra:
             raise ValueError("Cannot pass both --steps and --knots in extra_args (mutually exclusive in tela).")
         if steps_override is not None and has_knots_extra:
             raise ValueError("Cannot combine --steps override with --knots in extra_args (mutually exclusive in tela).")
+        if preset.steps is not None and has_knots_extra:
+            raise ValueError("Cannot combine preset `steps` with --knots in extra_args (mutually exclusive in tela).")
         if preset.knots and has_steps_extra and steps_override is None:
             raise ValueError("Cannot combine preset `knots` with --steps in extra_args (mutually exclusive in tela).")
 
-        # 2. INT4 / NVFP4 DiT requires :branch LoRAs (rejects :fold)
-        if _is_low_bit_dit(preset):
-            for lora_spec in preset.loras:
-                if lora_spec.lower().endswith(":fold"):
+        # 2. INT4 / NVFP4 DiT requires explicit `:branch` (or `:ref`) LoRAs — omitted apply mode defaults to `:fold`
+        if _is_low_bit_dit(preset, extra_flags):
+            all_loras = list(preset.loras) + [
+                val for val in extra_flags.get("--lora", []) if val and val not in ("none", "off")
+            ]
+            for lora_spec in all_loras:
+                apply_mode = _lora_apply_mode(lora_spec)
+                if apply_mode not in LOW_BIT_ALLOWED_LORA_MODES:
                     raise ValueError(
-                        f"INT4/NVFP4 DiT checkpoint/quant in preset {preset.name!r} rejects `:fold` LoRA "
+                        f"INT4/NVFP4 DiT checkpoint/quant in preset {preset.name!r} rejects `{apply_mode}` LoRA "
                         f"{lora_spec!r}; use `:branch` instead."
                     )
 
         # 3. Complete upfront --spectral compatibility matrix (upstream models/h3/options.cpp:1009-1037)
         remake_vals = extra_flags.get("--remake", [])
+        if mode == "viggle_swap" and remake_vals and remake_vals[-1] in TELA_OFF_VALUES:
+            raise ValueError("Cannot disable --remake via extra_args in mode='viggle_swap'.")
+        remake_enabled_in_extra = bool(remake_vals) and remake_vals[-1] not in TELA_OFF_VALUES
         is_remake = (
             mode == "viggle_swap"
             or preset.tela_preset.lower() == "viggle-remake"
-            or any(v != "off" for v in remake_vals)
+            or remake_enabled_in_extra
         )
-        if spectral != "off":
+        effective_spectral = extra_flags["--spectral"][-1] if extra_flags.get("--spectral") else spectral
+        effective_sampler = extra_flags["--sampler"][-1] if extra_flags.get("--sampler") else preset.sampler
+        kf_extra_vals = extra_flags.get("--keyframe-until", [])
+        if kf_extra_vals:
+            effective_kf_active = _is_positive_float_str(kf_extra_vals[-1])
+        else:
+            effective_kf_active = keyframe_until is not None and keyframe_until > 0.0
+
+        if effective_spectral not in TELA_OFF_VALUES:
             if is_remake:
                 raise ValueError("--spectral cannot be combined with --remake / viggle_swap.")
-            if keyframe_until is not None and keyframe_until > 0.0:
+            if effective_kf_active:
                 raise ValueError("--spectral cannot be combined with --keyframe-until > 0.")
             if preset.window_frames > 0:
                 raise ValueError("--spectral cannot be combined with --window-frames > 0.")
             for bad_flag in sorted(SPECTRAL_CONFLICTING_EXTRA_FLAGS):
-                if bad_flag in extra_flags:
-                    vals = extra_flags[bad_flag]
-                    if bad_flag == "--diff-diffusion" and all(v != "on" for v in vals):
+                if bad_flag not in extra_flags:
+                    continue
+                vals = extra_flags[bad_flag]
+                last_val = vals[-1]
+                if bad_flag == "--diff-diffusion":
+                    if last_val not in TELA_ON_VALUES:
                         continue
-                    if bad_flag == "--guidance" and all(v in ("off", "linear", "") for v in vals):
+                elif bad_flag == "--denoise":
+                    if not _is_less_than_one_float_str(last_val):
                         continue
-                    if bad_flag == "--slg" and all(v in ("off", "") for v in vals):
+                elif bad_flag == "--guidance":
+                    if last_val in ("off", "linear", "none"):
                         continue
-                    raise ValueError(f"--spectral cannot be combined with {bad_flag}.")
-            if preset.sampler not in SPECTRAL_SUPPORTED_SAMPLERS:
+                elif bad_flag == "--slg":
+                    if last_val in ("off", "none"):
+                        continue
+                elif bad_flag in ("--window-frames", "--stop-after-step", "--resume-step"):
+                    if not _is_positive_float_str(last_val):
+                        continue
+                else:
+                    if last_val in TELA_OFF_VALUES:
+                        continue
+                raise ValueError(f"--spectral cannot be combined with {bad_flag}.")
+            if effective_sampler not in SPECTRAL_SUPPORTED_SAMPLERS:
                 raise ValueError(
                     f"--spectral requires a supported sampler {sorted(SPECTRAL_SUPPORTED_SAMPLERS)}, "
-                    f"got sampler={preset.sampler!r}."
+                    f"got sampler={effective_sampler!r}."
                 )
 
     def _build_render_cmd(
         self,
         *,
+        mode: str,
         tela_bin: str,
         tela_models_dir: str,
         preset: cs.VideoPreset,
+        extra_flags: dict[str, list[str]],
         spectral: str,
         keyframe_until: float | None,
         steps_override: int | None,
@@ -583,6 +681,8 @@ class TelaMiniMaxH3Backend:
             cmd.extend(["--models", str(Path(tela_models_dir).expanduser())])
         if preset.tela_preset:
             cmd.extend(["--preset", preset.tela_preset])
+        elif mode == "viggle_swap" and "--remake" not in extra_flags:
+            cmd.extend(["--remake", "on"])
         if preset.checkpoint:
             cmd.extend(["--checkpoint", preset.checkpoint])
         for q_spec in preset.quant:
@@ -614,9 +714,9 @@ class TelaMiniMaxH3Backend:
             cmd.extend(["--ram-budget", ram_budget.strip()])
         cmd.extend(["--preview", cs.DEFAULT_TELA_PREVIEW_MODE])
         if start_image is not None:
-            cmd.extend(["--first-frame", str(start_image.resolve())])
+            cmd.extend(["--first-frame", str(start_image.expanduser().resolve())])
         if end_image is not None:
-            cmd.extend(["--last-frame", str(end_image.resolve())])
+            cmd.extend(["--last-frame", str(end_image.expanduser().resolve())])
         for r_arg in ref_args:
             cmd.extend(["--ref", r_arg])
         if pins_csv:
@@ -707,8 +807,9 @@ class TelaMiniMaxH3Backend:
 
         tela_bin = resolve_tela_binary(request.tela_bin or (opts.tela_bin or ""))
         tela_models_dir = (request.tela_models_dir or (opts.tela_models_dir or "")).strip()
-        out_mp4 = request.out_mp4.resolve()
-        work_root = Path(request.work_dir).resolve() if request.work_dir.strip() else out_mp4.parent
+        out_mp4 = request.out_mp4.expanduser().resolve()
+        has_explicit_work_dir = bool(request.work_dir.strip())
+        work_root = Path(request.work_dir).expanduser().resolve() if has_explicit_work_dir else out_mp4.parent
 
         env_overrides: dict[str, str] = {
             "TELA_OVERWRITE": "1",
@@ -719,6 +820,10 @@ class TelaMiniMaxH3Backend:
 
         # Multi-segment FLF2V (sole owner of seam-deduplicated splicing)
         if mode == "flf2v" and request.segments:
+            if request.start_image is not None or request.end_image is not None:
+                raise ValueError(
+                    "Multi-segment flf2v does not accept top-level --start-image or --end-image alongside --segments-json."
+                )
             if request.refs or request.pins.strip():
                 raise ValueError("Multi-segment flf2v does not accept top-level --ref or --pins.")
             drop_seam = (
@@ -735,6 +840,12 @@ class TelaMiniMaxH3Backend:
             for idx, seg in enumerate(request.segments):
                 if not isinstance(seg, dict):
                     raise ValueError(f"segments[{idx}] must be a mapping, got {type(seg).__name__}.")
+                unknown_seg_keys = sorted(set(seg.keys()) - VALID_SEGMENT_KEYS)
+                if unknown_seg_keys:
+                    raise ValueError(
+                        f"Unknown key(s) in segments[{idx}]: {unknown_seg_keys}; "
+                        f"expected subset of {sorted(VALID_SEGMENT_KEYS)}."
+                    )
                 s_start = seg.get("start_image")
                 s_end = seg.get("end_image")
                 if not isinstance(s_start, str) or not s_start.strip():
@@ -757,6 +868,10 @@ class TelaMiniMaxH3Backend:
                 if raw_seg_frames is None:
                     raise ValueError(f"segments[{idx}] requires a frame count >= {cs.H3_TELA_FRAME_MIN}.")
                 seg_snapped = cs.snap_h3_frame_count(raw_seg_frames)
+                if idx > 0 and drop_seam >= seg_snapped:
+                    raise ValueError(
+                        f"drop_seam_frames ({drop_seam}) must be < segments[{idx}] snapped frame count ({seg_snapped})."
+                    )
                 seg_frames_list.append(seg_snapped)
 
                 if "seed" in seg and seg["seed"] is not None:
@@ -770,9 +885,11 @@ class TelaMiniMaxH3Backend:
                 prompt_writes.append((seg_prompt_file, s_prompt))
                 commands.append(
                     self._build_render_cmd(
+                        mode=mode,
                         tela_bin=tela_bin,
                         tela_models_dir=tela_models_dir,
                         preset=preset,
+                        extra_flags=extra_flags,
                         spectral=spectral,
                         keyframe_until=keyframe_until,
                         steps_override=steps_override,
@@ -783,8 +900,8 @@ class TelaMiniMaxH3Backend:
                         snapped_frames=seg_snapped,
                         audio=audio,
                         seed=seg_seed,
-                        start_image=Path(s_start).expanduser(),
-                        end_image=Path(s_end).expanduser(),
+                        start_image=Path(s_start.strip()).expanduser(),
+                        end_image=Path(s_end.strip()).expanduser(),
                         ref_args=[],
                         pins_csv="",
                         prompt_file=seg_prompt_file,
@@ -792,6 +909,7 @@ class TelaMiniMaxH3Backend:
                     )
                 )
 
+            temp_seg_mp4s: list[Path] = []
             if len(seg_mp4s) >= MIN_SPLICE_SEGMENTS:
                 py = _resolve_python(request.python_exe)
                 splice_cmd = [
@@ -806,6 +924,8 @@ class TelaMiniMaxH3Backend:
                 ]
                 commands.append(splice_cmd)
                 total_frames = sum(seg_frames_list) - drop_seam * (len(seg_frames_list) - 1)
+                if not has_explicit_work_dir:
+                    temp_seg_mp4s = list(seg_mp4s)
             else:
                 total_frames = seg_frames_list[0]
 
@@ -814,6 +934,7 @@ class TelaMiniMaxH3Backend:
                 preset=preset,
                 commands=commands,
                 prompt_writes=prompt_writes,
+                temp_segment_mp4s=temp_seg_mp4s,
                 env_overrides=env_overrides,
                 resolved_frames=total_frames,
                 primary_prompt_file=prompt_writes[0][0],
@@ -886,9 +1007,11 @@ class TelaMiniMaxH3Backend:
 
         prompt_file = work_root / f".{out_mp4.stem}_tela_prompt.txt"
         cmd = self._build_render_cmd(
+            mode=mode,
             tela_bin=tela_bin,
             tela_models_dir=tela_models_dir,
             preset=preset,
+            extra_flags=extra_flags,
             spectral=spectral,
             keyframe_until=keyframe_until,
             steps_override=steps_override,
@@ -911,6 +1034,7 @@ class TelaMiniMaxH3Backend:
             preset=preset,
             commands=[cmd],
             prompt_writes=[(prompt_file, request.prompt)],
+            temp_segment_mp4s=[],
             env_overrides=env_overrides,
             resolved_frames=snapped_frames,
             primary_prompt_file=prompt_file,
@@ -922,7 +1046,7 @@ class TelaMiniMaxH3Backend:
 
     def generate(self, request: VideoGenRequest, *, dry_run: bool = False) -> VideoGenResult:
         plan = self._resolve_plan(request)
-        out_mp4 = request.out_mp4.resolve()
+        out_mp4 = request.out_mp4.expanduser().resolve()
         if not dry_run:
             out_mp4.parent.mkdir(parents=True, exist_ok=True)
             for pfile, _ in plan.prompt_writes:
@@ -943,6 +1067,8 @@ class TelaMiniMaxH3Backend:
             finally:
                 for pfile, _ in plan.prompt_writes:
                     pfile.unlink(missing_ok=True)
+                for tmp_seg in plan.temp_segment_mp4s:
+                    tmp_seg.unlink(missing_ok=True)
 
         return VideoGenResult(
             backend=self.capabilities.name,

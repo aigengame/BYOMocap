@@ -1,7 +1,7 @@
 {
   "name": "tela_fl2va_flf2v_int8",
   "mode": "flf2v",
-  "description": "Generic 8 GB+ multi-stage FLF2V preset using MiniMax-H3 FL2VA INT8 + LightX2V 8-step turbo LoRA + FP16 Video VAE (paired with drop_seam_frames=1 splicing).",
+  "description": "Generic 8 GB+ single- or multi-stage FLF2V preset using MiniMax-H3 FL2VA INT8 + LightX2V 8-step turbo LoRA + FP16 Video VAE (paired with drop_seam_frames=1 splicing for multi-segment runs).",
   "checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
   "loras": [
     "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors:1.0:fold"

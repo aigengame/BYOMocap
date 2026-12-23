@@ -1,7 +1,7 @@
 {
   "name": "tela_viggle_swap_int8",
   "mode": "viggle_swap",
-  "description": "Generic 8 GB+ Viggle Remake Swap preset using viggle-remake + INT8 DiT + Spark + FP16 Video VAE with frames=None passthrough.",
+  "description": "Generic 8 GB+ Viggle Remake Swap preset using viggle-remake + INT8 DiT + Spark + FP16 Video VAE; omits --frames by default so tela clips output length to the guide video.",
   "checkpoint": "viggle_remake_swap_pruned_int8_convrot.safetensors",
   "tela_preset": "viggle-remake",
   "quant": [
@@ -16,6 +16,5 @@
   "spark": "on",
   "spectral": "off",
   "vram_budget": "auto",
-  "guide_max_mp": 0.28,
   "keyframe_until": 0.9
 }

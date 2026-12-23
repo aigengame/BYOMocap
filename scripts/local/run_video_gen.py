@@ -33,7 +33,7 @@ from video_backends import (  # noqa: E402
 def load_video_generation_config(config_path: str | None) -> cs.VideoGenerationConfig:
     if not config_path:
         return cs.VideoGenerationConfig()
-    p = Path(config_path)
+    p = Path(config_path).expanduser()
     if not p.is_file():
         raise FileNotFoundError(f"Pipeline config not found: {p}")
     parsed = yaml.safe_load(p.read_text(encoding="utf-8"))
@@ -159,7 +159,7 @@ def _resolve_prompt(prompt: str, prompt_file: str) -> str:
     if prompt and prompt_file:
         raise ValueError("Pass either --prompt or --prompt-file, not both.")
     if prompt_file:
-        p = Path(prompt_file)
+        p = Path(prompt_file).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"Prompt file not found: {p}")
         return p.read_text(encoding="utf-8")
@@ -201,11 +201,11 @@ def main(argv: list[str] | None = None) -> int:
     backend = registry.get(backend_name)
 
     req = VideoGenRequest(
-        out_mp4=Path(args.out_mp4),
+        out_mp4=Path(args.out_mp4).expanduser(),
         prompt=prompt_text,
         mode=args.mode or "",
-        start_image=Path(args.start_image) if args.start_image else None,
-        end_image=Path(args.end_image) if args.end_image else None,
+        start_image=Path(args.start_image).expanduser() if args.start_image else None,
+        end_image=Path(args.end_image).expanduser() if args.end_image else None,
         refs=tuple(args.ref),
         pins=args.pins,
         segments=segments,
@@ -240,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
         for idx, seg in enumerate(req.segments):
             for fk in ("start_image", "end_image"):
                 val = seg.get(fk)
-                if isinstance(val, str) and val.strip() and not Path(val).expanduser().is_file():
+                if isinstance(val, str) and val.strip() and not Path(val.strip()).expanduser().is_file():
                     raise FileNotFoundError(f"segments[{idx}].{fk} not found: {val}")
 
     res = backend.generate(req, dry_run=args.dry_run)
