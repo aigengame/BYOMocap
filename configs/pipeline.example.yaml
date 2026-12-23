@@ -23,7 +23,11 @@ orchestrator:
     span_sr_1080p: "workflows/comfyui/span_1080p_upscale.json"
     gem_soma_extract: "workflows/comfyui/byomocap_gem_soma_extract.json"
 
+# Pluggable Video Production generation configuration (`scripts/local/run_video_gen.py --config`)
+# - "comfyui_minimax_h3": backward-compatible ComfyUI HTTP MiniMax-H3 adapter (i2v / flf2v, 4n+1 frames)
+# - "tela_minimax_h3": local/cloud standalone tela MiniMax-H3 backend (17k+5 cadence, 8 GB+ CUDA)
 video_generation:
+  backend: "comfyui_minimax_h3"
   actor_reference_dir: "showcase/actor_ref"
   generator: "MiniMax-H3"          # Showcase benchmark reference; see docs/VIDEO_GEN_GUIDE.md for candidates
   candidate_generators:
@@ -38,6 +42,18 @@ video_generation:
   resolution: "1280x704"           # e.g. 1280x704 (MiniMax-H3) or 1280x720 (Wan)
   fps: 24
   speed_factor: 0.5                # 0.5x slow-motion doubles effective temporal resolution
+  backends:
+    comfyui_minimax_h3:
+      width: 1280
+      height: 704
+      length: 73
+      steps: 20
+      seed: 42
+      port: 8188
+      timeout: 3600
+    tela_minimax_h3:
+      preset: "configs/video_presets/tela_fl2va_i2v_int8.json"
+      seed: 42
 
 super_resolution:
   model: "2xNomosUni_span_multijpg_ldl.safetensors"

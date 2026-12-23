@@ -104,6 +104,72 @@ DEFAULT_EXTRACTION_BACKEND = "flowhmr_wilor"
 DEFAULT_CAMERA_MODE = "static"
 DEFAULT_GEM_SOMA_DEVICE = "cuda"
 
+# Video Production Domain constants & defaults (SSOT)
+DEFAULT_VIDEO_BACKEND = "comfyui_minimax_h3"
+DEFAULT_VIDEO_GENERATOR = "MiniMax-H3"
+DEFAULT_VIDEO_CANDIDATE_GENERATORS: tuple[str, ...] = (
+    "MiniMax-H3",
+    "Wan2.1-I2V-14B",
+    "Wan2.2-I2V",
+    "Kling",
+    "Seedance",
+    "Veo",
+    "HunyuanVideo",
+    "LTX-Video",
+)
+DEFAULT_VIDEO_RESOLUTION = "1280x704"
+DEFAULT_VIDEO_WIDTH = 1280
+DEFAULT_VIDEO_HEIGHT = 704
+DEFAULT_VIDEO_FPS = 24
+DEFAULT_VIDEO_SPEED_FACTOR = 0.5
+DEFAULT_VIDEO_FRAMES = 73
+DEFAULT_VIDEO_SEED = 42
+DEFAULT_COMFYUI_H3_STEPS = 20
+DEFAULT_COMFYUI_PORT = 8188
+DEFAULT_COMFYUI_H3_TIMEOUT_S = 3600
+MAX_TCP_PORT = 65535
+
+# MiniMax-H3 in tela uses 17k + 5 frame cadence (5, 22, 39, 56, 73, 90, 107, 124, ...)
+H3_TELA_FRAME_MIN = 5
+H3_TELA_FRAME_STRIDE = 17
+H3_TELA_DIMENSION_MULTIPLE = 32
+
+VALID_VIDEO_MODES: frozenset[str] = frozenset({"i2v", "flf2v", "ref2va", "viggle_swap"})
+VALID_TELA_AUDIO_MODES: frozenset[str] = frozenset({"none", "auto", "forced", "generate"})
+VALID_TELA_SPARK_MODES: frozenset[str] = frozenset({"auto", "on", "off"})
+VALID_TELA_SPECTRAL_MODES: frozenset[str] = frozenset({"off", "on", "speed"})
+VALID_TELA_QUANT_PARTS: frozenset[str] = frozenset(
+    {"dit", "attn", "attn-dense", "attn-sparse", "vae-video-enc", "vae-video-dec", "text"}
+)
+VALID_TELA_SAMPLERS: frozenset[str] = frozenset(
+    {
+        "lcm",
+        "euler",
+        "piflow",
+        "res_2s",
+        "euler_ancestral",
+        "res_multistep",
+        "dpmpp_2m",
+        "dpmpp_2m_sde",
+        "er_sde",
+        "dpmpp_3m_sde",
+    }
+)
+DEFAULT_TELA_AUDIO_MODE = "none"
+DEFAULT_TELA_QUANT: tuple[str, ...] = (
+    "dit=int8",
+    "text=w4a8",
+    "vae-video-dec=fp16",
+)
+DEFAULT_TELA_PREVIEW_MODE = "off"
+DEFAULT_TELA_VRAM_BUDGET = "auto"
+DEFAULT_TELA_SAMPLER = "euler"
+DEFAULT_TELA_CFG = 1.0
+DEFAULT_TELA_SHIFT = "6/3"
+DEFAULT_TELA_I2V_PRESET_PATH = "configs/video_presets/tela_fl2va_i2v_int8.json"
+DEFAULT_TELA_DROP_SEAM_FRAMES = 1
+_RESOLUTION_RE = re.compile(r"^[1-9][0-9]*x[1-9][0-9]*$")
+
 DEFAULT_WILOR_DET_IMGSZ = "auto"
 DEFAULT_WILOR_DET_IMGSZ_MIN = 640
 DEFAULT_WILOR_DET_IMGSZ_MAX = 1280
@@ -3565,4 +3631,587 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
             out["strategy_params"] = _unfreeze_json_value(self.strategy_params)
         out.update(_unfreeze_json_value(self.metadata))
         out.update(_unfreeze_json_value(self.extra_plugin_keys))
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Video Production Domain Contracts (SSOT: VideoPreset & VideoGenerationConfig)
+# ---------------------------------------------------------------------------
+
+
+def snap_h3_frame_count(frames: int) -> int:
+    """Snap a requested video frame count upward to `tela`'s MiniMax-H3 `17k + 5` cadence.
+
+    Scoped strictly to `tela_minimax_h3` (not ComfyUI `4n + 1`). Fails closed on `frames < 5`
+    or non-integer/boolean inputs.
+    """
+    n = validate_int(frames, "frames", min_value=H3_TELA_FRAME_MIN)
+    rem = (n - H3_TELA_FRAME_MIN) % H3_TELA_FRAME_STRIDE
+    if rem == 0:
+        return n
+    return n + (H3_TELA_FRAME_STRIDE - rem)
+
+
+def _validate_tela_quant_specs(raw: Sequence[str], field_name: str) -> tuple[str, ...]:
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        raise ValueError(f"{field_name} must be a list of '<part>=<type>' strings, got {type(raw).__name__}")
+    out: list[str] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field_name}[{idx}] must be a non-empty '<part>=<type>' string, got {item!r}")
+        cleaned = item.strip()
+        if cleaned.count("=") != 1:
+            raise ValueError(f"{field_name}[{idx}] must have form '<part>=<type>', got {item!r}")
+        part, qtype = cleaned.split("=", 1)
+        part_norm = part.strip().lower()
+        qtype_norm = qtype.strip().lower()
+        if part_norm not in VALID_TELA_QUANT_PARTS or not qtype_norm:
+            raise ValueError(
+                f"{field_name}[{idx}] has invalid quant spec {item!r}; "
+                f"part must be one of {sorted(VALID_TELA_QUANT_PARTS)} with non-empty type."
+            )
+        out.append(f"{part_norm}={qtype_norm}")
+    return tuple(out)
+
+
+def _validate_str_tuple(raw: Any, field_name: str) -> tuple[str, ...]:
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        raise ValueError(f"{field_name} must be a list of non-empty strings, got {type(raw).__name__}")
+    out: list[str] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field_name}[{idx}] must be a non-empty string, got {item!r}")
+        out.append(item.strip())
+    return tuple(out)
+
+
+def _validate_tela_dim(value: Any, field_name: str) -> int | None:
+    if value is None:
+        return None
+    dim = validate_int(value, field_name, min_value=H3_TELA_DIMENSION_MULTIPLE)
+    if dim % H3_TELA_DIMENSION_MULTIPLE != 0:
+        raise ValueError(
+            f"{field_name} must be a positive multiple of {H3_TELA_DIMENSION_MULTIPLE}, got {dim}."
+        )
+    return dim
+
+
+@dataclass(frozen=True, slots=True)
+class VideoPreset:
+    """Pure-stdlib declarative `tela` video generation preset contract (generic core layer)."""
+
+    name: str
+    mode: str = "i2v"
+    description: str = ""
+    checkpoint: str = ""
+    tela_preset: str = ""
+    loras: tuple[str, ...] = ()
+    quant: tuple[str, ...] = DEFAULT_TELA_QUANT
+    audio: str = DEFAULT_TELA_AUDIO_MODE
+    width: int | None = DEFAULT_VIDEO_WIDTH
+    height: int | None = DEFAULT_VIDEO_HEIGHT
+    frames: int | None = DEFAULT_VIDEO_FRAMES
+    steps: int | None = None
+    knots: str = ""
+    sampler: str = DEFAULT_TELA_SAMPLER
+    cfg: float = DEFAULT_TELA_CFG
+    shift: str = ""
+    spark: str = "auto"
+    spectral: str = "off"
+    vram_budget: str = DEFAULT_TELA_VRAM_BUDGET
+    ram_budget: str = ""
+    guide_max_mp: float | None = None
+    keyframe_until: float | None = None
+    window_frames: int = 0
+    drop_seam_frames: int = DEFAULT_TELA_DROP_SEAM_FRAMES
+    extra_args: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError(f"VideoPreset.name must be a non-empty string, got {self.name!r}")
+        object.__setattr__(self, "name", self.name.strip())
+
+        if not isinstance(self.mode, str) or self.mode.strip().lower() not in VALID_VIDEO_MODES:
+            raise ValueError(
+                f"VideoPreset.mode must be one of {sorted(VALID_VIDEO_MODES)}, got {self.mode!r}"
+            )
+        object.__setattr__(self, "mode", self.mode.strip().lower())
+
+        for sk in ("description", "checkpoint", "tela_preset", "knots", "shift", "vram_budget", "ram_budget"):
+            val = getattr(self, sk)
+            if not isinstance(val, str):
+                raise ValueError(f"VideoPreset.{sk} must be a string, got {type(val).__name__}")
+            object.__setattr__(self, sk, val.strip())
+
+        object.__setattr__(self, "loras", _validate_str_tuple(self.loras, "VideoPreset.loras"))
+        object.__setattr__(self, "quant", _validate_tela_quant_specs(self.quant, "VideoPreset.quant"))
+        object.__setattr__(self, "extra_args", _validate_str_tuple(self.extra_args, "VideoPreset.extra_args"))
+
+        if not isinstance(self.audio, str) or self.audio.strip().lower() not in VALID_TELA_AUDIO_MODES:
+            raise ValueError(
+                f"VideoPreset.audio must be one of {sorted(VALID_TELA_AUDIO_MODES)}, got {self.audio!r}"
+            )
+        object.__setattr__(self, "audio", self.audio.strip().lower())
+
+        w = _validate_tela_dim(self.width, "VideoPreset.width")
+        h = _validate_tela_dim(self.height, "VideoPreset.height")
+        if (w is None) != (h is None):
+            raise ValueError("VideoPreset.width and VideoPreset.height must be set together or both omitted.")
+        object.__setattr__(self, "width", w)
+        object.__setattr__(self, "height", h)
+
+        if self.frames is not None:
+            object.__setattr__(
+                self, "frames", validate_int(self.frames, "VideoPreset.frames", min_value=H3_TELA_FRAME_MIN)
+            )
+
+        if self.steps is not None:
+            object.__setattr__(self, "steps", validate_int(self.steps, "VideoPreset.steps", min_value=1))
+        if self.steps is not None and self.knots:
+            raise ValueError("VideoPreset cannot specify both `steps` and `knots` (mutually exclusive in tela).")
+
+        if not isinstance(self.sampler, str) or self.sampler.strip().lower() not in VALID_TELA_SAMPLERS:
+            raise ValueError(
+                f"VideoPreset.sampler must be one of {sorted(VALID_TELA_SAMPLERS)}, got {self.sampler!r}"
+            )
+        object.__setattr__(self, "sampler", self.sampler.strip().lower())
+
+        object.__setattr__(self, "cfg", validate_finite_float(self.cfg, "VideoPreset.cfg", positive=True))
+
+        if not isinstance(self.spark, str) or self.spark.strip().lower() not in VALID_TELA_SPARK_MODES:
+            raise ValueError(
+                f"VideoPreset.spark must be one of {sorted(VALID_TELA_SPARK_MODES)}, got {self.spark!r}"
+            )
+        object.__setattr__(self, "spark", self.spark.strip().lower())
+
+        if not isinstance(self.spectral, str) or self.spectral.strip().lower() not in VALID_TELA_SPECTRAL_MODES:
+            raise ValueError(
+                f"VideoPreset.spectral must be one of {sorted(VALID_TELA_SPECTRAL_MODES)}, got {self.spectral!r}"
+            )
+        object.__setattr__(self, "spectral", self.spectral.strip().lower())
+
+        if self.guide_max_mp is not None:
+            object.__setattr__(
+                self,
+                "guide_max_mp",
+                validate_finite_float(self.guide_max_mp, "VideoPreset.guide_max_mp", positive=True),
+            )
+        if self.keyframe_until is not None:
+            object.__setattr__(
+                self,
+                "keyframe_until",
+                validate_unit_interval(self.keyframe_until, "VideoPreset.keyframe_until"),
+            )
+        object.__setattr__(
+            self, "window_frames", validate_int(self.window_frames, "VideoPreset.window_frames", min_value=0)
+        )
+        object.__setattr__(
+            self, "drop_seam_frames", validate_int(self.drop_seam_frames, "VideoPreset.drop_seam_frames", min_value=0)
+        )
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> VideoPreset:
+        ctx = f" in {source}" if source else ""
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected JSON/YAML object for VideoPreset{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "VideoPreset", source)
+        if "name" not in raw:
+            raise ValueError(f"VideoPreset{ctx} missing required key 'name'.")
+        kwargs: dict[str, Any] = dict(raw)
+        for seq_k in ("loras", "quant", "extra_args"):
+            if seq_k in kwargs:
+                kwargs[seq_k] = _validate_str_tuple(kwargs[seq_k], f"VideoPreset.{seq_k}{ctx}")
+        return cls(**kwargs)
+
+    @classmethod
+    def from_json_file(cls, path: str | Path) -> VideoPreset:
+        p = Path(path)
+        if not p.is_file():
+            raise FileNotFoundError(f"VideoPreset JSON not found: {p}")
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        return cls.from_dict(raw, source=str(p))
+
+    def to_json_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "name": self.name,
+            "mode": self.mode,
+        }
+        if self.description:
+            out["description"] = self.description
+        if self.checkpoint:
+            out["checkpoint"] = self.checkpoint
+        if self.tela_preset:
+            out["tela_preset"] = self.tela_preset
+        if self.loras:
+            out["loras"] = list(self.loras)
+        out["quant"] = list(self.quant)
+        out["audio"] = self.audio
+        if self.width is not None:
+            out["width"] = self.width
+        if self.height is not None:
+            out["height"] = self.height
+        if self.frames is not None:
+            out["frames"] = self.frames
+        if self.steps is not None:
+            out["steps"] = self.steps
+        out["sampler"] = self.sampler
+        out["cfg"] = self.cfg
+        if self.shift:
+            out["shift"] = self.shift
+        if self.knots:
+            out["knots"] = self.knots
+        out["spark"] = self.spark
+        out["spectral"] = self.spectral
+        if self.vram_budget:
+            out["vram_budget"] = self.vram_budget
+        if self.ram_budget:
+            out["ram_budget"] = self.ram_budget
+        if self.guide_max_mp is not None:
+            out["guide_max_mp"] = self.guide_max_mp
+        if self.keyframe_until is not None:
+            out["keyframe_until"] = self.keyframe_until
+        if self.window_frames != 0:
+            out["window_frames"] = self.window_frames
+        if self.drop_seam_frames != DEFAULT_TELA_DROP_SEAM_FRAMES:
+            out["drop_seam_frames"] = self.drop_seam_frames
+        if self.extra_args:
+            out["extra_args"] = list(self.extra_args)
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class ComfyUIVideoOptions:
+    """Typed `video_generation.backends.comfyui_minimax_h3` options (fail-closed on unknown keys)."""
+
+    width: int = DEFAULT_VIDEO_WIDTH
+    height: int = DEFAULT_VIDEO_HEIGHT
+    length: int = DEFAULT_VIDEO_FRAMES
+    steps: int = DEFAULT_COMFYUI_H3_STEPS
+    seed: int = DEFAULT_VIDEO_SEED
+    comfy_dir: str | None = None
+    comfy_python: str | None = None
+    model_cache_dir: str | None = None
+    port: int = DEFAULT_COMFYUI_PORT
+    timeout: int = DEFAULT_COMFYUI_H3_TIMEOUT_S
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "width", validate_int(self.width, "comfyui_minimax_h3.width", min_value=1))
+        object.__setattr__(self, "height", validate_int(self.height, "comfyui_minimax_h3.height", min_value=1))
+        object.__setattr__(self, "length", validate_int(self.length, "comfyui_minimax_h3.length", min_value=1))
+        object.__setattr__(self, "steps", validate_int(self.steps, "comfyui_minimax_h3.steps", min_value=1))
+        object.__setattr__(self, "seed", validate_int(self.seed, "comfyui_minimax_h3.seed"))
+        port = validate_int(self.port, "comfyui_minimax_h3.port", min_value=1)
+        if port > MAX_TCP_PORT:
+            raise ValueError(f"comfyui_minimax_h3.port must be <= {MAX_TCP_PORT}, got {port}.")
+        object.__setattr__(self, "port", port)
+        object.__setattr__(self, "timeout", validate_int(self.timeout, "comfyui_minimax_h3.timeout", min_value=1))
+        for key in ("comfy_dir", "comfy_python", "model_cache_dir"):
+            object.__setattr__(
+                self,
+                key,
+                _validate_opt_nonempty_str(getattr(self, key), f"comfyui_minimax_h3.{key}"),
+            )
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> ComfyUIVideoOptions:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                f"Expected mapping under `video_generation.backends.comfyui_minimax_h3:`{ctx}, "
+                f"got {type(raw).__name__}"
+            )
+        _check_unknown_keys(raw, _field_names(cls), "video_generation.backends.comfyui_minimax_h3", source)
+        return cls(**dict(raw))
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "width": self.width,
+            "height": self.height,
+            "length": self.length,
+            "steps": self.steps,
+            "seed": self.seed,
+            "port": self.port,
+            "timeout": self.timeout,
+        }
+        for key in ("comfy_dir", "comfy_python", "model_cache_dir"):
+            val = getattr(self, key)
+            if val is not None:
+                out[key] = val
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class TelaVideoOptions:
+    """Typed `video_generation.backends.tela_minimax_h3` options (fail-closed on unknown keys)."""
+
+    preset: str = DEFAULT_TELA_I2V_PRESET_PATH
+    mode: str | None = None
+    width: int | None = None
+    height: int | None = None
+    frames: int | None = None
+    steps: int | None = None
+    seed: int = DEFAULT_VIDEO_SEED
+    audio: str | None = None
+    vram_budget: str | None = None
+    ram_budget: str | None = None
+    tela_bin: str | None = None
+    tela_models_dir: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.preset, str) or not self.preset.strip():
+            raise ValueError(f"tela_minimax_h3.preset must be a non-empty string, got {self.preset!r}")
+        object.__setattr__(self, "preset", self.preset.strip())
+        if self.mode is not None:
+            if not isinstance(self.mode, str) or self.mode.strip().lower() not in VALID_VIDEO_MODES:
+                raise ValueError(
+                    f"tela_minimax_h3.mode must be one of {sorted(VALID_VIDEO_MODES)}, got {self.mode!r}"
+                )
+            object.__setattr__(self, "mode", self.mode.strip().lower())
+        w = _validate_tela_dim(self.width, "tela_minimax_h3.width")
+        h = _validate_tela_dim(self.height, "tela_minimax_h3.height")
+        if (w is None) != (h is None):
+            raise ValueError("tela_minimax_h3.width and height must be set together or both omitted.")
+        object.__setattr__(self, "width", w)
+        object.__setattr__(self, "height", h)
+        if self.frames is not None:
+            object.__setattr__(
+                self, "frames", validate_int(self.frames, "tela_minimax_h3.frames", min_value=H3_TELA_FRAME_MIN)
+            )
+        if self.steps is not None:
+            object.__setattr__(self, "steps", validate_int(self.steps, "tela_minimax_h3.steps", min_value=1))
+        object.__setattr__(self, "seed", validate_int(self.seed, "tela_minimax_h3.seed"))
+        if self.audio is not None:
+            if not isinstance(self.audio, str) or self.audio.strip().lower() not in VALID_TELA_AUDIO_MODES:
+                raise ValueError(
+                    f"tela_minimax_h3.audio must be one of {sorted(VALID_TELA_AUDIO_MODES)}, got {self.audio!r}"
+                )
+            object.__setattr__(self, "audio", self.audio.strip().lower())
+        for key in ("vram_budget", "ram_budget", "tela_bin", "tela_models_dir"):
+            object.__setattr__(
+                self,
+                key,
+                _validate_opt_nonempty_str(getattr(self, key), f"tela_minimax_h3.{key}"),
+            )
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> TelaVideoOptions:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                f"Expected mapping under `video_generation.backends.tela_minimax_h3:`{ctx}, "
+                f"got {type(raw).__name__}"
+            )
+        _check_unknown_keys(raw, _field_names(cls), "video_generation.backends.tela_minimax_h3", source)
+        return cls(**dict(raw))
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "preset": self.preset,
+            "seed": self.seed,
+        }
+        for key in (
+            "mode",
+            "width",
+            "height",
+            "frames",
+            "steps",
+            "audio",
+            "vram_budget",
+            "ram_budget",
+            "tela_bin",
+            "tela_models_dir",
+        ):
+            val = getattr(self, key)
+            if val is not None:
+                out[key] = val
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class VideoGenerationConfig:
+    """Authoritative Video Production `video_generation:` config contract (bidirectionally locked to pipeline template).
+
+    `actor_reference_dir` defaults to `""` in core code so zero example or showcase literals appear in core modules,
+    while preserving any non-empty reference path present in `configs/pipeline.example.yaml` on round-trip.
+    """
+
+    backend: str = DEFAULT_VIDEO_BACKEND
+    actor_reference_dir: str = ""
+    generator: str = DEFAULT_VIDEO_GENERATOR
+    candidate_generators: tuple[str, ...] = DEFAULT_VIDEO_CANDIDATE_GENERATORS
+    resolution: str = DEFAULT_VIDEO_RESOLUTION
+    fps: int = DEFAULT_VIDEO_FPS
+    speed_factor: float = DEFAULT_VIDEO_SPEED_FACTOR
+    comfyui_minimax_h3: ComfyUIVideoOptions = field(default_factory=ComfyUIVideoOptions)
+    tela_minimax_h3: TelaVideoOptions = field(default_factory=TelaVideoOptions)
+    plugin_backends: Mapping[str, Mapping[str, Any]] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.backend, str) or not self.backend.strip():
+            raise ValueError(f"`video_generation.backend` must be a non-empty string, got {self.backend!r}")
+        if not isinstance(self.actor_reference_dir, str):
+            raise ValueError(
+                f"`video_generation.actor_reference_dir` must be a string, "
+                f"got {type(self.actor_reference_dir).__name__}"
+            )
+        if not isinstance(self.generator, str) or not self.generator.strip():
+            raise ValueError(f"`video_generation.generator` must be a non-empty string, got {self.generator!r}")
+        object.__setattr__(
+            self,
+            "candidate_generators",
+            _validate_str_tuple(self.candidate_generators, "video_generation.candidate_generators"),
+        )
+        if not isinstance(self.resolution, str) or not _RESOLUTION_RE.match(self.resolution.strip()):
+            raise ValueError(
+                f"`video_generation.resolution` must have form '<W>x<H>', got {self.resolution!r}"
+            )
+        object.__setattr__(self, "fps", validate_int(self.fps, "video_generation.fps", min_value=1))
+        object.__setattr__(
+            self,
+            "speed_factor",
+            validate_finite_float(self.speed_factor, "video_generation.speed_factor", positive=True),
+        )
+        if not isinstance(self.comfyui_minimax_h3, ComfyUIVideoOptions):
+            raise ValueError(
+                f"video_generation.comfyui_minimax_h3 must be ComfyUIVideoOptions, "
+                f"got {type(self.comfyui_minimax_h3).__name__}"
+            )
+        if not isinstance(self.tela_minimax_h3, TelaVideoOptions):
+            raise ValueError(
+                f"video_generation.tela_minimax_h3 must be TelaVideoOptions, "
+                f"got {type(self.tela_minimax_h3).__name__}"
+            )
+        if not isinstance(self.plugin_backends, Mapping):
+            raise ValueError(
+                f"video_generation.plugin_backends must be a mapping, got {type(self.plugin_backends).__name__}"
+            )
+        frozen_plugins: dict[str, Mapping[str, Any]] = {}
+        for bk, bv in self.plugin_backends.items():
+            if not isinstance(bk, str) or not bk.strip():
+                raise ValueError(f"video_generation.backends key must be a non-empty string, got {bk!r}")
+            if not isinstance(bv, Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `video_generation.backends.{bk}:`, got {type(bv).__name__}"
+                )
+            frozen_plugins[bk.strip()] = MappingProxyType(dict(bv))
+        object.__setattr__(self, "backend", self.backend.strip())
+        object.__setattr__(self, "actor_reference_dir", self.actor_reference_dir.strip())
+        object.__setattr__(self, "generator", self.generator.strip())
+        object.__setattr__(self, "resolution", self.resolution.strip())
+        object.__setattr__(self, "plugin_backends", MappingProxyType(frozen_plugins))
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> VideoGenerationConfig:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected YAML mapping under `video_generation:`{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(
+            raw,
+            frozenset(
+                {
+                    "backend",
+                    "actor_reference_dir",
+                    "generator",
+                    "candidate_generators",
+                    "resolution",
+                    "fps",
+                    "speed_factor",
+                    "backends",
+                }
+            ),
+            "video_generation",
+            source,
+        )
+        kwargs: dict[str, Any] = {}
+        for key in (
+            "backend",
+            "actor_reference_dir",
+            "generator",
+            "candidate_generators",
+            "resolution",
+            "fps",
+            "speed_factor",
+        ):
+            if key in raw:
+                kwargs[key] = raw[key]
+
+        if "backends" in raw:
+            raw_backends = raw["backends"]
+            if not isinstance(raw_backends, Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `video_generation.backends:`{ctx}, "
+                    f"got {type(raw_backends).__name__}"
+                )
+            backends_map: Mapping[str, Any] = raw_backends
+        else:
+            backends_map = {}
+
+        if "comfyui_minimax_h3" in backends_map:
+            if not isinstance(backends_map["comfyui_minimax_h3"], Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `video_generation.backends.comfyui_minimax_h3:`{ctx}, "
+                    f"got {type(backends_map['comfyui_minimax_h3']).__name__}"
+                )
+            kwargs["comfyui_minimax_h3"] = ComfyUIVideoOptions.from_dict(
+                backends_map["comfyui_minimax_h3"], source=source
+            )
+        if "tela_minimax_h3" in backends_map:
+            if not isinstance(backends_map["tela_minimax_h3"], Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `video_generation.backends.tela_minimax_h3:`{ctx}, "
+                    f"got {type(backends_map['tela_minimax_h3']).__name__}"
+                )
+            kwargs["tela_minimax_h3"] = TelaVideoOptions.from_dict(
+                backends_map["tela_minimax_h3"], source=source
+            )
+
+        plugin_backends: dict[str, Mapping[str, Any]] = {}
+        for bk, bv in backends_map.items():
+            if bk in ("comfyui_minimax_h3", "tela_minimax_h3"):
+                continue
+            if not isinstance(bv, Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `video_generation.backends.{bk}:`{ctx}, got {type(bv).__name__}"
+                )
+            plugin_backends[bk] = dict(bv)
+        kwargs["plugin_backends"] = plugin_backends
+        return cls(**kwargs)
+
+    def options_for_backend(self, backend_name: str) -> dict[str, Any]:
+        if backend_name == "comfyui_minimax_h3":
+            return self.comfyui_minimax_h3.to_dict()
+        if backend_name == "tela_minimax_h3":
+            return self.tela_minimax_h3.to_dict()
+        if backend_name in self.plugin_backends:
+            return dict(self.plugin_backends[backend_name])
+        return {}
+
+    def to_yaml_dict(self) -> dict[str, Any]:
+        backends: dict[str, Any] = {
+            "comfyui_minimax_h3": self.comfyui_minimax_h3.to_dict(),
+            "tela_minimax_h3": self.tela_minimax_h3.to_dict(),
+        }
+        for bk, bv in self.plugin_backends.items():
+            backends[bk] = dict(bv)
+        out: dict[str, Any] = {
+            "backend": self.backend,
+        }
+        if self.actor_reference_dir:
+            out["actor_reference_dir"] = self.actor_reference_dir
+        out.update(
+            {
+                "generator": self.generator,
+                "candidate_generators": list(self.candidate_generators),
+                "resolution": self.resolution,
+                "fps": self.fps,
+                "speed_factor": self.speed_factor,
+                "backends": backends,
+            }
+        )
         return out
