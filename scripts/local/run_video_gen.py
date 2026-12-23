@@ -3,7 +3,7 @@
 
 Dispatches generative video creation through the pluggable `VideoBackendRegistry`:
   - `--backend comfyui_minimax_h3` (backward-compatible ComfyUI HTTP MiniMax-H3 adapter)
-  - `--backend tela_minimax_h3` (standalone `tela` native CUDA CLI backend)
+  - `--backend tela_minimax_h3` (standalone `tela` native CUDA CLI backend: i2v, flf2v + splice, ref2va, viggle_swap)
   - `--plugin path/to/custom_video_backend.py` (register third-party backends)
 """
 from __future__ import annotations
@@ -26,13 +26,14 @@ from video_backends import (  # noqa: E402
     VideoGenRequest,
     create_default_video_registry,
     load_video_plugin,
+    split_ref_spec,
 )
 
 
 def load_video_generation_config(config_path: str | None) -> cs.VideoGenerationConfig:
     if not config_path:
         return cs.VideoGenerationConfig()
-    p = Path(config_path)
+    p = Path(config_path).expanduser()
     if not p.is_file():
         raise FileNotFoundError(f"Pipeline config not found: {p}")
     parsed = yaml.safe_load(p.read_text(encoding="utf-8"))
@@ -45,6 +46,27 @@ def load_video_generation_config(config_path: str | None) -> cs.VideoGenerationC
     if not isinstance(section, dict):
         raise ValueError(f"Expected YAML mapping under `video_generation:` in {p}, got {type(section).__name__}")
     return cs.VideoGenerationConfig.from_dict(section, source=str(p))
+
+
+def load_segments_json(segments_path: str) -> tuple[dict[str, Any], ...]:
+    if not segments_path:
+        return ()
+    p = Path(segments_path).expanduser()
+    if not p.is_file():
+        raise FileNotFoundError(f"Segments JSON not found: {p}")
+    parsed = json.loads(p.read_text(encoding="utf-8"))
+    if isinstance(parsed, dict) and "segments" in parsed:
+        raw_list = parsed["segments"]
+    else:
+        raw_list = parsed
+    if not isinstance(raw_list, list) or not raw_list:
+        raise ValueError(f"Segments JSON {p} must be a non-empty JSON list (or object with 'segments' list).")
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_list):
+        if not isinstance(item, dict):
+            raise ValueError(f"segments[{idx}] in {p} must be a JSON object.")
+        out.append(dict(item))
+    return tuple(out)
 
 
 def _write_result_json(result_path: str, payload: dict[str, Any]) -> None:
@@ -74,6 +96,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--start-image", default="", help="Start anchor image path (I2V / FLF2V)")
     ap.add_argument("--end-image", default="", help="End anchor image path (FLF2V)")
+    ap.add_argument(
+        "--ref",
+        action="append",
+        default=[],
+        help="Repeatable reference image/video/audio spec for ref2va / viggle_swap (supports `:size` / `:0.23mp`)",
+    )
+    ap.add_argument(
+        "--pins",
+        default="",
+        help="Optional comma-separated keyframe pin indices matching raw --ref images (use `none` for unpinned refs)",
+    )
+    ap.add_argument(
+        "--segments-json",
+        default="",
+        help="Optional JSON file defining ordered multi-stage FLF2V segments (auto-spliced with drop_seam_frames)",
+    )
     ap.add_argument("--prompt", default="", help="Positive video generation prompt text")
     ap.add_argument("--prompt-file", default="", help="Optional UTF-8 text file containing the prompt")
     ap.add_argument("--out-mp4", default="", help="Output MP4 path")
@@ -87,6 +125,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         choices=tuple(sorted(cs.VALID_TELA_AUDIO_MODES)),
         help="Optional audio synthesis mode override for tela backends (default from preset: none)",
+    )
+    ap.add_argument(
+        "--spectral",
+        default=None,
+        choices=tuple(sorted(cs.VALID_TELA_SPECTRAL_MODES)),
+        help="Optional spectral tracing mode override (`off`, `on`, `speed`)",
+    )
+    ap.add_argument("--keyframe-until", type=float, default=None, help="Optional keyframe release sigma threshold")
+    ap.add_argument(
+        "--drop-seam-frames",
+        type=int,
+        default=None,
+        help="Optional leading frames dropped per segment after the first during multi-stage FLF2V splicing",
     )
     ap.add_argument("--vram-budget", default=None, help="Optional VRAM budget override (e.g. 6.5gb, auto)")
     ap.add_argument("--ram-budget", default=None, help="Optional host RAM ceiling override (e.g. 32gb)")
@@ -108,7 +159,7 @@ def _resolve_prompt(prompt: str, prompt_file: str) -> str:
     if prompt and prompt_file:
         raise ValueError("Pass either --prompt or --prompt-file, not both.")
     if prompt_file:
-        p = Path(prompt_file)
+        p = Path(prompt_file).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"Prompt file not found: {p}")
         return p.read_text(encoding="utf-8")
@@ -143,17 +194,21 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--out-mp4 is required unless --list-backends is specified.")
 
     prompt_text = _resolve_prompt(args.prompt, args.prompt_file)
+    segments = load_segments_json(args.segments_json)
     cfg_vg = load_video_generation_config(args.config)
     backend_name = args.backend.strip() if args.backend is not None else cfg_vg.backend
     backend_opts = cfg_vg.options_for_backend(backend_name)
     backend = registry.get(backend_name)
 
     req = VideoGenRequest(
-        out_mp4=Path(args.out_mp4),
+        out_mp4=Path(args.out_mp4).expanduser(),
         prompt=prompt_text,
         mode=args.mode or "",
-        start_image=Path(args.start_image) if args.start_image else None,
-        end_image=Path(args.end_image) if args.end_image else None,
+        start_image=Path(args.start_image).expanduser() if args.start_image else None,
+        end_image=Path(args.end_image).expanduser() if args.end_image else None,
+        refs=tuple(args.ref),
+        pins=args.pins,
+        segments=segments,
         preset_path=args.preset,
         width=args.width,
         height=args.height,
@@ -161,6 +216,9 @@ def main(argv: list[str] | None = None) -> int:
         steps=args.steps,
         seed=args.seed,
         audio=args.audio,
+        spectral=args.spectral,
+        keyframe_until=args.keyframe_until,
+        drop_seam_frames=args.drop_seam_frames,
         vram_budget=args.vram_budget,
         ram_budget=args.ram_budget,
         python_exe=args.python_exe,
@@ -175,6 +233,15 @@ def main(argv: list[str] | None = None) -> int:
             raise FileNotFoundError(f"Start image not found: {req.start_image}")
         if req.end_image is not None and not req.end_image.is_file():
             raise FileNotFoundError(f"End image not found: {req.end_image}")
+        for r_spec in req.refs:
+            r_path, _ = split_ref_spec(r_spec)
+            if not Path(r_path).expanduser().is_file():
+                raise FileNotFoundError(f"Reference file not found: {r_path}")
+        for idx, seg in enumerate(req.segments):
+            for fk in ("start_image", "end_image"):
+                val = seg.get(fk)
+                if isinstance(val, str) and val.strip() and not Path(val.strip()).expanduser().is_file():
+                    raise FileNotFoundError(f"segments[{idx}].{fk} not found: {val}")
 
     res = backend.generate(req, dry_run=args.dry_run)
     payload = {
