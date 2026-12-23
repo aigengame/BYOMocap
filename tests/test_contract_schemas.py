@@ -361,11 +361,21 @@ def test_shared_primitive_validators_and_def_bone_prefix_resolution() -> None:
 
 
 def test_recovery_configs_match_pipeline_example_yaml_ssot() -> None:
-    """ExtractionConfig and WiLoRHandsConfig defaults must stay 1:1 locked to `configs/pipeline.example.yaml`."""
+    """ExtractionConfig, WiLoRHandsConfig, and VideoGenerationConfig stay locked to `configs/pipeline.example.yaml`."""
+    from dataclasses import replace
     import yaml
 
     pipeline_yaml = yaml.safe_load((REPO_ROOT / "configs" / "pipeline.example.yaml").read_text(encoding="utf-8"))
     assert isinstance(pipeline_yaml, dict)
+
+    vg_yaml = pipeline_yaml["video_generation"]
+    vg_parsed = cs.VideoGenerationConfig.from_dict(vg_yaml)
+    assert vg_parsed.to_yaml_dict() == vg_yaml
+    # Core default leaves actor_reference_dir empty (zero showcase literals in core code) while matching all other fields.
+    assert cs.VideoGenerationConfig().actor_reference_dir == ""
+    assert replace(vg_parsed, actor_reference_dir="") == cs.VideoGenerationConfig()
+    assert vg_parsed.options_for_backend("comfyui_minimax_h3")["length"] == 73
+    assert vg_parsed.options_for_backend("tela_minimax_h3")["preset"] == cs.DEFAULT_TELA_I2V_PRESET_PATH
 
     ext_yaml = pipeline_yaml["extraction"]
     ext_parsed = cs.ExtractionConfig.from_dict(ext_yaml)
