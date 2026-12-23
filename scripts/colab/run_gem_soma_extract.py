@@ -75,7 +75,10 @@ def _link_or_copy(src: Path, dst: Path) -> None:
     if dst.is_symlink() and not dst.exists():
         dst.unlink()
     if os.name == "nt":
-        shutil.copy2(src, dst)
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
         return
     try:
         dst.symlink_to(src.resolve())
@@ -158,6 +161,8 @@ def _run(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         bufsize=1,
     )
     assert proc.stdout is not None
@@ -202,7 +207,10 @@ def _ensure_weights_and_soma_assets(
 
     Canonical cache layout: `<drive_root>/01_models/gem_soma/{weights,soma_v0.3.3}`.
     """
-    from huggingface_hub import hf_hub_download
+    def _hf_download(**kwargs: object) -> str:
+        from huggingface_hub import hf_hub_download
+
+        return hf_hub_download(**kwargs)
 
     weights_dir = gem_repo / "weights"
     weights_dir.mkdir(parents=True, exist_ok=True)
@@ -219,7 +227,7 @@ def _ensure_weights_and_soma_assets(
             print(f"[CACHE-LINK] 01_models/gem_soma/weights/{dst.name}", flush=True)
             continue
         print(f"[HF-DOWNLOAD] nvidia/GEM-X :: {fname}", flush=True)
-        hf_hub_download(repo_id="nvidia/GEM-X", filename=fname, local_dir=str(weights_dir))
+        _hf_download(repo_id="nvidia/GEM-X", filename=fname, local_dir=str(weights_dir))
         if cache_weights:
             cache_weights.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dst, cache_weights / fname)
@@ -267,7 +275,7 @@ def _ensure_weights_and_soma_assets(
                 print(f"[CACHE-LINK] 01_models/gem_soma/soma_v0.3.3/{fname}", flush=True)
                 continue
             print(f"[HF-DOWNLOAD] nvidia/SOMA-X@v0.3.3 :: {fname}", flush=True)
-            hf_hub_download(repo_id="nvidia/SOMA-X", filename=fname, revision="v0.3.3", local_dir=str(soma_dir))
+            _hf_download(repo_id="nvidia/SOMA-X", filename=fname, revision="v0.3.3", local_dir=str(soma_dir))
             if cache_soma:
                 cache_soma.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(dst, cache_soma / fname)

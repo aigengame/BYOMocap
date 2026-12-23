@@ -377,6 +377,21 @@ def test_recovery_configs_match_pipeline_example_yaml_ssot() -> None:
     assert vg_parsed.options_for_backend("comfyui_minimax_h3")["length"] == 73
     assert vg_parsed.options_for_backend("tela_minimax_h3")["preset"] == cs.DEFAULT_TELA_I2V_PRESET_PATH
 
+    sr_yaml = pipeline_yaml["super_resolution"]
+    sr_parsed = cs.SuperResolutionConfig.from_dict(sr_yaml)
+    assert sr_parsed == cs.SuperResolutionConfig()
+    assert sr_parsed.to_yaml_dict() == sr_yaml
+    assert sr_parsed.target_dimensions() == (1920, 1080)
+
+    rt_yaml = pipeline_yaml["runtime"]
+    rt_parsed = cs.RuntimeConfig.from_dict(rt_yaml)
+    assert rt_parsed == cs.RuntimeConfig()
+    assert rt_parsed.to_yaml_dict() == rt_yaml
+    assert set(pipeline_yaml.keys()).issubset(cs.PIPELINE_CONFIG_SECTIONS)
+    # Downstream WiLoR parser stays green even when `wilor_hands:` is omitted alongside `runtime:`.
+    no_wilor_pipeline = {k: v for k, v in pipeline_yaml.items() if k != "wilor_hands"}
+    assert cs.WiLoRHandsConfig.from_pipeline_dict(no_wilor_pipeline) == cs.WiLoRHandsConfig()
+
     ext_yaml = pipeline_yaml["extraction"]
     ext_parsed = cs.ExtractionConfig.from_dict(ext_yaml)
     assert ext_parsed == cs.ExtractionConfig()

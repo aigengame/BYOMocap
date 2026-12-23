@@ -3,6 +3,7 @@
 #   - `scripts/local/run_video_gen.py --config` parses the `video_generation:` section below.
 #   - `scripts/local/run_extract.py --config` parses the `extraction:` section below.
 #   - `scripts/local/extract_wilor_hands.py --config` parses the `wilor_hands:` section below.
+#   - `scripts/local/run_pipeline.py` consumes `super_resolution:` and `runtime:` bindings inside `PipelineRecipe` configs.
 #   - All other sections serve as pipeline reference metadata documenting canonical parameters and paths.
 
 drive_cache:
@@ -57,6 +58,7 @@ video_generation:
       seed: 42
 
 super_resolution:
+  mode: "span"                     # "span" (deterministic 2xNomosUni SPAN) | "off" (bypass)
   model: "2xNomosUni_span_multijpg_ldl.safetensors"
   target_resolution: "1920x1080"
   crf: 15
@@ -112,3 +114,13 @@ retarget:
     sampling_rate: 1
     reset_pose_bones_between_actions: true
     optimize_animation_size: false
+
+# Tier-2B pluggable per-stage runtime bindings (`scripts/local/run_pipeline.py`)
+# Leave empty to inherit default PATH / environment executables and caches.
+runtime:
+  tela_bin: ""
+  tela_models_dir: ""
+  gpu_python: ""
+  blender_bin: ""
+  model_cache_root: ""
+  work_dir: ""
