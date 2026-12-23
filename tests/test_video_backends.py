@@ -35,20 +35,35 @@ def test_snap_h3_frame_count_cadence_and_fail_closed() -> None:
             cs.snap_h3_frame_count(bad)  # type: ignore[arg-type]
 
 
-def test_bundled_tela_i2v_preset_roundtrip_and_fail_closed() -> None:
-    preset_path = REPO_ROOT / "configs" / "video_presets" / "tela_fl2va_i2v_int8.json"
-    raw = json.loads(preset_path.read_text(encoding="utf-8"))
-    preset = cs.VideoPreset.from_json_file(preset_path)
+def test_bundled_tela_presets_roundtrip_and_fail_closed() -> None:
+    presets_dir = REPO_ROOT / "configs" / "video_presets"
+    preset_paths = sorted(presets_dir.glob("*.json"))
+    assert [p.name for p in preset_paths] == [
+        "tela_fl2va_flf2v_int8.json",
+        "tela_fl2va_i2v_int8.json",
+        "tela_ref2va_spectral_int8.json",
+        "tela_viggle_swap_int8.json",
+    ]
+    for path in preset_paths:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        preset = cs.VideoPreset.from_json_file(path)
+        assert preset.to_json_dict() == raw, f"Round-trip drift in {path.name}"
+        assert preset.name == path.stem
+        assert preset.audio == "none"
+        assert preset.quant == ("dit=int8", "text=w4a8", "vae-video-dec=fp16")
+        assert preset.vram_budget == "auto"
+        assert preset.ram_budget == ""
 
-    assert preset.to_json_dict() == raw
-    assert preset.name == "tela_fl2va_i2v_int8"
+    preset = cs.VideoPreset.from_json_file(presets_dir / "tela_fl2va_i2v_int8.json")
     assert preset.mode == "i2v"
-    assert preset.audio == "none"
-    assert preset.quant == ("dit=int8", "text=w4a8", "vae-video-dec=fp16")
     assert preset.frames == 73
     assert preset.width == 1280 and preset.height == 704
-    assert preset.vram_budget == "auto"
-    assert preset.ram_budget == ""
+
+    viggle_preset = cs.VideoPreset.from_json_file(presets_dir / "tela_viggle_swap_int8.json")
+    assert viggle_preset.mode == "viggle_swap"
+    assert viggle_preset.frames is None
+    assert viggle_preset.tela_preset == "viggle-remake"
+    assert viggle_preset.spectral == "off"
 
     # Lossless round-trip for None geometry/frames and empty vram_budget
     passthrough_preset = cs.VideoPreset(name="passthrough", width=None, height=None, frames=None, vram_budget="")
@@ -371,10 +386,10 @@ def test_mode_precedence_and_fail_closed_guards(tmp_path: Path) -> None:
     end_img.write_bytes(b"png")
     backend = vb.TelaMiniMaxH3Backend()
 
-    # Config/preset mode is not shadowed when CLI --mode is omitted
+    # Config/preset mode is not shadowed when CLI --mode is omitted (flf2v preset resolves to flf2v and requires --end-image)
     flf2v_preset = tmp_path / "flf2v_preset.json"
     flf2v_preset.write_text(json.dumps({"name": "p_flf2v", "mode": "flf2v", "frames": 73}), encoding="utf-8")
-    with pytest.raises(ValueError, match="does not support mode='flf2v'"):
+    with pytest.raises(ValueError, match="requires both --start-image and --end-image"):
         rvg.main(
             [
                 "--backend",
@@ -403,7 +418,7 @@ def test_mode_precedence_and_fail_closed_guards(tmp_path: Path) -> None:
             )
         )
 
-    # frames < 5, seed < -1, missing start_image, empty prompt, and Slice-2 fields all fail closed
+    # frames < 5, seed < -1, missing start_image, empty prompt, and invalid i2v inputs fail closed
     with pytest.raises(ValueError, match="frames"):
         backend.build_commands(
             vb.VideoGenRequest(out_mp4=tmp_path / "o.mp4", prompt="hi", start_image=start_img, frames=4)
@@ -423,19 +438,6 @@ def test_mode_precedence_and_fail_closed_guards(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="--ref or --pins"):
         backend.build_commands(
             vb.VideoGenRequest(out_mp4=tmp_path / "o.mp4", prompt="hi", start_image=start_img, refs=("a.png",))
-        )
-    bad_slice2_preset = tmp_path / "windowed_preset.json"
-    bad_slice2_preset.write_text(
-        json.dumps({"name": "p_win", "mode": "i2v", "frames": 73, "window_frames": 56}), encoding="utf-8"
-    )
-    with pytest.raises(ValueError, match="Slice-2 fields"):
-        backend.build_commands(
-            vb.VideoGenRequest(
-                out_mp4=tmp_path / "o.mp4",
-                prompt="hi",
-                preset_path=str(bad_slice2_preset),
-                start_image=start_img,
-            )
         )
 
     # CLI rejects invalid --audio auto via argparse choices
@@ -518,3 +520,326 @@ def test_comfyui_minimax_h3_backend_compat_and_boundaries(tmp_path: Path, capsys
         backend.build_commands(
             vb.VideoGenRequest(out_mp4=out_mp4, prompt="p", mode="flf2v", start_image=start_img)
         )
+
+
+def test_tela_multi_stage_flf2v_splice_dry_run_and_subprocess_boundary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key_a = tmp_path / "key_a.png"
+    key_b = tmp_path / "key_b.png"
+    key_c = tmp_path / "key_c.png"
+    for p in (key_a, key_b, key_c):
+        p.write_bytes(b"png")
+
+    segments_json = tmp_path / "segments.json"
+    segments_json.write_text(
+        json.dumps(
+            {
+                "segments": [
+                    {"start_image": str(key_a), "end_image": str(key_b), "prompt": "Stage 1 launch", "frames": 73},
+                    {"start_image": str(key_b), "end_image": str(key_c), "prompt": "Stage 2 impact", "frames": 41},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_mp4 = tmp_path / "airborne_spliced.mp4"
+    result_json = tmp_path / "flf2v_result.json"
+    work_dir = tmp_path / "work"
+
+    rc = rvg.main(
+        [
+            "--backend",
+            "tela_minimax_h3",
+            "--mode",
+            "flf2v",
+            "--segments-json",
+            str(segments_json),
+            "--tela-bin",
+            "/fake/tela",
+            "--work-dir",
+            str(work_dir),
+            "--out-mp4",
+            str(out_mp4),
+            "--dry-run",
+            "--result-json",
+            str(result_json),
+        ]
+    )
+    assert rc == 0
+    _ = capsys.readouterr()
+    payload = json.loads(result_json.read_text(encoding="utf-8"))
+    assert payload["backend"] == "tela_minimax_h3"
+    assert payload["mode"] == "flf2v"
+    assert payload["out_mp4"] == str(out_mp4.resolve())
+    # 73 + snap(41 -> 56) - 1 dropped seam frame = 128
+    assert payload["resolved_frames"] == 128
+    assert len(payload["commands"]) == 3
+
+    seg1_cmd, seg2_cmd, splice_cmd = payload["commands"]
+    assert seg1_cmd[:2] == ["/fake/tela", "render"]
+    assert seg1_cmd[seg1_cmd.index("--first-frame") + 1] == str(key_a.resolve())
+    assert seg1_cmd[seg1_cmd.index("--last-frame") + 1] == str(key_b.resolve())
+    assert seg1_cmd[seg1_cmd.index("--frames") + 1] == "73"
+    assert seg2_cmd[seg2_cmd.index("--first-frame") + 1] == str(key_b.resolve())
+    assert seg2_cmd[seg2_cmd.index("--last-frame") + 1] == str(key_c.resolve())
+    assert seg2_cmd[seg2_cmd.index("--frames") + 1] == "56"
+
+    assert splice_cmd[1].endswith("splice_video_segments.py")
+    assert splice_cmd[splice_cmd.index("--drop-seam-frames") + 1] == "1"
+    assert splice_cmd[splice_cmd.index("--out") + 1] == str(out_mp4.resolve())
+
+    # Subprocess execution writes & cleans up both segment prompt files and runs splice last
+    seen_prompts: list[str] = []
+
+    def _fake_run(
+        cmd: list[str], *, check: bool = False, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if "--prompt" in cmd:
+            pf = Path(cmd[cmd.index("--prompt") + 1][1:])
+            assert pf.is_file()
+            seen_prompts.append(pf.read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    backend = vb.TelaMiniMaxH3Backend()
+    req = vb.VideoGenRequest(
+        out_mp4=out_mp4,
+        prompt="",
+        mode="flf2v",
+        segments=rvg.load_segments_json(str(segments_json)),
+        tela_bin="/fake/tela",
+        work_dir=str(work_dir),
+    )
+    with mock.patch.object(vb.subprocess, "run", side_effect=_fake_run):
+        backend.generate(req, dry_run=False)
+    assert seen_prompts == ["Stage 1 launch", "Stage 2 impact"]
+    assert list(work_dir.glob(".*_tela_prompt.txt")) == []
+
+
+def test_tela_ref2va_and_viggle_swap_dry_run_and_windows_ref_splitting(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # split_ref_spec preserves Windows drive letters while splitting :modifiers
+    assert vb.split_ref_spec(r"D:\clips\guide.mp4:0.23mp") == (r"D:\clips\guide.mp4", ":0.23mp")
+    assert vb.split_ref_spec("/tmp/face.png:0.92mp") == ("/tmp/face.png", ":0.92mp")
+    assert vb.split_ref_spec("plain.png") == ("plain.png", "")
+
+    face_img = tmp_path / "face.png"
+    kf0_img = tmp_path / "kf0.png"
+    guide_vid = tmp_path / "guide.mp4"
+    for p in (face_img, kf0_img, guide_vid):
+        p.write_bytes(b"data")
+
+    # 1. Ref2VA single-pass with spectral speed + guide_max_mp=0.23 + --audio none
+    ref2va_json = tmp_path / "ref2va_res.json"
+    rc = rvg.main(
+        [
+            "--backend",
+            "tela_minimax_h3",
+            "--mode",
+            "ref2va",
+            "--ref",
+            f"{face_img}:0.92mp",
+            "--ref",
+            str(guide_vid),
+            "--prompt",
+            "Transfer motion from <Video 1> onto <Picture 1>",
+            "--tela-bin",
+            "/fake/tela",
+            "--out-mp4",
+            str(tmp_path / "ref2va.mp4"),
+            "--dry-run",
+            "--result-json",
+            str(ref2va_json),
+        ]
+    )
+    assert rc == 0
+    _ = capsys.readouterr()
+    r_payload = json.loads(ref2va_json.read_text(encoding="utf-8"))
+    r_cmd = r_payload["commands"][0]
+    assert r_payload["mode"] == "ref2va"
+    assert r_cmd[r_cmd.index("--checkpoint") + 1] == "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+    assert r_cmd[r_cmd.index("--spark") + 1] == "on"
+    assert r_cmd[r_cmd.index("--spectral") + 1] == "speed"
+    assert r_cmd[r_cmd.index("--guide-megapixels") + 1] == "0.23"
+    assert r_cmd[r_cmd.index("--audio") + 1] == "none"
+    refs_emitted = [r_cmd[i + 1] for i, tok in enumerate(r_cmd) if tok == "--ref"]
+    assert refs_emitted == [f"{face_img.resolve()}:0.92mp", str(guide_vid.resolve())]
+
+    # 2. Viggle Swap with frames=None passthrough (omits --frames) and --pins none,0
+    viggle_json = tmp_path / "viggle_res.json"
+    rc = rvg.main(
+        [
+            "--backend",
+            "tela_minimax_h3",
+            "--mode",
+            "viggle_swap",
+            "--ref",
+            str(guide_vid),
+            "--ref",
+            str(face_img),
+            "--ref",
+            str(kf0_img),
+            "--pins",
+            "none,0",
+            "--prompt",
+            "Replace performer in <Video 1> with <Picture 1>",
+            "--tela-bin",
+            "/fake/tela",
+            "--out-mp4",
+            str(tmp_path / "viggle.mp4"),
+            "--dry-run",
+            "--result-json",
+            str(viggle_json),
+        ]
+    )
+    assert rc == 0
+    _ = capsys.readouterr()
+    v_payload = json.loads(viggle_json.read_text(encoding="utf-8"))
+    v_cmd = v_payload["commands"][0]
+    assert v_payload["mode"] == "viggle_swap"
+    assert v_payload["resolved_frames"] is None
+    assert "--frames" not in v_cmd
+    assert v_cmd[v_cmd.index("--preset") + 1] == "viggle-remake"
+    assert v_cmd[v_cmd.index("--checkpoint") + 1] == "viggle_remake_swap_pruned_int8_convrot.safetensors"
+    assert v_cmd[v_cmd.index("--guide-megapixels") + 1] == "0.28"
+    assert v_cmd[v_cmd.index("--keyframe-until") + 1] == "0.9"
+    assert v_cmd[v_cmd.index("--pins") + 1] == "none,0"
+    assert "--spectral" not in v_cmd
+
+
+def test_tela_upfront_fail_closed_compatibility_matrix(tmp_path: Path) -> None:
+    face_img = tmp_path / "face.png"
+    kf_img = tmp_path / "kf.png"
+    guide_vid = tmp_path / "guide.mp4"
+    for p in (face_img, kf_img, guide_vid):
+        p.write_bytes(b"data")
+
+    backend = vb.TelaMiniMaxH3Backend()
+    out_mp4 = tmp_path / "bad.mp4"
+
+    # 1. --spectral rejected with viggle_swap / --remake (even when --keyframe-until 0.0)
+    with pytest.raises(ValueError, match="--spectral cannot be combined with --remake"):
+        backend.build_commands(
+            vb.VideoGenRequest(
+                out_mp4=out_mp4,
+                prompt="p",
+                mode="viggle_swap",
+                refs=(str(guide_vid), str(face_img)),
+                spectral="speed",
+                keyframe_until=0.0,
+            )
+        )
+
+    # 2. --spectral rejected with --keyframe-until > 0
+    with pytest.raises(ValueError, match="--keyframe-until"):
+        backend.build_commands(
+            vb.VideoGenRequest(
+                out_mp4=out_mp4,
+                prompt="p",
+                mode="ref2va",
+                refs=(str(face_img), str(guide_vid)),
+                spectral="speed",
+                keyframe_until=0.5,
+            )
+        )
+
+    # 3. --spectral rejected with --window-frames > 0, --extend, --guidance, --slg, and unsupported samplers
+    spectral_bad_presets = [
+        ({"name": "p1", "mode": "ref2va", "spectral": "speed", "window_frames": 56}, "--window-frames"),
+        ({"name": "p2", "mode": "ref2va", "spectral": "speed", "extra_args": ["--extend", "intro.mp4:39"]}, "--extend"),
+        ({"name": "p3", "mode": "ref2va", "spectral": "speed", "extra_args": ["--guidance", "zero-star"]}, "--guidance"),
+        ({"name": "p4", "mode": "ref2va", "spectral": "speed", "extra_args": ["--slg", "7..9"]}, "--slg"),
+        ({"name": "p5", "mode": "ref2va", "spectral": "speed", "sampler": "res_2s"}, "supported sampler"),
+        ({"name": "p6", "mode": "ref2va", "spectral": "speed", "sampler": "euler_ancestral"}, "supported sampler"),
+        ({"name": "p7", "mode": "ref2va", "spectral": "speed", "sampler": "dpmpp_2m_sde"}, "supported sampler"),
+    ]
+    for raw_p, pat in spectral_bad_presets:
+        pfile = tmp_path / f"{raw_p['name']}.json"
+        pfile.write_text(json.dumps(raw_p), encoding="utf-8")
+        with pytest.raises(ValueError, match=pat):
+            backend.build_commands(
+                vb.VideoGenRequest(
+                    out_mp4=out_mp4,
+                    prompt="p",
+                    mode="ref2va",
+                    preset_path=str(pfile),
+                    refs=(str(face_img), str(guide_vid)),
+                )
+            )
+
+    # 4. INT4 / NVFP4 DiT rejects :fold LoRA (requires :branch)
+    int4_fold = tmp_path / "int4_fold.json"
+    int4_fold.write_text(
+        json.dumps(
+            {
+                "name": "int4_fold",
+                "mode": "i2v",
+                "checkpoint": "minimax-h3-fl2va-int4.safetensors",
+                "quant": ["dit=w4a8", "text=w4a8", "vae-video-dec=fp16"],
+                "loras": ["turbo.safetensors:1.0:fold"],
+                "frames": 73,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=":branch"):
+        backend.build_commands(
+            vb.VideoGenRequest(out_mp4=out_mp4, prompt="p", mode="i2v", preset_path=str(int4_fold), start_image=face_img)
+        )
+    # Same INT4 preset with :branch succeeds
+    int4_branch = tmp_path / "int4_branch.json"
+    int4_branch.write_text(
+        json.dumps(
+            {
+                "name": "int4_branch",
+                "mode": "i2v",
+                "checkpoint": "minimax-h3-fl2va-int4.safetensors",
+                "quant": ["dit=w4a8", "text=w4a8", "vae-video-dec=fp16"],
+                "loras": ["turbo.safetensors:1.0:branch"],
+                "frames": 73,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert backend.build_commands(
+        vb.VideoGenRequest(out_mp4=out_mp4, prompt="p", mode="i2v", preset_path=str(int4_branch), start_image=face_img)
+    )
+
+    # 5. --pins validation (count mismatch, negative, duplicate, all-none, --first-frame & --last-frame & upper bound)
+    pin_bad_cases = [
+        ("0", (str(guide_vid), str(face_img), str(kf_img)), None, None, None, "one entry per raw --ref image"),
+        ("none,none", (str(guide_vid), str(face_img), str(kf_img)), None, None, None, "every reference image unpinned"),
+        ("-1,0", (str(guide_vid), str(face_img), str(kf_img)), None, None, None, ">= 0"),
+        ("12,12", (str(guide_vid), str(face_img), str(kf_img)), None, None, None, "Duplicate"),
+        ("0,12", (str(guide_vid), str(face_img), str(kf_img)), face_img, None, None, "collides with --first-frame"),
+        ("none,73", (str(guide_vid), str(face_img), str(kf_img)), None, None, 73, "snapped frame count"),
+        ("none,72", (str(guide_vid), str(face_img), str(kf_img)), None, kf_img, 73, "collides with --last-frame"),
+    ]
+    for pins_val, refs_val, s_img, e_img, fr_val, pat in pin_bad_cases:
+        with pytest.raises(ValueError, match=pat):
+            backend.build_commands(
+                vb.VideoGenRequest(
+                    out_mp4=out_mp4,
+                    prompt="p",
+                    mode="viggle_swap",
+                    refs=refs_val,
+                    pins=pins_val,
+                    start_image=s_img,
+                    end_image=e_img,
+                    frames=fr_val,
+                )
+            )
+
+    # 6. Missing mode-required inputs fail closed
+    with pytest.raises(ValueError, match="exactly 1 guide video"):
+        backend.build_commands(
+            vb.VideoGenRequest(out_mp4=out_mp4, prompt="p", mode="viggle_swap", refs=(str(face_img),))
+        )
+    with pytest.raises(ValueError, match="at least 1 reference image"):
+        backend.build_commands(
+            vb.VideoGenRequest(out_mp4=out_mp4, prompt="p", mode="viggle_swap", refs=(str(guide_vid),))
+        )
+    with pytest.raises(ValueError, match="at least one --ref"):
+        backend.build_commands(vb.VideoGenRequest(out_mp4=out_mp4, prompt="p", mode="ref2va"))
+
