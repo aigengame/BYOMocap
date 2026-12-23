@@ -1,4 +1,4 @@
-"""Unit tests for the 4-stage Mode B CLI pipeline orchestrator (`run_pipeline.py`) and RuntimeConfig (#99)."""
+"""Unit tests for the 4-stage Mode B CLI pipeline orchestrator (`run_pipeline.py`), RuntimeConfig (#99), and example recipes (#100)."""
 from __future__ import annotations
 
 import builtins
@@ -504,3 +504,137 @@ def test_gem_soma_offline_cache_requires_zero_huggingface_hub_install_or_import_
     rgse._link_or_copy(src_f, dst_f)
     rgse._link_or_copy(src_f, dst_f)
     assert dst_f.read_bytes() == b"payload"
+
+
+def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify Slice 4A (#100): bundled tela+GEM-SOMA Jet Staff Thrust PipelineRecipe loads cleanly and dry-runs end-to-end."""
+    example_path = REPO_ROOT / "configs" / "examples" / "tela_thrust_gemsoma.example.yaml"
+    assert example_path.is_file()
+
+    # 1. Pure-stdlib PipelineRecipe schema contract & zero hardcoded runtime/personal/hardware-tier paths
+    recipe = rp.load_pipeline_recipe(example_path)
+    assert recipe.name == "tela_thrust_gemsoma"
+    assert recipe.video_gen.backend == "tela_minimax_h3"
+    assert recipe.video_gen.mode == "i2v"
+    assert recipe.video_gen.vram_budget is None
+    assert recipe.video_gen.ram_budget is None
+    assert recipe.super_resolution.mode == "span"
+    assert recipe.extract.backend == "gem_soma"
+    assert recipe.extract.commercial_only is True
+    assert recipe.retarget.blend_in == "AUTO_TEST_RIG"
+    assert recipe.retarget.action_filter == "gemsoma_thrust"
+    assert recipe.retarget.render_qa is True
+    assert recipe.retarget.strict_quality_gate is False
+    assert recipe.runtime == cs.RuntimeConfig()
+
+    # All repository-relative example inputs exist on disk
+    for rel_path in (
+        recipe.video_gen.preset,
+        recipe.video_gen.start_image,
+        recipe.retarget.rig_profile,
+        recipe.retarget.action_config,
+        *recipe.retarget.plugin,
+    ):
+        assert (REPO_ROOT / rel_path).is_file(), f"Missing referenced example file: {rel_path}"
+
+    # 2. Full 4-stage run_pipeline.py --dry-run --summary-json with default empty RuntimeConfig
+    summary_json = tmp_path / "thrust_dry_run.json"
+    out_dir = tmp_path / "run_out"
+    rc = rp.main(
+        [
+            "--recipe",
+            str(example_path),
+            "--out-dir",
+            str(out_dir),
+            "--dry-run",
+            "--summary-json",
+            str(summary_json),
+        ]
+    )
+    assert rc == 0
+    _ = capsys.readouterr()
+    summary = json.loads(summary_json.read_text(encoding="utf-8"))
+    assert summary["active_stages"] == ["video_gen", "span_sr", "extract", "retarget"]
+
+    st_vg, st_sr, st_ext, st_ret = summary["stages"]
+    vg_cmd = st_vg["commands"][0]
+    assert vg_cmd[1].endswith("run_video_gen.py")
+    assert vg_cmd[vg_cmd.index("--backend") + 1] == "tela_minimax_h3"
+    assert vg_cmd[vg_cmd.index("--mode") + 1] == "i2v"
+    assert vg_cmd[vg_cmd.index("--preset") + 1] == str(
+        (REPO_ROOT / "configs/video_presets/tela_fl2va_i2v_int8.json").resolve()
+    )
+    assert vg_cmd[vg_cmd.index("--start-image") + 1] == str(
+        (REPO_ROOT / "showcase/keyframes/thrust_start_anchor.png").resolve()
+    )
+
+    sr_cmd = st_sr["commands"][0]
+    assert sr_cmd[1].endswith("run_span_sr_1080p.py")
+    assert sr_cmd[sr_cmd.index("--target-width") + 1] == "1920"
+    assert sr_cmd[sr_cmd.index("--target-height") + 1] == "1080"
+    assert sr_cmd[sr_cmd.index("--crf") + 1] == "15"
+
+    ext_cmd = st_ext["commands"][0]
+    assert ext_cmd[1].endswith("run_extract.py")
+    assert ext_cmd[ext_cmd.index("--backend") + 1] == "gem_soma"
+    assert ext_cmd[ext_cmd.index("--camera-mode") + 1] == "static"
+    assert "--commercial-only" in ext_cmd
+    assert "--postprocess" in ext_cmd
+
+    assert st_ret["auto_test_rig"] is True
+    assert st_ret["strict_quality_gate"] is False
+    assert len(st_ret["commands"]) == 2
+    gen_rig_cmd, retarget_cmd = st_ret["commands"]
+    assert "generate_test_rig.py" in " ".join(gen_rig_cmd)
+    assert "retarget_coupled_ik.py" in " ".join(retarget_cmd)
+    assert retarget_cmd[retarget_cmd.index("--action-filter") + 1] == "gemsoma_thrust"
+    assert retarget_cmd[retarget_cmd.index("--plugin") + 1] == str(
+        (REPO_ROOT / "scripts/examples/polearm_combat_plugin.py").resolve()
+    )
+    assert "--render" in retarget_cmd
+    assert retarget_cmd[retarget_cmd.index("--source-video") + 1] == st_sr["output_video"]
+    assert "--strict-quality-gate" not in retarget_cmd
+
+    # 3. Secondary Stage 1 dry-run: pass resolved run_video_gen.py argv through TelaMiniMaxH3Backend upfront validation
+    vg_cli_args = vg_cmd[2:] + ["--tela-bin", "/fake/tela", "--dry-run"]
+    rc_vg = rvg.main(vg_cli_args)
+    assert rc_vg == 0
+    vg_payload = json.loads(capsys.readouterr().out)
+    assert vg_payload["backend"] == "tela_minimax_h3"
+    assert vg_payload["mode"] == "i2v"
+    assert vg_payload["resolved_frames"] == 73
+    tela_cmd = vg_payload["commands"][0]
+    assert tela_cmd[:2] == ["/fake/tela", "render"]
+    assert tela_cmd[tela_cmd.index("--audio") + 1] == "none"
+    assert tela_cmd[tela_cmd.index("--first-frame") + 1] == str(
+        (REPO_ROOT / "showcase/keyframes/thrust_start_anchor.png").resolve()
+    )
+
+    # 4. Custom RuntimeConfig overrides wire cleanly without editing the committed example recipe
+    custom_cache = tmp_path / "byomocap_cache_parent"
+    custom_work = tmp_path / "persistent_work"
+    custom_plan = rp.build_pipeline_plan(
+        recipe,
+        recipe_dir=example_path.parent,
+        out_dir_override=str(out_dir),
+        runtime_overrides={
+            "tela_bin": "/opt/tela/bin/tela",
+            "tela_models_dir": str(tmp_path / "tela_models"),
+            "gpu_python": "/opt/venv-gpu/bin/python",
+            "blender_bin": "/opt/blender/blender",
+            "model_cache_root": str(custom_cache),
+            "work_dir": str(custom_work),
+        },
+        dry_run=True,
+    )
+    c_vg, c_sr, c_ext, c_ret = custom_plan.summary["stages"]
+    assert "--tela-bin" in c_vg["commands"][0]
+    assert "--tela-models" in c_vg["commands"][0]
+    assert c_sr["commands"][0][0] == "/opt/venv-gpu/bin/python"
+    assert c_sr["resolved_model"] == str(
+        custom_cache.resolve() / "01_models" / "upscale_models" / "2xNomosUni_span_multijpg_ldl.safetensors"
+    )
+    assert c_ext["env_overrides"]["BYOMOCAP_DRIVE_ROOT"] == str(custom_cache.resolve())
+    assert c_ret["commands"][0][0] == "/opt/blender/blender"
