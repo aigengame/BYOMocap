@@ -28,7 +28,7 @@ def _make_fl2va_spec() -> cs.PromptSpec:
         subjects=(
             cs.PromptSubject(
                 id="actor",
-                description="Adult athlete in dark fitted training suit with bright cyan joint markers",
+                description="Adult athlete in dark fitted training attire",
             ),
             cs.PromptSubject(
                 id="prop",
@@ -40,7 +40,7 @@ def _make_fl2va_spec() -> cs.PromptSpec:
             "motion": "static locked tripod",
             "framing": "full body from head to shoes stays inside frame",
         },
-        scene="Empty light-grey cyclorama room with crisp diagonal floor perspective grid.",
+        scene="Empty light-grey room with crisp diagonal floor perspective grid.",
         summary="Single continuous 0.5x slow-motion take of a balanced forward reach.",
         timeline=(
             cs.PromptBeat(start_s=0.0, end_s=0.8, action="Athlete holds coiled ready stance on floor grid."),
@@ -59,10 +59,10 @@ def _make_ref2va_spec(*, include_audio: bool = False) -> cs.PromptSpec:
     subjects: list[cs.PromptSubject] = [
         cs.PromptSubject(
             id="Subject 1",
-            description="Athlete wearing fitted black compression suit with cyan markers",
+            description="Athlete wearing fitted dark attire from <Picture 1>",
             ref="<Picture 1>",
             retention="fully_preserved",
-            retention_note="preserve identity, proportions, and suit markers from <Picture 1>",
+            retention_note="preserve identity and proportions from <Picture 1>",
         ),
         cs.PromptSubject(
             id="motion_guide",
@@ -106,7 +106,7 @@ def test_prompt_spec_and_formatters_import_cleanly_under_stdlib_only_python() ->
         "timeline=(cs.PromptBeat(start_s=0.0, end_s=3.0, action='Performs controlled step.'),)"
         "); "
         "reg = pf.create_default_prompt_formatter_registry(); "
-        "c1 = reg.compile(spec, pf.PromptFormatContext(backend='custom', mode='i2v', frames=73)); "
+        "c1 = reg.compile(spec, pf.PromptFormatContext(backend='custom', mode='i2v', frames=73, has_start_image=True)); "
         "assert c1.formatter == 'plain_timeline'; "
         "c2 = reg.compile(spec, pf.PromptFormatContext(backend='tela_minimax_h3', mode='flf2v', frames=73, has_start_image=True, has_end_image=True)); "
         "assert c2.formatter == 'minimax_h3_fl2va' and '3.04-second mark' in c2.prompt_text; "
@@ -135,7 +135,7 @@ def test_bundled_prompt_templates_load_roundtrip_and_compile() -> None:
         pf.PromptFormatContext(backend="tela_minimax_h3", mode="i2v", frames=73, has_start_image=True),
     )
     assert c_fl2va.formatter == "minimax_h3_fl2va"
-    assert "integrated_multimodal_description:" in c_fl2va.prompt_text
+    assert "[Shot 1] 0.00s-" not in c_fl2va.prompt_text
 
     ref_spec = rvg.load_prompt_spec_file(str(tpl_dir / "ref2va_inherit_camera.template.yaml"))
     assert cs.PromptSpec.from_dict(ref_spec.to_dict()) == ref_spec
@@ -146,11 +146,11 @@ def test_bundled_prompt_templates_load_roundtrip_and_compile() -> None:
         ),
     )
     assert c_ref.formatter == "minimax_h3_ref2va"
-    assert "retention_analysis:" in c_ref.prompt_text
+    assert "[video editing + reference generation]" in c_ref.prompt_text
+    assert "[Shot 1] 0.00s-" not in c_ref.prompt_text
 
 
 def test_prompt_spec_immutability_roundtrip_and_neutral_defaults(tmp_path: Path) -> None:
-    # Neutral defaults when optional fields are omitted or blank
     minimal = cs.PromptSpec.from_dict(
         {
             "subjects": [{"id": "actor", "description": "Performer"}],
@@ -227,6 +227,15 @@ def test_prompt_spec_required_intent_fail_closed_validation() -> None:
         (
             {"subjects": [{"id": "actor", "description": "Performer"}], "camera": valid_cam, "timeline": []},
             "at least one motion beat",
+        ),
+        # Late start rejected directly in PromptSpec even when target frame count is unknown
+        (
+            {
+                "subjects": [{"id": "actor", "description": "Performer"}],
+                "camera": valid_cam,
+                "timeline": [{"start_s": 2.0, "end_s": 3.0, "action": "Late start."}],
+            },
+            "must start at 0.00s",
         ),
         (
             {
@@ -311,7 +320,7 @@ def test_prompt_spec_required_intent_fail_closed_validation() -> None:
             cs.PromptSpec.from_dict(payload)
 
 
-def test_plain_timeline_formatter_and_duration_coverage_bounds() -> None:
+def test_plain_timeline_formatter_duration_gaps_and_tag_validation() -> None:
     spec = _make_fl2va_spec()
     reg = pf.create_default_prompt_formatter_registry()
     compiled = reg.compile(
@@ -340,36 +349,40 @@ def test_plain_timeline_formatter_and_duration_coverage_bounds() -> None:
             pf.PromptFormatContext(backend="wan_custom", mode="i2v", frames=73, has_start_image=True),
         )
 
-    # 2. Missing 0.0s start fails closed (e.g. 2.0s-3.0s leaves intro unprompted)
-    late_start = cs.PromptSpec(
+    # 2. Total beat duration < 80% fails closed even if last beat ends at 3.04s (catches middle gaps!)
+    gapped_spec = cs.PromptSpec(
         subjects=(cs.PromptSubject(id="actor", description="Performer"),),
         camera="Static front tripod.",
-        timeline=(cs.PromptBeat(start_s=2.0, end_s=3.0, action="Starts too late."),),
+        timeline=(
+            cs.PromptBeat(start_s=0.0, end_s=0.05, action="Tiny opening."),
+            cs.PromptBeat(start_s=2.95, end_s=3.04, action="Tiny closing."),
+        ),
     )
-    with pytest.raises(ValueError, match="must start at 0.00s"):
+    with pytest.raises(ValueError, match="total beat duration"):
         reg.compile(
-            late_start,
+            gapped_spec,
             pf.PromptFormatContext(backend="wan_custom", mode="i2v", frames=73, has_start_image=True),
         )
 
-    # 3. Under-coverage (< 80% of clip duration) fails closed (e.g. 0.0s-1.8s on 3.04s clip)
-    under_fill = cs.PromptSpec(
-        subjects=(cs.PromptSubject(id="actor", description="Performer"),),
-        camera="Static front tripod.",
-        timeline=(cs.PromptBeat(start_s=0.0, end_s=1.8, action="Ends way too early."),),
-    )
-    with pytest.raises(ValueError, match="under-covering target clip duration"):
-        reg.compile(
-            under_fill,
-            pf.PromptFormatContext(backend="wan_custom", mode="i2v", frames=73, has_start_image=True),
+    # 3. plain_timeline also validates malformed tags (including missing-space `<Picture1>`) and out-of-bounds slots
+    for bad_tag, pat in (("<Picture1>", "malformed reference tag"), ("<Picture 9>", "<Picture 9>")):
+        bad_spec = cs.PromptSpec(
+            subjects=(cs.PromptSubject(id="actor", description=f"Ref {bad_tag}"),),
+            camera="Static front tripod.",
+            timeline=(cs.PromptBeat(start_s=0.0, end_s=3.0, action="Steps forward."),),
         )
+        with pytest.raises(ValueError, match=pat):
+            reg.compile(
+                bad_spec,
+                pf.PromptFormatContext(backend="wan_custom", mode="i2v", frames=73, has_start_image=True),
+            )
 
 
 def test_minimax_h3_fl2va_formatter_i2v_flf2v_and_multishot_alignment() -> None:
     spec = _make_fl2va_spec()
     reg = pf.create_default_prompt_formatter_registry()
 
-    # I2V uses exact upstream `base-en.txt` alignment header + 3-field order
+    # I2V uses exact upstream `base-en.txt` alignment header, no timestamp right after `[Shot 1]`
     c_i2v = reg.compile(
         spec,
         pf.PromptFormatContext(backend="tela_minimax_h3", mode="i2v", frames=73, has_start_image=True),
@@ -380,8 +393,9 @@ def test_minimax_h3_fl2va_formatter_i2v_flf2v_and_multishot_alignment() -> None:
         "<Picture 1> (from [Shot 1]) is fully referenced."
     ) in c_i2v.prompt_text
     assert "Picture 2" not in c_i2v.prompt_text
-    assert "[Shot 1] 0.00s-0.80s:" in c_i2v.prompt_text
-    assert "[Shot 1, continued]" not in c_i2v.prompt_text
+    assert "[Shot 1] angle: 35-degree oblique front" in c_i2v.prompt_text
+    assert "[Shot 1] 0.00s-" not in c_i2v.prompt_text
+    assert "From 0.80s to 1.90s," in c_i2v.prompt_text
     idx_desc = c_i2v.prompt_text.index("integrated_multimodal_description:")
     idx_snd = c_i2v.prompt_text.index("overall_soundscape:")
     idx_mus = c_i2v.prompt_text.index("non_diegetic_music:")
@@ -403,7 +417,7 @@ def test_minimax_h3_fl2va_formatter_i2v_flf2v_and_multishot_alignment() -> None:
         ),
     )
     assert "Picture 2 (from Shot 2) aligns with the 2.33-second mark of the target video." in c_flf56.prompt_text
-    assert "[Shot 1] Opens in ready stance." in c_flf56.prompt_text
+    assert "[Shot 1] Locked oblique camera. Opens in ready stance." in c_flf56.prompt_text
     assert "[Shot 2] At 00:01.250, Cuts to medium follow-through." in c_flf56.prompt_text
     assert c_flf56.metadata["alignment_end_s"] == 2.33
 
@@ -443,11 +457,11 @@ def test_minimax_h3_fl2va_formatter_i2v_flf2v_and_multishot_alignment() -> None:
         )
 
 
-def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> None:
+def test_minimax_h3_ref2va_formatter_upstream_patterns_and_validation() -> None:
     reg = pf.create_default_prompt_formatter_registry()
     spec = _make_ref2va_spec(include_audio=True)
 
-    # Guide video embedded soundtrack supplies <Audio 1> even when num_audio_refs == 0
+    # 1. Guide video embedded soundtrack supplies <Audio 1>; audio definition preserved; task prefix in summary; camera in detailed_description
     compiled = reg.compile(
         spec,
         pf.PromptFormatContext(
@@ -470,16 +484,62 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
     ]
     positions = [compiled.prompt_text.index(sec) for sec in section_names]
     assert positions == sorted(positions)
+
+    subj_block = compiled.prompt_text[positions[0] : positions[1]]
+    summary_block = compiled.prompt_text[positions[1] : positions[2]]
+    detail_block = compiled.prompt_text[positions[3] : positions[4]]
+
+    assert "<Audio 1>: Rhythmic footstep track from <Audio 1>" in subj_block
+    assert "[video editing + reference generation + audio reuse]" in summary_block
+    assert "Inherits locked framing" not in summary_block
+    assert "[Shot 1] Inherits locked framing and camera trajectory from <Video 1>." in detail_block
     assert "<Subject 1> (throughout [Shot 1]): fully_preserved from <Picture 1>" in compiled.prompt_text
     assert "<Video 1> (throughout [Shot 1]): attribute_transfer" in compiled.prompt_text
     assert "<Audio 1> (throughout [Shot 1]): fully_copy" in compiled.prompt_text
-    subj_block = compiled.prompt_text[positions[0] : positions[1]]
-    assert "<Audio 1>" not in subj_block
     assert compiled.metadata["retention_count"] == 3
 
-    tl_3s = (cs.PromptBeat(start_s=0.0, end_s=3.0, action="Performs motion."),)
+    tl_3s = (cs.PromptBeat(start_s=0.0, end_s=3.0, action="<Subject 1> performs motion."),)
 
-    # Out-of-bounds <Audio 1> (0 videos + 0 audios) and <Video 1> fail closed upfront
+    # 2. Single subject defined by multiple reference pictures (master + turnaround sheet) compiles cleanly
+    multi_pic_actor = cs.PromptSpec(
+        subjects=(
+            cs.PromptSubject(
+                id="Subject 1",
+                description="Single athlete defined by master portrait <Picture 1> and turnaround sheet <Picture 2>.",
+                ref="<Picture 1>",
+                retention="fully_preserved",
+                retention_note="preserve face from <Picture 1> and full outfit geometry from <Picture 2>",
+            ),
+        ),
+        camera="Static locked 35-degree oblique front tripod.",
+        summary="Single athlete performs a controlled step.",
+        timeline=tl_3s,
+    )
+    c_multipic = reg.compile(
+        multi_pic_actor,
+        pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", frames=73, num_image_refs=2),
+    )
+    assert "[reference generation]" in c_multipic.prompt_text
+    assert c_multipic.metadata["subject_count"] == 1
+
+    # 3. Explicit `Subject 3` backed by `<Video 1>` keeps `<Subject 3>` label (never relabeled `<Video 1>`)
+    explicit_subj3 = cs.PromptSpec(
+        subjects=(
+            cs.PromptSubject(id="Subject 1", description="Performer from <Picture 1>", ref="<Picture 1>", retention="fully_preserved"),
+            cs.PromptSubject(id="Subject 3", description="Motion reference from <Video 1>", ref="<Video 1>", retention="attribute_transfer"),
+        ),
+        camera="Static tripod.",
+        summary="<Subject 1> follows <Subject 3>.",
+        timeline=tl_3s,
+    )
+    c_subj3 = reg.compile(
+        explicit_subj3,
+        pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", frames=73, num_image_refs=1, num_video_refs=1),
+    )
+    assert "<Subject 3>: Motion reference from <Video 1>" in c_subj3.prompt_text
+    assert "<Subject 3> (throughout [Shot 1]): attribute_transfer from <Video 1>" in c_subj3.prompt_text
+
+    # 4. Out-of-bounds <Audio 1> (0 videos + 0 audios), <Video 1>, uncovered summary ref, and malformed tags fail closed
     with pytest.raises(ValueError, match="<Audio 1>"):
         reg.compile(
             cs.PromptSpec(
@@ -492,33 +552,19 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
             ),
             pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", num_image_refs=1, num_video_refs=0, num_audio_refs=0),
         )
-    with pytest.raises(ValueError, match="<Video 1>"):
+    with pytest.raises(ValueError, match="uncovered reference"):
         reg.compile(
-            _make_ref2va_spec(include_audio=False),
-            pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", num_image_refs=1, num_video_refs=0),
-        )
-
-    # Inline-cited <Picture 2> without a matching retention entry fails closed
-    inline_missing_ret = cs.PromptSpec(
-        subjects=(
-            cs.PromptSubject(
-                id="actor",
-                description="Performer from <Picture 1> in <Picture 2>",
-                ref="<Picture 1>",
-                retention="fully_preserved",
+            cs.PromptSpec(
+                subjects=(
+                    cs.PromptSubject(id="Subject 1", description="Performer", ref="<Picture 1>", retention="fully_preserved"),
+                ),
+                camera="Static tripod.",
+                summary="Uses <Video 1> without declaring any subject/retention covering it.",
+                timeline=tl_3s,
             ),
-        ),
-        camera="Static tripod.",
-        timeline=tl_3s,
-    )
-    with pytest.raises(ValueError, match="missing retention.*<Picture 2>"):
-        reg.compile(
-            inline_missing_ret,
-            pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", num_image_refs=2),
+            pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", num_image_refs=1, num_video_refs=1),
         )
-
-    # Malformed inline tags (<Picture 0>, lowercase <picture 9>) fail closed upfront
-    for bad_tag in ("<Picture 0>", "<picture 9>", "<Video 0>"):
+    for bad_tag in ("<Picture 0>", "<picture 9>", "<Picture1>", "<Video 0>"):
         bad_inline = cs.PromptSpec(
             subjects=(
                 cs.PromptSubject(id="actor", description="Performer", ref="<Picture 1>", retention="fully_preserved"),
@@ -533,7 +579,7 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
                 pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", num_image_refs=2),
             )
 
-    # Label collision check: first subject named `Subject 2` + second auto-numbered subject -> distinct tags
+    # 5. Label collision check: first subject named `Subject 2` + second auto-numbered subject -> distinct tags
     no_collision = cs.PromptSpec(
         subjects=(
             cs.PromptSubject(id="Subject 2", description="Secondary actor", ref="<Picture 1>", retention="fully_preserved"),
@@ -549,9 +595,9 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
     assert "<Subject 2> (from <Picture 1>)" in c_nocol.prompt_text
     assert "<Subject 1> (prop) (from <Picture 2>)" in c_nocol.prompt_text
 
-    # Missing retention on a ref-backed subject or zero retention entries fails closed
+    # 6. Subject referencing <Picture 1> without retention fails closed
     missing_ret = cs.PromptSpec(
-        subjects=(cs.PromptSubject(id="actor", description="Performer", ref="<Picture 1>"),),
+        subjects=(cs.PromptSubject(id="actor", description="Performer from <Picture 1>"),),
         camera="Static tripod.",
         timeline=tl_3s,
     )
@@ -560,22 +606,11 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
             missing_ret,
             pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", num_image_refs=1),
         )
-    zero_ret = cs.PromptSpec(
-        subjects=(cs.PromptSubject(id="actor", description="Performer"),),
-        camera="Static tripod.",
-        timeline=tl_3s,
-    )
-    with pytest.raises(ValueError, match="retention_analysis"):
-        reg.compile(
-            zero_ret,
-            pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", num_image_refs=1),
-        )
 
 
-def test_routing_precedence_plugin_dedup_and_supported_modes_enforcement(
+def test_routing_plugin_dedup_supported_modes_and_plugin_duration_enforcement(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Deterministic 3-tier routing: explicit > (backend, mode) > plain_timeline
     assert (
         pf.resolve_prompt_format(explicit_format="plain_timeline", backend_name="tela_minimax_h3", mode="i2v")
         == "plain_timeline"
@@ -622,16 +657,27 @@ def test_routing_precedence_plugin_dedup_and_supported_modes_enforcement(
     vb.load_video_plugin(plugin_py, vreg, prompt_registry=preg)
     compiled = preg.compile(
         _make_fl2va_spec(),
-        pf.PromptFormatContext(backend="tela_minimax_h3", mode="i2v", frames=73),
+        pf.PromptFormatContext(backend="tela_minimax_h3", mode="i2v", frames=73, has_start_image=True),
         explicit_format="custom_xml_fmt",
     )
     assert compiled.prompt_text.startswith("<custom>")
 
-    # Registry.compile() enforces formatter.info.supported_modes even for plugin formatters
+    # Registry.compile() enforces supported_modes AND duration checks even for plugin formatters
     with pytest.raises(ValueError, match="supports modes"):
         preg.compile(
             _make_fl2va_spec(),
             pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", frames=73),
+            explicit_format="custom_xml_fmt",
+        )
+    overrun_spec = cs.PromptSpec(
+        subjects=(cs.PromptSubject(id="actor", description="Performer"),),
+        camera="Static tripod.",
+        timeline=(cs.PromptBeat(start_s=0.0, end_s=99.0, action="Way too long."),),
+    )
+    with pytest.raises(ValueError, match="exceeding target clip duration"):
+        preg.compile(
+            overrun_spec,
+            pf.PromptFormatContext(backend="tela_minimax_h3", mode="i2v", frames=73, has_start_image=True),
             explicit_format="custom_xml_fmt",
         )
 
@@ -650,10 +696,10 @@ def test_routing_precedence_plugin_dedup_and_supported_modes_enforcement(
         vb.load_video_plugin(bad_plugin, vreg, prompt_registry=preg)
 
 
-def test_third_party_plugin_backend_receives_compiled_prompt_and_rejects_bad_format(
+def test_third_party_plugin_backend_receives_compiled_prompt_via_cli_and_pipeline(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Third-party backends receive compiled plain text via `plain_timeline` fallback and fail closed on unknown formats."""
+    """Every third-party backend receives compiled plain text via both `run_video_gen.py` and `run_pipeline.py`."""
     start_img = tmp_path / "start.png"
     start_img.write_bytes(b"png")
     spec_yaml = tmp_path / "spec.yaml"
@@ -707,8 +753,28 @@ def test_third_party_plugin_backend_receives_compiled_prompt_and_rejects_bad_for
     payload = json.loads(capsys.readouterr().out)
     assert payload["metadata"]["prompt_format"] == "plain_timeline"
     assert payload["commands"][0][2] == payload["metadata"]["compiled_prompt"]
-    assert "0.00s-0.80s:" in payload["commands"][0][2]
     assert payload["commands"][0][4] == "blurry limbs, camera shake, extra people"
+
+    # Via run_pipeline.py: Stage 1 dry-run and real run_video_gen subprocess both deliver compiled text
+    rec = cs.PipelineRecipe.from_dict(
+        {
+            "name": "wan_pipeline_test",
+            "tag": "wan_p",
+            "out_dir": str(tmp_path / "out_wan"),
+            "video_gen": {
+                "backend": "wan_mock",
+                "plugin": [str(plugin_backend)],
+                "start_image": str(start_img),
+                "frames": 73,
+                "prompt_spec": str(spec_yaml),
+            },
+        }
+    )
+    plan = rp.build_pipeline_plan(rec, from_stage="video_gen", to_stage="video_gen", dry_run=True)
+    vg_cmd = plan.summary["stages"][0]["commands"][0]
+    proc = subprocess.run([*vg_cmd, "--dry-run"], capture_output=True, text=True, check=True)
+    stage1_out = json.loads(proc.stdout)
+    assert stage1_out["commands"][0][2] == plan.summary["stages"][0]["compiled_prompt"]
 
     # Unknown --prompt-format fails closed before reaching the third-party backend
     with pytest.raises(KeyError, match="Unknown prompt formatter"):
@@ -731,7 +797,7 @@ def test_third_party_plugin_backend_receives_compiled_prompt_and_rejects_bad_for
         )
 
 
-def test_cli_and_backends_prompt_spec_dry_run_and_mutual_exclusivity(
+def test_cli_and_backends_prompt_spec_dry_run_and_exclusivity(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     start_img = tmp_path / "start.png"
@@ -855,63 +921,13 @@ def test_cli_and_backends_prompt_spec_dry_run_and_mutual_exclusivity(
     assert "3.04-second mark" in comfy_payload["metadata"]["compiled_prompt"]
     assert comfy_payload["metadata"]["warnings"]
 
-    # 5. Multi-segment FLF2V with top-level prompt_spec + mixed raw segment aligns compiled_prompts 1:1
+    # 5. Combining --prompt-spec with --segments-json fails closed cleanly
     segs_json = tmp_path / "segs.json"
     segs_json.write_text(
-        json.dumps(
-            {
-                "segments": [
-                    {
-                        "start_image": str(start_img),
-                        "end_image": str(end_img),
-                        "frames": 56,
-                        "prompt": "raw override for segment 1",
-                    },
-                    {
-                        "start_image": str(end_img),
-                        "end_image": str(start_img),
-                        "frames": 73,
-                    },
-                ]
-            }
-        ),
+        json.dumps({"segments": [{"start_image": str(start_img), "end_image": str(end_img), "frames": 73}]}),
         encoding="utf-8",
     )
-    rc = rvg.main(
-        [
-            "--backend",
-            "tela_minimax_h3",
-            "--mode",
-            "flf2v",
-            "--segments-json",
-            str(segs_json),
-            "--prompt-spec",
-            str(fl2va_json),
-            "--out-mp4",
-            str(tmp_path / "out_multi.mp4"),
-            "--dry-run",
-        ]
-    )
-    assert rc == 0
-    multi_payload = json.loads(capsys.readouterr().out)
-    assert multi_payload["metadata"]["prompt_format"] == "minimax_h3_fl2va"
-    assert multi_payload["metadata"]["compiled_prompts"][0] is None
-    assert "3.04-second mark" in multi_payload["metadata"]["compiled_prompts"][1]
-    assert multi_payload["metadata"]["negative_prompt"] == "blurry limbs, camera shake, extra people"
-
-    # Retracted per-segment `prompt_spec` key fails closed as unknown segment key
-    bad_segs = tmp_path / "bad_segs.json"
-    bad_segs.write_text(
-        json.dumps(
-            {
-                "segments": [
-                    {"start_image": str(start_img), "end_image": str(end_img), "frames": 56, "prompt_spec": {}}
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="Unknown key"):
+    with pytest.raises(ValueError, match="multi-segment"):
         rvg.main(
             [
                 "--backend",
@@ -919,7 +935,9 @@ def test_cli_and_backends_prompt_spec_dry_run_and_mutual_exclusivity(
                 "--mode",
                 "flf2v",
                 "--segments-json",
-                str(bad_segs),
+                str(segs_json),
+                "--prompt-spec",
+                str(fl2va_json),
                 "--out-mp4",
                 str(tmp_path / "bad_multi.mp4"),
                 "--dry-run",
@@ -963,7 +981,7 @@ def test_cli_and_backends_prompt_spec_dry_run_and_mutual_exclusivity(
                 "--dry-run",
             ]
         )
-    with pytest.raises(ValueError, match="prompt_format"):
+    with pytest.raises(ValueError, match="prompt-format"):
         rvg.main(
             [
                 "--backend",
@@ -981,11 +999,13 @@ def test_cli_and_backends_prompt_spec_dry_run_and_mutual_exclusivity(
         )
 
 
-def test_pipeline_orchestrator_inline_file_validation_and_formatter_parity(tmp_path: Path) -> None:
+def test_pipeline_orchestrator_dry_run_input_validation_and_formatter_parity(tmp_path: Path) -> None:
     start_img = tmp_path / "start.png"
+    end_img = tmp_path / "end.png"
     start_img.write_bytes(b"png")
+    end_img.write_bytes(b"png")
 
-    # 1. Inline prompt_spec in PipelineRecipe validates & surfaces compiled_prompt in --dry-run
+    # 1. Inline prompt_spec validates & surfaces compiled_prompt in --dry-run
     inline_recipe = cs.PipelineRecipe.from_dict(
         {
             "name": "inline_prompt_spec_test",
@@ -1007,11 +1027,10 @@ def test_pipeline_orchestrator_inline_file_validation_and_formatter_parity(tmp_p
     assert vg_stage["prompt_format"] == "minimax_h3_fl2va"
     assert "integrated_multimodal_description:" in vg_stage["compiled_prompt"]
     cmd = vg_stage["commands"][0]
-    assert "--prompt-spec" in cmd
     spec_tmp_path = Path(cmd[cmd.index("--prompt-spec") + 1])
     assert any(tp == spec_tmp_path for tp, _ in plan.temp_files)
 
-    # Non-dry-run execute_pipeline writes temp prompt_spec JSON and cleans it up in finally:
+    # execute_pipeline writes temp prompt_spec JSON and cleans it up in finally:
     exec_plan = rp.build_pipeline_plan(inline_recipe, from_stage="video_gen", to_stage="video_gen", dry_run=False)
     seen_exists: list[bool] = []
 
@@ -1025,36 +1044,27 @@ def test_pipeline_orchestrator_inline_file_validation_and_formatter_parity(tmp_p
     assert seen_exists == [True]
     assert not spec_tmp_path.exists()
 
-    # 2. External file prompt_spec + explicit prompt_format executes cleanly via real run_video_gen --dry-run
-    ext_spec = tmp_path / "ext_spec.yaml"
-    ext_spec.write_text(yaml.safe_dump(_make_fl2va_spec().to_dict(), sort_keys=False), encoding="utf-8")
-    file_recipe = cs.PipelineRecipe.from_dict(
-        {
-            "name": "file_prompt_spec_test",
-            "tag": "file_ps",
-            "out_dir": str(tmp_path / "out_file"),
-            "video_gen": {
-                "backend": "tela_minimax_h3",
-                "mode": "i2v",
-                "start_image": str(start_img),
-                "prompt_spec": "ext_spec.yaml",
-                "prompt_format": "plain_timeline",
-                "frames": 73,
-            },
-        }
-    )
-    file_plan = rp.build_pipeline_plan(
-        file_recipe, recipe_dir=tmp_path, from_stage="video_gen", to_stage="video_gen", dry_run=True
-    )
-    vg_file_stage = file_plan.summary["stages"][0]
-    assert vg_file_stage["prompt_spec_source"] == str(ext_spec.resolve())
-    assert vg_file_stage["prompt_format"] == "plain_timeline"
-    assert "0.00s-0.80s:" in vg_file_stage["compiled_prompt"]
-    file_cmd = vg_file_stage["commands"][0]
-    proc = subprocess.run([*file_cmd, "--dry-run"], capture_output=True, text=True, check=True)
-    stage1_out = json.loads(proc.stdout)
-    assert stage1_out["metadata"]["prompt_format"] == "plain_timeline"
-    assert stage1_out["metadata"]["compiled_prompt"] == vg_file_stage["compiled_prompt"]
+    # 2. Invalid Stage 1 inputs with prompt_spec fail closed during pipeline --dry-run (matches real CLI!)
+    invalid_stage1_cases = [
+        ({"mode": "i2v", "start_image": str(start_img), "end_image": str(end_img)}, "--end-image"),
+        ({"mode": "i2v", "start_image": str(start_img), "refs": [str(end_img)]}, "--ref"),
+        ({"mode": "i2v", "start_image": str(start_img), "pins": "0"}, "--pins"),
+        ({"mode": "i2v"}, "--start-image"),
+    ]
+    for extra_vg, err_pat in invalid_stage1_cases:
+        bad_rec = cs.PipelineRecipe.from_dict(
+            {
+                "name": "bad_stage1",
+                "video_gen": {
+                    "backend": "tela_minimax_h3",
+                    "prompt_spec": _make_fl2va_spec().to_dict(),
+                    "frames": 73,
+                    **extra_vg,
+                },
+            }
+        )
+        with pytest.raises(ValueError, match=err_pat):
+            rp.build_pipeline_plan(bad_rec, from_stage="video_gen", to_stage="video_gen", dry_run=True)
 
     # 3. Pipeline --dry-run fails closed on unknown format, 99s timeline, and <Picture 7>
     bad_fmt_rec = cs.PipelineRecipe.from_dict(
@@ -1072,25 +1082,6 @@ def test_pipeline_orchestrator_inline_file_validation_and_formatter_parity(tmp_p
     )
     with pytest.raises(KeyError, match="Unknown prompt formatter"):
         rp.build_pipeline_plan(bad_fmt_rec, from_stage="video_gen", to_stage="video_gen", dry_run=True)
-
-    bad_time_rec = cs.PipelineRecipe.from_dict(
-        {
-            "name": "bad_time",
-            "video_gen": {
-                "backend": "tela_minimax_h3",
-                "mode": "i2v",
-                "start_image": str(start_img),
-                "prompt_spec": {
-                    "subjects": [{"id": "actor", "description": "Performer"}],
-                    "camera": "Locked tripod.",
-                    "timeline": [{"start_s": 0.0, "end_s": 99.0, "action": "Way too long."}],
-                },
-                "frames": 73,
-            },
-        }
-    )
-    with pytest.raises(ValueError, match="exceeding target clip duration"):
-        rp.build_pipeline_plan(bad_time_rec, from_stage="video_gen", to_stage="video_gen", dry_run=True)
 
     bad_pic_rec = cs.PipelineRecipe.from_dict(
         {
@@ -1129,10 +1120,17 @@ def test_pipeline_orchestrator_inline_file_validation_and_formatter_parity(tmp_p
     tela_plan = rp.build_pipeline_plan(tela_parity_rec, from_stage="video_gen", to_stage="video_gen", dry_run=True)
     assert tela_plan.summary["stages"][0]["prompt_format"] == "minimax_h3_fl2va"
 
-    # 5. Fail-closed mutual exclusivity & prompt_format without prompt_spec on PipelineVideoStageConfig
+    # 5. Fail-closed mutual exclusivity, prompt_format without prompt_spec, and prompt_spec + segments
     with pytest.raises(ValueError, match="mutually exclusive"):
         cs.PipelineVideoStageConfig.from_dict({"prompt": "raw", "prompt_spec": _make_fl2va_spec().to_dict()})
     with pytest.raises(ValueError, match="mutually exclusive"):
         cs.PipelineVideoStageConfig.from_dict({"prompt_file": "p.txt", "prompt_spec": "spec.yaml"})
     with pytest.raises(ValueError, match="prompt_format"):
         cs.PipelineVideoStageConfig.from_dict({"prompt": "raw", "prompt_format": "minimax_h3_fl2va"})
+    with pytest.raises(ValueError, match="multi-segment"):
+        cs.PipelineVideoStageConfig.from_dict(
+            {
+                "prompt_spec": _make_fl2va_spec().to_dict(),
+                "segments": [{"start_image": str(start_img), "end_image": str(end_img)}],
+            }
+        )

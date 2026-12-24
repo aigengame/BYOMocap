@@ -135,8 +135,7 @@ VALID_AUDIO_RETENTION_MODES: frozenset[str] = frozenset(
 )
 VALID_PROMPT_RETENTION_MODES: frozenset[str] = VALID_VISUAL_RETENTION_MODES | VALID_AUDIO_RETENTION_MODES
 PROMPT_REF_TAG_RE = re.compile(r"^<(Picture|Video|Audio) ([1-9][0-9]*)>$")
-PROMPT_INLINE_REF_RE = re.compile(r"<(Picture|Video|Audio) ([1-9][0-9]*)>")
-PROMPT_ANY_REF_RE = re.compile(r"<\s*(picture|video|audio)\s+([^>]+)>", re.IGNORECASE)
+PROMPT_ANY_REF_RE = re.compile(r"<\s*(picture|video|audio)(?:\s+([^>]+)|([0-9][^>]*))>", re.IGNORECASE)
 DEFAULT_VIDEO_SPEED_FACTOR = 0.5
 DEFAULT_VIDEO_FRAMES = 73
 DEFAULT_VIDEO_SEED = 42
@@ -4116,6 +4115,10 @@ class PromptSpec:
             clean_beats.append(beat)
         if not clean_beats:
             raise ValueError("PromptSpec.timeline must contain at least one motion beat.")
+        if clean_beats[0].start_s > PROMPT_DURATION_TOLERANCE_S:
+            raise ValueError(
+                f"PromptSpec.timeline must start at 0.00s (got {clean_beats[0].start_s:.2f}s)."
+            )
         object.__setattr__(self, "timeline", tuple(clean_beats))
 
         for opt_str in ("scene", "summary"):
@@ -4736,6 +4739,11 @@ class PipelineVideoStageConfig:
             raise ValueError(
                 "video_gen.prompt_format requires `video_gen.prompt_spec` "
                 "(raw `prompt`/`prompt_file` text is passed verbatim without reformatting)."
+            )
+        if self.prompt_spec is not None and self.segments:
+            raise ValueError(
+                "video_gen.prompt_spec cannot be combined with multi-segment `video_gen.segments`; "
+                "use per-segment raw `prompt` strings or invoke single-pass generation."
             )
         object.__setattr__(self, "refs", _validate_str_tuple(self.refs, "video_gen.refs"))
         object.__setattr__(self, "plugin", _validate_opt_str_or_seq(self.plugin, "video_gen.plugin"))

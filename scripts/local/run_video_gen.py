@@ -26,7 +26,7 @@ from prompt_formatters import create_default_prompt_formatter_registry  # noqa: 
 from video_backends import (  # noqa: E402
     VideoGenRequest,
     attach_compiled_prompt_metadata,
-    compile_video_request_prompt,
+    compile_prompt_for_request,
     create_default_video_registry,
     load_video_plugin,
     split_ref_spec,
@@ -247,6 +247,11 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--out-mp4 is required unless --list-backends or --list-prompt-formatters is specified.")
 
     prompt_text, prompt_spec_obj = _resolve_prompt(args.prompt, args.prompt_file, args.prompt_spec)
+    if prompt_spec_obj is None and args.prompt_format.strip():
+        raise ValueError(
+            f"--prompt-format={args.prompt_format!r} requires --prompt-spec "
+            "(raw prompts are passed verbatim without reformatting)."
+        )
     segments = load_segments_json(args.segments_json)
     cfg_vg = load_video_generation_config(args.config)
     backend_name = args.backend.strip() if args.backend is not None else cfg_vg.backend
@@ -263,9 +268,6 @@ def main(argv: list[str] | None = None) -> int:
         pins=args.pins,
         segments=segments,
         preset_path=args.preset,
-        prompt_spec=prompt_spec_obj,
-        prompt_format=args.prompt_format,
-        prompt_registry=prompt_registry,
         width=args.width,
         height=args.height,
         frames=args.frames,
@@ -284,6 +286,16 @@ def main(argv: list[str] | None = None) -> int:
         extra_options=backend_opts,
     )
 
+    compiled_prompt = None
+    if prompt_spec_obj is not None:
+        req, compiled_prompt = compile_prompt_for_request(
+            backend,
+            req,
+            prompt_spec_obj,
+            prompt_format=args.prompt_format,
+            prompt_registry=prompt_registry,
+        )
+
     if not args.dry_run:
         if req.start_image is not None and not req.start_image.is_file():
             raise FileNotFoundError(f"Start image not found: {req.start_image}")
@@ -299,10 +311,8 @@ def main(argv: list[str] | None = None) -> int:
                 if isinstance(val, str) and val.strip() and not Path(val.strip()).expanduser().is_file():
                     raise FileNotFoundError(f"segments[{idx}].{fk} not found: {val}")
 
-    req, compiled_prompt = compile_video_request_prompt(backend, req, prompt_registry=prompt_registry)
     res = backend.generate(req, dry_run=args.dry_run)
-    if compiled_prompt is not None and "prompt_format" not in res.metadata:
-        attach_compiled_prompt_metadata(res.metadata, compiled_prompt)
+    attach_compiled_prompt_metadata(res.metadata, compiled_prompt)
     payload = {
         "backend": res.backend,
         "mode": res.mode,

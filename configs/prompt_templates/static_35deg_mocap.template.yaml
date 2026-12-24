@@ -1,13 +1,12 @@
-# Reusable generic PromptSpec starter template for static 35-degree oblique mocap capture (I2V / FLF2V).
+# Reusable generic PromptSpec starter template for static 35-degree oblique capture (I2V / FLF2V).
 # Copy this file and replace `subjects`, `summary`, and `timeline` for your specific shot.
 # Default target duration assumes 73 frames @ 24 fps (3.04 s).
 
 subjects:
   - id: actor
     description: >-
-      Adult performer wearing a fitted matte dark compression suit with bright high-contrast
-      joint bands at shoulders, elbows, wrists, knees, and ankles, matte silver waistband,
-      bare hands, and dark training shoes with bright white outsole rims.
+      Adult athletic performer wearing fitted dark training attire with clear limb silhouettes
+      and flat-soled athletic footwear.
 
 camera:
   angle: 35-degree oblique front
@@ -15,7 +14,7 @@ camera:
   framing: full body from head and raised limbs to shoes remains completely inside the frame
 
 scene: >-
-  Empty light-grey cyclorama room with flat even diffuse lighting and a crisp diagonal
+  Empty neutral light-grey room with flat even diffuse lighting and a crisp diagonal
   perspective grid on the floor; nothing else in the space.
 
 summary: >-
@@ -25,7 +24,7 @@ summary: >-
 timeline:
   - start_s: 0.0
     end_s: 0.8
-    action: Performer settles into a balanced coiled starting stance on the floor grid.
+    action: Performer settles into a balanced starting stance on the floor grid.
   - start_s: 0.8
     end_s: 2.0
     action: Performer executes the primary full-body motion arc cleanly across the frame.
