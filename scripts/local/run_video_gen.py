@@ -22,6 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import contract_schemas as cs  # noqa: E402
+from prompt_formatters import create_default_prompt_formatter_registry  # noqa: E402
 from video_backends import (  # noqa: E402
     VideoGenRequest,
     create_default_video_registry,
@@ -69,6 +70,14 @@ def load_segments_json(segments_path: str) -> tuple[dict[str, Any], ...]:
     return tuple(out)
 
 
+def load_prompt_spec_file(spec_path: str) -> cs.PromptSpec:
+    p = Path(spec_path).expanduser()
+    if not p.is_file():
+        raise FileNotFoundError(f"PromptSpec file not found: {p}")
+    parsed = yaml.safe_load(p.read_text(encoding="utf-8"))
+    return cs.PromptSpec.from_dict(parsed, source=str(p))
+
+
 def _write_result_json(result_path: str, payload: dict[str, Any]) -> None:
     if not result_path:
         return
@@ -86,7 +95,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="BYOMocap — Pluggable Video Production Generator CLI")
     ap.add_argument("--backend", default=None, help="Video backend name (overrides config `video_generation.backend`)")
     ap.add_argument("--config", default=None, help="Optional pipeline YAML config (reads `video_generation:` section)")
-    ap.add_argument("--plugin", action="append", default=[], help="Optional Python video plugin (`register(registry)`)")
+    ap.add_argument(
+        "--plugin",
+        action="append",
+        default=[],
+        help="Optional Python video plugin (`register(registry)` and/or `register_prompt_formatter(prompt_registry)`)",
+    )
     ap.add_argument("--preset", default="", help="Optional VideoPreset JSON path (for preset-driven backends like tela)")
     ap.add_argument(
         "--mode",
@@ -114,6 +128,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--prompt", default="", help="Positive video generation prompt text")
     ap.add_argument("--prompt-file", default="", help="Optional UTF-8 text file containing the prompt")
+    ap.add_argument(
+        "--prompt-spec",
+        default="",
+        help="Optional YAML/JSON PromptSpec file compiled via PromptFormatterRegistry (mutually exclusive with --prompt/--prompt-file)",
+    )
+    ap.add_argument(
+        "--prompt-format",
+        default="",
+        help="Optional prompt formatter override (e.g. plain_timeline, minimax_h3_fl2va, minimax_h3_ref2va)",
+    )
     ap.add_argument("--out-mp4", default="", help="Output MP4 path")
     ap.add_argument("--width", type=int, default=None, help="Optional output video width override")
     ap.add_argument("--height", type=int, default=None, help="Optional output video height override")
@@ -152,18 +176,30 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional output path to atomically write structured video generation result JSON",
     )
     ap.add_argument("--list-backends", action="store_true", help="List available video backends as JSON and exit")
+    ap.add_argument(
+        "--list-prompt-formatters",
+        action="store_true",
+        help="List available prompt formatters as JSON and exit",
+    )
     return ap
 
 
-def _resolve_prompt(prompt: str, prompt_file: str) -> str:
-    if prompt and prompt_file:
-        raise ValueError("Pass either --prompt or --prompt-file, not both.")
+def _resolve_prompt(prompt: str, prompt_file: str, prompt_spec: str = "") -> tuple[str, cs.PromptSpec | None]:
+    active = [
+        name
+        for name, val in (("--prompt", prompt), ("--prompt-file", prompt_file), ("--prompt-spec", prompt_spec))
+        if val
+    ]
+    if len(active) > 1:
+        raise ValueError(f"Pass at most one of --prompt, --prompt-file, or --prompt-spec; got {active}.")
     if prompt_file:
         p = Path(prompt_file).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"Prompt file not found: {p}")
-        return p.read_text(encoding="utf-8")
-    return prompt
+        return p.read_text(encoding="utf-8"), None
+    if prompt_spec:
+        return "", load_prompt_spec_file(prompt_spec)
+    return prompt, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -171,8 +207,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     registry = create_default_video_registry()
+    prompt_registry = create_default_prompt_formatter_registry()
     for plugin in args.plugin:
-        load_video_plugin(plugin, registry)
+        load_video_plugin(plugin, registry, prompt_registry=prompt_registry)
 
     if args.list_backends:
         caps = [
@@ -190,10 +227,23 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(caps, indent=2))
         return 0
 
-    if not args.out_mp4:
-        ap.error("--out-mp4 is required unless --list-backends is specified.")
+    if args.list_prompt_formatters:
+        fmts = [
+            {
+                "name": f.name,
+                "display_name": f.display_name,
+                "supported_modes": list(f.supported_modes),
+                "summary": f.summary,
+            }
+            for f in prompt_registry.list_formatters()
+        ]
+        print(json.dumps(fmts, indent=2))
+        return 0
 
-    prompt_text = _resolve_prompt(args.prompt, args.prompt_file)
+    if not args.out_mp4:
+        ap.error("--out-mp4 is required unless --list-backends or --list-prompt-formatters is specified.")
+
+    prompt_text, prompt_spec_obj = _resolve_prompt(args.prompt, args.prompt_file, args.prompt_spec)
     segments = load_segments_json(args.segments_json)
     cfg_vg = load_video_generation_config(args.config)
     backend_name = args.backend.strip() if args.backend is not None else cfg_vg.backend
@@ -210,6 +260,9 @@ def main(argv: list[str] | None = None) -> int:
         pins=args.pins,
         segments=segments,
         preset_path=args.preset,
+        prompt_spec=prompt_spec_obj,
+        prompt_format=args.prompt_format,
+        prompt_registry=prompt_registry,
         width=args.width,
         height=args.height,
         frames=args.frames,

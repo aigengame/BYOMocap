@@ -25,6 +25,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import contract_schemas as cs  # noqa: E402
+import prompt_formatters as pf  # noqa: E402
 
 PLUGIN_HASH_HEX_LEN = cs.PLUGIN_HASH_HEX_LEN
 COMFYUI_H3_MIN_VRAM_GB = 20  # Minimum GPU VRAM enforced by `run_minimax_h3_video.py`
@@ -69,7 +70,9 @@ UNPINNED_PIN_TOKENS: frozenset[str] = frozenset({"none", "off", "-", "x"})
 VIDEO_REF_EXTENSIONS: frozenset[str] = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
 IMAGE_REF_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
 AUDIO_REF_EXTENSIONS: frozenset[str] = frozenset({".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"})
-VALID_SEGMENT_KEYS: frozenset[str] = frozenset({"start_image", "end_image", "prompt", "frames", "seed"})
+VALID_SEGMENT_KEYS: frozenset[str] = frozenset(
+    {"start_image", "end_image", "prompt", "prompt_spec", "prompt_format", "frames", "seed"}
+)
 MIN_SPLICE_SEGMENTS = 2  # Multi-segment splice activates when >= 2 FLF2V segments are rendered
 WINDOWS_DRIVE_PREFIX_LEN = 2  # Length of `C:` Windows drive prefix when splitting `:modifier` suffixes
 LORA_MODE_FIELD_COUNT = 3  # `file:strength:mode` LoRA spec token count
@@ -107,7 +110,7 @@ class VideoGenRequest:
     """Normalized request passed into any `VideoGenerationBackend` implementation."""
 
     out_mp4: Path
-    prompt: str
+    prompt: str = ""
     mode: str = ""
     start_image: Path | None = None
     end_image: Path | None = None
@@ -115,6 +118,9 @@ class VideoGenRequest:
     pins: str = ""
     segments: tuple[dict[str, Any], ...] = ()
     preset_path: str = ""
+    prompt_spec: cs.PromptSpec | None = None
+    prompt_format: str = ""
+    prompt_registry: pf.PromptFormatterRegistry | None = None
     width: int | None = None
     height: int | None = None
     frames: int | None = None
@@ -381,6 +387,50 @@ def _run_subprocess(cmd: list[str], *, label: str, env_overrides: dict[str, str]
         raise subprocess.CalledProcessError(proc.returncode, cmd)
 
 
+def _compile_request_prompt(
+    *,
+    raw_prompt: str,
+    prompt_spec: cs.PromptSpec | None,
+    explicit_format: str,
+    preset_format: str,
+    context: pf.PromptFormatContext,
+    prompt_registry: pf.PromptFormatterRegistry | None,
+    label: str,
+) -> tuple[str, pf.CompiledPrompt | None]:
+    """Enforce prompt vs. prompt_spec mutual exclusivity and compile PromptSpec when supplied."""
+    has_raw = bool(raw_prompt and raw_prompt.strip())
+    if has_raw and prompt_spec is not None:
+        raise ValueError(f"{label} cannot specify both raw `prompt` and `prompt_spec` (mutually exclusive).")
+    if prompt_spec is None:
+        if explicit_format and explicit_format.strip():
+            raise ValueError(
+                f"{label} received `prompt_format={explicit_format!r}` without `prompt_spec` "
+                "(raw prompts are passed verbatim without reformatting)."
+            )
+        if not has_raw:
+            raise ValueError(f"{label} requires a non-empty prompt or prompt_spec.")
+        return raw_prompt, None
+    reg = prompt_registry if prompt_registry is not None else pf.create_default_prompt_formatter_registry()
+    compiled = reg.compile(
+        prompt_spec,
+        context,
+        explicit_format=explicit_format,
+        preset_format=preset_format,
+    )
+    return compiled.prompt_text, compiled
+
+
+def _attach_compiled_prompt_metadata(metadata: dict[str, Any], compiled: pf.CompiledPrompt | None) -> None:
+    if compiled is None:
+        return
+    metadata["prompt_format"] = compiled.formatter
+    metadata["compiled_prompt"] = compiled.prompt_text
+    if compiled.negative_prompt:
+        metadata["negative_prompt"] = compiled.negative_prompt
+    if compiled.metadata:
+        metadata["prompt_metadata"] = dict(compiled.metadata)
+
+
 class ComfyUIMiniMaxH3Backend:
     """Backward-compatible ComfyUI HTTP MiniMax-H3 adapter (`scripts/colab/run_minimax_h3_video.py`)."""
 
@@ -394,7 +444,9 @@ class ComfyUIMiniMaxH3Backend:
         runtime_notes="Delegates directly to scripts/colab/run_minimax_h3_video.py; requires 20 GB+ CUDA GPU and ComfyUI.",
     )
 
-    def _validate_request(self, request: VideoGenRequest) -> tuple[str, cs.ComfyUIVideoOptions]:
+    def _validate_request(
+        self, request: VideoGenRequest
+    ) -> tuple[str, cs.ComfyUIVideoOptions, int, str, pf.CompiledPrompt | None]:
         mode = (request.mode.strip() or "i2v").lower()
         if request.segments:
             raise ValueError(
@@ -416,22 +468,36 @@ class ComfyUIMiniMaxH3Backend:
             raise ValueError("Backend 'comfyui_minimax_h3' mode='flf2v' requires --end-image.")
         if request.refs or request.pins.strip():
             raise ValueError("Backend 'comfyui_minimax_h3' does not support --ref or --pins inputs.")
-        if not request.prompt or not request.prompt.strip():
-            raise ValueError("Backend 'comfyui_minimax_h3' requires a non-empty prompt.")
         opts = cs.ComfyUIVideoOptions.from_dict(request.extra_options)
-        return mode, opts
+        length = request.frames if request.frames is not None else opts.length
+        cs.validate_int(length, "length", min_value=1)
+        prompt_ctx = pf.PromptFormatContext(
+            backend=self.capabilities.name,
+            mode=mode,
+            frames=length,
+            has_start_image=True,
+            has_end_image=(mode == "flf2v" and request.end_image is not None),
+        )
+        prompt_text, compiled = _compile_request_prompt(
+            raw_prompt=request.prompt,
+            prompt_spec=request.prompt_spec,
+            explicit_format=request.prompt_format,
+            preset_format="",
+            context=prompt_ctx,
+            prompt_registry=request.prompt_registry,
+            label="Backend 'comfyui_minimax_h3'",
+        )
+        return mode, opts, length, prompt_text, compiled
 
     def build_commands(self, request: VideoGenRequest) -> list[list[str]]:
-        mode, opts = self._validate_request(request)
+        mode, opts, length, prompt_text, _compiled = self._validate_request(request)
         py = _resolve_python(request.python_exe)
         width = request.width if request.width is not None else opts.width
         height = request.height if request.height is not None else opts.height
-        length = request.frames if request.frames is not None else opts.length
         steps = request.steps if request.steps is not None else opts.steps
         seed = request.seed if request.seed is not None else opts.seed
         cs.validate_int(width, "width", min_value=1)
         cs.validate_int(height, "height", min_value=1)
-        cs.validate_int(length, "length", min_value=1)
         cs.validate_int(steps, "steps", min_value=1)
         cs.validate_int(seed, "seed")
 
@@ -448,7 +514,7 @@ class ComfyUIMiniMaxH3Backend:
         cmd.extend(
             [
                 "--prompt",
-                request.prompt,
+                prompt_text,
                 "--out-mp4",
                 str(request.out_mp4.expanduser().resolve()),
                 "--width",
@@ -476,14 +542,15 @@ class ComfyUIMiniMaxH3Backend:
         return [cmd]
 
     def generate(self, request: VideoGenRequest, *, dry_run: bool = False) -> VideoGenResult:
-        mode, opts = self._validate_request(request)
+        mode, _opts, length, _prompt_text, compiled = self._validate_request(request)
         cmds = self.build_commands(request)
-        length = request.frames if request.frames is not None else opts.length
         out_mp4 = request.out_mp4.expanduser().resolve()
         if not dry_run:
             out_mp4.parent.mkdir(parents=True, exist_ok=True)
             for cmd in cmds:
                 _run_subprocess(cmd, label="comfyui_minimax_h3")
+        meta: dict[str, Any] = {"length": length}
+        _attach_compiled_prompt_metadata(meta, compiled)
         return VideoGenResult(
             backend=self.capabilities.name,
             mode=mode,
@@ -492,7 +559,7 @@ class ComfyUIMiniMaxH3Backend:
             resolved_frames=length,
             commands=cmds,
             env_overrides={},
-            metadata={"length": length},
+            metadata=meta,
         )
 
 
@@ -820,6 +887,10 @@ class TelaMiniMaxH3Backend:
 
         # Multi-segment FLF2V (sole owner of seam-deduplicated splicing)
         if mode == "flf2v" and request.segments:
+            if request.prompt.strip() and request.prompt_spec is not None:
+                raise ValueError(
+                    "Backend 'tela_minimax_h3' cannot specify both raw `prompt` and `prompt_spec` (mutually exclusive)."
+                )
             if request.start_image is not None or request.end_image is not None:
                 raise ValueError(
                     "Multi-segment flf2v does not accept top-level --start-image or --end-image alongside --segments-json."
@@ -835,6 +906,8 @@ class TelaMiniMaxH3Backend:
             prompt_writes: list[tuple[Path, str]] = []
             seg_mp4s: list[Path] = []
             seg_frames_list: list[int] = []
+            seg_compiled_formats: list[str] = []
+            seg_compiled_prompts: list[str] = []
             single_seg = len(request.segments) == 1
 
             for idx, seg in enumerate(request.segments):
@@ -852,9 +925,6 @@ class TelaMiniMaxH3Backend:
                     raise ValueError(f"segments[{idx}] missing required non-empty 'start_image'.")
                 if not isinstance(s_end, str) or not s_end.strip():
                     raise ValueError(f"segments[{idx}] missing required non-empty 'end_image'.")
-                s_prompt = seg.get("prompt", request.prompt)
-                if not isinstance(s_prompt, str) or not s_prompt.strip():
-                    raise ValueError(f"segments[{idx}] requires a non-empty prompt.")
 
                 raw_seg_frames = (
                     seg["frames"]
@@ -873,6 +943,54 @@ class TelaMiniMaxH3Backend:
                         f"drop_seam_frames ({drop_seam}) must be < segments[{idx}] snapped frame count ({seg_snapped})."
                     )
                 seg_frames_list.append(seg_snapped)
+
+                has_seg_raw = "prompt" in seg and seg["prompt"] is not None
+                has_seg_spec = "prompt_spec" in seg and seg["prompt_spec"] is not None
+                if has_seg_raw and not isinstance(seg["prompt"], str):
+                    raise ValueError(f"segments[{idx}].prompt must be a string, got {type(seg['prompt']).__name__}.")
+                seg_fmt_raw = seg.get("prompt_format", request.prompt_format)
+                if seg_fmt_raw is None:
+                    seg_fmt_raw = ""
+                if not isinstance(seg_fmt_raw, str):
+                    raise ValueError(
+                        f"segments[{idx}].prompt_format must be a string, got {type(seg_fmt_raw).__name__}."
+                    )
+                seg_spec_obj: cs.PromptSpec | None
+                seg_raw_text: str
+                if has_seg_spec:
+                    raw_sp = seg["prompt_spec"]
+                    seg_spec_obj = (
+                        raw_sp
+                        if isinstance(raw_sp, cs.PromptSpec)
+                        else cs.PromptSpec.from_dict(raw_sp, source=f"segments[{idx}].prompt_spec")
+                    )
+                    seg_raw_text = seg["prompt"] if has_seg_raw else ""
+                elif has_seg_raw:
+                    seg_spec_obj = None
+                    seg_raw_text = seg["prompt"]
+                else:
+                    seg_spec_obj = request.prompt_spec
+                    seg_raw_text = request.prompt
+
+                seg_ctx = pf.PromptFormatContext(
+                    backend=self.capabilities.name,
+                    mode=mode,
+                    frames=seg_snapped,
+                    has_start_image=True,
+                    has_end_image=True,
+                )
+                s_prompt, s_compiled = _compile_request_prompt(
+                    raw_prompt=seg_raw_text,
+                    prompt_spec=seg_spec_obj,
+                    explicit_format=seg_fmt_raw,
+                    preset_format=preset.prompt_format,
+                    context=seg_ctx,
+                    prompt_registry=request.prompt_registry,
+                    label=f"segments[{idx}]",
+                )
+                if s_compiled is not None:
+                    seg_compiled_formats.append(s_compiled.formatter)
+                    seg_compiled_prompts.append(s_compiled.prompt_text)
 
                 if "seed" in seg and seg["seed"] is not None:
                     seg_seed = cs.validate_int(seg["seed"], f"segments[{idx}].seed", min_value=cs.TELA_SEED_MIN)
@@ -929,6 +1047,18 @@ class TelaMiniMaxH3Backend:
             else:
                 total_frames = seg_frames_list[0]
 
+            multi_meta: dict[str, Any] = {
+                "preset": preset.name,
+                "segments": len(seg_mp4s),
+                "segment_frames": seg_frames_list,
+                "drop_seam_frames": drop_seam,
+            }
+            if seg_compiled_formats:
+                multi_meta["prompt_format"] = (
+                    seg_compiled_formats[0] if len(set(seg_compiled_formats)) == 1 else seg_compiled_formats
+                )
+                multi_meta["compiled_prompts"] = seg_compiled_prompts
+
             return _TelaExecPlan(
                 mode=mode,
                 preset=preset,
@@ -938,19 +1068,11 @@ class TelaMiniMaxH3Backend:
                 env_overrides=env_overrides,
                 resolved_frames=total_frames,
                 primary_prompt_file=prompt_writes[0][0],
-                metadata={
-                    "preset": preset.name,
-                    "segments": len(seg_mp4s),
-                    "segment_frames": seg_frames_list,
-                    "drop_seam_frames": drop_seam,
-                },
+                metadata=multi_meta,
             )
 
         # Single-invocation modes: i2v, single-segment flf2v, ref2va, viggle_swap
-        if not request.prompt or not request.prompt.strip():
-            raise ValueError(f"Backend 'tela_minimax_h3' mode={mode!r} requires a non-empty prompt.")
-
-        ref_args, image_refs, video_refs, _audio_refs = _classify_refs(request.refs)
+        ref_args, image_refs, video_refs, audio_refs = _classify_refs(request.refs)
         has_refmod = "--refmod" in extra_flags
 
         if mode == "i2v":
@@ -1005,6 +1127,26 @@ class TelaMiniMaxH3Backend:
             snapped_frames=snapped_frames,
         )
 
+        prompt_ctx = pf.PromptFormatContext(
+            backend=self.capabilities.name,
+            mode=mode,
+            frames=snapped_frames,
+            has_start_image=request.start_image is not None,
+            has_end_image=request.end_image is not None,
+            num_image_refs=len(image_refs),
+            num_video_refs=len(video_refs),
+            num_audio_refs=len(audio_refs),
+        )
+        resolved_prompt_text, compiled_prompt = _compile_request_prompt(
+            raw_prompt=request.prompt,
+            prompt_spec=request.prompt_spec,
+            explicit_format=request.prompt_format,
+            preset_format=preset.prompt_format,
+            context=prompt_ctx,
+            prompt_registry=request.prompt_registry,
+            label=f"Backend 'tela_minimax_h3' mode={mode!r}",
+        )
+
         prompt_file = work_root / f".{out_mp4.stem}_tela_prompt.txt"
         cmd = self._build_render_cmd(
             mode=mode,
@@ -1029,16 +1171,18 @@ class TelaMiniMaxH3Backend:
             prompt_file=prompt_file,
             out_mp4=out_mp4,
         )
+        single_meta: dict[str, Any] = {"preset": preset.name}
+        _attach_compiled_prompt_metadata(single_meta, compiled_prompt)
         return _TelaExecPlan(
             mode=mode,
             preset=preset,
             commands=[cmd],
-            prompt_writes=[(prompt_file, request.prompt)],
+            prompt_writes=[(prompt_file, resolved_prompt_text)],
             temp_segment_mp4s=[],
             env_overrides=env_overrides,
             resolved_frames=snapped_frames,
             primary_prompt_file=prompt_file,
-            metadata={"preset": preset.name},
+            metadata=single_meta,
         )
 
     def build_commands(self, request: VideoGenRequest) -> list[list[str]]:
@@ -1088,6 +1232,7 @@ class VideoBackendRegistry:
     def __init__(self) -> None:
         self._backends: dict[str, VideoGenerationBackend] = {}
         self._loaded_plugins: set[Path] = set()
+        self._loaded_formatter_plugins: set[tuple[Path, int]] = set()
 
     def register_backend(self, backend: VideoGenerationBackend, *, overwrite: bool = False) -> None:
         if not isinstance(backend, VideoGenerationBackend):
@@ -1109,34 +1254,72 @@ class VideoBackendRegistry:
     def list_backends(self) -> list[VideoBackendCapabilities]:
         return sorted((b.capabilities for b in self._backends.values()), key=lambda c: c.name)
 
-    def load_plugin(self, plugin_path: str | Path) -> Path:
-        """Load a third-party video backend plugin `.py` exposing `register(registry)` safely and idempotently."""
+    def load_plugin(
+        self,
+        plugin_path: str | Path,
+        *,
+        prompt_registry: pf.PromptFormatterRegistry | None = None,
+    ) -> Path:
+        """Load a third-party video plugin `.py` exposing `register(registry)` and/or `register_prompt_formatter(reg)`."""
         p = Path(plugin_path).expanduser().resolve()
         if not p.is_file():
             raise FileNotFoundError(f"Video backend plugin not found: {p}")
-        if p in self._loaded_plugins:
+        backend_done = p in self._loaded_plugins
+        fmt_key = (p, id(prompt_registry)) if prompt_registry is not None else None
+        fmt_done = fmt_key is None or fmt_key in self._loaded_formatter_plugins
+        if backend_done and fmt_done:
             return p
+
         local_dir = str(SCRIPT_DIR)
         if local_dir not in sys.path:
             sys.path.insert(0, local_dir)
         digest = hashlib.sha256(str(p).encode("utf-8")).hexdigest()[:PLUGIN_HASH_HEX_LEN]
         mod_name = f"byomocap_video_plugin_{p.stem}_{digest}"
-        spec = importlib.util.spec_from_file_location(mod_name, str(p))
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Unable to load video plugin spec from {p}")
-        mod = importlib.util.module_from_spec(spec)
-        # Register before exec_module so @dataclass + `from __future__ import annotations` resolves cleanly.
-        sys.modules[mod_name] = mod
-        try:
-            spec.loader.exec_module(mod)
-            register_fn: Callable[[VideoBackendRegistry], Any] | None = getattr(mod, "register", None)
-            if not callable(register_fn):
+        mod = sys.modules.get(mod_name)
+        newly_loaded = mod is None
+        if mod is None:
+            spec = importlib.util.spec_from_file_location(mod_name, str(p))
+            if spec is None or spec.loader is None:
+                raise ImportError(f"Unable to load video plugin spec from {p}")
+            mod = importlib.util.module_from_spec(spec)
+            # Register before exec_module so @dataclass + `from __future__ import annotations` resolves cleanly.
+            sys.modules[mod_name] = mod
+            try:
+                spec.loader.exec_module(mod)
+            except Exception:
+                sys.modules.pop(mod_name, None)
+                raise
+
+        register_fn: Callable[[VideoBackendRegistry], Any] | None = getattr(mod, "register", None)
+        register_fmt_fn: Callable[[pf.PromptFormatterRegistry], Any] | None = getattr(
+            mod, "register_prompt_formatter", None
+        )
+        has_backend_hook = callable(register_fn)
+        has_fmt_hook = callable(register_fmt_fn) and prompt_registry is not None
+
+        if not has_backend_hook and not has_fmt_hook:
+            if newly_loaded:
+                sys.modules.pop(mod_name, None)
+            if prompt_registry is None:
                 raise AttributeError(f"Video plugin {p} must define a callable `register(registry)` function.")
-            register_fn(self)
+            raise AttributeError(
+                f"Video plugin {p} must define a callable `register(registry)` and/or "
+                "`register_prompt_formatter(prompt_registry)` function."
+            )
+
+        try:
+            if has_backend_hook and not backend_done:
+                assert register_fn is not None
+                register_fn(self)
+                self._loaded_plugins.add(p)
+            if has_fmt_hook and not fmt_done and fmt_key is not None:
+                assert register_fmt_fn is not None and prompt_registry is not None
+                register_fmt_fn(prompt_registry)
+                self._loaded_formatter_plugins.add(fmt_key)
         except Exception:
-            sys.modules.pop(mod_name, None)
+            if newly_loaded:
+                sys.modules.pop(mod_name, None)
             raise
-        self._loaded_plugins.add(p)
         return p
 
 
@@ -1148,6 +1331,11 @@ def create_default_video_registry() -> VideoBackendRegistry:
     return reg
 
 
-def load_video_plugin(plugin_path: str | Path, registry: VideoBackendRegistry) -> Path:
-    """Convenience wrapper delegating to `registry.load_plugin(plugin_path)`."""
-    return registry.load_plugin(plugin_path)
+def load_video_plugin(
+    plugin_path: str | Path,
+    registry: VideoBackendRegistry,
+    *,
+    prompt_registry: pf.PromptFormatterRegistry | None = None,
+) -> Path:
+    """Convenience wrapper delegating to `registry.load_plugin(plugin_path, prompt_registry=prompt_registry)`."""
+    return registry.load_plugin(plugin_path, prompt_registry=prompt_registry)

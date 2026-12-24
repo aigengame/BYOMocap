@@ -122,6 +122,17 @@ DEFAULT_VIDEO_RESOLUTION = "1280x704"
 DEFAULT_VIDEO_WIDTH = 1280
 DEFAULT_VIDEO_HEIGHT = 704
 DEFAULT_VIDEO_FPS = 24
+DEFAULT_VIDEO_FPS_F = 24.0
+PROMPT_DURATION_TOLERANCE_S = 0.25  # Float tolerance for beat end_s vs. resolved clip duration
+DEFAULT_PROMPT_SOUNDSCAPE = "N/A"
+DEFAULT_PROMPT_MUSIC = "N/A"
+VALID_VISUAL_RETENTION_MODES: frozenset[str] = frozenset(
+    {"fully_preserved", "partially_preserved", "attribute_transfer", "weak_reference"}
+)
+VALID_AUDIO_RETENTION_MODES: frozenset[str] = frozenset({"fully_copy", "partially_copy", "reference"})
+VALID_PROMPT_RETENTION_MODES: frozenset[str] = VALID_VISUAL_RETENTION_MODES | VALID_AUDIO_RETENTION_MODES
+PROMPT_REF_TAG_RE = re.compile(r"^<(Picture|Video|Audio) ([1-9][0-9]*)>$")
+PROMPT_INLINE_REF_RE = re.compile(r"<(Picture|Video|Audio) ([1-9][0-9]*)>")
 DEFAULT_VIDEO_SPEED_FACTOR = 0.5
 DEFAULT_VIDEO_FRAMES = 73
 DEFAULT_VIDEO_SEED = 42
@@ -3736,6 +3747,7 @@ class VideoPreset:
     keyframe_until: float | None = None
     window_frames: int = 0
     drop_seam_frames: int = DEFAULT_TELA_DROP_SEAM_FRAMES
+    prompt_format: str = ""
     extra_args: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -3754,6 +3766,10 @@ class VideoPreset:
             if not isinstance(val, str):
                 raise ValueError(f"VideoPreset.{sk} must be a string, got {type(val).__name__}")
             object.__setattr__(self, sk, val.strip())
+
+        if not isinstance(self.prompt_format, str):
+            raise ValueError(f"VideoPreset.prompt_format must be a string, got {type(self.prompt_format).__name__}")
+        object.__setattr__(self, "prompt_format", self.prompt_format.strip().lower())
 
         object.__setattr__(self, "loras", _validate_str_tuple(self.loras, "VideoPreset.loras"))
         object.__setattr__(self, "quant", _validate_tela_quant_specs(self.quant, "VideoPreset.quant"))
@@ -3885,8 +3901,310 @@ class VideoPreset:
             out["window_frames"] = self.window_frames
         if self.drop_seam_frames != DEFAULT_TELA_DROP_SEAM_FRAMES:
             out["drop_seam_frames"] = self.drop_seam_frames
+        if self.prompt_format:
+            out["prompt_format"] = self.prompt_format
         if self.extra_args:
             out["extra_args"] = list(self.extra_args)
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class PromptSubject:
+    """Model-agnostic subject/asset definition inside a declarative `PromptSpec`."""
+
+    id: str
+    description: str
+    ref: str = ""
+    retention: str = ""
+    retention_note: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError(f"PromptSubject.id must be a non-empty string, got {self.id!r}")
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError(f"PromptSubject.description must be a non-empty string, got {self.description!r}")
+        if not isinstance(self.ref, str):
+            raise ValueError(f"PromptSubject.ref must be a string, got {type(self.ref).__name__}")
+        if not isinstance(self.retention, str):
+            raise ValueError(f"PromptSubject.retention must be a string, got {type(self.retention).__name__}")
+        if not isinstance(self.retention_note, str):
+            raise ValueError(
+                f"PromptSubject.retention_note must be a string, got {type(self.retention_note).__name__}"
+            )
+
+        clean_ref = self.ref.strip()
+        ref_kind = ""
+        if clean_ref:
+            m = PROMPT_REF_TAG_RE.match(clean_ref)
+            if m is None:
+                raise ValueError(
+                    f"PromptSubject.ref must match '<Picture N>', '<Video K>', or '<Audio M>' (1-based), "
+                    f"got {self.ref!r}."
+                )
+            ref_kind = m.group(1)
+
+        clean_retention = self.retention.strip().lower()
+        if clean_retention:
+            if clean_retention not in VALID_PROMPT_RETENTION_MODES:
+                raise ValueError(
+                    f"PromptSubject.retention must be one of {sorted(VALID_PROMPT_RETENTION_MODES)}, "
+                    f"got {self.retention!r}."
+                )
+            if ref_kind == "Audio" and clean_retention not in VALID_AUDIO_RETENTION_MODES:
+                raise ValueError(
+                    f"PromptSubject.retention={clean_retention!r} is invalid for audio ref {clean_ref!r}; "
+                    f"expected one of {sorted(VALID_AUDIO_RETENTION_MODES)}."
+                )
+            if ref_kind in ("Picture", "Video") and clean_retention not in VALID_VISUAL_RETENTION_MODES:
+                raise ValueError(
+                    f"PromptSubject.retention={clean_retention!r} is invalid for visual ref {clean_ref!r}; "
+                    f"expected one of {sorted(VALID_VISUAL_RETENTION_MODES)}."
+                )
+
+        object.__setattr__(self, "id", self.id.strip())
+        object.__setattr__(self, "description", self.description.strip())
+        object.__setattr__(self, "ref", clean_ref)
+        object.__setattr__(self, "retention", clean_retention)
+        object.__setattr__(self, "retention_note", self.retention_note.strip())
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> PromptSubject:
+        ctx = f" in {source}" if source else ""
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected mapping for PromptSubject{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "PromptSubject", source)
+        for req_k in ("id", "description"):
+            if req_k not in raw:
+                raise ValueError(f"PromptSubject{ctx} missing required key {req_k!r}.")
+        kwargs: dict[str, Any] = {}
+        for k, v in raw.items():
+            if v is None and k in ("ref", "retention", "retention_note"):
+                kwargs[k] = ""
+            else:
+                kwargs[k] = v
+        return cls(**kwargs)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "description": self.description,
+        }
+        if self.ref:
+            out["ref"] = self.ref
+        if self.retention:
+            out["retention"] = self.retention
+        if self.retention_note:
+            out["retention_note"] = self.retention_note
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class PromptBeat:
+    """Single monotonic time-bounded motion beat inside `PromptSpec.timeline`."""
+
+    start_s: float
+    end_s: float
+    action: str
+    shot: int = 1
+
+    def __post_init__(self) -> None:
+        s0 = validate_non_negative_float(self.start_s, "PromptBeat.start_s")
+        s1 = validate_finite_float(self.end_s, "PromptBeat.end_s", positive=True)
+        if s1 <= s0:
+            raise ValueError(f"PromptBeat.end_s ({s1}) must be strictly greater than start_s ({s0}).")
+        if not isinstance(self.action, str) or not self.action.strip():
+            raise ValueError(f"PromptBeat.action must be a non-empty string, got {self.action!r}")
+        shot_val = validate_int(self.shot, "PromptBeat.shot", min_value=1)
+        object.__setattr__(self, "start_s", s0)
+        object.__setattr__(self, "end_s", s1)
+        object.__setattr__(self, "action", self.action.strip())
+        object.__setattr__(self, "shot", shot_val)
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> PromptBeat:
+        ctx = f" in {source}" if source else ""
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected mapping for PromptBeat{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "PromptBeat", source)
+        for req_k in ("start_s", "end_s", "action"):
+            if req_k not in raw:
+                raise ValueError(f"PromptBeat{ctx} missing required key {req_k!r}.")
+        return cls(**dict(raw))
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "start_s": self.start_s,
+            "end_s": self.end_s,
+            "action": self.action,
+        }
+        if self.shot != 1:
+            out["shot"] = self.shot
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class PromptSpec:
+    """Model-agnostic structured creative intent contract compiled by `PromptFormatterRegistry`.
+
+    Category A (creative/asset intent) fails closed on missing or inconsistent fields:
+      - `subjects` must be non-empty with unique IDs
+      - `summary` and `timeline` cannot both be empty
+      - `timeline` beats must be monotonic, non-overlapping, with non-decreasing shot indices
+    Category B (neutral policy defaults) applies safe defaults cleanly:
+      - `soundscape="N/A"`, `music="N/A"`, `negative_prompt=""`, `constraints=()`, optional `studio_camera`
+    """
+
+    subjects: tuple[PromptSubject, ...] = ()
+    summary: str = ""
+    studio_camera: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    timeline: tuple[PromptBeat, ...] = ()
+    constraints: tuple[str, ...] = ()
+    soundscape: str = DEFAULT_PROMPT_SOUNDSCAPE
+    music: str = DEFAULT_PROMPT_MUSIC
+    negative_prompt: str = ""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.subjects, (str, bytes)) or not isinstance(self.subjects, Sequence):
+            raise ValueError(f"PromptSpec.subjects must be a sequence of PromptSubject, got {type(self.subjects).__name__}")
+        clean_subjects: list[PromptSubject] = []
+        seen_ids: set[str] = set()
+        for idx, item in enumerate(self.subjects):
+            subj = item if isinstance(item, PromptSubject) else PromptSubject.from_dict(item)
+            key = subj.id.lower()
+            if key in seen_ids:
+                raise ValueError(f"Duplicate PromptSpec.subjects id {subj.id!r} at index {idx}.")
+            seen_ids.add(key)
+            clean_subjects.append(subj)
+        if not clean_subjects:
+            raise ValueError(
+                "PromptSpec.subjects must contain at least one subject definition (Category A creative intent)."
+            )
+        object.__setattr__(self, "subjects", tuple(clean_subjects))
+
+        if not isinstance(self.summary, str):
+            raise ValueError(f"PromptSpec.summary must be a string, got {type(self.summary).__name__}")
+        clean_summary = self.summary.strip()
+        object.__setattr__(self, "summary", clean_summary)
+
+        if self.studio_camera is None:
+            frozen_cam: Mapping[str, str] = MappingProxyType({})
+        elif isinstance(self.studio_camera, str):
+            cam_text = self.studio_camera.strip()
+            frozen_cam = MappingProxyType({"description": cam_text}) if cam_text else MappingProxyType({})
+        else:
+            cam_map = _freeze_str_map(
+                self.studio_camera,
+                "PromptSpec.studio_camera",
+                require_non_empty_keys=True,
+                require_non_empty_values=True,
+                strip_values=True,
+            )
+            assert cam_map is not None
+            frozen_cam = cam_map
+        object.__setattr__(self, "studio_camera", frozen_cam)
+
+        if isinstance(self.timeline, (str, bytes)) or not isinstance(self.timeline, Sequence):
+            raise ValueError(f"PromptSpec.timeline must be a sequence of PromptBeat, got {type(self.timeline).__name__}")
+        clean_beats: list[PromptBeat] = []
+        for idx, item in enumerate(self.timeline):
+            beat = item if isinstance(item, PromptBeat) else PromptBeat.from_dict(item)
+            if clean_beats:
+                prev = clean_beats[-1]
+                if beat.start_s < prev.end_s:
+                    raise ValueError(
+                        f"PromptSpec.timeline[{idx}] start_s ({beat.start_s}) overlaps or precedes "
+                        f"previous beat end_s ({prev.end_s})."
+                    )
+                if beat.shot < prev.shot:
+                    raise ValueError(
+                        f"PromptSpec.timeline[{idx}] shot ({beat.shot}) cannot decrease after "
+                        f"previous beat shot ({prev.shot})."
+                    )
+            clean_beats.append(beat)
+        object.__setattr__(self, "timeline", tuple(clean_beats))
+
+        if not clean_summary and not clean_beats:
+            raise ValueError(
+                "PromptSpec requires a non-empty `summary` or at least one `timeline` beat "
+                "(Category A creative intent)."
+            )
+
+        object.__setattr__(self, "constraints", _validate_str_tuple(self.constraints, "PromptSpec.constraints"))
+
+        for field_name, default_val in (
+            ("soundscape", DEFAULT_PROMPT_SOUNDSCAPE),
+            ("music", DEFAULT_PROMPT_MUSIC),
+        ):
+            raw_v = getattr(self, field_name)
+            if not isinstance(raw_v, str):
+                raise ValueError(f"PromptSpec.{field_name} must be a string, got {type(raw_v).__name__}")
+            cleaned = raw_v.strip()
+            object.__setattr__(self, field_name, cleaned if cleaned else default_val)
+
+        if not isinstance(self.negative_prompt, str):
+            raise ValueError(
+                f"PromptSpec.negative_prompt must be a string, got {type(self.negative_prompt).__name__}"
+            )
+        object.__setattr__(self, "negative_prompt", self.negative_prompt.strip())
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> PromptSpec:
+        ctx = f" in {source}" if source else ""
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected YAML/JSON object for PromptSpec{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "PromptSpec", source)
+        kwargs: dict[str, Any] = {}
+        if "subjects" in raw:
+            raw_subjs = raw["subjects"]
+            if isinstance(raw_subjs, (str, bytes)) or not isinstance(raw_subjs, Sequence):
+                raise ValueError(f"PromptSpec.subjects{ctx} must be a list of subject objects.")
+            kwargs["subjects"] = tuple(
+                s if isinstance(s, PromptSubject) else PromptSubject.from_dict(s, source=source) for s in raw_subjs
+            )
+        if "summary" in raw and raw["summary"] is not None:
+            kwargs["summary"] = raw["summary"]
+        if "studio_camera" in raw:
+            kwargs["studio_camera"] = raw["studio_camera"]
+        if "timeline" in raw and raw["timeline"] is not None:
+            raw_tl = raw["timeline"]
+            if isinstance(raw_tl, (str, bytes)) or not isinstance(raw_tl, Sequence):
+                raise ValueError(f"PromptSpec.timeline{ctx} must be a list of timeline beats.")
+            kwargs["timeline"] = tuple(
+                b if isinstance(b, PromptBeat) else PromptBeat.from_dict(b, source=source) for b in raw_tl
+            )
+        if "constraints" in raw:
+            kwargs["constraints"] = () if raw["constraints"] is None else raw["constraints"]
+        if "soundscape" in raw:
+            kwargs["soundscape"] = DEFAULT_PROMPT_SOUNDSCAPE if raw["soundscape"] is None else raw["soundscape"]
+        if "music" in raw:
+            kwargs["music"] = DEFAULT_PROMPT_MUSIC if raw["music"] is None else raw["music"]
+        if "negative_prompt" in raw:
+            kwargs["negative_prompt"] = "" if raw["negative_prompt"] is None else raw["negative_prompt"]
+        return cls(**kwargs)
+
+    @classmethod
+    def from_json_file(cls, path: str | Path) -> PromptSpec:
+        p = Path(path).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"PromptSpec JSON not found: {p}")
+        return cls.from_dict(json.loads(p.read_text(encoding="utf-8")), source=str(p))
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "subjects": [s.to_dict() for s in self.subjects],
+        }
+        if self.summary:
+            out["summary"] = self.summary
+        if self.studio_camera:
+            out["studio_camera"] = dict(self.studio_camera)
+        if self.timeline:
+            out["timeline"] = [b.to_dict() for b in self.timeline]
+        if self.constraints:
+            out["constraints"] = list(self.constraints)
+        out["soundscape"] = self.soundscape
+        out["music"] = self.music
+        if self.negative_prompt:
+            out["negative_prompt"] = self.negative_prompt
         return out
 
 
@@ -4352,6 +4670,8 @@ class PipelineVideoStageConfig:
     segments: tuple[Mapping[str, Any], ...] = ()
     prompt: str = ""
     prompt_file: str = ""
+    prompt_spec: PromptSpec | str | None = None
+    prompt_format: str = ""
     width: int | None = None
     height: int | None = None
     frames: int | None = None
@@ -4381,8 +4701,45 @@ class PipelineVideoStageConfig:
             if not isinstance(val, str):
                 raise ValueError(f"video_gen.{sk} must be a string, got {type(val).__name__}")
             object.__setattr__(self, sk, val.strip())
-        if self.prompt and self.prompt_file:
-            raise ValueError("video_gen cannot specify both `prompt` and `prompt_file` (mutually exclusive).")
+        if not isinstance(self.prompt_format, str):
+            raise ValueError(
+                f"video_gen.prompt_format must be a string, got {type(self.prompt_format).__name__}"
+            )
+        object.__setattr__(self, "prompt_format", self.prompt_format.strip().lower())
+        if self.prompt_spec is None:
+            norm_pspec: PromptSpec | str | None = None
+        elif isinstance(self.prompt_spec, PromptSpec):
+            norm_pspec = self.prompt_spec
+        elif isinstance(self.prompt_spec, Mapping):
+            norm_pspec = PromptSpec.from_dict(self.prompt_spec)
+        elif isinstance(self.prompt_spec, str):
+            cleaned_ps = self.prompt_spec.strip()
+            norm_pspec = cleaned_ps if cleaned_ps else None
+        else:
+            raise ValueError(
+                "video_gen.prompt_spec must be a PromptSpec mapping, file path string, or null, "
+                f"got {type(self.prompt_spec).__name__}."
+            )
+        object.__setattr__(self, "prompt_spec", norm_pspec)
+
+        prompt_sources = [
+            name
+            for name, active in (
+                ("prompt", bool(self.prompt)),
+                ("prompt_file", bool(self.prompt_file)),
+                ("prompt_spec", self.prompt_spec is not None),
+            )
+            if active
+        ]
+        if len(prompt_sources) > 1:
+            raise ValueError(
+                f"video_gen prompt sources are mutually exclusive; specify at most one of {prompt_sources}."
+            )
+        if self.prompt_format and self.prompt_spec is None:
+            raise ValueError(
+                "video_gen.prompt_format requires `video_gen.prompt_spec` "
+                "(raw `prompt`/`prompt_file` text is passed verbatim without reformatting)."
+            )
         object.__setattr__(self, "refs", _validate_str_tuple(self.refs, "video_gen.refs"))
         object.__setattr__(self, "plugin", _validate_opt_str_or_seq(self.plugin, "video_gen.plugin"))
         if isinstance(self.segments, (str, bytes)) or not isinstance(self.segments, Sequence):
@@ -4442,6 +4799,8 @@ class PipelineVideoStageConfig:
             kwargs["refs"] = _validate_str_tuple(kwargs["refs"], f"video_gen.refs{ctx}")
         if "plugin" in kwargs:
             kwargs["plugin"] = _validate_opt_str_or_seq(kwargs["plugin"], f"video_gen.plugin{ctx}")
+        if "prompt_spec" in kwargs and isinstance(kwargs["prompt_spec"], Mapping):
+            kwargs["prompt_spec"] = PromptSpec.from_dict(kwargs["prompt_spec"], source=source)
         return cls(**kwargs)
 
 

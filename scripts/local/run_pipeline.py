@@ -27,6 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import contract_schemas as cs  # noqa: E402
+import prompt_formatters as pf  # noqa: E402
 import run_video_gen as rvg  # noqa: E402
 
 PIPELINE_STAGES = cs.PIPELINE_STAGES
@@ -220,6 +221,7 @@ def build_pipeline_plan(
     extract_result_json = work_dir / f"{tag}_extract_result.json"
     extract_cfg_json = work_dir / f".{tag}_extract_config.json"
     segments_tmp_json = work_dir / f".{tag}_video_segments.json"
+    prompt_spec_tmp_json = work_dir / f".{tag}_prompt_spec.json"
 
     # Determine initial upstream inputs when resuming mid-pipeline
     current_video: Path | None = None
@@ -316,6 +318,48 @@ def build_pipeline_plan(
             cmd_vg.extend(["--prompt", vg.prompt])
         if vg.prompt_file:
             cmd_vg.extend(["--prompt-file", str(_resolve_path(vg.prompt_file, base_dir=recipe_dir))])
+        prompt_spec_source = ""
+        resolved_prompt_format = ""
+        if vg.prompt_spec is not None:
+            _require_vg_flag("--prompt-spec", "prompt_spec")
+            if isinstance(vg.prompt_spec, cs.PromptSpec):
+                temp_files.append((prompt_spec_tmp_json, vg.prompt_spec.to_dict()))
+                cmd_vg.extend(["--prompt-spec", str(prompt_spec_tmp_json)])
+                prompt_spec_source = "inline"
+            else:
+                resolved_spec_path = _resolve_path(vg.prompt_spec, base_dir=recipe_dir)
+                if not dry_run and not resolved_spec_path.is_file():
+                    raise FileNotFoundError(f"PromptSpec file not found: {resolved_spec_path}")
+                cmd_vg.extend(["--prompt-spec", str(resolved_spec_path)])
+                prompt_spec_source = str(resolved_spec_path)
+            preset_fmt = ""
+            preset_mode = ""
+            preset_candidate = vg.preset
+            if not preset_candidate and vg.backend == "tela_minimax_h3":
+                extra_preset = vg.extra_options.get("preset")
+                if isinstance(extra_preset, str) and extra_preset.strip():
+                    preset_candidate = extra_preset.strip()
+                elif not vg.mode and not vg.extra_options.get("mode"):
+                    preset_candidate = cs.DEFAULT_TELA_I2V_PRESET_PATH
+            if preset_candidate:
+                preset_path = _resolve_path(preset_candidate, base_dir=recipe_dir)
+                if preset_path.is_file():
+                    loaded_preset = cs.VideoPreset.from_json_file(preset_path)
+                    preset_fmt = loaded_preset.prompt_format
+                    preset_mode = loaded_preset.mode
+            extra_mode = vg.extra_options.get("mode") if isinstance(vg.extra_options.get("mode"), str) else ""
+            eff_mode = vg.mode or extra_mode.strip().lower() or preset_mode or (
+                "i2v" if vg.backend == "comfyui_minimax_h3" else ""
+            )
+            resolved_prompt_format = pf.resolve_prompt_format(
+                explicit_format=vg.prompt_format,
+                preset_format=preset_fmt,
+                backend_name=vg.backend,
+                mode=eff_mode,
+            )
+        if vg.prompt_format:
+            _require_vg_flag("--prompt-format", "prompt_format")
+            cmd_vg.extend(["--prompt-format", vg.prompt_format])
         if vg.width is not None:
             cmd_vg.extend(["--width", str(vg.width)])
         if vg.height is not None:
@@ -351,17 +395,19 @@ def build_pipeline_plan(
             cmd_vg.extend(["--python-exe", gpu_py])
 
         current_video = raw_video_mp4
-        stages_plan.append(
-            {
-                "stage": "video_gen",
-                "status": "planned",
-                "backend": vg.backend,
-                "output_video": str(raw_video_mp4),
-                "result_json": str(video_result_json),
-                "commands": [cmd_vg],
-                "env_overrides": {},
-            }
-        )
+        vg_stage_entry: dict[str, Any] = {
+            "stage": "video_gen",
+            "status": "planned",
+            "backend": vg.backend,
+            "output_video": str(raw_video_mp4),
+            "result_json": str(video_result_json),
+            "commands": [cmd_vg],
+            "env_overrides": {},
+        }
+        if prompt_spec_source:
+            vg_stage_entry["prompt_spec_source"] = prompt_spec_source
+            vg_stage_entry["prompt_format"] = resolved_prompt_format
+        stages_plan.append(vg_stage_entry)
 
     # Stage 2: span_sr (deterministic 2xNomosUni SPAN or clean bypass)
     if "span_sr" in active_stages:
