@@ -654,17 +654,17 @@ def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
     assert c_ret["commands"][0][0] == "/opt/blender/blender"
 
 
-def test_companion_ref2va_prompt_spec_example_compiles_with_real_showcase_assets(
+def test_companion_ref2va_prompt_spec_example_compiles_with_turnaround_ref(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Verify #109 companion Ref2VA 6-section PromptSpec example compiles cleanly for cross-appearance transfer."""
+    """Verify #109 companion Ref2VA 6-section PromptSpec example compiles cleanly with the turnaround sheet."""
     spec_path = REPO_ROOT / "configs" / "examples" / "jet_ref2va_motion_transfer.prompt.example.yaml"
     pic1 = REPO_ROOT / "showcase" / "actor_ref" / "proxy_actor_v2_turnaround_3view.png"
     preset = REPO_ROOT / "configs" / "video_presets" / "tela_ref2va_spectral_int8.json"
     for asset in (spec_path, pic1, preset):
         assert asset.is_file(), f"Missing Ref2VA example asset: {asset}"
 
-    # External user-supplied motion guide placeholder (non-circular, distinct appearance from Jet v2)
+    # External user-supplied guide video placeholder (performer must look different from Jet)
     vid1 = tmp_path / "external_motion_guide.mp4"
     vid1.write_bytes(b"mp4")
 
@@ -714,7 +714,7 @@ def test_companion_ref2va_prompt_spec_example_compiles_with_real_showcase_assets
     assert "\nsummary:\n[reference generation] " in compiled
     assert "<Subject 1> (throughout [Shot 1]): fully_preserved from <Picture 1>" in compiled
     assert "<Video 1> (throughout [Shot 1]): attribute_transfer" in compiled
-    assert "vertical center-sternum seam" in compiled
+    assert "light-silver-gray vertical center-sternum seam" in compiled
     assert "bright white rubber outsole rims" in compiled
     assert "[Shot 1] 0.00s-" not in compiled
 
