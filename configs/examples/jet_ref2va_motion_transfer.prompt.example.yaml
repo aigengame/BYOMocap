@@ -1,0 +1,90 @@
+# BYOMocap Declarative Ref2VA PromptSpec Example (6-section MiniMax-H3 Ref2VA contract)
+# Demonstrates true cross-appearance motion transfer onto the canonical Jet v2 virtual mocap actor:
+#   <Picture 1>: showcase/actor_ref/proxy_actor_v2_turnaround_3view.png (empty-handed Jet v2 3-view sheet)
+#   <Video 1>:   any external human / previs motion guide video supplied by the user (non-circular,
+#                distinct appearance from Jet so <Picture 1> cleanly drives full identity & v2 suit lock)
+#
+# Dry-run preview (CPU-only; pass your own external guide MP4 as the second --ref):
+#   uv run --no-sync python scripts/local/run_video_gen.py \
+#     --backend tela_minimax_h3 --mode ref2va \
+#     --preset configs/video_presets/tela_ref2va_spectral_int8.json \
+#     --ref showcase/actor_ref/proxy_actor_v2_turnaround_3view.png \
+#     --ref path/to/external_motion_guide.mp4 \
+#     --prompt-spec configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml \
+#     --frames 73 --seed 42 \
+#     --out-mp4 outputs/jet_ref2va_motion_transfer/jet_v2_transfer.mp4 \
+#     --dry-run
+
+subjects:
+  - id: Subject 1
+    description: >-
+      Jet, the athletic East Asian male martial artist from the three-view character sheet
+      <Picture 1>: short black hair, skin-tight matte dark charcoal compression long-sleeve shirt
+      and leggings with a thin matte light-silver-white vertical center-sternum seam and subtle
+      side torso seams, a matte light-silver horizontal athletic waistband at the pelvis, ten thin
+      bright cyan tracking bands at shoulders, elbows, wrists, knees, and ankles, bare hands with
+      zero gloves, and low-profile dark charcoal training shoes with crisp bright white rubber
+      outsole rims. Completely replace the original performer's identity and clothing in <Video 1>
+      with <Subject 1> from <Picture 1>.
+    ref: "<Picture 1>"
+    retention: fully_preserved
+    retention_note: >-
+      preserve exact face, short black hair, skin-tight Jet v2 dark charcoal compression suit with
+      vertical light-silver center torso seam and side seams, matte light-silver waistband, 10
+      bright cyan joint bands, bare hands, and dark shoes with crisp bright white outsole rims from
+      <Picture 1>
+  - id: guide_motion
+    description: >-
+      External human motion guide performance in <Video 1> supplying exact camera framing, body
+      posture timing, footwork, arm articulation, and prop interaction trajectory.
+    ref: "<Video 1>"
+    retention: attribute_transfer
+    retention_note: >-
+      transfer exact pose timing, foot placement, torso rotation, arm trajectory, and framing from
+      <Video 1> while discarding the original performer's face, hair, and outfit
+
+camera:
+  angle: locked full-body camera perspective matching <Video 1>
+  motion: static locked-off camera matching <Video 1>; zero extra pan, zero zoom, zero cuts
+  framing: full body of <Subject 1> from head to white-soled shoes stays completely inside frame
+
+scene: >-
+  Clean bright minimalist motion-capture studio with flat even diffuse lighting, uncluttered light
+  backdrop, and smooth light-gray floor.
+
+summary: >-
+  <Subject 1> in the complete Jet v2 mocap compression suit performs the exact full-body motion
+  choreography from <Video 1>, completely replacing the original performer's identity and clothing
+  while keeping every pose, footstep, and limb trajectory faithfully synchronized to <Video 1>.
+
+timeline:
+  - start_s: 0.0
+    end_s: 0.8
+    action: >-
+      <Subject 1> enters the opening crouched/athletic stance synchronized with <Video 1>, knees
+      bent and bare hands clearly visible with white-soled shoes grounded cleanly.
+  - start_s: 0.8
+    end_s: 1.6
+    action: >-
+      <Subject 1> drives through the primary dynamic weight shift and limb articulation of
+      <Video 1>, keeping the vertical light-silver torso seam, waistband, and cyan joint bands
+      unobstructed.
+  - start_s: 1.6
+    end_s: 2.3
+    action: >-
+      <Subject 1> executes the peak expressive rhythm and upper-body accent of <Video 1> with crisp
+      hand and shoulder silhouette clarity.
+  - start_s: 2.3
+    end_s: 3.0
+    action: >-
+      <Subject 1> settles cleanly into the closing balanced athletic stance synchronized with the
+      end of <Video 1>.
+
+constraints:
+  - Crisp sharp focus across the entire clip, zero motion blur, stable even lighting.
+  - "Jet v2 suit details remain clearly visible throughout: vertical light-silver center torso seam, light-silver waistband, 10 bright cyan joint bands, bare hands, and crisp bright white shoe outsole rims."
+  - Zero remnants of the original performer's clothing or footwear from <Video 1>.
+  - Single person only, no extra people, no text or watermarks.
+
+soundscape: "N/A"
+music: "N/A"
