@@ -29,6 +29,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import contract_schemas as cs  # noqa: E402
 import prompt_formatters as pf  # noqa: E402
 import run_video_gen as rvg  # noqa: E402
+import video_backends as vb  # noqa: E402
 
 PIPELINE_STAGES = cs.PIPELINE_STAGES
 SPAN_CACHE_SUBDIR = Path("01_models") / "upscale_models"
@@ -319,44 +320,77 @@ def build_pipeline_plan(
         if vg.prompt_file:
             cmd_vg.extend(["--prompt-file", str(_resolve_path(vg.prompt_file, base_dir=recipe_dir))])
         prompt_spec_source = ""
-        resolved_prompt_format = ""
+        resolved_prompt_format: str | list[str] = ""
+        compiled_prompt_preview = ""
+        compiled_prompts_preview: list[str | None] | None = None
         if vg.prompt_spec is not None:
             _require_vg_flag("--prompt-spec", "prompt_spec")
             if isinstance(vg.prompt_spec, cs.PromptSpec):
                 temp_files.append((prompt_spec_tmp_json, vg.prompt_spec.to_dict()))
                 cmd_vg.extend(["--prompt-spec", str(prompt_spec_tmp_json)])
                 prompt_spec_source = "inline"
+                spec_obj = vg.prompt_spec
             else:
                 resolved_spec_path = _resolve_path(vg.prompt_spec, base_dir=recipe_dir)
-                if not dry_run and not resolved_spec_path.is_file():
-                    raise FileNotFoundError(f"PromptSpec file not found: {resolved_spec_path}")
+                spec_obj = rvg.load_prompt_spec_file(str(resolved_spec_path))
                 cmd_vg.extend(["--prompt-spec", str(resolved_spec_path)])
                 prompt_spec_source = str(resolved_spec_path)
-            preset_fmt = ""
-            preset_mode = ""
-            preset_candidate = vg.preset
-            if not preset_candidate and vg.backend == "tela_minimax_h3":
-                extra_preset = vg.extra_options.get("preset")
-                if isinstance(extra_preset, str) and extra_preset.strip():
-                    preset_candidate = extra_preset.strip()
-                elif not vg.mode and not vg.extra_options.get("mode"):
-                    preset_candidate = cs.DEFAULT_TELA_I2V_PRESET_PATH
-            if preset_candidate:
-                preset_path = _resolve_path(preset_candidate, base_dir=recipe_dir)
-                if preset_path.is_file():
-                    loaded_preset = cs.VideoPreset.from_json_file(preset_path)
-                    preset_fmt = loaded_preset.prompt_format
-                    preset_mode = loaded_preset.mode
-            extra_mode = vg.extra_options.get("mode") if isinstance(vg.extra_options.get("mode"), str) else ""
-            eff_mode = vg.mode or extra_mode.strip().lower() or preset_mode or (
-                "i2v" if vg.backend == "comfyui_minimax_h3" else ""
+
+            video_reg = vb.create_default_video_registry()
+            prompt_reg = pf.create_default_prompt_formatter_registry()
+            for plug in vg.plugin:
+                plug_path = _resolve_path(plug, base_dir=recipe_dir)
+                if plug_path.is_file():
+                    vb.load_video_plugin(plug_path, video_reg, prompt_registry=prompt_reg)
+            probe_backend = video_reg.get(vg.backend)
+            probe_segments: tuple[dict[str, Any], ...] = ()
+            if vg.segments:
+                probe_segs_list: list[dict[str, Any]] = []
+                for raw_seg in vg.segments:
+                    seg_dict = cs.unfreeze_json_value(raw_seg)
+                    for path_key in ("start_image", "end_image"):
+                        if isinstance(seg_dict.get(path_key), str) and seg_dict[path_key].strip():
+                            seg_dict[path_key] = str(_resolve_path(seg_dict[path_key].strip(), base_dir=recipe_dir))
+                    probe_segs_list.append(seg_dict)
+                probe_segments = tuple(probe_segs_list)
+            probe_req = vb.VideoGenRequest(
+                out_mp4=raw_video_mp4,
+                prompt="",
+                mode=vg.mode,
+                start_image=_resolve_path(vg.start_image, base_dir=recipe_dir) if vg.start_image else None,
+                end_image=_resolve_path(vg.end_image, base_dir=recipe_dir) if vg.end_image else None,
+                refs=tuple(_resolve_ref_spec(r, base_dir=recipe_dir) for r in vg.refs),
+                pins=vg.pins,
+                segments=probe_segments,
+                preset_path=str(_resolve_path(vg.preset, base_dir=recipe_dir)) if vg.preset else "",
+                prompt_spec=spec_obj,
+                prompt_format=vg.prompt_format,
+                prompt_registry=prompt_reg,
+                width=vg.width,
+                height=vg.height,
+                frames=vg.frames,
+                steps=vg.steps,
+                seed=vg.seed,
+                audio=vg.audio,
+                spectral=vg.spectral,
+                keyframe_until=vg.keyframe_until,
+                drop_seam_frames=vg.drop_seam_frames,
+                vram_budget=vg.vram_budget,
+                ram_budget=vg.ram_budget,
+                work_dir=str(work_dir / "video_gen"),
+                extra_options=cs.unfreeze_json_value(vg.extra_options),
             )
-            resolved_prompt_format = pf.resolve_prompt_format(
-                explicit_format=vg.prompt_format,
-                preset_format=preset_fmt,
-                backend_name=vg.backend,
-                mode=eff_mode,
-            )
+            if probe_segments:
+                probe_res = probe_backend.generate(probe_req, dry_run=True)
+                resolved_prompt_format = probe_res.metadata.get("prompt_format", "")
+                compiled_prompts_preview = probe_res.metadata.get("compiled_prompts")
+            else:
+                _, compiled_probe = vb.compile_video_request_prompt(
+                    probe_backend, probe_req, prompt_registry=prompt_reg
+                )
+                assert compiled_probe is not None
+                resolved_prompt_format = compiled_probe.formatter
+                compiled_prompt_preview = compiled_probe.prompt_text
         if vg.prompt_format:
             _require_vg_flag("--prompt-format", "prompt_format")
             cmd_vg.extend(["--prompt-format", vg.prompt_format])
@@ -407,6 +441,10 @@ def build_pipeline_plan(
         if prompt_spec_source:
             vg_stage_entry["prompt_spec_source"] = prompt_spec_source
             vg_stage_entry["prompt_format"] = resolved_prompt_format
+            if compiled_prompt_preview:
+                vg_stage_entry["compiled_prompt"] = compiled_prompt_preview
+            if compiled_prompts_preview is not None:
+                vg_stage_entry["compiled_prompts"] = compiled_prompts_preview
         stages_plan.append(vg_stage_entry)
 
     # Stage 2: span_sr (deterministic 2xNomosUni SPAN or clean bypass)

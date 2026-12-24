@@ -123,16 +123,19 @@ DEFAULT_VIDEO_WIDTH = 1280
 DEFAULT_VIDEO_HEIGHT = 704
 DEFAULT_VIDEO_FPS = 24
 DEFAULT_VIDEO_FPS_F = 24.0
-PROMPT_DURATION_TOLERANCE_S = 0.25  # Float tolerance for beat end_s vs. resolved clip duration
+PROMPT_DURATION_TOLERANCE_S = 0.005  # Half-ULP rounding tolerance for 2-decimal clip timestamps
 DEFAULT_PROMPT_SOUNDSCAPE = "N/A"
 DEFAULT_PROMPT_MUSIC = "N/A"
 VALID_VISUAL_RETENTION_MODES: frozenset[str] = frozenset(
-    {"fully_preserved", "partially_preserved", "attribute_transfer", "weak_reference"}
+    {"fully_preserved", "partially_preserved", "attribute_transfer", "weak_reference", "newly_generated"}
 )
-VALID_AUDIO_RETENTION_MODES: frozenset[str] = frozenset({"fully_copy", "partially_copy", "reference"})
+VALID_AUDIO_RETENTION_MODES: frozenset[str] = frozenset(
+    {"fully_copy", "partially_copy", "reference", "weak_reference"}
+)
 VALID_PROMPT_RETENTION_MODES: frozenset[str] = VALID_VISUAL_RETENTION_MODES | VALID_AUDIO_RETENTION_MODES
 PROMPT_REF_TAG_RE = re.compile(r"^<(Picture|Video|Audio) ([1-9][0-9]*)>$")
 PROMPT_INLINE_REF_RE = re.compile(r"<(Picture|Video|Audio) ([1-9][0-9]*)>")
+PROMPT_ANY_REF_RE = re.compile(r"<\s*(picture|video|audio)\s+([^>]+)>", re.IGNORECASE)
 DEFAULT_VIDEO_SPEED_FACTOR = 0.5
 DEFAULT_VIDEO_FRAMES = 73
 DEFAULT_VIDEO_SEED = 42
@@ -4076,9 +4079,7 @@ class PromptSpec:
             seen_ids.add(key)
             clean_subjects.append(subj)
         if not clean_subjects:
-            raise ValueError(
-                "PromptSpec.subjects must contain at least one subject definition (Category A creative intent)."
-            )
+            raise ValueError("PromptSpec.subjects must contain at least one subject definition.")
         object.__setattr__(self, "subjects", tuple(clean_subjects))
 
         if not isinstance(self.summary, str):
@@ -4125,8 +4126,7 @@ class PromptSpec:
 
         if not clean_summary and not clean_beats:
             raise ValueError(
-                "PromptSpec requires a non-empty `summary` or at least one `timeline` beat "
-                "(Category A creative intent)."
+                "PromptSpec requires a non-empty `summary` or at least one `timeline` beat."
             )
 
         object.__setattr__(self, "constraints", _validate_str_tuple(self.constraints, "PromptSpec.constraints"))

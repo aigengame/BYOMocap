@@ -25,6 +25,8 @@ import contract_schemas as cs  # noqa: E402
 from prompt_formatters import create_default_prompt_formatter_registry  # noqa: E402
 from video_backends import (  # noqa: E402
     VideoGenRequest,
+    attach_compiled_prompt_metadata,
+    compile_video_request_prompt,
     create_default_video_registry,
     load_video_plugin,
     split_ref_spec,
@@ -74,7 +76,8 @@ def load_prompt_spec_file(spec_path: str) -> cs.PromptSpec:
     p = Path(spec_path).expanduser()
     if not p.is_file():
         raise FileNotFoundError(f"PromptSpec file not found: {p}")
-    parsed = yaml.safe_load(p.read_text(encoding="utf-8"))
+    text = p.read_text(encoding="utf-8")
+    parsed = json.loads(text) if p.suffix.lower() == ".json" else yaml.safe_load(text)
     return cs.PromptSpec.from_dict(parsed, source=str(p))
 
 
@@ -296,7 +299,10 @@ def main(argv: list[str] | None = None) -> int:
                 if isinstance(val, str) and val.strip() and not Path(val.strip()).expanduser().is_file():
                     raise FileNotFoundError(f"segments[{idx}].{fk} not found: {val}")
 
+    req, compiled_prompt = compile_video_request_prompt(backend, req, prompt_registry=prompt_registry)
     res = backend.generate(req, dry_run=args.dry_run)
+    if compiled_prompt is not None and "prompt_format" not in res.metadata:
+        attach_compiled_prompt_metadata(res.metadata, compiled_prompt)
     payload = {
         "backend": res.backend,
         "mode": res.mode,

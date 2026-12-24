@@ -1,15 +1,17 @@
 """Pluggable Model-Aware Prompt Formatter Registry for BYOMocap Video Production.
 
 Pure-Python stdlib implementation (imports cleanly under `python -S`, zero Jinja2 or third-party
-template engines) that decouples three orthogonal responsibilities:
-  1. Creative intent (`contract_schemas.PromptSpec`, model-agnostic YAML/JSON)
-  2. Upfront semantic validation & target-model compilation (`PromptFormatterRegistry`)
-  3. Wire execution (`VideoBackend`, which continues consuming compiled plain text)
+template engines) that separates creative intent (`contract_schemas.PromptSpec`) from model-specific
+upfront validation and compilation (`PromptFormatterRegistry`), so every `VideoGenerationBackend`
+receives compiled plain text.
 
-Built-in formatters:
+Built-in formatters (aligned with pinned upstream MiniMax-H3 & `tela` prompt guides):
   - `plain_timeline`: Model-agnostic cinematic timeline prompt (+ optional separate negative prompt)
-  - `minimax_h3_fl2va`: Official MiniMax-H3 FL2VA alignment header + 3-field multimodal contract
-  - `minimax_h3_ref2va`: Official MiniMax-H3 6-section Ref2VA contract with ref-slot & retention checks
+  - `minimax_h3_fl2va`: MiniMax-H3 I2VA/FL2VA alignment header + 3-field multimodal contract
+    (`MiniMax-AI/MiniMax-H3` `skills/h3-prompt-writing/references/base-en.txt`)
+  - `minimax_h3_ref2va`: MiniMax-H3 6-section Ref2VA contract with upfront ref-slot & retention checks
+    (`MiniMax-AI/MiniMax-H3` `skills/h3-prompt-writing/references/ref-en.txt` &
+    `sfumato-ai/tela` `skills/tela/models/minimax-h3.md`)
 
 Third-party formatters register via `--plugin` exposing `register_prompt_formatter(registry)`.
 """
@@ -35,6 +37,8 @@ DEFAULT_PROMPT_FORMAT = "plain_timeline"
 H3_FL2VA_FORMAT = "minimax_h3_fl2va"
 H3_REF2VA_FORMAT = "minimax_h3_ref2va"
 TIMESTAMP_DECIMALS = 2  # Format timestamps as S.SS seconds (matches MiniMax-H3 alignment header)
+SECONDS_PER_MINUTE = 60  # Convert shot start seconds to MM:SS.mmm
+MILLISECONDS_PER_SECOND = 1000  # Convert fractional shot start seconds to integer milliseconds
 PLUGIN_HASH_HEX_LEN = cs.PLUGIN_HASH_HEX_LEN
 
 MINIMAX_H3_BACKENDS: frozenset[str] = frozenset({"tela_minimax_h3", "comfyui_minimax_h3"})
@@ -88,8 +92,13 @@ class PromptFormatContext:
 
     @property
     def total_picture_slots(self) -> int:
-        """Total 1-based `<Picture N>` slots visible to the model (`--ref` images + start/end anchors)."""
+        """Total 1-based `<Picture N>` slots emitted to Qwen3-VL (`--ref` images + start/end anchors)."""
         return self.num_image_refs + int(self.has_start_image) + int(self.has_end_image)
+
+    @property
+    def total_audio_slots(self) -> int:
+        """Upper bound of 1-based `<Audio M>` slots (standalone audio `--ref`s + guide video soundtracks)."""
+        return self.num_audio_refs + self.num_video_refs
 
     @property
     def clip_duration_s(self) -> float | None:
@@ -196,8 +205,7 @@ def _validate_timeline_against_duration(spec: cs.PromptSpec, context: PromptForm
     if max_end > limit:
         raise ValueError(
             f"PromptSpec.timeline ends at {max_end:.{TIMESTAMP_DECIMALS}f}s, exceeding target clip duration "
-            f"{context.clip_duration_s:.{TIMESTAMP_DECIMALS}f}s ({context.frames} frames @ {context.fps:g} fps; "
-            f"tolerance {cs.PROMPT_DURATION_TOLERANCE_S:g}s)."
+            f"{context.clip_duration_s:.{TIMESTAMP_DECIMALS}f}s ({context.frames} frames @ {context.fps:g} fps)."
         )
 
 
@@ -225,23 +233,33 @@ def _iter_spec_texts(spec: cs.PromptSpec) -> list[tuple[str, str]]:
     return items
 
 
-def _validate_ref_slots(spec: cs.PromptSpec, context: PromptFormatContext) -> None:
-    """Fail closed if any `<Picture N>`, `<Video K>`, or `<Audio M>` index exceeds actual available inputs."""
+def _validate_ref_slots(spec: cs.PromptSpec, context: PromptFormatContext) -> set[str]:
+    """Validate all reference tags upfront (syntax + slot bounds) and return all canonical tags cited."""
     limits = {
         "Picture": context.total_picture_slots,
         "Video": context.num_video_refs,
-        "Audio": context.num_audio_refs,
+        "Audio": context.total_audio_slots,
     }
+    cited_refs: set[str] = set()
     for label, text in _iter_spec_texts(spec):
-        for match in cs.PROMPT_INLINE_REF_RE.finditer(text):
-            kind = match.group(1)
-            index = int(match.group(2))
+        for match in cs.PROMPT_ANY_REF_RE.finditer(text):
+            raw_tag = match.group(0)
+            strict = cs.PROMPT_REF_TAG_RE.match(raw_tag)
+            if strict is None:
+                raise ValueError(
+                    f"PromptSpec {label} contains malformed reference tag {raw_tag!r}; "
+                    "expected canonical 1-based '<Picture N>', '<Video K>', or '<Audio M>'."
+                )
+            kind = strict.group(1)
+            index = int(strict.group(2))
             available = limits[kind]
             if index > available:
                 raise ValueError(
                     f"PromptSpec {label} references <{kind} {index}>, but only {available} "
                     f"{kind.lower()} slot(s) are provided for mode={context.mode or 'unknown'!r}."
                 )
+            cited_refs.add(f"<{kind} {index}>")
+    return cited_refs
 
 
 def _format_studio_camera(studio_camera: Mapping[str, str]) -> str:
@@ -252,27 +270,76 @@ def _format_studio_camera(studio_camera: Mapping[str, str]) -> str:
     return "; ".join(f"{k}: {v}" for k, v in studio_camera.items())
 
 
-def _format_subject_tag(subject: cs.PromptSubject, one_based_index: int) -> str:
-    if _SUBJECT_TAG_RE.match(subject.id):
-        return subject.id
-    if _SUBJECT_NAME_RE.match(subject.id):
-        return f"<{subject.id}>"
-    return f"<Subject {one_based_index}> ({subject.id})"
+def _format_mmss_mmm(seconds: float) -> str:
+    total_ms = round(seconds * MILLISECONDS_PER_SECOND)
+    mins, rem_ms = divmod(total_ms, SECONDS_PER_MINUTE * MILLISECONDS_PER_SECOND)
+    secs, ms = divmod(rem_ms, MILLISECONDS_PER_SECOND)
+    return f"{mins:02d}:{secs:02d}.{ms:03d}"
 
 
 def _format_shot_beats(timeline: tuple[cs.PromptBeat, ...]) -> list[str]:
-    lines: list[str] = []
-    prev_shot: int | None = None
+    """Format chronological beats using upstream MiniMax-H3 shot headers (`[Shot 1]` and `[Shot N] At MM:SS.mmm,`)."""
+    grouped: list[tuple[int, list[cs.PromptBeat]]] = []
     for beat in timeline:
-        if prev_shot == beat.shot:
-            shot_hdr = f"[Shot {beat.shot}, continued]"
+        if grouped and grouped[-1][0] == beat.shot:
+            grouped[-1][1].append(beat)
         else:
-            shot_hdr = f"[Shot {beat.shot}]"
-        prev_shot = beat.shot
-        s0 = f"{beat.start_s:.{TIMESTAMP_DECIMALS}f}"
-        s1 = f"{beat.end_s:.{TIMESTAMP_DECIMALS}f}"
-        lines.append(f"{shot_hdr} {s0} to {s1} seconds: {beat.action}")
+            grouped.append((beat.shot, [beat]))
+
+    lines: list[str] = []
+    for shot_idx, (shot_num, beats) in enumerate(grouped):
+        if shot_idx == 0:
+            header = f"[Shot {shot_num}]"
+        else:
+            header = f"[Shot {shot_num}] At {_format_mmss_mmm(beats[0].start_s)},"
+        if len(beats) == 1:
+            lines.append(f"{header} {beats[0].action}")
+        else:
+            beat_parts = [
+                f"{b.start_s:.{TIMESTAMP_DECIMALS}f}s-{b.end_s:.{TIMESTAMP_DECIMALS}f}s: {b.action}"
+                for b in beats
+            ]
+            lines.append(f"{header} " + " ".join(beat_parts))
     return lines
+
+
+def _assign_subject_labels(subjects: tuple[cs.PromptSubject, ...]) -> list[str]:
+    """Assign collision-free `<Subject N>` (or `<Audio M>` / `<Video K>`) labels for Ref2VA sections."""
+    explicit_nums: set[int] = set()
+    parsed: list[tuple[str, int | None]] = []
+    for subj in subjects:
+        if subj.ref.startswith(("<Audio ", "<Video ")):
+            parsed.append(("media", None))
+            continue
+        m_tag = _SUBJECT_TAG_RE.match(subj.id)
+        if m_tag is not None:
+            num = int(m_tag.group(1))
+            explicit_nums.add(num)
+            parsed.append(("explicit", num))
+            continue
+        m_name = _SUBJECT_NAME_RE.match(subj.id)
+        if m_name is not None:
+            num = int(m_name.group(1))
+            explicit_nums.add(num)
+            parsed.append(("explicit", num))
+            continue
+        parsed.append(("auto", None))
+
+    labels: list[str] = []
+    next_num = 1
+    for subj, (kind, explicit_num) in zip(subjects, parsed):
+        if kind == "media":
+            labels.append(subj.ref)
+        elif kind == "explicit":
+            assert explicit_num is not None
+            labels.append(f"<Subject {explicit_num}>")
+        else:
+            while next_num in explicit_nums:
+                next_num += 1
+            labels.append(f"<Subject {next_num}> ({subj.id})")
+            explicit_nums.add(next_num)
+            next_num += 1
+    return labels
 
 
 class PlainTimelineFormatter:
@@ -326,14 +393,14 @@ class PlainTimelineFormatter:
 
 
 class MiniMaxH3FL2VAFormatter:
-    """Official MiniMax-H3 FL2VA formatter (alignment header + 3-field multimodal contract)."""
+    """MiniMax-H3 I2VA/FL2VA formatter (`base-en.txt` alignment header + 3-field multimodal contract)."""
 
     info = PromptFormatterInfo(
         name=H3_FL2VA_FORMAT,
         display_name="MiniMax-H3 FL2VA (3-Field Alignment Contract)",
         supported_modes=tuple(sorted(FL2VA_MODES)),
         summary=(
-            "Compiles PromptSpec into official MiniMax-H3 FL2VA frame-alignment header + "
+            "Compiles PromptSpec into MiniMax-H3 I2VA/FL2VA alignment header + "
             "integrated_multimodal_description / overall_soundscape / non_diegetic_music."
         ),
     )
@@ -364,8 +431,8 @@ class MiniMaxH3FL2VAFormatter:
             meta["alignment_end_s"] = round(context.clip_duration_s, TIMESTAMP_DECIMALS)
         else:
             header = (
-                "How the reference pictures align with the target video — "
-                "Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video."
+                "For the target video, at 0.00 seconds into the target video, "
+                "<Picture 1> (from [Shot 1]) is fully referenced."
             )
 
         body_parts: list[str] = []
@@ -404,14 +471,14 @@ class MiniMaxH3FL2VAFormatter:
 
 
 class MiniMaxH3Ref2VAFormatter:
-    """Official MiniMax-H3 6-section Ref2VA formatter with upfront ref-slot and retention validation."""
+    """MiniMax-H3 6-section Ref2VA formatter with upfront ref-slot and retention validation."""
 
     info = PromptFormatterInfo(
         name=H3_REF2VA_FORMAT,
         display_name="MiniMax-H3 Ref2VA (6-Section Contract)",
         supported_modes=tuple(sorted(REF2VA_MODES)),
         summary=(
-            "Compiles PromptSpec into official MiniMax-H3 6-section Ref2VA format "
+            "Compiles PromptSpec into MiniMax-H3 6-section Ref2VA format "
             "(subject_definitions, summary, retention_analysis, detailed_description, "
             "overall_soundscape, non_diegetic_music) with upfront ref-slot & retention checks."
         ),
@@ -423,32 +490,51 @@ class MiniMaxH3Ref2VAFormatter:
                 f"Formatter {self.info.name!r} supports modes {sorted(REF2VA_MODES)}, got mode={context.mode!r}."
             )
         _validate_timeline_against_duration(spec, context)
-        _validate_ref_slots(spec, context)
+        cited_refs = _validate_ref_slots(spec, context)
 
+        shot_nums = sorted({b.shot for b in spec.timeline}) if spec.timeline else [1]
+        shot_scope = ", ".join(f"[Shot {n}]" for n in shot_nums)
+
+        labels = _assign_subject_labels(spec.subjects)
         subject_lines: list[str] = []
         retention_lines: list[str] = []
-        for idx, subj in enumerate(spec.subjects, start=1):
-            label = _format_subject_tag(subj, idx)
+        covered_refs: set[str] = set()
+
+        for idx, (subj, label) in enumerate(zip(spec.subjects, labels)):
             if subj.ref and not subj.retention:
                 raise ValueError(
-                    f"PromptSpec.subjects[{idx - 1}] ({subj.id!r}) declares ref={subj.ref!r} without a "
-                    "`retention` tag required by 'minimax_h3_ref2va' (Category A missing intent)."
+                    f"PromptSpec.subjects[{idx}] ({subj.id!r}) declares ref={subj.ref!r} without a "
+                    "`retention` tag required by 'minimax_h3_ref2va'."
                 )
-            if subj.ref and subj.ref not in subj.description:
-                subject_lines.append(f"{label} (from {subj.ref}): {subj.description}")
-            else:
-                subject_lines.append(f"{label}: {subj.description}")
+            if not subj.ref.startswith("<Audio "):
+                if subj.ref and subj.ref not in subj.description and subj.ref != label:
+                    subject_lines.append(f"{label} (from {subj.ref}): {subj.description}")
+                else:
+                    subject_lines.append(f"{label}: {subj.description}")
 
             if subj.retention:
-                ref_part = f" ({subj.ref})" if subj.ref else ""
+                if subj.ref:
+                    covered_refs.add(subj.ref)
+                ref_part = f" from {subj.ref}" if (subj.ref and subj.ref != label) else ""
                 note_part = f" — {subj.retention_note}" if subj.retention_note else ""
-                retention_lines.append(f"- {label}{ref_part}: {subj.retention}{note_part}")
+                retention_lines.append(f"{label} (throughout {shot_scope}): {subj.retention}{ref_part}{note_part}")
 
         if not retention_lines:
             raise ValueError(
                 "Formatter 'minimax_h3_ref2va' requires at least one subject with a valid `retention` tag "
-                "to populate `retention_analysis:` (Category A missing intent)."
+                "to populate `retention_analysis:`."
             )
+
+        missing_ret_refs = sorted(cited_refs - covered_refs)
+        if missing_ret_refs:
+            raise ValueError(
+                f"Formatter 'minimax_h3_ref2va' requires a `retention` entry for every cited reference; "
+                f"missing retention for {missing_ret_refs}."
+            )
+
+        if not subject_lines:
+            # Fallback if every subject was audio-only (rare): keep valid non-empty subject_definitions
+            subject_lines = [f"{label}: {subj.description}" for subj, label in zip(spec.subjects, labels)]
 
         summary_parts: list[str] = []
         if spec.summary:
@@ -535,7 +621,26 @@ class PromptFormatterRegistry:
             mode=context.mode,
         )
         formatter = self.get(formatter_name)
+        if context.mode and context.mode not in formatter.info.supported_modes:
+            raise ValueError(
+                f"Formatter {formatter.info.name!r} supports modes {list(formatter.info.supported_modes)}, "
+                f"got mode={context.mode!r}."
+            )
         return formatter.format(spec, context)
+
+    def register_plugin_module(self, plugin_path: Path, mod: Any) -> bool:
+        """Invoke `register_prompt_formatter(self)` on an already-loaded plugin module idempotently."""
+        resolved = plugin_path.expanduser().resolve()
+        if resolved in self._loaded_plugins:
+            return True
+        register_fn: Callable[[PromptFormatterRegistry], Any] | None = getattr(
+            mod, "register_prompt_formatter", None
+        )
+        if not callable(register_fn):
+            return False
+        register_fn(self)
+        self._loaded_plugins.add(resolved)
+        return True
 
     def load_plugin(self, plugin_path: str | Path) -> Path:
         """Load a third-party formatter plugin `.py` exposing `register_prompt_formatter(registry)`."""
@@ -548,27 +653,30 @@ class PromptFormatterRegistry:
         if local_dir not in sys.path:
             sys.path.insert(0, local_dir)
         digest = hashlib.sha256(str(p).encode("utf-8")).hexdigest()[:PLUGIN_HASH_HEX_LEN]
-        mod_name = f"byomocap_prompt_plugin_{p.stem}_{digest}"
-        spec = importlib.util.spec_from_file_location(mod_name, str(p))
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Unable to load prompt formatter plugin spec from {p}")
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[mod_name] = mod
+        mod_name = f"byomocap_video_plugin_{p.stem}_{digest}"
+        mod = sys.modules.get(mod_name)
+        newly_loaded = mod is None
+        if mod is None:
+            spec = importlib.util.spec_from_file_location(mod_name, str(p))
+            if spec is None or spec.loader is None:
+                raise ImportError(f"Unable to load prompt formatter plugin spec from {p}")
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = mod
+            try:
+                spec.loader.exec_module(mod)
+            except Exception:
+                sys.modules.pop(mod_name, None)
+                raise
         try:
-            spec.loader.exec_module(mod)
-            register_fn: Callable[[PromptFormatterRegistry], Any] | None = getattr(
-                mod, "register_prompt_formatter", None
-            )
-            if not callable(register_fn):
+            if not self.register_plugin_module(p, mod):
                 raise AttributeError(
                     f"Prompt formatter plugin {p} must define a callable "
                     "`register_prompt_formatter(registry)` function."
                 )
-            register_fn(self)
         except Exception:
-            sys.modules.pop(mod_name, None)
+            if newly_loaded:
+                sys.modules.pop(mod_name, None)
             raise
-        self._loaded_plugins.add(p)
         return p
 
 
