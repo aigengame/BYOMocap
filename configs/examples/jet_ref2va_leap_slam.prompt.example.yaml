@@ -1,0 +1,92 @@
+# BYOMocap Declarative Ref2VA PromptSpec Example (6-section MiniMax-H3 Ref2VA contract)
+# Demonstrates multi-reference single-subject identity locking (`<Picture 1>` + `<Picture 2>`)
+# paired with a motion/framing guide video (`<Video 1>`) using committed repository assets:
+#   <Picture 1>: showcase/actor_ref/proxy_actor_v2_35deg_master.png
+#   <Picture 2>: showcase/actor_ref/proxy_actor_v2_turnaround_3view.png
+#   <Video 1>:   showcase/videos/input_leap_slam_1080p.mp4
+#
+# Dry-run preview (CPU-only):
+#   uv run --no-sync python scripts/local/run_video_gen.py \
+#     --backend tela_minimax_h3 --mode ref2va \
+#     --preset configs/video_presets/tela_ref2va_spectral_int8.json \
+#     --ref showcase/actor_ref/proxy_actor_v2_35deg_master.png \
+#     --ref showcase/actor_ref/proxy_actor_v2_turnaround_3view.png \
+#     --ref showcase/videos/input_leap_slam_1080p.mp4 \
+#     --prompt-spec configs/examples/jet_ref2va_leap_slam.prompt.example.yaml \
+#     --frames 73 --seed 42 \
+#     --out-mp4 outputs/jet_ref2va_leap_slam/jet_ref2va_leap_slam.mp4 \
+#     --dry-run
+
+subjects:
+  - id: Subject 1
+    description: >-
+      Jet, the adult male martial artist shown in <Picture 1> and the three-view character sheet
+      <Picture 2>: short black hair, fitted matte dark charcoal compression suit with ten thin
+      bright cyan tracking bands at shoulders, elbows, wrists, knees, and ankles, matte
+      light-silver waistband, bare hands, dark training shoes with bright white outsole rims,
+      wielding a completely straight, rigid 2.1-meter terracotta-brown wooden bo staff with bright
+      orange tape wraps at both ends.
+    ref: "<Picture 1>"
+    retention: fully_preserved
+    retention_note: >-
+      preserve exact face, proportions, Jet v2 dark suit with 10 cyan joint bands, silver
+      waistband, white-soled shoes, and rigid orange-tipped bo staff from <Picture 1> and
+      <Picture 2>
+  - id: guide_motion
+    description: >-
+      Reference leap-slam performance in <Video 1> supplying exact camera perspective, 35-degree
+      oblique studio framing, leap launch timing, airborne apex height, staff overhead arc, and
+      grounded impact landing position.
+    ref: "<Video 1>"
+    retention: attribute_transfer
+    retention_note: >-
+      transfer exact 35-degree locked framing, launch timing, airborne scissor-tuck trajectory,
+      staff arc, and landing impact stance from <Video 1>
+
+camera:
+  angle: locked 35-degree oblique front wide full-body shot matching <Video 1>
+  motion: static locked tripod; zero pan, zero zoom, zero tilt, zero tracking
+  framing: full body from raised staff tip to shoes stays completely inside the frame at all times
+
+scene: >-
+  Empty light-gray cyclorama motion-capture studio with flat even diffuse lighting and a crisp
+  diagonal perspective grid on the floor; nothing else in the room.
+
+summary: >-
+  In the empty studio, <Subject 1> performs one continuous 0.5x slow-motion overhead leap slam with
+  the rigid bo staff matching the exact framing, jump height, staff path, and landing timing of
+  <Video 1>.
+
+timeline:
+  - start_s: 0.0
+    end_s: 0.7
+    action: >-
+      <Subject 1> starts in a coiled ready stance on the floor grid holding the rigid wooden bo
+      staff across the body with both bare hands, then crouches deeper and launches explosively
+      upward toward the upper-left of the frame.
+  - start_s: 0.7
+    end_s: 1.6
+    action: >-
+      Airborne at peak apex with legs tucked cleanly clear of the floor, both bare hands raising
+      the completely straight wooden bo staff high overhead while keeping the raised orange tip
+      strictly inside the frame.
+  - start_s: 1.6
+    end_s: 2.3
+    action: >-
+      <Subject 1> drives the rigid bo staff downward in one straight overhead slam while descending
+      and lands firmly in a deep grounded impact stance with front foot planted flat on the floor
+      grid and both hands locked on the shaft.
+  - start_s: 2.3
+    end_s: 3.0
+    action: >-
+      <Subject 1> holds the grounded impact stance steadily with the rigid bo staff controlled in
+      both hands and settles cleanly without standing up.
+
+constraints:
+  - Smooth 0.5x slow motion, crisp and sharp, zero motion blur.
+  - Full body from the raised staff tip to both shoes remains completely inside the frame.
+  - Both bare hands remain clearly visible and firmly locked on the rigid straight bo staff.
+  - No camera pan, no zoom, no tilt, no tracking, no cuts, and no text or extra people.
+
+soundscape: "N/A"
+music: "N/A"
