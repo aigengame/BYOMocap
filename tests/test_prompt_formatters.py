@@ -136,6 +136,7 @@ def test_bundled_prompt_templates_load_roundtrip_and_compile() -> None:
     )
     assert c_fl2va.formatter == "minimax_h3_fl2va"
     assert "[Shot 1] 0.00s-" not in c_fl2va.prompt_text
+    assert "inside the frame. Empty neutral light-grey room" in c_fl2va.prompt_text
 
     ref_spec = rvg.load_prompt_spec_file(str(tpl_dir / "ref2va_inherit_camera.template.yaml"))
     assert cs.PromptSpec.from_dict(ref_spec.to_dict()) == ref_spec
@@ -148,6 +149,7 @@ def test_bundled_prompt_templates_load_roundtrip_and_compile() -> None:
     assert c_ref.formatter == "minimax_h3_ref2va"
     assert "[video editing + reference generation]" in c_ref.prompt_text
     assert "[Shot 1] 0.00s-" not in c_ref.prompt_text
+    assert "from <Video 1>. <Subject 1> matches" in c_ref.prompt_text
 
 
 def test_prompt_spec_immutability_roundtrip_and_neutral_defaults(tmp_path: Path) -> None:
@@ -364,6 +366,18 @@ def test_plain_timeline_formatter_duration_gaps_and_tag_validation() -> None:
             pf.PromptFormatContext(backend="wan_custom", mode="i2v", frames=73, has_start_image=True),
         )
 
+    # 2b. Exact 80% coverage (2.40s on 72 frames = 3.00s) passes without float-rounding false rejection
+    exact_80 = cs.PromptSpec(
+        subjects=(cs.PromptSubject(id="actor", description="Performer"),),
+        camera="Static front tripod.",
+        timeline=(cs.PromptBeat(start_s=0.0, end_s=2.40, action="Exact 80 percent beat."),),
+    )
+    c_exact = reg.compile(
+        exact_80,
+        pf.PromptFormatContext(backend="wan_custom", mode="i2v", frames=72, has_start_image=True),
+    )
+    assert c_exact.formatter == "plain_timeline"
+
     # 3. plain_timeline also validates malformed tags (including missing-space `<Picture1>`) and out-of-bounds slots
     for bad_tag, pat in (("<Picture1>", "malformed reference tag"), ("<Picture 9>", "<Picture 9>")):
         bad_spec = cs.PromptSpec(
@@ -490,7 +504,8 @@ def test_minimax_h3_ref2va_formatter_upstream_patterns_and_validation() -> None:
     detail_block = compiled.prompt_text[positions[3] : positions[4]]
 
     assert "<Audio 1>: Rhythmic footstep track from <Audio 1>" in subj_block
-    assert "[video editing + reference generation + audio reuse]" in summary_block
+    assert "[reference generation + audio reuse]" in summary_block
+    assert "video editing" not in summary_block
     assert "Inherits locked framing" not in summary_block
     assert "[Shot 1] Inherits locked framing and camera trajectory from <Video 1>." in detail_block
     assert "<Subject 1> (throughout [Shot 1]): fully_preserved from <Picture 1>" in compiled.prompt_text
@@ -498,7 +513,49 @@ def test_minimax_h3_ref2va_formatter_upstream_patterns_and_validation() -> None:
     assert "<Audio 1> (throughout [Shot 1]): fully_copy" in compiled.prompt_text
     assert compiled.metadata["retention_count"] == 3
 
+    # viggle_swap emits `[video editing + reference generation + audio reuse]`
+    c_viggle = reg.compile(
+        spec,
+        pf.PromptFormatContext(
+            backend="tela_minimax_h3", mode="viggle_swap", frames=73, num_image_refs=1, num_video_refs=1
+        ),
+    )
+    assert "[video editing + reference generation + audio reuse]" in c_viggle.prompt_text
+
     tl_3s = (cs.PromptBeat(start_s=0.0, end_s=3.0, action="<Subject 1> performs motion."),)
+
+    # 1b. Motion-guide Ref2VA (`<Picture 1>` + `<Picture 2>` + `<Video 1>`) defaults to `[reference generation]`
+    motion_guide_spec = cs.PromptSpec(
+        subjects=(
+            cs.PromptSubject(id="Subject 1", description="Performer from <Picture 1>", ref="<Picture 1>", retention="fully_preserved"),
+            cs.PromptSubject(id="Subject 2", description="Empty room from <Picture 2>", ref="<Picture 2>", retention="fully_preserved"),
+            cs.PromptSubject(id="guide", description="Previs timing from <Video 1>", ref="<Video 1>", retention="attribute_transfer"),
+        ),
+        camera="Static locked 35-degree front tripod.",
+        summary="<Subject 1> performs the motion inside <Subject 2>.",
+        timeline=tl_3s,
+    )
+    c_guide = reg.compile(
+        motion_guide_spec,
+        pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", frames=73, num_image_refs=2, num_video_refs=1),
+    )
+    assert "\nsummary:\n[reference generation] <Subject 1>" in c_guide.prompt_text
+
+    # 1c. Voice timbre reference (`retention: reference`) emits `[reference generation + audio reference]`
+    voice_ref_spec = cs.PromptSpec(
+        subjects=(
+            cs.PromptSubject(id="Subject 1", description="Speaker from <Picture 1>", ref="<Picture 1>", retention="fully_preserved"),
+            cs.PromptSubject(id="voice", description="Voice timbre from <Audio 1>", ref="<Audio 1>", retention="reference"),
+        ),
+        camera="Medium front tripod shot.",
+        summary="<Subject 1> speaks calmly.",
+        timeline=tl_3s,
+    )
+    c_voice = reg.compile(
+        voice_ref_spec,
+        pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", frames=73, num_image_refs=1, num_audio_refs=1),
+    )
+    assert "\nsummary:\n[reference generation + audio reference] <Subject 1>" in c_voice.prompt_text
 
     # 2. Single subject defined by multiple reference pictures (master + turnaround sheet) compiles cleanly
     multi_pic_actor = cs.PromptSpec(
@@ -594,6 +651,34 @@ def test_minimax_h3_ref2va_formatter_upstream_patterns_and_validation() -> None:
     )
     assert "<Subject 2> (from <Picture 1>)" in c_nocol.prompt_text
     assert "<Subject 1> (prop) (from <Picture 2>)" in c_nocol.prompt_text
+
+    # 5b. Duplicate Ref2VA labels (two `<Video 1>` media subjects OR `Subject 1` + `<Subject 1>`) fail closed
+    dup_video_label = cs.PromptSpec(
+        subjects=(
+            cs.PromptSubject(id="guide_a", description="Motion from <Video 1>", ref="<Video 1>", retention="attribute_transfer"),
+            cs.PromptSubject(id="guide_b", description="Camera from <Video 1>", ref="<Video 1>", retention="fully_preserved"),
+        ),
+        camera="Inherits <Video 1>.",
+        timeline=tl_3s,
+    )
+    with pytest.raises(ValueError, match="Duplicate Ref2VA label '<Video 1>'"):
+        reg.compile(
+            dup_video_label,
+            pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", num_video_refs=1),
+        )
+    dup_subj_label = cs.PromptSpec(
+        subjects=(
+            cs.PromptSubject(id="Subject 1", description="First", ref="<Picture 1>", retention="fully_preserved"),
+            cs.PromptSubject(id="<Subject 1>", description="Second", ref="<Picture 2>", retention="fully_preserved"),
+        ),
+        camera="Static tripod.",
+        timeline=tl_3s,
+    )
+    with pytest.raises(ValueError, match="Duplicate Ref2VA label '<Subject 1>'"):
+        reg.compile(
+            dup_subj_label,
+            pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", num_image_refs=2),
+        )
 
     # 6. Subject referencing <Picture 1> without retention fails closed
     missing_ret = cs.PromptSpec(
@@ -1102,6 +1187,23 @@ def test_pipeline_orchestrator_dry_run_input_validation_and_formatter_parity(tmp
     )
     with pytest.raises(ValueError, match="<Picture 7>"):
         rp.build_pipeline_plan(bad_pic_rec, from_stage="video_gen", to_stage="video_gen", dry_run=True)
+
+    # 3b. Missing plugin file in pipeline --dry-run raises FileNotFoundError identically to run_video_gen.py
+    missing_plug_rec = cs.PipelineRecipe.from_dict(
+        {
+            "name": "missing_plug",
+            "video_gen": {
+                "backend": "tela_minimax_h3",
+                "mode": "i2v",
+                "start_image": str(start_img),
+                "plugin": [str(tmp_path / "does_not_exist.py")],
+                "prompt_spec": _make_fl2va_spec().to_dict(),
+                "frames": 73,
+            },
+        }
+    )
+    with pytest.raises(FileNotFoundError, match="plugin not found"):
+        rp.build_pipeline_plan(missing_plug_rec, from_stage="video_gen", to_stage="video_gen", dry_run=True)
 
     # 4. Exact formatter parity between pipeline summary and Stage 1 backend
     i2v_preset = REPO_ROOT / "configs/video_presets/tela_fl2va_i2v_int8.json"

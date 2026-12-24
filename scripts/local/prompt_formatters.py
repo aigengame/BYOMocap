@@ -206,7 +206,7 @@ def _validate_timeline_against_duration(spec: cs.PromptSpec, context: PromptForm
         )
     total_covered_s = sum(b.end_s - b.start_s for b in spec.timeline)
     min_covered_s = context.clip_duration_s * cs.MIN_TIMELINE_COVERAGE_RATIO
-    if total_covered_s < min_covered_s:
+    if total_covered_s + cs.PROMPT_DURATION_TOLERANCE_S < min_covered_s:
         raise ValueError(
             f"PromptSpec.timeline total beat duration is {total_covered_s:.{TIMESTAMP_DECIMALS}f}s, "
             f"under-covering target clip duration {context.clip_duration_s:.{TIMESTAMP_DECIMALS}f}s "
@@ -284,6 +284,22 @@ def _format_camera(camera: Mapping[str, str]) -> str:
     return "; ".join(f"{k}: {v}" for k, v in camera.items())
 
 
+def _ensure_sentence(text: str) -> str:
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    if cleaned[-1] in ".!?":
+        return cleaned
+    return f"{cleaned}."
+
+
+def _collect_cited_refs(spec: cs.PromptSpec) -> set[str]:
+    cited: set[str] = set()
+    for _label, text in _iter_spec_texts(spec):
+        cited.update(_extract_canonical_refs(text))
+    return cited
+
+
 def _format_mmss_mmm(seconds: float) -> str:
     total_ms = round(seconds * MILLISECONDS_PER_SECOND)
     mins, rem_ms = divmod(total_ms, SECONDS_PER_MINUTE * MILLISECONDS_PER_SECOND)
@@ -353,32 +369,68 @@ def _assign_subject_labels(subjects: tuple[cs.PromptSubject, ...]) -> list[str]:
         parsed.append(("auto", None))
 
     labels: list[str] = []
+    seen_labels: set[str] = set()
     next_num = 1
     for subj, (kind, explicit_num) in zip(subjects, parsed):
         if kind == "explicit":
             assert explicit_num is not None
-            labels.append(f"<Subject {explicit_num}>")
+            label = f"<Subject {explicit_num}>"
         elif kind == "media":
-            labels.append(subj.ref)
+            label = subj.ref
         else:
             while next_num in explicit_nums:
                 next_num += 1
-            labels.append(f"<Subject {next_num}> ({subj.id})")
+            label = f"<Subject {next_num}> ({subj.id})"
             explicit_nums.add(next_num)
             next_num += 1
+        if label in seen_labels:
+            raise ValueError(
+                f"Duplicate Ref2VA label {label!r} produced by PromptSpec.subjects (subject id={subj.id!r}); "
+                "assign distinct subject IDs or combine references under one subject."
+            )
+        seen_labels.add(label)
+        labels.append(label)
     return labels
 
 
-def _infer_ref2va_task_prefix(context: PromptFormatContext, cited_refs: set[str]) -> str:
-    """Derive upstream MiniMax-H3 Ref2VA `[task prefix]` from active modalities."""
+def _infer_ref2va_task_prefix(spec: cs.PromptSpec, context: PromptFormatContext) -> str:
+    """Derive MiniMax-H3 Ref2VA `[task prefix]` strictly from mode and declared audio retention verbs.
+
+    Per `MiniMax-AI/MiniMax-H3` `ref-en.txt` §3, video/audio presence alone never implies editing or
+    verbatim audio reuse:
+      - Visual: `viggle_swap` -> `video editing + reference generation`; `ref2va` defaults to
+        `reference generation` (authors directly editing a source video write `[video editing + ...]`
+        explicitly in `summary`).
+      - Audio (when an audio subject declares retention): `fully_copy` / `partially_copy` -> `audio reuse`;
+        `reference` / `weak_reference` -> `audio reference`.
+    """
     tasks: list[str] = []
-    has_video = context.num_video_refs > 0 or any(r.startswith("<Video ") for r in cited_refs)
-    has_audio = any(r.startswith("<Audio ") for r in cited_refs)
-    if has_video:
+    if context.mode == "viggle_swap":
         tasks.append("video editing")
     tasks.append("reference generation")
-    if has_audio:
+
+    has_audio_reuse = False
+    has_audio_reference = False
+    for subj in spec.subjects:
+        if not subj.retention:
+            continue
+        subj_refs = _extract_canonical_refs(subj.description) | _extract_canonical_refs(subj.retention_note)
+        if subj.ref:
+            subj_refs.add(subj.ref)
+        is_audio = subj.ref.startswith("<Audio ") or (
+            not subj.ref and any(r.startswith("<Audio ") for r in subj_refs)
+        )
+        if not is_audio:
+            continue
+        if subj.retention in ("fully_copy", "partially_copy"):
+            has_audio_reuse = True
+        elif subj.retention in ("reference", "weak_reference"):
+            has_audio_reference = True
+
+    if has_audio_reuse:
         tasks.append("audio reuse")
+    if has_audio_reference:
+        tasks.append("audio reference")
     return "[" + " + ".join(tasks) + "]"
 
 
@@ -393,8 +445,7 @@ class PlainTimelineFormatter:
     )
 
     def format(self, spec: cs.PromptSpec, context: PromptFormatContext) -> CompiledPrompt:
-        _validate_timeline_against_duration(spec, context)
-        _validate_ref_slots(spec, context)
+        _ = context
         paragraphs: list[str] = []
 
         subj_lines = [f"{s.id}: {s.description}" for s in spec.subjects]
@@ -450,8 +501,6 @@ class MiniMaxH3FL2VAFormatter:
             raise ValueError(
                 f"Formatter {self.info.name!r} supports modes {sorted(FL2VA_MODES)}, got mode={context.mode!r}."
             )
-        _validate_timeline_against_duration(spec, context)
-        _validate_ref_slots(spec, context)
 
         last_shot = spec.timeline[-1].shot
         include_end = context.has_end_image or context.mode == "flf2v"
@@ -485,9 +534,9 @@ class MiniMaxH3FL2VAFormatter:
         if spec.summary:
             body_parts.append(spec.summary)
 
-        opening_parts = [_format_camera(spec.camera)]
+        opening_parts = [_ensure_sentence(_format_camera(spec.camera))]
         if spec.scene:
-            opening_parts.append(spec.scene)
+            opening_parts.append(_ensure_sentence(spec.scene))
         body_parts.append("\n".join(_format_shot_beats(spec.timeline, opening_context=" ".join(opening_parts))))
 
         if spec.constraints:
@@ -527,8 +576,7 @@ class MiniMaxH3Ref2VAFormatter:
             raise ValueError(
                 f"Formatter {self.info.name!r} supports modes {sorted(REF2VA_MODES)}, got mode={context.mode!r}."
             )
-        _validate_timeline_against_duration(spec, context)
-        cited_refs = _validate_ref_slots(spec, context)
+        cited_refs = _collect_cited_refs(spec)
 
         shot_nums = sorted({b.shot for b in spec.timeline})
         shot_scope = ", ".join(f"[Shot {n}]" for n in shot_nums)
@@ -572,13 +620,13 @@ class MiniMaxH3Ref2VAFormatter:
                 f"with a `retention` tag; uncovered reference(s): {missing_ret_refs}."
             )
 
-        task_prefix = _infer_ref2va_task_prefix(context, cited_refs)
+        task_prefix = _infer_ref2va_task_prefix(spec, context)
         summary_body = spec.summary if spec.summary else spec.timeline[0].action
         summary_line = summary_body if summary_body.startswith("[") else f"{task_prefix} {summary_body}"
 
-        opening_parts = [_format_camera(spec.camera)]
+        opening_parts = [_ensure_sentence(_format_camera(spec.camera))]
         if spec.scene:
-            opening_parts.append(spec.scene)
+            opening_parts.append(_ensure_sentence(spec.scene))
         detail_parts = ["\n".join(_format_shot_beats(spec.timeline, opening_context=" ".join(opening_parts)))]
         if spec.constraints:
             detail_parts.append(" ".join(spec.constraints))

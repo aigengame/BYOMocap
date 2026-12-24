@@ -185,8 +185,7 @@ def _preview_stage1_prompt_spec(
     prompt_reg = pf.create_default_prompt_formatter_registry()
     for plug in vg.plugin:
         plug_path = _resolve_path(plug, base_dir=recipe_dir)
-        if plug_path.is_file():
-            vb.load_video_plugin(plug_path, video_reg, prompt_registry=prompt_reg)
+        vb.load_video_plugin(plug_path, video_reg, prompt_registry=prompt_reg)
     probe_backend = video_reg.get(vg.backend)
     probe_req = vb.VideoGenRequest(
         out_mp4=raw_video_mp4,

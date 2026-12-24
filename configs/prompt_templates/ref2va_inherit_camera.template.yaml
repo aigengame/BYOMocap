@@ -21,8 +21,9 @@ camera:
   motion: inherits exact lens perspective, framing, and camera movement from <Video 1>
 
 summary: >-
-  Single continuous capture take replacing the performer in <Video 1> with <Subject 1>,
-  preserving the exact choreography, timing, framing, and lighting of <Video 1>.
+  [video editing + reference generation] Single continuous capture take replacing the performer
+  in <Video 1> with <Subject 1>, preserving the exact choreography, timing, framing, and lighting
+  of <Video 1>.
 
 timeline:
   - start_s: 0.0
