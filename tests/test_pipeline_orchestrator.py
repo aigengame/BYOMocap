@@ -518,6 +518,9 @@ def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
     assert recipe.name == "tela_thrust_gemsoma"
     assert recipe.video_gen.backend == "tela_minimax_h3"
     assert recipe.video_gen.mode == "i2v"
+    assert isinstance(recipe.video_gen.prompt_spec, cs.PromptSpec)
+    assert recipe.video_gen.prompt == ""
+    assert recipe.video_gen.prompt_file == ""
     assert recipe.video_gen.vram_budget is None
     assert recipe.video_gen.ram_budget is None
     assert recipe.super_resolution.mode == "span"
@@ -559,10 +562,15 @@ def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
     assert summary["active_stages"] == ["video_gen", "span_sr", "extract", "retarget"]
 
     st_vg, st_sr, st_ext, st_ret = summary["stages"]
+    assert st_vg["prompt_spec_source"] == "inline"
+    assert st_vg["prompt_format"] == "minimax_h3_fl2va"
+    assert "integrated_multimodal_description:" in st_vg["compiled_prompt"]
+    assert "<Picture 1> (from [Shot 1]) is fully referenced." in st_vg["compiled_prompt"]
     vg_cmd = st_vg["commands"][0]
     assert vg_cmd[1].endswith("run_video_gen.py")
     assert vg_cmd[vg_cmd.index("--backend") + 1] == "tela_minimax_h3"
     assert vg_cmd[vg_cmd.index("--mode") + 1] == "i2v"
+    assert "--prompt-spec" in vg_cmd
     assert vg_cmd[vg_cmd.index("--preset") + 1] == str(
         (REPO_ROOT / "configs/video_presets/tela_fl2va_i2v_int8.json").resolve()
     )
@@ -597,7 +605,11 @@ def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
     assert retarget_cmd[retarget_cmd.index("--source-video") + 1] == st_sr["output_video"]
     assert "--strict-quality-gate" not in retarget_cmd
 
-    # 3. Secondary Stage 1 dry-run: pass resolved run_video_gen.py argv through TelaMiniMaxH3Backend upfront validation
+    # 3. Secondary Stage 1 dry-run: materialize inline prompt_spec temp JSON and pass through run_video_gen.py
+    plan = rp.build_pipeline_plan(recipe, recipe_dir=example_path.parent, out_dir_override=str(out_dir), dry_run=True)
+    for tpath, tpayload in plan.temp_files:
+        tpath.parent.mkdir(parents=True, exist_ok=True)
+        tpath.write_text(json.dumps(tpayload, indent=2), encoding="utf-8")
     vg_cli_args = vg_cmd[2:] + ["--tela-bin", "/fake/tela", "--dry-run"]
     rc_vg = rvg.main(vg_cli_args)
     assert rc_vg == 0
@@ -605,6 +617,8 @@ def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
     assert vg_payload["backend"] == "tela_minimax_h3"
     assert vg_payload["mode"] == "i2v"
     assert vg_payload["resolved_frames"] == 73
+    assert vg_payload["metadata"]["prompt_format"] == "minimax_h3_fl2va"
+    assert vg_payload["metadata"]["compiled_prompt"] == st_vg["compiled_prompt"]
     tela_cmd = vg_payload["commands"][0]
     assert tela_cmd[:2] == ["/fake/tela", "render"]
     assert tela_cmd[tela_cmd.index("--audio") + 1] == "none"
@@ -638,3 +652,69 @@ def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
     )
     assert c_ext["env_overrides"]["BYOMOCAP_DRIVE_ROOT"] == str(custom_cache.resolve())
     assert c_ret["commands"][0][0] == "/opt/blender/blender"
+
+
+def test_companion_ref2va_prompt_spec_example_compiles_with_turnaround_ref(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify #109 companion Ref2VA 6-section PromptSpec example compiles cleanly with the turnaround sheet."""
+    spec_path = REPO_ROOT / "configs" / "examples" / "jet_ref2va_motion_transfer.prompt.example.yaml"
+    pic1 = REPO_ROOT / "showcase" / "actor_ref" / "proxy_actor_v2_turnaround_3view.png"
+    preset = REPO_ROOT / "configs" / "video_presets" / "tela_ref2va_spectral_int8.json"
+    for asset in (spec_path, pic1, preset):
+        assert asset.is_file(), f"Missing Ref2VA example asset: {asset}"
+
+    # External user-supplied guide video placeholder (performer must look different from Jet)
+    vid1 = tmp_path / "external_motion_guide.mp4"
+    vid1.write_bytes(b"mp4")
+
+    out_mp4 = tmp_path / "jet_ref2va_motion_transfer.mp4"
+    rc = rvg.main(
+        [
+            "--backend",
+            "tela_minimax_h3",
+            "--mode",
+            "ref2va",
+            "--preset",
+            str(preset),
+            "--ref",
+            str(pic1),
+            "--ref",
+            str(vid1),
+            "--prompt-spec",
+            str(spec_path),
+            "--frames",
+            "73",
+            "--seed",
+            "42",
+            "--tela-bin",
+            "/fake/tela",
+            "--out-mp4",
+            str(out_mp4),
+            "--dry-run",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["backend"] == "tela_minimax_h3"
+    assert payload["mode"] == "ref2va"
+    assert payload["resolved_frames"] == 73
+    assert payload["metadata"]["prompt_format"] == "minimax_h3_ref2va"
+    compiled = payload["metadata"]["compiled_prompt"]
+    sections = [
+        "subject_definitions:",
+        "summary:",
+        "retention_analysis:",
+        "detailed_description:",
+        "overall_soundscape:",
+        "non_diegetic_music:",
+    ]
+    positions = [compiled.index(sec) for sec in sections]
+    assert positions == sorted(positions)
+    assert "\nsummary:\n[reference generation] " in compiled
+    assert "<Subject 1> (throughout [Shot 1]): fully_preserved from <Picture 1>" in compiled
+    assert "<Video 1> (throughout [Shot 1]): attribute_transfer" in compiled
+    assert "light-silver-gray vertical center-sternum seam" in compiled
+    assert "bright white rubber outsole rims" in compiled
+    assert "[Shot 1] 0.00s-" not in compiled
+

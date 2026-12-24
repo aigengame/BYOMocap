@@ -1,0 +1,86 @@
+# BYOMocap Declarative Ref2VA PromptSpec Example (6-section MiniMax-H3 Ref2VA contract)
+# Generates the canonical Jet v2 virtual mocap actor performing motion guided by an external video:
+#   <Picture 1>: showcase/actor_ref/proxy_actor_v2_turnaround_3view.png (empty-handed Jet v2 3-view sheet)
+#   <Video 1>:   user-supplied static-camera full-body guide video whose performer looks different from
+#                Jet (so <Picture 1> cleanly controls identity and Jet v2 suit details while <Video 1>
+#                supplies camera framing, timing, and motion)
+#
+# Dry-run preview (CPU-only; pass your own external guide MP4 as the second --ref):
+#   uv run --no-sync python scripts/local/run_video_gen.py \
+#     --backend tela_minimax_h3 --mode ref2va \
+#     --preset configs/video_presets/tela_ref2va_spectral_int8.json \
+#     --ref showcase/actor_ref/proxy_actor_v2_turnaround_3view.png \
+#     --ref path/to/external_motion_guide.mp4 \
+#     --prompt-spec configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml \
+#     --frames 73 --seed 42 \
+#     --out-mp4 outputs/jet_ref2va_motion_transfer/jet_v2_transfer.mp4 \
+#     --dry-run
+
+subjects:
+  - id: Subject 1
+    description: >-
+      Jet, the athletic East Asian male martial artist from the three-view character sheet
+      <Picture 1>: short black hair, skin-tight matte dark charcoal compression long-sleeve shirt
+      and leggings with a thin matte light-silver-gray vertical center-sternum seam and subtle
+      light-silver-gray side torso seams, a matte light-silver-gray horizontal athletic waistband at
+      the pelvis, ten thin bright cyan tracking bands at shoulders, elbows, wrists, knees, and
+      ankles (zero collar or neck bands), bare hands with zero gloves, and low-profile dark charcoal
+      training shoes with crisp bright white rubber outsole rims.
+    ref: "<Picture 1>"
+    retention: fully_preserved
+    retention_note: >-
+      preserve exact face, short black hair, skin-tight Jet v2 dark charcoal compression suit with
+      matte light-silver-gray center-sternum and side seams, matte light-silver-gray waistband, 10
+      bright cyan joint bands, bare hands, and dark shoes with bright white rubber outsole rims from
+      <Picture 1>
+  - id: guide_motion
+    description: >-
+      Motion guide performance in <Video 1> supplying camera perspective, full-body framing, pose
+      timing, footwork, and limb trajectory.
+    ref: "<Video 1>"
+    retention: attribute_transfer
+    retention_note: >-
+      transfer framing, camera perspective, pose timing, foot placement, torso rotation, and limb
+      trajectory from <Video 1>
+
+camera:
+  angle: static full-body camera perspective matching <Video 1>
+  motion: locked-off tripod matching the static framing of <Video 1>; no pan, zoom, tilt, or cuts
+  framing: full body of <Subject 1> from head to white-soled shoes stays inside the frame
+
+scene: >-
+  Empty light-gray cyclorama motion-capture studio with flat even diffuse lighting and a crisp
+  diagonal light-gray perspective grid on the floor, matching the studio in <Picture 1>.
+
+summary: >-
+  <Subject 1> performs the full-body motion sequence from <Video 1> inside the empty motion-capture
+  studio, matching the camera framing, timing, footsteps, and limb trajectory of <Video 1>.
+
+timeline:
+  - start_s: 0.0
+    end_s: 0.8
+    action: >-
+      <Subject 1> starts in the opening stance of <Video 1> and begins the initial movement with
+      both bare hands and white-soled shoes clearly visible inside the frame.
+  - start_s: 0.8
+    end_s: 1.6
+    action: >-
+      <Subject 1> executes the main weight shift and limb movement from <Video 1>, keeping the
+      matte light-silver-gray torso seams, waistband, and cyan joint bands clear and unobstructed.
+  - start_s: 1.6
+    end_s: 2.3
+    action: >-
+      <Subject 1> hits the peak motion accent and upper-body articulation from <Video 1> with sharp
+      hand and silhouette clarity.
+  - start_s: 2.3
+    end_s: 3.0
+    action: >-
+      <Subject 1> completes the movement and settles into the closing stance of <Video 1>.
+
+constraints:
+  - Sharp focus across the clip with minimal motion blur and even studio lighting.
+  - "Keep all Jet v2 suit details clear throughout: matte light-silver-gray vertical center-sternum seam, light-silver-gray waistband, 10 bright cyan joint bands, bare hands, and bright white shoe outsole rims."
+  - Single person in an empty studio; no background graphics, extra people, text, or watermarks.
+
+soundscape: "N/A"
+music: "N/A"
