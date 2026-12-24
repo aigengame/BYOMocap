@@ -13,14 +13,13 @@ Built-in formatters (aligned with pinned upstream MiniMax-H3 & `tela` prompt gui
     (`MiniMax-AI/MiniMax-H3` `skills/h3-prompt-writing/references/ref-en.txt` &
     `sfumato-ai/tela` `skills/tela/models/minimax-h3.md`)
 
-Third-party formatters register via `--plugin` exposing `register_prompt_formatter(registry)`.
+Third-party formatters register via `--plugin` exposing `register_prompt_formatter(registry)`
+loaded through `video_backends.load_video_plugin()`.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-import hashlib
-import importlib.util
 from pathlib import Path
 import re
 import sys
@@ -39,7 +38,6 @@ H3_REF2VA_FORMAT = "minimax_h3_ref2va"
 TIMESTAMP_DECIMALS = 2  # Format timestamps as S.SS seconds (matches MiniMax-H3 alignment header)
 SECONDS_PER_MINUTE = 60  # Convert shot start seconds to MM:SS.mmm
 MILLISECONDS_PER_SECOND = 1000  # Convert fractional shot start seconds to integer milliseconds
-PLUGIN_HASH_HEX_LEN = cs.PLUGIN_HASH_HEX_LEN
 
 MINIMAX_H3_BACKENDS: frozenset[str] = frozenset({"tela_minimax_h3", "comfyui_minimax_h3"})
 FL2VA_MODES: frozenset[str] = frozenset({"i2v", "flf2v"})
@@ -170,7 +168,6 @@ class PromptFormatter(Protocol):
 def resolve_prompt_format(
     *,
     explicit_format: str = "",
-    preset_format: str = "",
     backend_name: str = "",
     mode: str = "",
 ) -> str:
@@ -178,14 +175,11 @@ def resolve_prompt_format(
 
     Precedence:
       1. Explicit `explicit_format` (CLI `--prompt-format` / recipe `video_gen.prompt_format`)
-      2. `VideoPreset.prompt_format`
-      3. `(backend_name, mode)` built-in capability default
-      4. Generic fallback `plain_timeline`
+      2. `(backend_name, mode)` built-in capability default
+      3. Generic fallback `plain_timeline`
     """
     if explicit_format and explicit_format.strip():
         return explicit_format.strip().lower()
-    if preset_format and preset_format.strip():
-        return preset_format.strip().lower()
     norm_backend = backend_name.strip().lower()
     norm_mode = mode.strip().lower()
     if norm_backend in MINIMAX_H3_BACKENDS:
@@ -197,15 +191,26 @@ def resolve_prompt_format(
 
 
 def _validate_timeline_against_duration(spec: cs.PromptSpec, context: PromptFormatContext) -> None:
-    """Fail closed when timeline beats exceed the resolved target clip duration."""
-    if not spec.timeline or context.clip_duration_s is None:
+    """Fail closed when timeline misses the 0.0s start, overruns, or under-covers the target clip duration."""
+    if context.clip_duration_s is None:
         return
-    max_end = spec.timeline[-1].end_s
-    limit = context.clip_duration_s + cs.PROMPT_DURATION_TOLERANCE_S
-    if max_end > limit:
+    if spec.timeline[0].start_s > cs.PROMPT_DURATION_TOLERANCE_S:
         raise ValueError(
-            f"PromptSpec.timeline ends at {max_end:.{TIMESTAMP_DECIMALS}f}s, exceeding target clip duration "
+            f"PromptSpec.timeline must start at 0.00s (got {spec.timeline[0].start_s:.{TIMESTAMP_DECIMALS}f}s)."
+        )
+    end_s = spec.timeline[-1].end_s
+    max_end = context.clip_duration_s + cs.PROMPT_DURATION_TOLERANCE_S
+    min_end = context.clip_duration_s * cs.MIN_TIMELINE_COVERAGE_RATIO
+    if end_s > max_end:
+        raise ValueError(
+            f"PromptSpec.timeline ends at {end_s:.{TIMESTAMP_DECIMALS}f}s, exceeding target clip duration "
             f"{context.clip_duration_s:.{TIMESTAMP_DECIMALS}f}s ({context.frames} frames @ {context.fps:g} fps)."
+        )
+    if end_s < min_end:
+        raise ValueError(
+            f"PromptSpec.timeline ends at {end_s:.{TIMESTAMP_DECIMALS}f}s, under-covering target clip duration "
+            f"{context.clip_duration_s:.{TIMESTAMP_DECIMALS}f}s ({context.frames} frames @ {context.fps:g} fps; "
+            f"minimum coverage {min_end:.{TIMESTAMP_DECIMALS}f}s)."
         )
 
 
@@ -218,10 +223,12 @@ def _iter_spec_texts(spec: cs.PromptSpec) -> list[tuple[str, str]]:
         items.append((f"subjects[{idx}].description", subj.description))
         if subj.retention_note:
             items.append((f"subjects[{idx}].retention_note", subj.retention_note))
+    for k, v in spec.camera.items():
+        items.append((f"camera.{k}", v))
+    if spec.scene:
+        items.append(("scene", spec.scene))
     if spec.summary:
         items.append(("summary", spec.summary))
-    for k, v in spec.studio_camera.items():
-        items.append((f"studio_camera.{k}", v))
     for idx, beat in enumerate(spec.timeline):
         items.append((f"timeline[{idx}].action", beat.action))
     for idx, constraint in enumerate(spec.constraints):
@@ -262,12 +269,10 @@ def _validate_ref_slots(spec: cs.PromptSpec, context: PromptFormatContext) -> se
     return cited_refs
 
 
-def _format_studio_camera(studio_camera: Mapping[str, str]) -> str:
-    if not studio_camera:
-        return ""
-    if len(studio_camera) == 1 and "description" in studio_camera:
-        return studio_camera["description"]
-    return "; ".join(f"{k}: {v}" for k, v in studio_camera.items())
+def _format_camera(camera: Mapping[str, str]) -> str:
+    if len(camera) == 1 and "description" in camera:
+        return camera["description"]
+    return "; ".join(f"{k}: {v}" for k, v in camera.items())
 
 
 def _format_mmss_mmm(seconds: float) -> str:
@@ -362,16 +367,15 @@ class PlainTimelineFormatter:
         if spec.summary:
             paragraphs.append(spec.summary)
 
-        cam_text = _format_studio_camera(spec.studio_camera)
-        if cam_text:
-            paragraphs.append(f"Camera and studio: {cam_text}")
+        paragraphs.append(f"Camera: {_format_camera(spec.camera)}")
+        if spec.scene:
+            paragraphs.append(f"Scene: {spec.scene}")
 
-        if spec.timeline:
-            beat_lines = [
-                f"{b.start_s:.{TIMESTAMP_DECIMALS}f}s-{b.end_s:.{TIMESTAMP_DECIMALS}f}s: {b.action}"
-                for b in spec.timeline
-            ]
-            paragraphs.append("Timeline:\n" + "\n".join(beat_lines))
+        beat_lines = [
+            f"{b.start_s:.{TIMESTAMP_DECIMALS}f}s-{b.end_s:.{TIMESTAMP_DECIMALS}f}s: {b.action}"
+            for b in spec.timeline
+        ]
+        paragraphs.append("Timeline:\n" + "\n".join(beat_lines))
 
         if spec.constraints:
             paragraphs.append("Constraints: " + " ".join(spec.constraints))
@@ -413,7 +417,7 @@ class MiniMaxH3FL2VAFormatter:
         _validate_timeline_against_duration(spec, context)
         _validate_ref_slots(spec, context)
 
-        last_shot = spec.timeline[-1].shot if spec.timeline else 1
+        last_shot = spec.timeline[-1].shot
         include_end = context.has_end_image or context.mode == "flf2v"
         meta: dict[str, Any] = {"beat_count": len(spec.timeline), "subject_count": len(spec.subjects)}
         if include_end:
@@ -445,12 +449,11 @@ class MiniMaxH3FL2VAFormatter:
         if spec.summary:
             body_parts.append(spec.summary)
 
-        cam_text = _format_studio_camera(spec.studio_camera)
-        if cam_text:
-            body_parts.append(cam_text)
+        body_parts.append(_format_camera(spec.camera))
+        if spec.scene:
+            body_parts.append(spec.scene)
 
-        if spec.timeline:
-            body_parts.append("\n".join(_format_shot_beats(spec.timeline)))
+        body_parts.append("\n".join(_format_shot_beats(spec.timeline)))
 
         if spec.constraints:
             body_parts.append(" ".join(spec.constraints))
@@ -492,7 +495,7 @@ class MiniMaxH3Ref2VAFormatter:
         _validate_timeline_against_duration(spec, context)
         cited_refs = _validate_ref_slots(spec, context)
 
-        shot_nums = sorted({b.shot for b in spec.timeline}) if spec.timeline else [1]
+        shot_nums = sorted({b.shot for b in spec.timeline})
         shot_scope = ", ".join(f"[Shot {n}]" for n in shot_nums)
 
         labels = _assign_subject_labels(spec.subjects)
@@ -533,23 +536,16 @@ class MiniMaxH3Ref2VAFormatter:
             )
 
         if not subject_lines:
-            # Fallback if every subject was audio-only (rare): keep valid non-empty subject_definitions
             subject_lines = [f"{label}: {subj.description}" for subj, label in zip(spec.subjects, labels)]
 
         summary_parts: list[str] = []
         if spec.summary:
             summary_parts.append(spec.summary)
-        cam_text = _format_studio_camera(spec.studio_camera)
-        if cam_text:
-            summary_parts.append(cam_text)
-        if not summary_parts:
-            summary_parts.append(spec.timeline[0].action)
+        summary_parts.append(_format_camera(spec.camera))
+        if spec.scene:
+            summary_parts.append(spec.scene)
 
-        detail_parts: list[str] = []
-        if spec.timeline:
-            detail_parts.append("\n".join(_format_shot_beats(spec.timeline)))
-        elif spec.summary:
-            detail_parts.append(spec.summary)
+        detail_parts = ["\n".join(_format_shot_beats(spec.timeline))]
         if spec.constraints:
             detail_parts.append(" ".join(spec.constraints))
 
@@ -612,11 +608,9 @@ class PromptFormatterRegistry:
         context: PromptFormatContext,
         *,
         explicit_format: str = "",
-        preset_format: str = "",
     ) -> CompiledPrompt:
         formatter_name = resolve_prompt_format(
             explicit_format=explicit_format,
-            preset_format=preset_format,
             backend_name=context.backend,
             mode=context.mode,
         )
@@ -641,43 +635,6 @@ class PromptFormatterRegistry:
         register_fn(self)
         self._loaded_plugins.add(resolved)
         return True
-
-    def load_plugin(self, plugin_path: str | Path) -> Path:
-        """Load a third-party formatter plugin `.py` exposing `register_prompt_formatter(registry)`."""
-        p = Path(plugin_path).expanduser().resolve()
-        if not p.is_file():
-            raise FileNotFoundError(f"Prompt formatter plugin not found: {p}")
-        if p in self._loaded_plugins:
-            return p
-        local_dir = str(SCRIPT_DIR)
-        if local_dir not in sys.path:
-            sys.path.insert(0, local_dir)
-        digest = hashlib.sha256(str(p).encode("utf-8")).hexdigest()[:PLUGIN_HASH_HEX_LEN]
-        mod_name = f"byomocap_video_plugin_{p.stem}_{digest}"
-        mod = sys.modules.get(mod_name)
-        newly_loaded = mod is None
-        if mod is None:
-            spec = importlib.util.spec_from_file_location(mod_name, str(p))
-            if spec is None or spec.loader is None:
-                raise ImportError(f"Unable to load prompt formatter plugin spec from {p}")
-            mod = importlib.util.module_from_spec(spec)
-            sys.modules[mod_name] = mod
-            try:
-                spec.loader.exec_module(mod)
-            except Exception:
-                sys.modules.pop(mod_name, None)
-                raise
-        try:
-            if not self.register_plugin_module(p, mod):
-                raise AttributeError(
-                    f"Prompt formatter plugin {p} must define a callable "
-                    "`register_prompt_formatter(registry)` function."
-                )
-        except Exception:
-            if newly_loaded:
-                sys.modules.pop(mod_name, None)
-            raise
-        return p
 
 
 def create_default_prompt_formatter_registry() -> PromptFormatterRegistry:

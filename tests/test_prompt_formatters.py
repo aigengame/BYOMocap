@@ -35,12 +35,13 @@ def _make_fl2va_spec() -> cs.PromptSpec:
                 description="Rigid wooden training bar with orange tip markers",
             ),
         ),
-        summary="Single continuous 0.5x slow-motion studio take of a balanced forward reach.",
-        studio_camera={
+        camera={
             "angle": "35-degree oblique front",
             "motion": "static locked tripod",
-            "backdrop": "empty light-grey cyclorama with floor perspective grid",
+            "framing": "full body from head to shoes stays inside frame",
         },
+        scene="Empty light-grey cyclorama room with crisp diagonal floor perspective grid.",
+        summary="Single continuous 0.5x slow-motion take of a balanced forward reach.",
         timeline=(
             cs.PromptBeat(start_s=0.0, end_s=0.8, action="Athlete holds coiled ready stance on floor grid."),
             cs.PromptBeat(start_s=0.8, end_s=1.9, action="Athlete steps forward smoothly extending the prop straight ahead."),
@@ -75,7 +76,7 @@ def _make_ref2va_spec(*, include_audio: bool = False) -> cs.PromptSpec:
         subjects.append(
             cs.PromptSubject(
                 id="soundtrack",
-                description="Rhythmic studio footstep track from <Audio 1>",
+                description="Rhythmic footstep track from <Audio 1>",
                 ref="<Audio 1>",
                 retention="fully_copy",
                 retention_note="keep exact beat timing from <Audio 1>",
@@ -83,10 +84,10 @@ def _make_ref2va_spec(*, include_audio: bool = False) -> cs.PromptSpec:
         )
     return cs.PromptSpec(
         subjects=tuple(subjects),
-        summary="Single continuous studio take replacing the performer in <Video 1> with <Subject 1>.",
-        studio_camera="Locked 35-degree oblique studio camera with zero pan or zoom.",
+        camera="Inherits locked framing and camera trajectory from <Video 1>.",
+        summary="Single continuous take replacing the performer in <Video 1> with <Subject 1>.",
         timeline=(
-            cs.PromptBeat(start_s=0.0, end_s=1.2, action="<Subject 1> starts in a balanced stance on the grid.", shot=1),
+            cs.PromptBeat(start_s=0.0, end_s=1.2, action="<Subject 1> starts in a balanced stance.", shot=1),
             cs.PromptBeat(start_s=1.2, end_s=2.8, action="<Subject 1> executes the full motion arc and holds finish.", shot=1),
         ),
         constraints=("Keep both hands clearly visible.", "No text overlays."),
@@ -101,8 +102,8 @@ def test_prompt_spec_and_formatters_import_cleanly_under_stdlib_only_python() ->
         "import prompt_formatters as pf; "
         "spec = cs.PromptSpec("
         "subjects=(cs.PromptSubject(id='actor', description='Performer', ref='<Picture 1>', retention='fully_preserved'),), "
-        "summary='Studio test take.', "
-        "timeline=(cs.PromptBeat(start_s=0.0, end_s=2.0, action='Performs controlled step.'),)"
+        "camera='Static locked 35-degree front tripod.', "
+        "timeline=(cs.PromptBeat(start_s=0.0, end_s=3.0, action='Performs controlled step.'),)"
         "); "
         "reg = pf.create_default_prompt_formatter_registry(); "
         "c1 = reg.compile(spec, pf.PromptFormatContext(backend='custom', mode='i2v', frames=73)); "
@@ -117,50 +118,76 @@ def test_prompt_spec_and_formatters_import_cleanly_under_stdlib_only_python() ->
     assert "PROMPT_STDLIB_OK" in proc.stdout
 
 
-def test_prompt_spec_immutability_roundtrip_and_category_b_defaults(tmp_path: Path) -> None:
-    # Neutral safe defaults when omitted or blank
+def test_bundled_prompt_templates_load_roundtrip_and_compile() -> None:
+    """Starter templates under `configs/prompt_templates/` load cleanly and compile against their target modes."""
+    tpl_dir = REPO_ROOT / "configs" / "prompt_templates"
+    tpl_paths = sorted(tpl_dir.glob("*.template.yaml"))
+    assert [p.name for p in tpl_paths] == [
+        "ref2va_inherit_camera.template.yaml",
+        "static_35deg_mocap.template.yaml",
+    ]
+    reg = pf.create_default_prompt_formatter_registry()
+
+    static_spec = rvg.load_prompt_spec_file(str(tpl_dir / "static_35deg_mocap.template.yaml"))
+    assert cs.PromptSpec.from_dict(static_spec.to_dict()) == static_spec
+    c_fl2va = reg.compile(
+        static_spec,
+        pf.PromptFormatContext(backend="tela_minimax_h3", mode="i2v", frames=73, has_start_image=True),
+    )
+    assert c_fl2va.formatter == "minimax_h3_fl2va"
+    assert "integrated_multimodal_description:" in c_fl2va.prompt_text
+
+    ref_spec = rvg.load_prompt_spec_file(str(tpl_dir / "ref2va_inherit_camera.template.yaml"))
+    assert cs.PromptSpec.from_dict(ref_spec.to_dict()) == ref_spec
+    c_ref = reg.compile(
+        ref_spec,
+        pf.PromptFormatContext(
+            backend="tela_minimax_h3", mode="ref2va", frames=73, num_image_refs=1, num_video_refs=1
+        ),
+    )
+    assert c_ref.formatter == "minimax_h3_ref2va"
+    assert "retention_analysis:" in c_ref.prompt_text
+
+
+def test_prompt_spec_immutability_roundtrip_and_neutral_defaults(tmp_path: Path) -> None:
+    # Neutral defaults when optional fields are omitted or blank
     minimal = cs.PromptSpec.from_dict(
         {
-            "subjects": [{"id": "actor", "description": "Studio performer"}],
-            "summary": "Balanced neutral walk cycle.",
+            "subjects": [{"id": "actor", "description": "Performer"}],
+            "camera": "Locked front tripod",
+            "timeline": [{"start_s": 0.0, "end_s": 3.0, "action": "Balanced neutral walk cycle."}],
+            "scene": None,
+            "summary": None,
             "soundscape": "",
             "music": None,
             "constraints": None,
-            "studio_camera": None,
             "negative_prompt": None,
         }
     )
+    assert minimal.camera["description"] == "Locked front tripod"
+    assert minimal.scene == ""
+    assert minimal.summary == ""
     assert minimal.soundscape == "N/A"
     assert minimal.music == "N/A"
     assert minimal.negative_prompt == ""
     assert minimal.constraints == ()
-    assert dict(minimal.studio_camera) == {}
     assert cs.PromptSpec.from_dict(minimal.to_dict()) == minimal
 
     # Valid upstream visual (`newly_generated`) and audio (`weak_reference`) retention verbs
-    s_vis = cs.PromptSubject(id="bg", description="Studio backdrop", ref="<Picture 1>", retention="newly_generated")
+    s_vis = cs.PromptSubject(id="bg", description="Backdrop", ref="<Picture 1>", retention="newly_generated")
     s_aud = cs.PromptSubject(id="vox", description="Reference voice", ref="<Audio 1>", retention="weak_reference")
     assert s_vis.retention == "newly_generated"
     assert s_aud.retention == "weak_reference"
 
-    # String studio_camera normalizes cleanly into frozen MappingProxyType
-    str_cam = cs.PromptSpec.from_dict(
-        {
-            "subjects": [{"id": "actor", "description": "Performer"}],
-            "timeline": [{"start_s": 0.0, "end_s": 1.5, "action": "Steps forward."}],
-            "studio_camera": "Locked front tripod",
-        }
-    )
-    assert str_cam.studio_camera["description"] == "Locked front tripod"
-    assert str_cam.summary == ""
+    # Deep immutability
     with pytest.raises(TypeError):
-        str_cam.studio_camera["angle"] = "mutated"  # type: ignore[index]
+        minimal.camera["angle"] = "mutated"  # type: ignore[index]
     with pytest.raises(AttributeError):
-        str_cam.summary = "mutated"  # type: ignore[misc]
+        minimal.summary = "mutated"  # type: ignore[misc]
     with pytest.raises(AttributeError):
-        str_cam.subjects[0].id = "mutated"  # type: ignore[misc]
+        minimal.subjects[0].id = "mutated"  # type: ignore[misc]
     with pytest.raises(AttributeError):
-        str_cam.timeline[0].action = "mutated"  # type: ignore[misc]
+        minimal.timeline[0].action = "mutated"  # type: ignore[misc]
 
     # JSON file round-trip
     full_spec = _make_fl2va_spec()
@@ -168,35 +195,43 @@ def test_prompt_spec_immutability_roundtrip_and_category_b_defaults(tmp_path: Pa
     spec_json.write_text(json.dumps(full_spec.to_dict(), indent=2), encoding="utf-8")
     assert cs.PromptSpec.from_json_file(spec_json) == full_spec
 
-    # Optional VideoPreset.prompt_format preserves existing preset parity when empty
-    p_default = cs.VideoPreset(name="p_default")
-    assert "prompt_format" not in p_default.to_json_dict()
-    p_fmt = cs.VideoPreset(name="p_fmt", prompt_format=" Plain_Timeline ")
-    assert p_fmt.prompt_format == "plain_timeline"
-    assert p_fmt.to_json_dict()["prompt_format"] == "plain_timeline"
-    assert cs.VideoPreset.from_dict(p_fmt.to_json_dict()) == p_fmt
-
 
 def test_prompt_spec_required_intent_fail_closed_validation() -> None:
+    valid_tl = [{"start_s": 0.0, "end_s": 3.0, "action": "Steps forward."}]
+    valid_cam = "Locked 35-degree front tripod."
     bad_specs = [
-        ({"subjects": [], "summary": "Has summary"}, "at least one subject"),
+        ({"subjects": [], "camera": valid_cam, "timeline": valid_tl}, "at least one subject"),
         (
             {
                 "subjects": [
                     {"id": "Actor", "description": "First"},
                     {"id": " actor ", "description": "Duplicate"},
                 ],
-                "summary": "Dup ids",
+                "camera": valid_cam,
+                "timeline": valid_tl,
             },
             "Duplicate",
         ),
         (
-            {"subjects": [{"id": "actor", "description": "Performer"}], "summary": "   ", "timeline": []},
-            "summary.*timeline",
+            {"subjects": [{"id": "actor", "description": "Performer"}], "timeline": valid_tl},
+            "PromptSpec.camera is required",
+        ),
+        (
+            {"subjects": [{"id": "actor", "description": "Performer"}], "camera": "   ", "timeline": valid_tl},
+            "PromptSpec.camera is required",
+        ),
+        (
+            {"subjects": [{"id": "actor", "description": "Performer"}], "camera": valid_cam, "summary": "Only summary"},
+            "at least one motion beat",
+        ),
+        (
+            {"subjects": [{"id": "actor", "description": "Performer"}], "camera": valid_cam, "timeline": []},
+            "at least one motion beat",
         ),
         (
             {
                 "subjects": [{"id": "actor", "description": "Performer"}],
+                "camera": valid_cam,
                 "timeline": [
                     {"start_s": 0.0, "end_s": 1.5, "action": "First"},
                     {"start_s": 1.2, "end_s": 2.0, "action": "Overlaps"},
@@ -207,6 +242,7 @@ def test_prompt_spec_required_intent_fail_closed_validation() -> None:
         (
             {
                 "subjects": [{"id": "actor", "description": "Performer"}],
+                "camera": valid_cam,
                 "timeline": [
                     {"start_s": 0.0, "end_s": 1.0, "action": "Shot 2", "shot": 2},
                     {"start_s": 1.0, "end_s": 2.0, "action": "Shot 1", "shot": 1},
@@ -217,6 +253,7 @@ def test_prompt_spec_required_intent_fail_closed_validation() -> None:
         (
             {
                 "subjects": [{"id": "actor", "description": "Performer"}],
+                "camera": valid_cam,
                 "timeline": [{"start_s": 1.0, "end_s": 1.0, "action": "Zero length"}],
             },
             "strictly greater",
@@ -224,7 +261,8 @@ def test_prompt_spec_required_intent_fail_closed_validation() -> None:
         (
             {
                 "subjects": [{"id": "actor", "description": "Performer", "ref": "<Picture 0>"}],
-                "summary": "Zero-indexed ref",
+                "camera": valid_cam,
+                "timeline": valid_tl,
             },
             "PromptSubject.ref",
         ),
@@ -233,7 +271,8 @@ def test_prompt_spec_required_intent_fail_closed_validation() -> None:
                 "subjects": [
                     {"id": "actor", "description": "Performer", "ref": "<Picture 1>", "retention": "bogus_tag"}
                 ],
-                "summary": "Invalid retention",
+                "camera": valid_cam,
+                "timeline": valid_tl,
             },
             "PromptSubject.retention",
         ),
@@ -242,7 +281,8 @@ def test_prompt_spec_required_intent_fail_closed_validation() -> None:
                 "subjects": [
                     {"id": "actor", "description": "Performer", "ref": "<Picture 1>", "retention": "fully_copy"}
                 ],
-                "summary": "Audio retention on visual ref",
+                "camera": valid_cam,
+                "timeline": valid_tl,
             },
             "invalid for visual ref",
         ),
@@ -251,15 +291,17 @@ def test_prompt_spec_required_intent_fail_closed_validation() -> None:
                 "subjects": [
                     {"id": "track", "description": "Audio track", "ref": "<Audio 1>", "retention": "fully_preserved"}
                 ],
-                "summary": "Visual retention on audio ref",
+                "camera": valid_cam,
+                "timeline": valid_tl,
             },
             "invalid for audio ref",
         ),
         (
             {
                 "subjects": [{"id": "actor", "description": "Performer"}],
-                "summary": "Unknown top-level key",
-                "unexpected": True,
+                "camera": valid_cam,
+                "timeline": valid_tl,
+                "studio_camera": "legacy key",
             },
             "Unknown PromptSpec",
         ),
@@ -269,7 +311,7 @@ def test_prompt_spec_required_intent_fail_closed_validation() -> None:
             cs.PromptSpec.from_dict(payload)
 
 
-def test_plain_timeline_formatter_and_strict_duration_bounds() -> None:
+def test_plain_timeline_formatter_and_duration_coverage_bounds() -> None:
     spec = _make_fl2va_spec()
     reg = pf.create_default_prompt_formatter_registry()
     compiled = reg.compile(
@@ -280,19 +322,45 @@ def test_plain_timeline_formatter_and_strict_duration_bounds() -> None:
     assert "actor:" in compiled.prompt_text
     assert "0.00s-0.80s:" in compiled.prompt_text
     assert "1.90s-3.00s:" in compiled.prompt_text
-    assert "Camera and studio:" in compiled.prompt_text
+    assert "Camera:" in compiled.prompt_text
+    assert "Scene:" in compiled.prompt_text
     assert "Constraints:" in compiled.prompt_text
     assert "Soundscape:" not in compiled.prompt_text
     assert compiled.negative_prompt == "blurry limbs, camera shake, extra people"
 
-    # Strict overrun guard rejects 3.29s on a 73-frame (3.04s) clip
+    # 1. Strict overrun guard rejects 3.29s on a 73-frame (3.04s) clip
     overrun_spec = cs.PromptSpec(
         subjects=(cs.PromptSubject(id="actor", description="Performer"),),
+        camera="Static front tripod.",
         timeline=(cs.PromptBeat(start_s=0.0, end_s=3.29, action="Overruns clip length."),),
     )
     with pytest.raises(ValueError, match="exceeding target clip duration"):
         reg.compile(
             overrun_spec,
+            pf.PromptFormatContext(backend="wan_custom", mode="i2v", frames=73, has_start_image=True),
+        )
+
+    # 2. Missing 0.0s start fails closed (e.g. 2.0s-3.0s leaves intro unprompted)
+    late_start = cs.PromptSpec(
+        subjects=(cs.PromptSubject(id="actor", description="Performer"),),
+        camera="Static front tripod.",
+        timeline=(cs.PromptBeat(start_s=2.0, end_s=3.0, action="Starts too late."),),
+    )
+    with pytest.raises(ValueError, match="must start at 0.00s"):
+        reg.compile(
+            late_start,
+            pf.PromptFormatContext(backend="wan_custom", mode="i2v", frames=73, has_start_image=True),
+        )
+
+    # 3. Under-coverage (< 80% of clip duration) fails closed (e.g. 0.0s-1.8s on 3.04s clip)
+    under_fill = cs.PromptSpec(
+        subjects=(cs.PromptSubject(id="actor", description="Performer"),),
+        camera="Static front tripod.",
+        timeline=(cs.PromptBeat(start_s=0.0, end_s=1.8, action="Ends way too early."),),
+    )
+    with pytest.raises(ValueError, match="under-covering target clip duration"):
+        reg.compile(
+            under_fill,
             pf.PromptFormatContext(backend="wan_custom", mode="i2v", frames=73, has_start_image=True),
         )
 
@@ -322,6 +390,7 @@ def test_minimax_h3_fl2va_formatter_i2v_flf2v_and_multishot_alignment() -> None:
     # Multi-shot uses `[Shot 1]` (no timestamp) and `[Shot 2] At MM:SS.mmm,`
     multi_shot = cs.PromptSpec(
         subjects=(cs.PromptSubject(id="actor", description="Performer"),),
+        camera="Locked oblique camera.",
         timeline=(
             cs.PromptBeat(start_s=0.0, end_s=1.25, action="Opens in ready stance.", shot=1),
             cs.PromptBeat(start_s=1.25, end_s=2.33, action="Cuts to medium follow-through.", shot=2),
@@ -364,7 +433,8 @@ def test_minimax_h3_fl2va_formatter_i2v_flf2v_and_multishot_alignment() -> None:
         )
     bad_pic_ref = cs.PromptSpec(
         subjects=(cs.PromptSubject(id="actor", description="Uses <Picture 2> erroneously"),),
-        summary="Invalid slot reference in I2V.",
+        camera="Static tripod.",
+        timeline=(cs.PromptBeat(start_s=0.0, end_s=3.0, action="Invalid slot reference in I2V."),),
     )
     with pytest.raises(ValueError, match="<Picture 2>"):
         reg.compile(
@@ -403,12 +473,13 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
     assert "<Subject 1> (throughout [Shot 1]): fully_preserved from <Picture 1>" in compiled.prompt_text
     assert "<Video 1> (throughout [Shot 1]): attribute_transfer" in compiled.prompt_text
     assert "<Audio 1> (throughout [Shot 1]): fully_copy" in compiled.prompt_text
-    # Audio ref is not wrapped as a visible <Subject N> inside subject_definitions:
     subj_block = compiled.prompt_text[positions[0] : positions[1]]
     assert "<Audio 1>" not in subj_block
     assert compiled.metadata["retention_count"] == 3
 
-    # Out-of-bounds <Audio 1> (0 videos + 0 audios), <Video 1>, and <Picture 2> fail closed upfront
+    tl_3s = (cs.PromptBeat(start_s=0.0, end_s=3.0, action="Performs motion."),)
+
+    # Out-of-bounds <Audio 1> (0 videos + 0 audios) and <Video 1> fail closed upfront
     with pytest.raises(ValueError, match="<Audio 1>"):
         reg.compile(
             cs.PromptSpec(
@@ -416,7 +487,8 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
                     cs.PromptSubject(id="actor", description="Performer", ref="<Picture 1>", retention="fully_preserved"),
                     cs.PromptSubject(id="vox", description="Audio", ref="<Audio 1>", retention="fully_copy"),
                 ),
-                summary="No audio or video source supplied.",
+                camera="Static tripod.",
+                timeline=tl_3s,
             ),
             pf.PromptFormatContext(backend="tela_minimax_h3", mode="ref2va", num_image_refs=1, num_video_refs=0, num_audio_refs=0),
         )
@@ -429,9 +501,15 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
     # Inline-cited <Picture 2> without a matching retention entry fails closed
     inline_missing_ret = cs.PromptSpec(
         subjects=(
-            cs.PromptSubject(id="actor", description="Performer from <Picture 1> in <Picture 2>", ref="<Picture 1>", retention="fully_preserved"),
+            cs.PromptSubject(
+                id="actor",
+                description="Performer from <Picture 1> in <Picture 2>",
+                ref="<Picture 1>",
+                retention="fully_preserved",
+            ),
         ),
-        summary="Cites <Picture 2> inline without declaring retention for it.",
+        camera="Static tripod.",
+        timeline=tl_3s,
     )
     with pytest.raises(ValueError, match="missing retention.*<Picture 2>"):
         reg.compile(
@@ -445,7 +523,9 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
             subjects=(
                 cs.PromptSubject(id="actor", description="Performer", ref="<Picture 1>", retention="fully_preserved"),
             ),
+            camera="Static tripod.",
             summary=f"Contains malformed tag {bad_tag}.",
+            timeline=tl_3s,
         )
         with pytest.raises(ValueError, match="malformed reference tag"):
             reg.compile(
@@ -459,7 +539,8 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
             cs.PromptSubject(id="Subject 2", description="Secondary actor", ref="<Picture 1>", retention="fully_preserved"),
             cs.PromptSubject(id="prop", description="Handheld prop", ref="<Picture 2>", retention="partially_preserved"),
         ),
-        summary="Both subjects appear together.",
+        camera="Static tripod.",
+        timeline=tl_3s,
     )
     c_nocol = reg.compile(
         no_collision,
@@ -471,7 +552,8 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
     # Missing retention on a ref-backed subject or zero retention entries fails closed
     missing_ret = cs.PromptSpec(
         subjects=(cs.PromptSubject(id="actor", description="Performer", ref="<Picture 1>"),),
-        summary="Missing retention tag.",
+        camera="Static tripod.",
+        timeline=tl_3s,
     )
     with pytest.raises(ValueError, match="retention"):
         reg.compile(
@@ -480,7 +562,8 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
         )
     zero_ret = cs.PromptSpec(
         subjects=(cs.PromptSubject(id="actor", description="Performer"),),
-        summary="No retention anywhere.",
+        camera="Static tripod.",
+        timeline=tl_3s,
     )
     with pytest.raises(ValueError, match="retention_analysis"):
         reg.compile(
@@ -492,23 +575,9 @@ def test_minimax_h3_ref2va_formatter_six_sections_and_upfront_validation() -> No
 def test_routing_precedence_plugin_dedup_and_supported_modes_enforcement(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Deterministic routing precedence: explicit > preset > (backend, mode) > plain_timeline
+    # Deterministic 3-tier routing: explicit > (backend, mode) > plain_timeline
     assert (
-        pf.resolve_prompt_format(
-            explicit_format="plain_timeline",
-            preset_format="minimax_h3_ref2va",
-            backend_name="tela_minimax_h3",
-            mode="i2v",
-        )
-        == "plain_timeline"
-    )
-    assert (
-        pf.resolve_prompt_format(
-            explicit_format="",
-            preset_format="plain_timeline",
-            backend_name="tela_minimax_h3",
-            mode="i2v",
-        )
+        pf.resolve_prompt_format(explicit_format="plain_timeline", backend_name="tela_minimax_h3", mode="i2v")
         == "plain_timeline"
     )
     assert pf.resolve_prompt_format(backend_name="tela_minimax_h3", mode="i2v") == "minimax_h3_fl2va"
@@ -523,7 +592,7 @@ def test_routing_precedence_plugin_dedup_and_supported_modes_enforcement(
     plugin_py.write_text(
         "import contract_schemas as cs\n"
         "import prompt_formatters as pf\n"
-        "class CustomStudioFormatter:\n"
+        "class CustomXmlFormatter:\n"
         "    info = pf.PromptFormatterInfo(\n"
         "        name='custom_xml_fmt',\n"
         "        display_name='Custom XML Formatter',\n"
@@ -537,7 +606,7 @@ def test_routing_precedence_plugin_dedup_and_supported_modes_enforcement(
         "            negative_prompt=spec.negative_prompt,\n"
         "        )\n"
         "def register_prompt_formatter(registry: pf.PromptFormatterRegistry) -> None:\n"
-        "    registry.register_formatter(CustomStudioFormatter())\n",
+        "    registry.register_formatter(CustomXmlFormatter())\n",
         encoding="utf-8",
     )
 
@@ -546,10 +615,10 @@ def test_routing_precedence_plugin_dedup_and_supported_modes_enforcement(
     fmts = json.loads(capsys.readouterr().out)
     assert [f["name"] for f in fmts] == ["custom_xml_fmt", "minimax_h3_fl2va", "minimax_h3_ref2va", "plain_timeline"]
 
-    # Idempotency across BOTH PromptFormatterRegistry.load_plugin AND VideoBackendRegistry.load_plugin
+    # Idempotent plugin loading through single load_video_plugin entrypoint
     preg = pf.create_default_prompt_formatter_registry()
     vreg = vb.create_default_video_registry()
-    preg.load_plugin(plugin_py)
+    vb.load_video_plugin(plugin_py, vreg, prompt_registry=preg)
     vb.load_video_plugin(plugin_py, vreg, prompt_registry=preg)
     compiled = preg.compile(
         _make_fl2va_spec(),
@@ -592,7 +661,6 @@ def test_third_party_plugin_backend_receives_compiled_prompt_and_rejects_bad_for
 
     plugin_backend = tmp_path / "wan_plugin.py"
     plugin_backend.write_text(
-        "from pathlib import Path\n"
         "import video_backends as vb\n"
         "class WanMockBackend:\n"
         "    capabilities = vb.VideoBackendCapabilities(\n"
@@ -708,12 +776,11 @@ def test_cli_and_backends_prompt_spec_dry_run_and_mutual_exclusivity(
     assert "--prompt-neg" not in payload["commands"][0]
     assert json.loads(res_json.read_text(encoding="utf-8")) == payload
 
-    # 2. tela preset with cfg > 1.0 forwards --prompt-neg without warning
+    # 2. tela preset with cfg > 1.0 forwards --prompt-neg without warning; explicit --prompt-format overrides default
     cfg_preset = tmp_path / "cfg_preset.json"
     base_preset = json.loads((REPO_ROOT / "configs/video_presets/tela_fl2va_i2v_int8.json").read_text(encoding="utf-8"))
     base_preset["name"] = "cfg_preset"
     base_preset["cfg"] = 4.5
-    base_preset["prompt_format"] = "plain_timeline"
     cfg_preset.write_text(json.dumps(base_preset, indent=2), encoding="utf-8")
 
     rc = rvg.main(
@@ -726,6 +793,8 @@ def test_cli_and_backends_prompt_spec_dry_run_and_mutual_exclusivity(
             str(start_img),
             "--prompt-spec",
             str(fl2va_json),
+            "--prompt-format",
+            "plain_timeline",
             "--out-mp4",
             str(tmp_path / "out_cfg.mp4"),
             "--dry-run",
@@ -736,27 +805,6 @@ def test_cli_and_backends_prompt_spec_dry_run_and_mutual_exclusivity(
     assert cfg_payload["metadata"]["prompt_format"] == "plain_timeline"
     assert "--prompt-neg" in cfg_payload["commands"][0]
     assert "warnings" not in cfg_payload["metadata"]
-
-    # Explicit --prompt-format overrides VideoPreset.prompt_format
-    rc = rvg.main(
-        [
-            "--backend",
-            "tela_minimax_h3",
-            "--preset",
-            str(cfg_preset),
-            "--start-image",
-            str(start_img),
-            "--prompt-spec",
-            str(fl2va_json),
-            "--prompt-format",
-            "minimax_h3_fl2va",
-            "--out-mp4",
-            str(tmp_path / "out_explicit_fmt.mp4"),
-            "--dry-run",
-        ]
-    )
-    assert rc == 0
-    assert json.loads(capsys.readouterr().out)["metadata"]["prompt_format"] == "minimax_h3_fl2va"
 
     # 3. tela_minimax_h3 ref2va dry-run auto-routes to minimax_h3_ref2va
     rc = rvg.main(
@@ -1034,6 +1082,7 @@ def test_pipeline_orchestrator_inline_file_validation_and_formatter_parity(tmp_p
                 "start_image": str(start_img),
                 "prompt_spec": {
                     "subjects": [{"id": "actor", "description": "Performer"}],
+                    "camera": "Locked tripod.",
                     "timeline": [{"start_s": 0.0, "end_s": 99.0, "action": "Way too long."}],
                 },
                 "frames": 73,
@@ -1054,7 +1103,8 @@ def test_pipeline_orchestrator_inline_file_validation_and_formatter_parity(tmp_p
                     "subjects": [
                         {"id": "actor", "description": "Uses <Picture 7>", "ref": "<Picture 1>", "retention": "fully_preserved"}
                     ],
-                    "summary": "Out of bounds ref.",
+                    "camera": "Locked tripod.",
+                    "timeline": [{"start_s": 0.0, "end_s": 3.0, "action": "Out of bounds ref."}],
                 },
             },
         }
@@ -1062,30 +1112,7 @@ def test_pipeline_orchestrator_inline_file_validation_and_formatter_parity(tmp_p
     with pytest.raises(ValueError, match="<Picture 7>"):
         rp.build_pipeline_plan(bad_pic_rec, from_stage="video_gen", to_stage="video_gen", dry_run=True)
 
-    # 4. Exact formatter parity between pipeline summary and Stage 1 backend:
-    # (a) comfyui_minimax_h3 ignores preset prompt_format -> both report minimax_h3_fl2va
-    plain_preset = tmp_path / "plain_preset.json"
-    base_p = json.loads((REPO_ROOT / "configs/video_presets/tela_fl2va_i2v_int8.json").read_text(encoding="utf-8"))
-    base_p["name"] = "plain_preset"
-    base_p["prompt_format"] = "plain_timeline"
-    plain_preset.write_text(json.dumps(base_p, indent=2), encoding="utf-8")
-
-    comfy_rec = cs.PipelineRecipe.from_dict(
-        {
-            "name": "comfy_parity",
-            "video_gen": {
-                "backend": "comfyui_minimax_h3",
-                "preset": str(plain_preset),
-                "start_image": str(start_img),
-                "prompt_spec": _make_fl2va_spec().to_dict(),
-                "frames": 73,
-            },
-        }
-    )
-    comfy_plan = rp.build_pipeline_plan(comfy_rec, from_stage="video_gen", to_stage="video_gen", dry_run=True)
-    assert comfy_plan.summary["stages"][0]["prompt_format"] == "minimax_h3_fl2va"
-
-    # (b) tela explicit i2v preset + extra_options.mode='ref2va' -> backend uses preset i2v -> minimax_h3_fl2va
+    # 4. Exact formatter parity between pipeline summary and Stage 1 backend
     i2v_preset = REPO_ROOT / "configs/video_presets/tela_fl2va_i2v_int8.json"
     tela_parity_rec = cs.PipelineRecipe.from_dict(
         {

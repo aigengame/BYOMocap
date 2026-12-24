@@ -124,6 +124,7 @@ DEFAULT_VIDEO_HEIGHT = 704
 DEFAULT_VIDEO_FPS = 24
 DEFAULT_VIDEO_FPS_F = 24.0
 PROMPT_DURATION_TOLERANCE_S = 0.005  # Half-ULP rounding tolerance for 2-decimal clip timestamps
+MIN_TIMELINE_COVERAGE_RATIO = 0.80  # Minimum fraction of clip duration timeline must cover when frames are known
 DEFAULT_PROMPT_SOUNDSCAPE = "N/A"
 DEFAULT_PROMPT_MUSIC = "N/A"
 VALID_VISUAL_RETENTION_MODES: frozenset[str] = frozenset(
@@ -3750,7 +3751,6 @@ class VideoPreset:
     keyframe_until: float | None = None
     window_frames: int = 0
     drop_seam_frames: int = DEFAULT_TELA_DROP_SEAM_FRAMES
-    prompt_format: str = ""
     extra_args: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -3769,10 +3769,6 @@ class VideoPreset:
             if not isinstance(val, str):
                 raise ValueError(f"VideoPreset.{sk} must be a string, got {type(val).__name__}")
             object.__setattr__(self, sk, val.strip())
-
-        if not isinstance(self.prompt_format, str):
-            raise ValueError(f"VideoPreset.prompt_format must be a string, got {type(self.prompt_format).__name__}")
-        object.__setattr__(self, "prompt_format", self.prompt_format.strip().lower())
 
         object.__setattr__(self, "loras", _validate_str_tuple(self.loras, "VideoPreset.loras"))
         object.__setattr__(self, "quant", _validate_tela_quant_specs(self.quant, "VideoPreset.quant"))
@@ -3904,8 +3900,6 @@ class VideoPreset:
             out["window_frames"] = self.window_frames
         if self.drop_seam_frames != DEFAULT_TELA_DROP_SEAM_FRAMES:
             out["drop_seam_frames"] = self.drop_seam_frames
-        if self.prompt_format:
-            out["prompt_format"] = self.prompt_format
         if self.extra_args:
             out["extra_args"] = list(self.extra_args)
         return out
@@ -4049,18 +4043,19 @@ class PromptBeat:
 class PromptSpec:
     """Model-agnostic structured creative intent contract compiled by `PromptFormatterRegistry`.
 
-    Category A (creative/asset intent) fails closed on missing or inconsistent fields:
-      - `subjects` must be non-empty with unique IDs
-      - `summary` and `timeline` cannot both be empty
-      - `timeline` beats must be monotonic, non-overlapping, with non-decreasing shot indices
-    Category B (neutral policy defaults) applies safe defaults cleanly:
-      - `soundscape="N/A"`, `music="N/A"`, `negative_prompt=""`, `constraints=()`, optional `studio_camera`
+    Required creative invariants (fail-closed, zero hardcoded defaults):
+      - `subjects`: non-empty sequence of unique subject definitions
+      - `camera`: non-empty camera angle, lens/motion lock, and framing specification (string or mapping)
+      - `timeline`: non-empty monotonic, non-overlapping beat sequence with non-decreasing shot indices
+    Optional / neutral defaults:
+      - `scene=""`, `summary=""`, `constraints=()`, `soundscape="N/A"`, `music="N/A"`, `negative_prompt=""`
     """
 
     subjects: tuple[PromptSubject, ...] = ()
-    summary: str = ""
-    studio_camera: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    camera: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     timeline: tuple[PromptBeat, ...] = ()
+    scene: str = ""
+    summary: str = ""
     constraints: tuple[str, ...] = ()
     soundscape: str = DEFAULT_PROMPT_SOUNDSCAPE
     music: str = DEFAULT_PROMPT_MUSIC
@@ -4082,27 +4077,24 @@ class PromptSpec:
             raise ValueError("PromptSpec.subjects must contain at least one subject definition.")
         object.__setattr__(self, "subjects", tuple(clean_subjects))
 
-        if not isinstance(self.summary, str):
-            raise ValueError(f"PromptSpec.summary must be a string, got {type(self.summary).__name__}")
-        clean_summary = self.summary.strip()
-        object.__setattr__(self, "summary", clean_summary)
-
-        if self.studio_camera is None:
-            frozen_cam: Mapping[str, str] = MappingProxyType({})
-        elif isinstance(self.studio_camera, str):
-            cam_text = self.studio_camera.strip()
-            frozen_cam = MappingProxyType({"description": cam_text}) if cam_text else MappingProxyType({})
+        if isinstance(self.camera, str):
+            cam_text = self.camera.strip()
+            frozen_cam: Mapping[str, str] = MappingProxyType({"description": cam_text}) if cam_text else MappingProxyType({})
         else:
             cam_map = _freeze_str_map(
-                self.studio_camera,
-                "PromptSpec.studio_camera",
+                self.camera,
+                "PromptSpec.camera",
                 require_non_empty_keys=True,
                 require_non_empty_values=True,
                 strip_values=True,
             )
-            assert cam_map is not None
-            frozen_cam = cam_map
-        object.__setattr__(self, "studio_camera", frozen_cam)
+            frozen_cam = MappingProxyType({}) if cam_map is None else cam_map
+        if not frozen_cam:
+            raise ValueError(
+                "PromptSpec.camera is required and must be a non-empty string or mapping "
+                "(e.g. camera angle, motion lock, and framing)."
+            )
+        object.__setattr__(self, "camera", frozen_cam)
 
         if isinstance(self.timeline, (str, bytes)) or not isinstance(self.timeline, Sequence):
             raise ValueError(f"PromptSpec.timeline must be a sequence of PromptBeat, got {type(self.timeline).__name__}")
@@ -4122,12 +4114,15 @@ class PromptSpec:
                         f"previous beat shot ({prev.shot})."
                     )
             clean_beats.append(beat)
+        if not clean_beats:
+            raise ValueError("PromptSpec.timeline must contain at least one motion beat.")
         object.__setattr__(self, "timeline", tuple(clean_beats))
 
-        if not clean_summary and not clean_beats:
-            raise ValueError(
-                "PromptSpec requires a non-empty `summary` or at least one `timeline` beat."
-            )
+        for opt_str in ("scene", "summary"):
+            val = getattr(self, opt_str)
+            if not isinstance(val, str):
+                raise ValueError(f"PromptSpec.{opt_str} must be a string, got {type(val).__name__}")
+            object.__setattr__(self, opt_str, val.strip())
 
         object.__setattr__(self, "constraints", _validate_str_tuple(self.constraints, "PromptSpec.constraints"))
 
@@ -4161,10 +4156,8 @@ class PromptSpec:
             kwargs["subjects"] = tuple(
                 s if isinstance(s, PromptSubject) else PromptSubject.from_dict(s, source=source) for s in raw_subjs
             )
-        if "summary" in raw and raw["summary"] is not None:
-            kwargs["summary"] = raw["summary"]
-        if "studio_camera" in raw:
-            kwargs["studio_camera"] = raw["studio_camera"]
+        if "camera" in raw:
+            kwargs["camera"] = raw["camera"]
         if "timeline" in raw and raw["timeline"] is not None:
             raw_tl = raw["timeline"]
             if isinstance(raw_tl, (str, bytes)) or not isinstance(raw_tl, Sequence):
@@ -4172,6 +4165,10 @@ class PromptSpec:
             kwargs["timeline"] = tuple(
                 b if isinstance(b, PromptBeat) else PromptBeat.from_dict(b, source=source) for b in raw_tl
             )
+        if "scene" in raw and raw["scene"] is not None:
+            kwargs["scene"] = raw["scene"]
+        if "summary" in raw and raw["summary"] is not None:
+            kwargs["summary"] = raw["summary"]
         if "constraints" in raw:
             kwargs["constraints"] = () if raw["constraints"] is None else raw["constraints"]
         if "soundscape" in raw:
@@ -4192,13 +4189,13 @@ class PromptSpec:
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "subjects": [s.to_dict() for s in self.subjects],
+            "camera": dict(self.camera),
+            "timeline": [b.to_dict() for b in self.timeline],
         }
+        if self.scene:
+            out["scene"] = self.scene
         if self.summary:
             out["summary"] = self.summary
-        if self.studio_camera:
-            out["studio_camera"] = dict(self.studio_camera)
-        if self.timeline:
-            out["timeline"] = [b.to_dict() for b in self.timeline]
         if self.constraints:
             out["constraints"] = list(self.constraints)
         out["soundscape"] = self.soundscape

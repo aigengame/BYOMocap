@@ -391,7 +391,6 @@ def _compile_request_prompt(
     raw_prompt: str,
     prompt_spec: cs.PromptSpec | None,
     explicit_format: str,
-    preset_format: str,
     context: pf.PromptFormatContext,
     prompt_registry: pf.PromptFormatterRegistry | None,
     label: str,
@@ -410,12 +409,7 @@ def _compile_request_prompt(
             raise ValueError(f"{label} requires a non-empty prompt or prompt_spec.")
         return raw_prompt, None
     reg = prompt_registry if prompt_registry is not None else pf.create_default_prompt_formatter_registry()
-    compiled = reg.compile(
-        prompt_spec,
-        context,
-        explicit_format=explicit_format,
-        preset_format=preset_format,
-    )
+    compiled = reg.compile(prompt_spec, context, explicit_format=explicit_format)
     return compiled.prompt_text, compiled
 
 
@@ -458,7 +452,7 @@ def compile_video_request_prompt(
     reg = prompt_registry or request.prompt_registry or pf.create_default_prompt_formatter_registry()
     resolve_ctx = getattr(backend, "resolve_prompt_context", None)
     if callable(resolve_ctx):
-        ctx, preset_fmt = resolve_ctx(request)
+        ctx = resolve_ctx(request)
     else:
         eff_mode = request.mode.strip().lower() or backend.capabilities.supported_modes[0]
         if request.refs:
@@ -475,13 +469,11 @@ def compile_video_request_prompt(
             num_video_refs=len(vid_refs),
             num_audio_refs=len(aud_refs),
         )
-        preset_fmt = ""
 
     compiled = reg.compile(
         request.prompt_spec,
         ctx,
         explicit_format=request.prompt_format,
-        preset_format=preset_fmt,
     )
     compiled_req = replace(
         request,
@@ -541,17 +533,14 @@ class ComfyUIMiniMaxH3Backend:
         cs.validate_int(length, "length", min_value=1)
         return mode, opts, length
 
-    def resolve_prompt_context(self, request: VideoGenRequest) -> tuple[pf.PromptFormatContext, str]:
+    def resolve_prompt_context(self, request: VideoGenRequest) -> pf.PromptFormatContext:
         mode, _opts, length = self._validate_inputs(request)
-        return (
-            pf.PromptFormatContext(
-                backend=self.capabilities.name,
-                mode=mode,
-                frames=length,
-                has_start_image=True,
-                has_end_image=(mode == "flf2v" and request.end_image is not None),
-            ),
-            "",
+        return pf.PromptFormatContext(
+            backend=self.capabilities.name,
+            mode=mode,
+            frames=length,
+            has_start_image=True,
+            has_end_image=(mode == "flf2v" and request.end_image is not None),
         )
 
     def _resolve_plan(self, request: VideoGenRequest) -> _ComfyExecPlan:
@@ -567,7 +556,6 @@ class ComfyUIMiniMaxH3Backend:
             raw_prompt=request.prompt,
             prompt_spec=request.prompt_spec,
             explicit_format=request.prompt_format,
-            preset_format="",
             context=prompt_ctx,
             prompt_registry=request.prompt_registry,
             label="Backend 'comfyui_minimax_h3'",
@@ -898,8 +886,8 @@ class TelaMiniMaxH3Backend:
         cmd.extend(preset.extra_args)
         return cmd
 
-    def resolve_prompt_context(self, request: VideoGenRequest) -> tuple[pf.PromptFormatContext, str]:
-        """Resolve exact `tela` mode, snapped frame count, ref slot counts, and `preset.prompt_format`."""
+    def resolve_prompt_context(self, request: VideoGenRequest) -> pf.PromptFormatContext:
+        """Resolve exact `tela` mode, snapped frame count, and ref slot counts."""
         opts = cs.TelaVideoOptions.from_dict(request.extra_options)
         mode, preset = self._select_preset(request, opts)
         _ref_args, image_refs, video_refs, audio_refs = _classify_refs(request.refs)
@@ -916,18 +904,15 @@ class TelaMiniMaxH3Backend:
             snapped_frames: int | None = cs.snap_h3_frame_count(raw_frames)
         else:
             snapped_frames = cs.snap_h3_frame_count(raw_frames) if raw_frames is not None else None
-        return (
-            pf.PromptFormatContext(
-                backend=self.capabilities.name,
-                mode=mode,
-                frames=snapped_frames,
-                has_start_image=request.start_image is not None,
-                has_end_image=request.end_image is not None,
-                num_image_refs=len(image_refs),
-                num_video_refs=len(video_refs),
-                num_audio_refs=len(audio_refs),
-            ),
-            preset.prompt_format,
+        return pf.PromptFormatContext(
+            backend=self.capabilities.name,
+            mode=mode,
+            frames=snapped_frames,
+            has_start_image=request.start_image is not None,
+            has_end_image=request.end_image is not None,
+            num_image_refs=len(image_refs),
+            num_video_refs=len(video_refs),
+            num_audio_refs=len(audio_refs),
         )
 
     def _resolve_plan(self, request: VideoGenRequest) -> _TelaExecPlan:
@@ -1086,7 +1071,6 @@ class TelaMiniMaxH3Backend:
                     raw_prompt=seg_raw_text,
                     prompt_spec=seg_spec_obj,
                     explicit_format=seg_fmt_raw,
-                    preset_format=preset.prompt_format,
                     context=seg_ctx,
                     prompt_registry=request.prompt_registry,
                     label=f"segments[{idx}]",
@@ -1257,7 +1241,6 @@ class TelaMiniMaxH3Backend:
             raw_prompt=request.prompt,
             prompt_spec=request.prompt_spec,
             explicit_format=request.prompt_format,
-            preset_format=preset.prompt_format,
             context=prompt_ctx,
             prompt_registry=request.prompt_registry,
             label=f"Backend 'tela_minimax_h3' mode={mode!r}",
