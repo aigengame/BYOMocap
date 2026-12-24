@@ -567,7 +567,7 @@ def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
         (REPO_ROOT / "configs/video_presets/tela_fl2va_i2v_int8.json").resolve()
     )
     assert vg_cmd[vg_cmd.index("--start-image") + 1] == str(
-        (REPO_ROOT / "showcase/keyframes/thrust_start_anchor.png").resolve()
+        (REPO_ROOT / "showcase/keyframes/thrust_start_anchor_v2.png").resolve()
     )
 
     sr_cmd = st_sr["commands"][0]
@@ -609,7 +609,7 @@ def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
     assert tela_cmd[:2] == ["/fake/tela", "render"]
     assert tela_cmd[tela_cmd.index("--audio") + 1] == "none"
     assert tela_cmd[tela_cmd.index("--first-frame") + 1] == str(
-        (REPO_ROOT / "showcase/keyframes/thrust_start_anchor.png").resolve()
+        (REPO_ROOT / "showcase/keyframes/thrust_start_anchor_v2.png").resolve()
     )
 
     # 4. Custom RuntimeConfig overrides wire cleanly without editing the committed example recipe
