@@ -9,7 +9,7 @@ Mirrors `ExtractionBackendRegistry` in `extraction_backends.py`:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import importlib.util
 import os
@@ -25,6 +25,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import contract_schemas as cs  # noqa: E402
+import prompt_formatters as pf  # noqa: E402
 
 PLUGIN_HASH_HEX_LEN = cs.PLUGIN_HASH_HEX_LEN
 COMFYUI_H3_MIN_VRAM_GB = 20  # Minimum GPU VRAM enforced by `run_minimax_h3_video.py`
@@ -107,7 +108,7 @@ class VideoGenRequest:
     """Normalized request passed into any `VideoGenerationBackend` implementation."""
 
     out_mp4: Path
-    prompt: str
+    prompt: str = ""
     mode: str = ""
     start_image: Path | None = None
     end_image: Path | None = None
@@ -115,6 +116,7 @@ class VideoGenRequest:
     pins: str = ""
     segments: tuple[dict[str, Any], ...] = ()
     preset_path: str = ""
+    negative_prompt: str = ""
     width: int | None = None
     height: int | None = None
     frames: int | None = None
@@ -381,6 +383,75 @@ def _run_subprocess(cmd: list[str], *, label: str, env_overrides: dict[str, str]
         raise subprocess.CalledProcessError(proc.returncode, cmd)
 
 
+def attach_compiled_prompt_metadata(metadata: dict[str, Any], compiled: pf.CompiledPrompt | None) -> None:
+    if compiled is None:
+        return
+    metadata["prompt_format"] = compiled.formatter
+    metadata["compiled_prompt"] = compiled.prompt_text
+    if compiled.negative_prompt:
+        metadata["negative_prompt"] = compiled.negative_prompt
+    if compiled.metadata:
+        metadata["prompt_metadata"] = dict(compiled.metadata)
+
+
+def compile_prompt_for_request(
+    backend: VideoGenerationBackend,
+    request: VideoGenRequest,
+    prompt_spec: cs.PromptSpec,
+    *,
+    prompt_format: str = "",
+    prompt_registry: pf.PromptFormatterRegistry | None = None,
+) -> tuple[VideoGenRequest, pf.CompiledPrompt]:
+    """Compile `prompt_spec` once at the CLI/orchestrator boundary so every backend receives compiled plain text."""
+    if request.prompt and request.prompt.strip():
+        raise ValueError(
+            f"Backend {backend.capabilities.name!r} cannot specify both raw `prompt` and `prompt_spec` "
+            "(mutually exclusive)."
+        )
+    if request.segments:
+        raise ValueError(
+            f"Backend {backend.capabilities.name!r} cannot combine `prompt_spec` with multi-segment `segments`; "
+            "use per-segment raw `prompt` strings or single-pass generation."
+        )
+
+    reg = prompt_registry if prompt_registry is not None else pf.create_default_prompt_formatter_registry()
+    resolve_ctx = getattr(backend, "resolve_prompt_context", None)
+    if callable(resolve_ctx):
+        ctx = resolve_ctx(request)
+    else:
+        eff_mode = request.mode.strip().lower() or backend.capabilities.supported_modes[0]
+        if request.refs:
+            _, img_refs, vid_refs, aud_refs = _classify_refs(request.refs)
+        else:
+            img_refs, vid_refs, aud_refs = [], [], []
+        ctx = pf.PromptFormatContext(
+            backend=backend.capabilities.name,
+            mode=eff_mode,
+            frames=request.frames,
+            has_start_image=request.start_image is not None,
+            has_end_image=request.end_image is not None,
+            num_image_refs=len(img_refs),
+            num_video_refs=len(vid_refs),
+            num_audio_refs=len(aud_refs),
+        )
+
+    compiled = reg.compile(prompt_spec, ctx, explicit_format=prompt_format)
+    compiled_req = replace(
+        request,
+        prompt=compiled.prompt_text,
+        negative_prompt=compiled.negative_prompt,
+    )
+    return compiled_req, compiled
+
+
+@dataclass(frozen=True)
+class _ComfyExecPlan:
+    mode: str
+    length: int
+    commands: list[list[str]]
+    metadata: dict[str, Any]
+
+
 class ComfyUIMiniMaxH3Backend:
     """Backward-compatible ComfyUI HTTP MiniMax-H3 adapter (`scripts/colab/run_minimax_h3_video.py`)."""
 
@@ -394,7 +465,7 @@ class ComfyUIMiniMaxH3Backend:
         runtime_notes="Delegates directly to scripts/colab/run_minimax_h3_video.py; requires 20 GB+ CUDA GPU and ComfyUI.",
     )
 
-    def _validate_request(self, request: VideoGenRequest) -> tuple[str, cs.ComfyUIVideoOptions]:
+    def _validate_inputs(self, request: VideoGenRequest) -> tuple[str, cs.ComfyUIVideoOptions, int]:
         mode = (request.mode.strip() or "i2v").lower()
         if request.segments:
             raise ValueError(
@@ -416,22 +487,32 @@ class ComfyUIMiniMaxH3Backend:
             raise ValueError("Backend 'comfyui_minimax_h3' mode='flf2v' requires --end-image.")
         if request.refs or request.pins.strip():
             raise ValueError("Backend 'comfyui_minimax_h3' does not support --ref or --pins inputs.")
+        opts = cs.ComfyUIVideoOptions.from_dict(request.extra_options)
+        length = request.frames if request.frames is not None else opts.length
+        cs.validate_int(length, "length", min_value=1)
+        return mode, opts, length
+
+    def resolve_prompt_context(self, request: VideoGenRequest) -> pf.PromptFormatContext:
+        mode, _opts, length = self._validate_inputs(request)
+        return pf.PromptFormatContext(
+            backend=self.capabilities.name,
+            mode=mode,
+            frames=length,
+            has_start_image=True,
+            has_end_image=(mode == "flf2v" and request.end_image is not None),
+        )
+
+    def _resolve_plan(self, request: VideoGenRequest) -> _ComfyExecPlan:
+        mode, opts, length = self._validate_inputs(request)
         if not request.prompt or not request.prompt.strip():
             raise ValueError("Backend 'comfyui_minimax_h3' requires a non-empty prompt.")
-        opts = cs.ComfyUIVideoOptions.from_dict(request.extra_options)
-        return mode, opts
-
-    def build_commands(self, request: VideoGenRequest) -> list[list[str]]:
-        mode, opts = self._validate_request(request)
         py = _resolve_python(request.python_exe)
         width = request.width if request.width is not None else opts.width
         height = request.height if request.height is not None else opts.height
-        length = request.frames if request.frames is not None else opts.length
         steps = request.steps if request.steps is not None else opts.steps
         seed = request.seed if request.seed is not None else opts.seed
         cs.validate_int(width, "width", min_value=1)
         cs.validate_int(height, "height", min_value=1)
-        cs.validate_int(length, "length", min_value=1)
         cs.validate_int(steps, "steps", min_value=1)
         cs.validate_int(seed, "seed")
 
@@ -473,26 +554,33 @@ class ComfyUIMiniMaxH3Backend:
             cmd.extend(["--comfy-python", opts.comfy_python])
         if opts.model_cache_dir is not None:
             cmd.extend(["--model-cache-dir", opts.model_cache_dir])
-        return [cmd]
+
+        meta: dict[str, Any] = {"length": length}
+        if request.negative_prompt.strip():
+            meta["warnings"] = [
+                "Backend 'comfyui_minimax_h3' does not accept a separate negative_prompt; kept in metadata only."
+            ]
+        return _ComfyExecPlan(mode=mode, length=length, commands=[cmd], metadata=meta)
+
+    def build_commands(self, request: VideoGenRequest) -> list[list[str]]:
+        return self._resolve_plan(request).commands
 
     def generate(self, request: VideoGenRequest, *, dry_run: bool = False) -> VideoGenResult:
-        mode, opts = self._validate_request(request)
-        cmds = self.build_commands(request)
-        length = request.frames if request.frames is not None else opts.length
+        plan = self._resolve_plan(request)
         out_mp4 = request.out_mp4.expanduser().resolve()
         if not dry_run:
             out_mp4.parent.mkdir(parents=True, exist_ok=True)
-            for cmd in cmds:
+            for cmd in plan.commands:
                 _run_subprocess(cmd, label="comfyui_minimax_h3")
         return VideoGenResult(
             backend=self.capabilities.name,
-            mode=mode,
+            mode=plan.mode,
             out_mp4=out_mp4,
             prompt_file=None,
-            resolved_frames=length,
-            commands=cmds,
+            resolved_frames=plan.length,
+            commands=plan.commands,
             env_overrides={},
-            metadata={"length": length},
+            metadata=plan.metadata,
         )
 
 
@@ -674,6 +762,7 @@ class TelaMiniMaxH3Backend:
         ref_args: list[str],
         pins_csv: str,
         prompt_file: Path,
+        negative_prompt: str,
         out_mp4: Path,
     ) -> list[str]:
         cmd: list[str] = [tela_bin, "render"]
@@ -733,12 +822,109 @@ class TelaMiniMaxH3Backend:
                 str(seed),
                 "--prompt",
                 f"@{prompt_file}",
-                "-o",
-                str(out_mp4),
             ]
         )
+        if negative_prompt and preset.cfg > 1.0:
+            cmd.extend(["--prompt-neg", negative_prompt])
+        cmd.extend(["-o", str(out_mp4)])
         cmd.extend(preset.extra_args)
         return cmd
+
+    def _validate_single_inputs(
+        self,
+        request: VideoGenRequest,
+        *,
+        opts: cs.TelaVideoOptions,
+        mode: str,
+        preset: cs.VideoPreset,
+        extra_flags: dict[str, list[str]],
+    ) -> tuple[list[str], list[str], list[str], list[str], int | None, str]:
+        """Single source of truth validating single-invocation tela mode, inputs, snapped frames, and pins."""
+        ref_args, image_refs, video_refs, audio_refs = _classify_refs(request.refs)
+        has_refmod = "--refmod" in extra_flags
+
+        if mode == "i2v":
+            if request.start_image is None:
+                raise ValueError("Backend 'tela_minimax_h3' mode='i2v' requires --start-image.")
+            if request.end_image is not None:
+                raise ValueError("Backend 'tela_minimax_h3' mode='i2v' does not accept --end-image.")
+            if request.refs or request.pins.strip():
+                raise ValueError("Backend 'tela_minimax_h3' mode='i2v' does not accept --ref or --pins inputs.")
+        elif mode == "flf2v":
+            if request.start_image is None or request.end_image is None:
+                raise ValueError("Backend 'tela_minimax_h3' mode='flf2v' requires both --start-image and --end-image.")
+            if request.refs or request.pins.strip():
+                raise ValueError("Backend 'tela_minimax_h3' mode='flf2v' does not accept --ref or --pins inputs.")
+        elif mode == "ref2va":
+            if not ref_args and not has_refmod:
+                raise ValueError("Backend 'tela_minimax_h3' mode='ref2va' requires at least one --ref image or video.")
+        elif mode == "viggle_swap":
+            if not preset.checkpoint:
+                raise ValueError("Backend 'tela_minimax_h3' mode='viggle_swap' requires an explicit checkpoint.")
+            if len(video_refs) != 1:
+                raise ValueError(
+                    f"Backend 'tela_minimax_h3' mode='viggle_swap' requires exactly 1 guide video in --ref "
+                    f"(got {len(video_refs)})."
+                )
+            if not image_refs and not has_refmod:
+                raise ValueError(
+                    "Backend 'tela_minimax_h3' mode='viggle_swap' requires at least 1 reference image in --ref "
+                    "(or --refmod)."
+                )
+
+        raw_frames = (
+            request.frames
+            if request.frames is not None
+            else (opts.frames if opts.frames is not None else preset.frames)
+        )
+        if mode in ("i2v", "flf2v"):
+            if raw_frames is None:
+                raise ValueError(
+                    f"Backend 'tela_minimax_h3' mode={mode!r} requires a frame count >= {cs.H3_TELA_FRAME_MIN}."
+                )
+            snapped_frames: int | None = cs.snap_h3_frame_count(raw_frames)
+        else:
+            # ref2va & viggle_swap allow frames=None passthrough so tela auto-clips down to <Video 1> length.
+            snapped_frames = cs.snap_h3_frame_count(raw_frames) if raw_frames is not None else None
+
+        pins_csv = _validate_pins(
+            request.pins,
+            num_image_refs=len(image_refs),
+            has_first_frame=request.start_image is not None,
+            has_last_frame=request.end_image is not None,
+            snapped_frames=snapped_frames,
+        )
+        return ref_args, image_refs, video_refs, audio_refs, snapped_frames, pins_csv
+
+    def resolve_prompt_context(self, request: VideoGenRequest) -> pf.PromptFormatContext:
+        """Validate single-invocation `tela` inputs and return exact `PromptFormatContext`."""
+        opts = cs.TelaVideoOptions.from_dict(request.extra_options)
+        mode, preset = self._select_preset(request, opts)
+        extra_flags = _extra_args_flag_map(preset.extra_args)
+        spectral = (request.spectral if request.spectral is not None else preset.spectral).strip().lower()
+        keyframe_until = request.keyframe_until if request.keyframe_until is not None else preset.keyframe_until
+        steps_override = request.steps if request.steps is not None else opts.steps
+        self._validate_compatibility(
+            mode=mode,
+            preset=preset,
+            spectral=spectral,
+            keyframe_until=keyframe_until,
+            steps_override=steps_override,
+            extra_flags=extra_flags,
+        )
+        _ref_args, image_refs, video_refs, audio_refs, snapped_frames, _pins_csv = self._validate_single_inputs(
+            request, opts=opts, mode=mode, preset=preset, extra_flags=extra_flags
+        )
+        return pf.PromptFormatContext(
+            backend=self.capabilities.name,
+            mode=mode,
+            frames=snapped_frames,
+            has_start_image=request.start_image is not None,
+            has_end_image=request.end_image is not None,
+            num_image_refs=len(image_refs),
+            num_video_refs=len(video_refs),
+            num_audio_refs=len(audio_refs),
+        )
 
     def _resolve_plan(self, request: VideoGenRequest) -> _TelaExecPlan:
         opts = cs.TelaVideoOptions.from_dict(request.extra_options)
@@ -836,6 +1022,7 @@ class TelaMiniMaxH3Backend:
             seg_mp4s: list[Path] = []
             seg_frames_list: list[int] = []
             single_seg = len(request.segments) == 1
+            eff_neg = request.negative_prompt.strip()
 
             for idx, seg in enumerate(request.segments):
                 if not isinstance(seg, dict):
@@ -905,6 +1092,7 @@ class TelaMiniMaxH3Backend:
                         ref_args=[],
                         pins_csv="",
                         prompt_file=seg_prompt_file,
+                        negative_prompt=eff_neg,
                         out_mp4=seg_out,
                     )
                 )
@@ -929,6 +1117,12 @@ class TelaMiniMaxH3Backend:
             else:
                 total_frames = seg_frames_list[0]
 
+            multi_meta: dict[str, Any] = {
+                "preset": preset.name,
+                "segments": len(seg_mp4s),
+                "segment_frames": seg_frames_list,
+                "drop_seam_frames": drop_seam,
+            }
             return _TelaExecPlan(
                 mode=mode,
                 preset=preset,
@@ -938,73 +1132,16 @@ class TelaMiniMaxH3Backend:
                 env_overrides=env_overrides,
                 resolved_frames=total_frames,
                 primary_prompt_file=prompt_writes[0][0],
-                metadata={
-                    "preset": preset.name,
-                    "segments": len(seg_mp4s),
-                    "segment_frames": seg_frames_list,
-                    "drop_seam_frames": drop_seam,
-                },
+                metadata=multi_meta,
             )
 
         # Single-invocation modes: i2v, single-segment flf2v, ref2va, viggle_swap
         if not request.prompt or not request.prompt.strip():
             raise ValueError(f"Backend 'tela_minimax_h3' mode={mode!r} requires a non-empty prompt.")
-
-        ref_args, image_refs, video_refs, _audio_refs = _classify_refs(request.refs)
-        has_refmod = "--refmod" in extra_flags
-
-        if mode == "i2v":
-            if request.start_image is None:
-                raise ValueError("Backend 'tela_minimax_h3' mode='i2v' requires --start-image.")
-            if request.end_image is not None:
-                raise ValueError("Backend 'tela_minimax_h3' mode='i2v' does not accept --end-image.")
-            if request.refs or request.pins.strip():
-                raise ValueError("Backend 'tela_minimax_h3' mode='i2v' does not accept --ref or --pins inputs.")
-        elif mode == "flf2v":
-            if request.start_image is None or request.end_image is None:
-                raise ValueError("Backend 'tela_minimax_h3' mode='flf2v' requires both --start-image and --end-image.")
-            if request.refs or request.pins.strip():
-                raise ValueError("Backend 'tela_minimax_h3' mode='flf2v' does not accept --ref or --pins inputs.")
-        elif mode == "ref2va":
-            if not ref_args and not has_refmod:
-                raise ValueError("Backend 'tela_minimax_h3' mode='ref2va' requires at least one --ref image or video.")
-        elif mode == "viggle_swap":
-            if not preset.checkpoint:
-                raise ValueError("Backend 'tela_minimax_h3' mode='viggle_swap' requires an explicit checkpoint.")
-            if len(video_refs) != 1:
-                raise ValueError(
-                    f"Backend 'tela_minimax_h3' mode='viggle_swap' requires exactly 1 guide video in --ref "
-                    f"(got {len(video_refs)})."
-                )
-            if not image_refs and not has_refmod:
-                raise ValueError(
-                    "Backend 'tela_minimax_h3' mode='viggle_swap' requires at least 1 reference image in --ref "
-                    "(or --refmod)."
-                )
-
-        raw_frames = (
-            request.frames
-            if request.frames is not None
-            else (opts.frames if opts.frames is not None else preset.frames)
+        ref_args, _image_refs, _video_refs, _audio_refs, snapped_frames, pins_csv = self._validate_single_inputs(
+            request, opts=opts, mode=mode, preset=preset, extra_flags=extra_flags
         )
-        if mode in ("i2v", "flf2v"):
-            if raw_frames is None:
-                raise ValueError(
-                    f"Backend 'tela_minimax_h3' mode={mode!r} requires a frame count >= {cs.H3_TELA_FRAME_MIN}."
-                )
-            snapped_frames: int | None = cs.snap_h3_frame_count(raw_frames)
-        else:
-            # ref2va & viggle_swap allow frames=None passthrough so tela auto-clips down to <Video 1> length.
-            snapped_frames = cs.snap_h3_frame_count(raw_frames) if raw_frames is not None else None
-
-        pins_csv = _validate_pins(
-            request.pins,
-            num_image_refs=len(image_refs),
-            has_first_frame=request.start_image is not None,
-            has_last_frame=request.end_image is not None,
-            snapped_frames=snapped_frames,
-        )
-
+        eff_neg = request.negative_prompt.strip()
         prompt_file = work_root / f".{out_mp4.stem}_tela_prompt.txt"
         cmd = self._build_render_cmd(
             mode=mode,
@@ -1027,8 +1164,15 @@ class TelaMiniMaxH3Backend:
             ref_args=ref_args,
             pins_csv=pins_csv,
             prompt_file=prompt_file,
+            negative_prompt=eff_neg,
             out_mp4=out_mp4,
         )
+        single_meta: dict[str, Any] = {"preset": preset.name}
+        if eff_neg and preset.cfg <= 1.0:
+            single_meta["warnings"] = [
+                f"tela preset {preset.name!r} uses cfg={preset.cfg:g}; negative_prompt is not forwarded "
+                "(--prompt-neg requires cfg > 1.0)."
+            ]
         return _TelaExecPlan(
             mode=mode,
             preset=preset,
@@ -1038,7 +1182,7 @@ class TelaMiniMaxH3Backend:
             env_overrides=env_overrides,
             resolved_frames=snapped_frames,
             primary_prompt_file=prompt_file,
-            metadata={"preset": preset.name},
+            metadata=single_meta,
         )
 
     def build_commands(self, request: VideoGenRequest) -> list[list[str]]:
@@ -1109,34 +1253,66 @@ class VideoBackendRegistry:
     def list_backends(self) -> list[VideoBackendCapabilities]:
         return sorted((b.capabilities for b in self._backends.values()), key=lambda c: c.name)
 
-    def load_plugin(self, plugin_path: str | Path) -> Path:
-        """Load a third-party video backend plugin `.py` exposing `register(registry)` safely and idempotently."""
+    def load_plugin(
+        self,
+        plugin_path: str | Path,
+        *,
+        prompt_registry: pf.PromptFormatterRegistry | None = None,
+    ) -> Path:
+        """Load a third-party video plugin `.py` exposing `register(registry)` and/or `register_prompt_formatter(reg)`."""
         p = Path(plugin_path).expanduser().resolve()
         if not p.is_file():
             raise FileNotFoundError(f"Video backend plugin not found: {p}")
-        if p in self._loaded_plugins:
+        backend_done = p in self._loaded_plugins
+        fmt_done = prompt_registry is None or p in prompt_registry._loaded_plugins
+        if backend_done and fmt_done:
             return p
+
         local_dir = str(SCRIPT_DIR)
         if local_dir not in sys.path:
             sys.path.insert(0, local_dir)
         digest = hashlib.sha256(str(p).encode("utf-8")).hexdigest()[:PLUGIN_HASH_HEX_LEN]
         mod_name = f"byomocap_video_plugin_{p.stem}_{digest}"
-        spec = importlib.util.spec_from_file_location(mod_name, str(p))
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Unable to load video plugin spec from {p}")
-        mod = importlib.util.module_from_spec(spec)
-        # Register before exec_module so @dataclass + `from __future__ import annotations` resolves cleanly.
-        sys.modules[mod_name] = mod
-        try:
-            spec.loader.exec_module(mod)
-            register_fn: Callable[[VideoBackendRegistry], Any] | None = getattr(mod, "register", None)
-            if not callable(register_fn):
+        mod = sys.modules.get(mod_name)
+        newly_loaded = mod is None
+        if mod is None:
+            spec = importlib.util.spec_from_file_location(mod_name, str(p))
+            if spec is None or spec.loader is None:
+                raise ImportError(f"Unable to load video plugin spec from {p}")
+            mod = importlib.util.module_from_spec(spec)
+            # Register before exec_module so @dataclass + `from __future__ import annotations` resolves cleanly.
+            sys.modules[mod_name] = mod
+            try:
+                spec.loader.exec_module(mod)
+            except Exception:
+                sys.modules.pop(mod_name, None)
+                raise
+
+        register_fn: Callable[[VideoBackendRegistry], Any] | None = getattr(mod, "register", None)
+        has_backend_hook = callable(register_fn)
+        has_fmt_hook = prompt_registry is not None and callable(getattr(mod, "register_prompt_formatter", None))
+
+        if not has_backend_hook and not has_fmt_hook:
+            if newly_loaded:
+                sys.modules.pop(mod_name, None)
+            if prompt_registry is None:
                 raise AttributeError(f"Video plugin {p} must define a callable `register(registry)` function.")
-            register_fn(self)
+            raise AttributeError(
+                f"Video plugin {p} must define a callable `register(registry)` and/or "
+                "`register_prompt_formatter(prompt_registry)` function."
+            )
+
+        try:
+            if has_backend_hook and not backend_done:
+                assert register_fn is not None
+                register_fn(self)
+                self._loaded_plugins.add(p)
+            if has_fmt_hook and not fmt_done and prompt_registry is not None:
+                prompt_registry.register_plugin_module(p, mod)
         except Exception:
-            sys.modules.pop(mod_name, None)
+            if newly_loaded:
+                sys.modules.pop(mod_name, None)
             raise
-        self._loaded_plugins.add(p)
         return p
 
 
@@ -1148,6 +1324,11 @@ def create_default_video_registry() -> VideoBackendRegistry:
     return reg
 
 
-def load_video_plugin(plugin_path: str | Path, registry: VideoBackendRegistry) -> Path:
-    """Convenience wrapper delegating to `registry.load_plugin(plugin_path)`."""
-    return registry.load_plugin(plugin_path)
+def load_video_plugin(
+    plugin_path: str | Path,
+    registry: VideoBackendRegistry,
+    *,
+    prompt_registry: pf.PromptFormatterRegistry | None = None,
+) -> Path:
+    """Convenience wrapper delegating to `registry.load_plugin(plugin_path, prompt_registry=prompt_registry)`."""
+    return registry.load_plugin(plugin_path, prompt_registry=prompt_registry)

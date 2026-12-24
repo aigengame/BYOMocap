@@ -27,7 +27,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import contract_schemas as cs  # noqa: E402
+import prompt_formatters as pf  # noqa: E402
 import run_video_gen as rvg  # noqa: E402
+import video_backends as vb  # noqa: E402
 
 PIPELINE_STAGES = cs.PIPELINE_STAGES
 SPAN_CACHE_SUBDIR = Path("01_models") / "upscale_models"
@@ -170,6 +172,53 @@ def _run_subprocess(cmd: list[str], *, label: str, env_overrides: dict[str, str]
         raise subprocess.CalledProcessError(proc.returncode, cmd)
 
 
+def _preview_stage1_prompt_spec(
+    vg: cs.PipelineVideoStageConfig,
+    spec_obj: cs.PromptSpec,
+    *,
+    raw_video_mp4: Path,
+    work_dir: Path,
+    recipe_dir: Path | None,
+) -> pf.CompiledPrompt:
+    """Validate Stage 1 inputs and compile `spec_obj` once through the shared boundary compiler."""
+    video_reg = vb.create_default_video_registry()
+    prompt_reg = pf.create_default_prompt_formatter_registry()
+    for plug in vg.plugin:
+        plug_path = _resolve_path(plug, base_dir=recipe_dir)
+        vb.load_video_plugin(plug_path, video_reg, prompt_registry=prompt_reg)
+    probe_backend = video_reg.get(vg.backend)
+    probe_req = vb.VideoGenRequest(
+        out_mp4=raw_video_mp4,
+        mode=vg.mode,
+        start_image=_resolve_path(vg.start_image, base_dir=recipe_dir) if vg.start_image else None,
+        end_image=_resolve_path(vg.end_image, base_dir=recipe_dir) if vg.end_image else None,
+        refs=tuple(_resolve_ref_spec(r, base_dir=recipe_dir) for r in vg.refs),
+        pins=vg.pins,
+        preset_path=str(_resolve_path(vg.preset, base_dir=recipe_dir)) if vg.preset else "",
+        width=vg.width,
+        height=vg.height,
+        frames=vg.frames,
+        steps=vg.steps,
+        seed=vg.seed,
+        audio=vg.audio,
+        spectral=vg.spectral,
+        keyframe_until=vg.keyframe_until,
+        drop_seam_frames=vg.drop_seam_frames,
+        vram_budget=vg.vram_budget,
+        ram_budget=vg.ram_budget,
+        work_dir=str(work_dir / "video_gen"),
+        extra_options=cs.unfreeze_json_value(vg.extra_options),
+    )
+    _, compiled = vb.compile_prompt_for_request(
+        probe_backend,
+        probe_req,
+        spec_obj,
+        prompt_format=vg.prompt_format,
+        prompt_registry=prompt_reg,
+    )
+    return compiled
+
+
 def resolve_stage_slice(from_stage: str, to_stage: str) -> tuple[str, ...]:
     if from_stage not in PIPELINE_STAGES:
         raise ValueError(f"Unknown --from-stage {from_stage!r}; expected one of {list(PIPELINE_STAGES)}.")
@@ -220,6 +269,7 @@ def build_pipeline_plan(
     extract_result_json = work_dir / f"{tag}_extract_result.json"
     extract_cfg_json = work_dir / f".{tag}_extract_config.json"
     segments_tmp_json = work_dir / f".{tag}_video_segments.json"
+    prompt_spec_tmp_json = work_dir / f".{tag}_prompt_spec.json"
 
     # Determine initial upstream inputs when resuming mid-pipeline
     current_video: Path | None = None
@@ -316,6 +366,33 @@ def build_pipeline_plan(
             cmd_vg.extend(["--prompt", vg.prompt])
         if vg.prompt_file:
             cmd_vg.extend(["--prompt-file", str(_resolve_path(vg.prompt_file, base_dir=recipe_dir))])
+        prompt_spec_source = ""
+        resolved_prompt_format = ""
+        compiled_prompt_preview = ""
+        if vg.prompt_spec is not None:
+            _require_vg_flag("--prompt-spec", "prompt_spec")
+            if isinstance(vg.prompt_spec, cs.PromptSpec):
+                temp_files.append((prompt_spec_tmp_json, vg.prompt_spec.to_dict()))
+                cmd_vg.extend(["--prompt-spec", str(prompt_spec_tmp_json)])
+                prompt_spec_source = "inline"
+                spec_obj = vg.prompt_spec
+            else:
+                resolved_spec_path = _resolve_path(vg.prompt_spec, base_dir=recipe_dir)
+                spec_obj = rvg.load_prompt_spec_file(str(resolved_spec_path))
+                cmd_vg.extend(["--prompt-spec", str(resolved_spec_path)])
+                prompt_spec_source = str(resolved_spec_path)
+            compiled_probe = _preview_stage1_prompt_spec(
+                vg,
+                spec_obj,
+                raw_video_mp4=raw_video_mp4,
+                work_dir=work_dir,
+                recipe_dir=recipe_dir,
+            )
+            resolved_prompt_format = compiled_probe.formatter
+            compiled_prompt_preview = compiled_probe.prompt_text
+        if vg.prompt_format:
+            _require_vg_flag("--prompt-format", "prompt_format")
+            cmd_vg.extend(["--prompt-format", vg.prompt_format])
         if vg.width is not None:
             cmd_vg.extend(["--width", str(vg.width)])
         if vg.height is not None:
@@ -351,17 +428,21 @@ def build_pipeline_plan(
             cmd_vg.extend(["--python-exe", gpu_py])
 
         current_video = raw_video_mp4
-        stages_plan.append(
-            {
-                "stage": "video_gen",
-                "status": "planned",
-                "backend": vg.backend,
-                "output_video": str(raw_video_mp4),
-                "result_json": str(video_result_json),
-                "commands": [cmd_vg],
-                "env_overrides": {},
-            }
-        )
+        vg_stage_entry: dict[str, Any] = {
+            "stage": "video_gen",
+            "status": "planned",
+            "backend": vg.backend,
+            "output_video": str(raw_video_mp4),
+            "result_json": str(video_result_json),
+            "commands": [cmd_vg],
+            "env_overrides": {},
+        }
+        if prompt_spec_source:
+            vg_stage_entry["prompt_spec_source"] = prompt_spec_source
+            vg_stage_entry["prompt_format"] = resolved_prompt_format
+            if compiled_prompt_preview:
+                vg_stage_entry["compiled_prompt"] = compiled_prompt_preview
+        stages_plan.append(vg_stage_entry)
 
     # Stage 2: span_sr (deterministic 2xNomosUni SPAN or clean bypass)
     if "span_sr" in active_stages:
