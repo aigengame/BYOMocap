@@ -7,15 +7,15 @@
 ## 1. Runtime & Orchestration Environments (Compute-Agnostic)
 
 Hardware requirements scale cleanly with your chosen Stage 1 video backend and Stage 3 extraction backend — **not** with whether you run locally or on cloud GPUs:
-- **`8 GB+` Local CUDA (or Colab T4/L4)**: Mode B declarative CLI with **`tela_minimax_h3`** (`INT8` block-streaming, `~7.4–7.7 GiB` peak VRAM) + **`2xNomosUni SPAN`** (`~2.4 GiB`) + **`gem_soma`** (`~4.3–4.9 GB` peak VRAM) runs the **entire 4-stage E2E pipeline locally in `4.5–8.3 min/clip` with zero OOM** (see [CLI_PIPELINE.md](CLI_PIPELINE.md)).
+- **`8 GB+` Local CUDA**: Mode B declarative CLI with **`tela_minimax_h3`** (`INT8` block-streaming, `~7.38–7.67 GiB` peak VRAM) + **`2xNomosUni SPAN`** (`~2.4 GiB`) + **`gem_soma`** (`~4.21–4.85 GiB` peak VRAM) runs 4-stage single-clip E2E pipelines locally in `~4.6–5.1 min/clip` (`4m36s` I2V Staff Thrust, `~5m04s` Ref2VA Basketball Drill; 2-stage FLF2V Leap Slam Stages 1–3 in `8m20s`) with zero OOM (see [CLI_PIPELINE.md](CLI_PIPELINE.md)). Running `tela` on Colab is not yet live-tested (and T4 `sm_75` requires building `tela` from source per upstream docs).
 - **`16 GB+` CUDA / Colab T4/L4**: Downstream research-default **`flowhmr_wilor`** (`SPAN SR + FlowHMR + WiLoR-mini`, `~2 min L4 / ~3.5 min T4`).
 - **`24 GB+` CUDA / Colab L4**: Mode A **Full ComfyUI E2E** with 33B `Comfy-Org/MiniMax-H3` (`--fast-disk --cache-none` on 24 GB VRAM / 52 GB RAM hosts).
 
 | Capability | Software / Framework | Where It Runs | Key Packages / Extensions |
 |---|---|---|---|
-| **Mode B — Standalone Modular CLI (`8 GB+` E2E)** | **[`sfumato-ai/tela`](https://github.com/sfumato-ai/tela)** + **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA (`8 GB+` for `tela` + `gem_soma`; `16 GB+` for `flowhmr_wilor`) or Colab T4/L4 | Declarative `scripts/local/run_pipeline.py` + `RuntimeConfig` (`--tela-bin`, `--tela-models`, `--gpu-python`, `--blender-bin`, `--model-cache-root`); zero ComfyUI dependency ([CLI_PIPELINE.md](CLI_PIPELINE.md)) |
+| **Mode B — Standalone Modular CLI (`8 GB+` E2E)** | **[`sfumato-ai/tela`](https://github.com/sfumato-ai/tela)** + **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA (`8 GB+` for `tela` + `gem_soma`; `16 GB+` for `flowhmr_wilor`) or cloud GPU (`tela` on Colab not yet live-tested; T4 `sm_75` needs source build) | Declarative `scripts/local/run_pipeline.py` + `RuntimeConfig` (`--tela-bin`, `--tela-models`, `--gpu-python`, `--blender-bin`, `--model-cache-root`); zero ComfyUI dependency ([CLI_PIPELINE.md](CLI_PIPELINE.md)) |
 | **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** + built-in **BYOMocap Custom Nodes** | Local CUDA (`24 GB+` for ComfyUI `MiniMax-H3`) or Colab L4/A100 | `git clone` BYOMocap directly into `ComfyUI/custom_nodes/BYOMocap` (zero external ComfyUI extensions required; on 24 GB VRAM / 52 GB RAM GPUs such as Colab L4, launch ComfyUI with `--fast-disk --cache-none`) |
-| **IK Retargeting & glTF Export (Retargeting Domain)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`–`5.2.3 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
+| **IK Retargeting & glTF Export (Retargeting Domain)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
 
 ### Python Environment Setup with `uv` (Identical on Local GPU & Colab)
 

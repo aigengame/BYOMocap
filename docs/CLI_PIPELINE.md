@@ -1,6 +1,6 @@
 # Mode B Standalone Modular CLI Pipeline & Runtime Guide (`8 GB+` CUDA)
 
-This guide covers **Mode B (Standalone Modular CLI with declarative composition)** and **`RuntimeConfig`** — allowing you to run the entire 4-stage AI-video-to-3D motion pipeline (`Video Gen → 1080p SPAN SR → Commercial-Clean 3D Extraction → Headless Blender IK & glTF 2.0 Export`) from a single declarative YAML/JSON **`PipelineRecipe`** on **any `8 GB+` consumer CUDA GPU** (or cloud GPU such as Colab T4/L4), with zero ComfyUI dependency.
+This guide covers **Mode B (Standalone Modular CLI with declarative composition)** and **`RuntimeConfig`** — allowing you to run the 4-stage AI-video-to-3D motion pipeline (`Video Gen → 1080p SPAN SR → 3D Extraction → Headless Blender IK & glTF 2.0 Export`) from a single declarative YAML/JSON **`PipelineRecipe`** on **an `8 GB+` consumer CUDA GPU** (with `gem_soma` as the commercial-friendly 3D extraction backend; see [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md) for upstream video-model and `tela` license terms), with zero ComfyUI dependency.
 
 ---
 
@@ -11,10 +11,10 @@ BYOMocap keeps orchestration, stage runtimes, and hardware topologies strictly d
 | Tier | Axis | Options in BYOMocap |
 |---|---|---|
 | **Tier 1 — Orchestration Mode** | How the 4 stages are composed | **Mode A: Full ComfyUI E2E Pipeline** (visual node graph via `comfyui_nodes/`) vs. **Mode B: Standalone Modular CLI** (`scripts/local/run_pipeline.py` declarative YAML/JSON composition or atomic per-stage scripts) |
-| **Tier 2 — Stage Backends & `RuntimeConfig`** | Which inference engine & isolated runtime executes each stage | Pluggable `VideoGenerationBackend` (`tela_minimax_h3`, `comfyui_minimax_h3`, custom `--plugin`), `PromptFormatterRegistry` (`minimax_h3_fl2va`, `minimax_h3_ref2va`, `plain`), `ExtractionBackend` (`gem_soma`, `flowhmr_wilor`, custom `--plugin`), and lightweight per-stage `RuntimeConfig` |
-| **Tier 3 — Compute Topology** | Where the runtimes execute | **8 GB+ Local CUDA Workstation** (all 4 stages local), **16–24 GB+ Local Workstation**, or **Cloud / Hybrid GPU** (Colab T4/L4 + local Blender) |
+| **Tier 2 — Stage Backends & `RuntimeConfig`** | Which inference engine & isolated runtime executes each stage | Pluggable `VideoGenerationBackend` (`tela_minimax_h3`, `comfyui_minimax_h3`, custom `--plugin`), `PromptFormatterRegistry` (`minimax_h3_fl2va`, `minimax_h3_ref2va`, `plain_timeline`), `ExtractionBackend` (`gem_soma`, `flowhmr_wilor`, custom `--plugin`), and lightweight per-stage `RuntimeConfig` |
+| **Tier 3 — Compute Topology** | Where the runtimes execute | **8 GB+ Local CUDA Workstation** (verified on 8 GB RTX 4060 Laptop), **16–24 GB+ Local Workstation**, or **Cloud / Hybrid GPU** (Colab L4/T4 + local Blender; `tela` on Colab is not yet live-tested) |
 
-> **Key architectural invariant**: Local vs. Cloud is a **Tier 3 deployment topology**, not an orchestration mode. You can run Mode B (`tela` + `gem_soma`) on a local 8 GB laptop GPU *or* on a cloud Colab T4/L4 VM using the exact same `PipelineRecipe` and overriding only `RuntimeConfig` paths.
+> **Key architectural invariant**: Local vs. Cloud is a **Tier 3 deployment topology**, not an orchestration mode. `RuntimeConfig` overrides host binary/cache paths without editing the recipe, while the `PipelineRecipe` selects which backends execute each stage. Note that running `tela` on Colab has not been live-tested in BYOMocap (and upstream `tela` release installers do not include T4 `sm_75`, which requires building from source).
 
 ---
 
@@ -26,7 +26,7 @@ Every field in `runtime:` inside a `PipelineRecipe` defaults to empty (`""`, res
 
 | `RuntimeConfig` Field | CLI Flag Override | Default Fallback Order | Purpose |
 |---|---|---|---|
-| `tela_bin` | `--tela-bin` | `$TELA_BIN` → `tela` on `PATH` → platform default (`%LOCALAPPDATA%\tela\bin\tela.exe` on Windows, `~/.local/bin/tela` on POSIX) | Native [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela) video inference binary (`BUSL-1.1`, free under $1M revenue) |
+| `tela_bin` | `--tela-bin` | `$TELA_BIN` → `tela` on `PATH` → Windows `%LOCALAPPDATA%\tela\bin\tela.exe` (on POSIX, add `~/.local/bin` to `PATH` or pass `--tela-bin` / `$TELA_BIN`) | Native [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela) video inference binary (`BUSL-1.1`; see [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md) for `< $1M` revenue/funding/budget terms) |
 | `tela_models_dir` | `--tela-models` | `$TELA_MODELS` → `tela` default model root | Root directory containing `diffusion_models/`, `loras/`, `text_encoders/`, and `vae/` |
 | `gpu_python` | `--gpu-python` | Current `sys.executable` | Isolated PyTorch/CUDA venv Python (e.g. `.venv-gpu`) for Stage 2 (`SPAN SR`) and Stage 3 (`gem_soma` / `flowhmr_wilor`) |
 | `blender_bin` | `--blender-bin` | `$BLENDER_BIN` → `blender` on `PATH` | Headless **Blender 5.2 LTS** executable for Stage 4 IK Retargeting & glTF 2.0 export |
@@ -39,7 +39,7 @@ Every field in `runtime:` inside a `PipelineRecipe` defaults to empty (`""`, res
 
 ## 3. Required Weights Checklist (Exact Filenames by Mode)
 
-Zero model weights are bundled in Git. Place `tela` weights under your `tela_models_dir` subdirectories (`diffusion_models/`, `loras/`, `text_encoders/`, `vae/`).
+Zero model weights are bundled in Git. Obtain `tela` MiniMax-H3 & LoRA weights from the upstream HuggingFace / `sfumato-ai/tela` model links listed in [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md) and place them under your `tela_models_dir` subdirectories (`diffusion_models/`, `loras/`, `text_encoders/`, `vae/`).
 
 ### 3.1 Core Stack (`i2v` / `flf2v` + Downstream `1080p SPAN` + Commercial-Clean `gem_soma`)
 
@@ -52,7 +52,7 @@ Zero model weights are bundled in Git. Place `tela` weights under your `tela_mod
 | **Video VAE (Optional INT8)** | `minimax_h3_video_vae_int8_convrot.safetensors` | `<tela_models>/vae/` | Only needed if overriding `--quant vae-video-dec=int8` |
 | **Audio VAE (Optional)** | `minimax_h3_audio_vae_fp32.safetensors` | `<tela_models>/vae/` | Only needed when enabling audio (presets set `--audio none` by default) |
 | **Stage 2 SR** | `2xNomosUni_span_multijpg_ldl.safetensors` | `<model_cache_root>/01_models/upscale_models/` | Deterministic zero-hallucination 1080p FP16 upscaler (`CC BY 4.0`, `8.9 MB`) |
-| **Stage 3 HMR** | `nvidia/GEM-X` checkpoints + `nvidia/SOMA-X@v0.3.3` + `yolox_humanart.onnx` | `<model_cache_root>/01_models/gem_soma/` (or auto-downloaded into `work_dir`) | Commercial-clean 77-joint whole-body extraction (`~4.3–4.9 GB` peak VRAM; see [MODEL_DOWNLOADS.md](MODEL_DOWNLOADS.md)) |
+| **Stage 3 HMR** | `nvidia/GEM-X` checkpoints + `nvidia/SOMA-X@v0.3.3` + `yolox_humanart.onnx` | `<model_cache_root>/01_models/gem_soma/` (or auto-downloaded into `work_dir`) | Commercial-clean 77-joint whole-body extraction (`~4.21–4.85 GiB` peak VRAM; see [MODEL_DOWNLOADS.md](MODEL_DOWNLOADS.md)) |
 
 ### 3.2 Optional Mode-Specific `tela` Weights (`ref2va` & `viggle_swap`)
 
@@ -66,7 +66,7 @@ Zero model weights are bundled in Git. Place `tela` weights under your `tela_mod
 
 ## 4. Reusable `tela` `VideoPreset` Modes (`configs/video_presets/`)
 
-All four built-in presets are hardware-agnostic (`"vram_budget": "auto"`) and run out-of-the-box on any `8 GB+` CUDA GPU:
+All four built-in presets are hardware-agnostic (`"vram_budget": "auto"`). `i2v`, `flf2v`, and `ref2va` are live-verified on an `8 GB` RTX 4060 Laptop GPU; `viggle_swap` has **not been live-tested yet** (and may exceed `8 GB` VRAM under default 1:1 guide sizing without `:0.28mp`):
 
 | Preset File | Mode | Resolution / Length | Key Flags | Best Use Case |
 |---|---|---|---|---|
@@ -85,8 +85,9 @@ Instead of hand-crafting brittle model-specific syntax, recipes and CLI calls ca
 
 - **`minimax_h3_fl2va`**: Compiles structured `subject_definitions` + `camera` + `scene` + `summary` + `[Shot 1]` timestamped `timeline` beats + `constraints` for `i2v` / `flf2v`.
 - **`minimax_h3_ref2va`**: Compiles the 6-section MiniMax-H3 Ref2VA contract (`subject_definitions`, `summary` with `[reference generation]` / `[video editing + reference generation]`, `retention_analysis`, `detailed_description`, `overall_soundscape`, `non_diegetic_music`).
-- **`plain`**: Model-agnostic readable prose fallback for other video generators.
+- **`plain_timeline`**: Model-agnostic readable timeline prompt fallback for other video generators.
 - **Extensible**: Register custom formatters for new video models via `--plugin` (`register_prompt_formatter(prompt_registry)`).
+- **Single-pass scope**: `prompt_spec` cannot be combined with multi-segment `segments` (`scripts/local/video_backends.py` raises `ValueError`; multi-segment FLF2V recipes supply per-segment raw `prompt` strings).
 
 ### Reusable Starter Templates & Examples
 - [`configs/prompt_templates/static_35deg_mocap.template.yaml`](../configs/prompt_templates/static_35deg_mocap.template.yaml) — Generic static 35° oblique mocap capture template (`i2v` / `flf2v`).
@@ -102,6 +103,10 @@ Instead of hand-crafting brittle model-specific syntax, recipes and CLI calls ca
 Validate your recipe, compile `PromptSpec`, and inspect all 4 resolved stage commands before allocating GPU time:
 
 ```bash
+# 0. One-time core environment setup (installs PyYAML & CLI dependencies):
+uv sync
+
+# 1. Validate recipe & compile PromptSpec without GPU or model weights:
 uv run --no-sync python scripts/local/run_pipeline.py \
   --recipe configs/examples/tela_thrust_gemsoma.example.yaml \
   --dry-run \
@@ -131,7 +136,7 @@ Valid stage names: `video_gen`, `span_sr`, `extract`, `retarget`.
 uv run --no-sync python scripts/local/run_pipeline.py \
   --recipe configs/examples/tela_thrust_gemsoma.example.yaml \
   --from-stage span_sr --to-stage retarget \
-  --input-video outputs/tela_thrust_gemsoma/video_gen/tela_thrust_raw.mp4 \
+  --input-video outputs/tela_thrust_gemsoma/video/tela_thrust_raw.mp4 \
   --gpu-python /path/to/.venv-gpu/bin/python \
   --blender-bin /path/to/blender
 
@@ -144,7 +149,7 @@ uv run --no-sync python scripts/local/run_pipeline.py \
 ```
 
 ### 6.4 Standalone Video Generation (`run_video_gen.py`)
-Use `scripts/local/run_video_gen.py` when generating multi-segment FLF2V or Ref2VA clips directly:
+Use `scripts/local/run_video_gen.py` when generating multi-segment FLF2V or Ref2VA clips directly (note: the committed `jet_ref2va_motion_transfer.prompt.example.yaml` has been validated via `--dry-run` only, and `path/to/external_motion_guide.mp4` is user-supplied and not bundled in this repository):
 
 ```bash
 # Ref2VA external-video motion transfer onto Jet v2 (dry-run; remove --dry-run to execute):
@@ -163,17 +168,22 @@ uv run --no-sync python scripts/local/run_video_gen.py \
 
 ## 7. Verified Empirical 8 GB Local CUDA Benchmarks
 
-All three workflows below were executed live end-to-end on a consumer **8 GB VRAM laptop GPU** (`NVIDIA GeForce RTX 4060 Laptop GPU`, `8188 MiB`, `sm_89`, `sfumato - tela v0.5.26`, Windows 11, 64 GB host RAM) with **zero OOM** and full subprocess VRAM reclamation between stages.
+Two workflows below ran all 4 stages end-to-end (`#109`, `#113`) and one (`#112`) ran Stages 1–3 on a consumer **8 GB VRAM laptop GPU** (`NVIDIA GeForce RTX 4060 Laptop GPU`, `8188 MiB`, `sm_89`, `sfumato - tela v0.5.26`, Windows 11, 64 GB host RAM) with **zero OOM** and full subprocess VRAM reclamation between stages.
 
 ### 7.1 Summary Across All Three Verified Scenarios
 
-| Scenario & Source Mode | Stage 1 (`video_gen`) | Stage 2 (`span_sr`) | Stage 3 (`gem_soma`) | Stage 4 (`retarget`) | Total Wall-Clock | Peak VRAM (Stage 1 / Stage 3) | Key Result & Honest Caveats |
+| Scenario & Run | Stage 1 (`video_gen`) | Stage 2 (`span_sr`) | Stage 3 (`gem_soma`) | Stage 4 (`retarget`) | Total Wall-Clock | Peak VRAM (Stage 1 / Stage 3) | Key Result |
 |---|---|---:|---:|---:|---:|---:|---|
-| **1. Single-Stage I2V — Jet v2 Staff Thrust** (`#102` / `#109`, `tela_thrust_gemsoma.example.yaml`) | `168.8 s` (`#102`) / `~163 s` (`#109` `PromptSpec`, `73f @ 24 fps`) | `19.1 s` | `87.0 s` (`T=91 @ 30 fps`) | `8.8 s` (`TestRig54` + QA) | **`4m36s`** (`275.8 s`, `#109`) / `4m44s` (`283.7 s`, `#102`) | **`7.38 GiB`** / **`4.29 GiB`** | `floor_drift_cm = 0.20–1.11 cm`, `pelvis_lunge_span = 0.358–0.361 m`, `hand_valid = 100%/100%`; `gameplay_contract` & `weapon_lock` (`0.0/0.0 cm`) **PASS**, `biomechanics` **FAIL** on untuned `TestRig54` (`max_wb_R = 32.7° > 32°`, `max_wb_L = 67.2°`, `min_chest_cm = 17.1 cm < 22 cm`) |
-| **2. Two-Stage FLF2V + Splice — Jet v2 Leap Slam** (`#112`, `input_leap_slam_v2_1080p.mp4`) | **`350.8 s`** (`5m51s`: S1 `73f` `195.0 s` + S2 `56f` `151.0 s`, `drop_seam_frames=1` → `128f @ 24 fps`) | `29.7 s` (`4.08 MB`) | `119.0 s` (`T=160 @ 30 fps`) | *(Stage 1–3 benchmark)* | **`8m20s`** (`499.5 s`, Stages 1–3) | **`7.67 GiB`** / **`4.73 GB`** | Seamless `f70–75` splice (zero mid-air freeze), 10/10 cyan bands verified, **`floor_drift_cm = 0.47 cm`**, `pelvis_lunge_span = 0.3263 m`, `hand_valid = 100%/100%`. Caveats: subtle front-shaft flex `f106–113` (noticeable `f108–111`, peak `2.11%` at `f110` vs `0.80%` still baseline); staff tip crosses top edge in `35/128` frames (`f29–51`, `f84–95`) |
-| **3. Ref2VA Motion Transfer — Jet v2 Basketball Drill** (`#113`, `ref2va_jet_v2_basketball_drill_1080p.mp4`) | **`184.3 s`** (`3m04s`, `1312×736`, `73f @ 24 fps`, Pika 6-step `:fold` + `--spectral speed`) | `~15 s` (`2.20 MB`) | `86.3 s` (`T=91 @ 30 fps`) | **`18.2 s`** (`demo rig BYORig64`) / `~20 s` (`TestRig54`) | **`~5m04s`** (`~304 s`, `BYORig64`) / `~5m06s` (`~306 s`, `TestRig54`) | **`7.46 GiB`** / **`4.85 GB`** | Zero sparkles, full-body framing, `floor_drift_cm = 2.81 cm`, `hand_valid = 100%/100%`; unarmed `Motion Quality Gate` **`overall_pass: true`** on both rigs (`BYORig64`: `min_chest = 20.1 cm`, `min_sole = 0.2 cm`). Caveats: unarmed `ik-hand` transfers wrist position + thumb/index curl (not wrist rotation; `max_wb=0°` & `mean_palm_Z=1.0` are solver/fallback constants); rear-foot toes clip slightly below floor in `f7–12` (`min_sole_cm` measures ankle head, not pitched toes) |
+| **1. Single-Stage I2V — Jet v2 Staff Thrust** (`#109`, `tela_thrust_gemsoma.example.yaml`) | `170.8 s` (`73f @ 24 fps`) | `13.3 s` | `76.8 s` (`T=91 @ 30 fps`) | `~15 s` (`TestRig54` + QA) | **`4m36s`** (`275.8 s`, 4 stages) | **`7.38 GiB`** / **`4.21 GiB`** | `floor_drift 1.11 cm`, `100%` hands; `gameplay_contract` & `weapon_lock` (`0.0/0.0 cm`) **PASS**, `biomechanics` **FAIL** on untuned `TestRig54` |
+| **2. Two-Stage FLF2V + Splice — Jet v2 Leap Slam** (`#112`, `input_leap_slam_v2_1080p.mp4`) | `350.8 s` (S1 `73f` `195.0 s` + S2 `56f` `151.0 s` → `128f @ 24 fps`) | `29.7 s` (`4.08 MB`) | `119.0 s` (`T=160 @ 30 fps`) | *(not run; Stages 1–3 only)* | **`8m20s`** (`499.5 s`, Stages 1–3) | **`7.67 GiB`** / **`4.73 GiB`** | Continuous `f70–75` splice, 10/10 cyan bands, **`floor_drift 0.47 cm`**, `100%` hands (see caveats below) |
+| **3. Ref2VA Motion Transfer — Jet v2 Basketball Drill** (`#113`, `ref2va_jet_v2_basketball_drill_1080p.mp4`) | `184.3 s` (`1312×736`, `73f @ 24 fps`, Pika 6-step + `--spectral speed`) | `~15 s` (`2.20 MB`) | `86.3 s` (`T=91 @ 30 fps`) | `18.2 s` (`BYORig64`) / `~20 s` (`TestRig54`) | **`~5m04s`** (`~304 s`, 4 stages on `BYORig64`) | **`7.46 GiB`** / **`4.85 GiB`** | Zero sparkles, full-body framing, `floor_drift 2.81 cm`, `100%` hands; unarmed `Motion Quality Gate` **`overall_pass: true`** on both rigs |
+
+**Detailed Scorecards & Honest Caveats**:
+- **Scenario 1 (Staff Thrust, `#109` vs. `#102` Run C)**: In `#109` (`PromptSpec` via `minimax_h3_fl2va`), `pelvis_lunge_span_m = 0.3608 m`; untuned `TestRig54` failed `biomechanics` (`max_wb_R = 32.7° > 32°`, `max_wb_L = 67.2°`, `min_chest_cm = 17.1 cm < 22 cm`). Earlier `#102` Run C (raw prose prompt) completed all 4 stages in `283.7 s` (`4m44s`: `168.8 s` / `19.1 s` / `87.0 s` / `8.8 s`, peak `7.37 GiB` / `4.29 GiB`, `floor_drift_cm = 0.20 cm`, `pelvis_lunge_span_m = 0.3583 m`, same `biomechanics` FAIL on untuned `TestRig54`).
+- **Scenario 2 (Leap Slam v2, `#112`)**: Ran Stages 1–3 only (`pelvis_lunge_span_m = 0.3263 m`). Observed visual caveats: subtle front-shaft flex across `f106–113` (noticeable `f108–111`, peak `2.11%` at `f110` vs. `0.80%` still baseline), and the raised staff tip crosses the top frame edge in `35/128` frames (`f29–51`, `f84–95`).
+- **Scenario 3 (Basketball Drill Ref2VA, `#113`)**: Passed unarmed `Motion Quality Gate` on both rigs (`BYORig64`: `min_chest = 20.1 cm`, `min_sole = 0.2 cm`). Caveats: unarmed `ik-hand` transfers wrist position + thumb/index curl (not wrist rotation; `max_wb = 0°` and `mean_palm_Z = 1.0` are solver/fallback constants), and rear-foot toes clip slightly below floor in `f7–12` (`min_sole_cm` measures ankle head, not pitched toes).
 
 ### 7.2 Practical Lessons for 8 GB Workstations & Cloud GPUs
-- **Keep `LightX2V 8-step` LoRA for I2V / FLF2V**: Controlled A/B tests in `#102` confirmed `LightX2V 8-step` runs **~2× faster** than 20-step undistilled `res_multistep` (`2m49s` vs `5m32s`) while delivering identical explosive strike amplitude (`pelvis_lunge_span_m = 0.358 m` vs `0.366 m`) once paired with a pose-matched starting anchor (`thrust_start_anchor_v2.png`) and a timestamped 4-beat `PromptSpec`.
+- **Keep `LightX2V 8-step` LoRA for I2V / FLF2V**: Controlled A/B tests in `#102` (using a timestamped 4-beat raw text prompt and `thrust_start_anchor_v2.png`) confirmed `LightX2V 8-step` runs **~2× faster** than 20-step undistilled `res_multistep` (`2m49s` vs `5m32s`) while delivering comparable explosive strike amplitude (`pelvis_lunge_span_m = 0.358 m` vs `0.366 m`, within `~2%`).
 - **Separate Identity Reference Sheets from Action Start Anchors**: `proxy_actor_v2_35deg_master.png` and `proxy_actor_v2_turnaround_3view.png` are identity/appearance sheets for `<Picture 1>` in Ref2VA or ImageGen conditioning — starting a two-handed combat I2V clip directly from a one-handed standing sheet can cause mid-clip grip switching and prop clipping.
-- **Cloud GPU Portability (Colab T4 / L4)**: On a 16 GB Colab T4 or 23 GB L4, the same Mode B `tela` + `gem_soma` recipe runs without ComfyUI's 61.8 GiB host-RAM staging footprint (`--fast-disk --cache-none` not needed under `tela` INT8 block-streaming); simply pass `--model-cache-root /content/drive/MyDrive/byomocap` to reuse cached SPAN SR & `gem_soma` weights across sessions.
+- **Cloud GPU Portability (Colab T4 / L4 — not yet live-tested with `tela`)**: Running Mode B `tela` + `gem_soma` on Colab has **not been live-tested** in BYOMocap yet. In addition, upstream [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela#readme) release installers do not include T4 (`sm_75`) — Colab T4 requires building `tela` from source. On supported GPUs (e.g. L4 `sm_89`), override `RuntimeConfig` paths (`--model-cache-root /content/drive/MyDrive/byomocap`) to reuse cached SPAN SR & `gem_soma` weights across sessions.
