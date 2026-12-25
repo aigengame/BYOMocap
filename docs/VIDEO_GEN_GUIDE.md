@@ -2,7 +2,7 @@
 
 This guide covers **Step 2** of **BYOMocap**: turning **Jet**—our canonical [Virtual Mocap Actor v2](JET_SPEC.md) identity sheet and pose-matched keyframe anchors—into a clean `720p+` (`0.5×` slow-motion) video ready for `1080p` SPAN super-resolution (Step 3) and 3D motion recovery (Steps 4–6).
 
-**BYOMocap is both generator-agnostic and orchestration-agnostic.** Run Step 2 visually inside **ComfyUI** (Mode A, `24 GB+` VRAM for 33B MiniMax-H3) or declaratively via **Mode B Standalone CLI + `tela_minimax_h3`** (`8 GB+` consumer CUDA VRAM across `i2v`, `flf2v`, `ref2va`, and `viggle_swap`; see [CLI_PIPELINE.md](CLI_PIPELINE.md)).
+**BYOMocap is both generator-agnostic and orchestration-agnostic.** Run Step 2 visually inside **ComfyUI** (Mode A, `24 GB+` VRAM for 33B MiniMax-H3) or declaratively via **Mode B Standalone CLI + `tela_minimax_h3`** (`8 GB+` consumer CUDA VRAM for `i2v`, `flf2v`, and `ref2va`; plus `viggle_swap` — see [CLI_PIPELINE.md](CLI_PIPELINE.md#4-reusable-tela-videopreset-modes-configsvideo_presets) for preset VRAM and testing notes).
 
 ---
 
@@ -12,7 +12,7 @@ Choose any `720p+` I2V / FLF2V model (and whichever ComfyUI integration or deplo
 
 | Candidate Models | Highlights & BYOMocap Fit |
 |---|---|
-| **MiniMax-H3 via `tela` (`tela_minimax_h3`, `8 GB+` VRAM)** *(Default Mode B 8 GB local & cloud CLI)* | INT8 block-streamed DiT + `LightX2V` 8-step turbo LoRA (`i2v` / `flf2v`, `~2m49s` for 73f on RTX 4060 8 GB) or `Pika` 6-step LoRA + `--spectral speed` (`ref2va`, `~3m04s` on 8 GB) plus `viggle_swap` via reusable `configs/video_presets/*.json` and declarative `PromptSpec` ([CLI_PIPELINE.md](CLI_PIPELINE.md)) |
+| **MiniMax-H3 via `tela` (`tela_minimax_h3`, `8 GB+` VRAM)** *(Default Mode B 8 GB local CLI)* | INT8 block-streamed DiT + `LightX2V` 8-step turbo LoRA (`i2v` / `flf2v`, `~2m49s` for 73f on RTX 4060 8 GB) or `Pika` 6-step LoRA + `--spectral speed` (`ref2va`, `~3m04s` on 8 GB), plus `viggle_swap` ([preset VRAM & testing notes](CLI_PIPELINE.md#4-reusable-tela-videopreset-modes-configsvideo_presets)) via reusable `configs/video_presets/*.json` and declarative `PromptSpec` |
 | **MiniMax-H3 via ComfyUI (`Comfy-Org/MiniMax-H3`, `24 GB+` VRAM)** *(Default Mode A ComfyUI E2E reference)* | High temporal stability on fast two-handed weapon strikes and acrobatic leaps (`1280×704 @ 24 fps`, `0.5×` slow-motion, native I2V + FLF2V via ComfyUI `MiniMaxH3ImageToVideo`; `INT8_CONVROT` runs on 24 GB VRAM / Colab L4 with `--fast-disk --cache-none`, or via standalone CLI `scripts/colab/run_minimax_h3_video.py`) |
 | **Wan 2.1 / Wan 2.2 (I2V / FLF2V)** | Apache-2.0 open weights with built-in ComfyUI core nodes (note: match `BYOMocapSaveVideo` / `VHS_VideoCombine` frame rate to native model FPS, e.g. `16 fps` for Wan 2.1) |
 | **Kling / Seedance / Veo** | Strong FLF2V transitions for multi-beat airborne actions (`Key-A -> Key-B -> Key-C`) |

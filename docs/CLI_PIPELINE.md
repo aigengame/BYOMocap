@@ -39,7 +39,7 @@ Every field in `runtime:` inside a `PipelineRecipe` defaults to empty (`""`, res
 
 ## 3. Required Weights Checklist (Exact Filenames by Mode)
 
-Zero model weights are bundled in Git. Obtain `tela` MiniMax-H3 & LoRA weights from the upstream HuggingFace / `sfumato-ai/tela` model links listed in [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md) and place them under your `tela_models_dir` subdirectories (`diffusion_models/`, `loras/`, `text_encoders/`, `vae/`).
+Zero model weights are bundled in Git. Obtain `tela` MiniMax-H3, INT4 text encoder (`sfumato-ai/MiniMax-H3-INT4`), Viggle Remake (`Viggle/Viggle-Remake` `int8/`), and LoRA weights from the upstream HuggingFace links in [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md) and place them under your `tela_models_dir` subdirectories (`diffusion_models/`, `loras/`, `text_encoders/`, `vae/`).
 
 ### 3.1 Core Stack (`i2v` / `flf2v` + Downstream `1080p SPAN` + Commercial-Clean `gem_soma`)
 
@@ -51,7 +51,7 @@ Zero model weights are bundled in Git. Obtain `tela` MiniMax-H3 & LoRA weights f
 | **Video VAE (Default)** | `minimax_h3_video_vae_fp16.safetensors` | `<tela_models>/vae/` | Default for `--quant vae-video-dec=fp16` (recommended for sharp faces/hands) |
 | **Video VAE (Optional INT8)** | `minimax_h3_video_vae_int8_convrot.safetensors` | `<tela_models>/vae/` | Only needed if overriding `--quant vae-video-dec=int8` |
 | **Audio VAE (Optional)** | `minimax_h3_audio_vae_fp32.safetensors` | `<tela_models>/vae/` | Only needed when enabling audio (presets set `--audio none` by default) |
-| **Stage 2 SR** | `2xNomosUni_span_multijpg_ldl.safetensors` | `<model_cache_root>/01_models/upscale_models/` | Deterministic zero-hallucination 1080p FP16 upscaler (`CC BY 4.0`, `8.9 MB`) |
+| **Stage 2 SR** | `2xNomosUni_span_multijpg_ldl.safetensors` | `<model_cache_root>/01_models/upscale_models/` | Deterministic non-diffusion 1080p FP16 upscaler (`CC BY 4.0`, `8.9 MB`) |
 | **Stage 3 HMR** | `nvidia/GEM-X` checkpoints + `nvidia/SOMA-X@v0.3.3` + `yolox_humanart.onnx` | `<model_cache_root>/01_models/gem_soma/` (or auto-downloaded into `work_dir`) | Commercial-clean 77-joint whole-body extraction (`~4.21–4.85 GiB` peak VRAM; see [MODEL_DOWNLOADS.md](MODEL_DOWNLOADS.md)) |
 
 ### 3.2 Optional Mode-Specific `tela` Weights (`ref2va` & `viggle_swap`)
@@ -66,7 +66,7 @@ Zero model weights are bundled in Git. Obtain `tela` MiniMax-H3 & LoRA weights f
 
 ## 4. Reusable `tela` `VideoPreset` Modes (`configs/video_presets/`)
 
-All four built-in presets are hardware-agnostic (`"vram_budget": "auto"`). `i2v`, `flf2v`, and `ref2va` are live-verified on an `8 GB` RTX 4060 Laptop GPU; `viggle_swap` has **not been live-tested yet** (and may exceed `8 GB` VRAM under default 1:1 guide sizing without `:0.28mp`):
+All four built-in presets are hardware-agnostic (`"vram_budget": "auto"`). `i2v`, `flf2v`, and `ref2va` are live-verified through BYOMocap on an `8 GB` RTX 4060 Laptop GPU; for `viggle_swap`, the underlying standalone `tela` engine (`--preset viggle-remake`) was previously verified on an `8 GB` RTX 4060 at `73f` (`6.82 GiB` peak VRAM) with `:0.28mp` guide capping, **but BYOMocap's `tela_viggle_swap_int8.json` wrapper preset has not been live-tested end-to-end yet, and default 1:1 guide sizing can exceed `8 GB` VRAM without `:0.28mp`**:
 
 | Preset File | Mode | Resolution / Length | Key Flags | Best Use Case |
 |---|---|---|---|---|
