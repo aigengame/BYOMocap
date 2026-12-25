@@ -13,7 +13,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from comfyui_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS  # noqa: E402
 from comfyui_nodes.nodes import (  # noqa: E402
-    BYOMocapBlenderCoupledIK,
+    BYOMocapBlenderIKRetarget,
     BYOMocapExtract3D,
     BYOMocapFlowHMR,
     BYOMocapFuseBodyHands,
@@ -33,7 +33,7 @@ class TestComfyUINodeRegistry(unittest.TestCase):
             "BYOMocapFlowHMR",
             "BYOMocapWiLoRHands",
             "BYOMocapFuseBodyHands",
-            "BYOMocapBlenderCoupledIK",
+            "BYOMocapBlenderIKRetarget",
         }
         self.assertEqual(set(NODE_CLASS_MAPPINGS.keys()), expected)
         self.assertEqual(set(NODE_DISPLAY_NAME_MAPPINGS.keys()), expected)
@@ -205,14 +205,14 @@ class TestThinWrapperDelegation(unittest.TestCase):
             (eval_dir / "demo_stale_action_scorecard.json").write_text('{"stale": true}', encoding="utf-8")
 
             def _fake_cli(cmd, label=""):
-                if label == "BYOMocapBlenderCoupledIK":
+                if label == "BYOMocapBlenderIKRetarget":
                     (eval_dir / "demo_staff_light_thrust_scorecard.json").write_text(
                         '{"overall_pass": true}', encoding="utf-8"
                     )
                 return "OK"
 
             with mock.patch("comfyui_nodes.nodes.run_cli", side_effect=_fake_cli) as m_cli:
-                node = BYOMocapBlenderCoupledIK()
+                node = BYOMocapBlenderIKRetarget()
                 m_glb, a_glb, b_out, qa = node.run_retarget(
                     fullbody_npz="/tmp/demo_fullbody.npz",
                     rig_profile="configs/examples/rig_profiles/testrig54_staff.example.json",
@@ -223,7 +223,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                     blend_in="AUTO_TEST_RIG",
                     blender_exe="/usr/bin/blender",
                 )
-                # Two calls: generate_test_rig.py then retarget_coupled_ik.py
+                # Two calls: generate_test_rig.py then retarget_motion.py
                 self.assertEqual(m_cli.call_count, 2)
                 cmd_gen = m_cli.call_args_list[0][0][0]
                 cmd_ret = m_cli.call_args_list[1][0][0]
@@ -232,7 +232,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 self.assertTrue(
                     cmd_gen[cmd_gen.index("--rig-profile") + 1].endswith("testrig54_staff.example.json")
                 )
-                self.assertTrue(any(x.endswith("retarget_coupled_ik.py") for x in cmd_ret))
+                self.assertTrue(any(x.endswith("retarget_motion.py") for x in cmd_ret))
                 self.assertIn("--npz-override", cmd_ret)
                 self.assertIn("--action-filter", cmd_ret)
                 self.assertNotIn("--plugin", cmd_ret)
@@ -390,7 +390,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
                 self.assertTrue(given_keys.issubset(all_keys), f"{name} node {nid} ({cls_name}) unknown {given_keys - all_keys}")
 
     def test_shipped_workflows_and_colab_verifier_validate_recipes_with_declared_plugins(self):
-        """P0-1 regression: every BYOMocapBlenderCoupledIK workflow & Colab E2E mode must pass recipe validation."""
+        """P0-1 regression: every BYOMocapBlenderIKRetarget workflow & Colab E2E mode must pass recipe validation."""
         import importlib.util
         import re
 
@@ -417,7 +417,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
             for rec in selected:
                 parsed = strat.parse_action_recipe(
                     rec,
-                    solver="coupled_ik",
+                    solver="motion",
                     registry=reg,
                     recipe_dir=cfg_path.parent,
                 )
@@ -432,11 +432,11 @@ class TestThinWrapperDelegation(unittest.TestCase):
         ):
             wf = json.loads((wf_dir / name).read_text(encoding="utf-8"))
             for nid, spec in wf.items():
-                if spec.get("class_type") == "BYOMocapBlenderCoupledIK":
+                if spec.get("class_type") == "BYOMocapBlenderIKRetarget":
                     _validate_node_inputs(f"{name}#node{nid}", spec["inputs"])
 
         # Issue #49 Slice 4 / #61: core ComfyUI node INPUT_TYPES() keep empty generic defaults (workflows pass examples explicitly)
-        it_bl = BYOMocapBlenderCoupledIK.INPUT_TYPES()
+        it_bl = BYOMocapBlenderIKRetarget.INPUT_TYPES()
         self.assertEqual(it_bl["required"]["rig_profile"][1]["default"], "")
         self.assertEqual(it_bl["required"]["action_config"][1]["default"], "")
         self.assertEqual(it_bl["required"]["action_filter"][1]["default"], "")
@@ -704,7 +704,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
         )
 
     def test_retarget_npz_override_clears_clip_frame_bounds(self):
-        src = (REPO_ROOT / "scripts/local/retarget_coupled_ik.py").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "scripts/local/retarget_motion.py").read_text(encoding="utf-8")
         self.assertIn('for key in ("f_start", "f_end", "t_start", "t_end"):', src)
         self.assertIn("c.pop(key, None)", src)
 
@@ -850,7 +850,7 @@ class TestThinWrapperDelegation(unittest.TestCase):
         self.assertEqual(wf["110"]["inputs"]["backend"], "gem_soma")
         self.assertTrue(wf["110"]["inputs"]["commercial_only"])
         self.assertEqual(wf["110"]["inputs"]["postprocess"], "on")
-        self.assertEqual(wf["120"]["class_type"], "BYOMocapBlenderCoupledIK")
+        self.assertEqual(wf["120"]["class_type"], "BYOMocapBlenderIKRetarget")
 
         with tempfile.TemporaryDirectory() as td:
             od = Path(td)

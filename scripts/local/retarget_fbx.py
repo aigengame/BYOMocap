@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """BYOMocap — Generic FBX / Mixamo Humanoid Retargeter (`retarget_fbx.py`).
 
-Completes the dual-source motion closed loop alongside `retarget_coupled_ik.py`:
-  - AI Video / Monocular Mocap -> custom hero skills (`retarget_coupled_ik.py`)
+Completes the dual-source motion closed loop alongside `retarget_motion.py`:
+  - AI Video / Monocular Mocap -> custom hero skills (`retarget_motion.py`)
   - Mixamo / Commercial Optical-Mocap FBX -> base locomotion & routine actions (`retarget_fbx.py`)
 
 Both paths share the exact same `RigProfile`, `StrategyRegistry` (`--plugin`), `ik_core.py`
@@ -23,7 +23,7 @@ Capabilities:
      - `fk`: Pure FK with 0° forearm twist & declarative clavicle control (`--clavicle-mode rig_auto | ik_elevate | source_2dof`).
      - `ik-hand`: Proportional torso-relative 2-bone arm IK + chest clearance for unarmed actions.
      - `weapon-carry`: Single-hand weapon carry driving `CTRL-weapon` with thigh clearance & wrist clamp.
-     - `weapon-2hand`: Two-handed weapon-first coupled IK reusing `ik_core.place_weapon_and_solve_hands()`.
+     - `weapon-2hand`: Two-handed Weapon IK (closed-chain) reusing `ik_core.place_weapon_and_solve_hands()`.
 
 Pure-Python helpers (profile resolution, facing yaw, resampling grid, root-motion split,
 stance-foot plant lock, finger local-frame delta math, CLI validation) are importable
@@ -2490,7 +2490,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--plant-both-feet", action="store_true", help="Pin both feet to floor on every frame when --foot-ik ground")
 
-    # Save / Export / Telemetry options (matches retarget_coupled_ik.py contract)
+    # Save / Export / Telemetry options (matches retarget_motion.py contract)
     ap.add_argument("--blend-out", default="", help="Optional output .blend path (defaults to in-place if --save)")
     ap.add_argument("--save", action="store_true", help="Save .blend with baked actions")
     ap.add_argument("--anims-out", default="", help="Recommended animation-only .glb output path (0 meshes, pure DEF-* 60fps clips)")

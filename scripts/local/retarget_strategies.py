@@ -8,7 +8,7 @@ DDD Ubiquitous Language (shared across AI-video & FBX retargeters):
   - `RigProfile`             Target character skeleton + `weapon_spec` + export contract.
   - `SourceProfile`          External FBX/mocap source skeleton mapping & facing reference.
   - `HumanoidRetargetPolicy` Generic humanoid retargeting & biomechanics baseline layered via `--policy`.
-  - `ActionRecipe`           Declarative per-clip config (`CoupledIKRecipe` / `FbxActionRecipe`).
+  - `ActionRecipe`           Declarative per-clip config (`MotionActionRecipe` / `FbxActionRecipe`).
   - `WeaponSpec`             Resolved weapon dimensions and control/deform bone names from
                              `RigProfile.weapon_spec` (zero hardcoded staff constants).
   - `StrategyRegistry`       Stateless-per-run registry of `weapon_strategy`,
@@ -42,7 +42,7 @@ from contract_schemas import (
     BUILTIN_POSTURE_MODIFIERS as BUILTIN_POSTURE_MODIFIERS,
     BUILTIN_WEAPON_STRATEGIES as BUILTIN_WEAPON_STRATEGIES,
     CORE_QUALITY_GATE_CONTRACTS as CORE_QUALITY_GATE_CONTRACTS,
-    COUPLED_IK_RECIPE_KEYS as COUPLED_IK_RECIPE_KEYS,
+    MOTION_RECIPE_KEYS as MOTION_RECIPE_KEYS,
     DEFAULT_CLAVICLE_ELEV_LIMITS_DEG as DEFAULT_CLAVICLE_ELEV_LIMITS_DEG,
     DEFAULT_CLAVICLE_GAIN as DEFAULT_CLAVICLE_GAIN,
     DEFAULT_CLAVICLE_MODE as DEFAULT_CLAVICLE_MODE,
@@ -67,7 +67,7 @@ from contract_schemas import (
     VALID_RECIPE_ANCHOR_MODES as VALID_RECIPE_ANCHOR_MODES,
     VALID_ROOT_MOTION_MODES as VALID_ROOT_MOTION_MODES,
     VALID_SOLVERS as VALID_SOLVERS,
-    CoupledIKRecipe as CoupledIKRecipe,
+    MotionActionRecipe as MotionActionRecipe,
     EngineContract as EngineContract,
     FbxActionRecipe as FbxActionRecipe,
     QualityGateContract as QualityGateContract,
@@ -780,9 +780,9 @@ def validate_weapon_trajectory_plan(
     return plan
 
 
-def apply_recipe_plan_overrides(plan: WeaponTrajectoryPlan, cfg: dict | CoupledIKRecipe | FbxActionRecipe) -> WeaponTrajectoryPlan:
+def apply_recipe_plan_overrides(plan: WeaponTrajectoryPlan, cfg: dict | MotionActionRecipe | FbxActionRecipe) -> WeaponTrajectoryPlan:
     """Apply declarative `ActionRecipe` overrides (such as `anchor_mode`) onto a validated plan."""
-    raw_am = cfg.anchor_mode if isinstance(cfg, (CoupledIKRecipe, FbxActionRecipe)) else cfg.get("anchor_mode")
+    raw_am = cfg.anchor_mode if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("anchor_mode")
     if raw_am is not None or (isinstance(cfg, Mapping) and "anchor_mode" in cfg):
         if not isinstance(raw_am, str) or raw_am.strip() not in VALID_RECIPE_ANCHOR_MODES:
             raise ValueError(
@@ -1219,26 +1219,26 @@ def build_normalized_timing_grid(n_out: int, timing_knots: Any = None) -> np.nda
 
 
 def parse_action_recipe(
-    cfg: Mapping[str, Any] | CoupledIKRecipe | FbxActionRecipe,
+    cfg: Mapping[str, Any] | MotionActionRecipe | FbxActionRecipe,
     *,
-    solver: str = "coupled_ik",
+    solver: str = "motion",
     registry: StrategyRegistry | None = None,
     base_policy: HumanoidRetargetPolicy | None = None,
     allow_unknown_keys: bool = False,
     recipe_dir: Path | None = None,
-) -> CoupledIKRecipe | FbxActionRecipe:
-    """Validate and return a typed frozen `CoupledIKRecipe` or `FbxActionRecipe`."""
+) -> MotionActionRecipe | FbxActionRecipe:
+    """Validate and return a typed frozen `MotionActionRecipe` or `FbxActionRecipe`."""
     if solver not in VALID_SOLVERS:
         raise ValueError(f"Invalid solver={solver!r}; expected one of {VALID_SOLVERS}")
     reg = registry if registry is not None else create_default_registry()
 
-    if isinstance(cfg, CoupledIKRecipe):
-        if solver != "coupled_ik":
-            raise ValueError(f"Expected FbxActionRecipe for solver={solver!r}, got CoupledIKRecipe.")
-        recipe: CoupledIKRecipe | FbxActionRecipe = cfg
+    if isinstance(cfg, MotionActionRecipe):
+        if solver != "motion":
+            raise ValueError(f"Expected FbxActionRecipe for solver={solver!r}, got MotionActionRecipe.")
+        recipe: MotionActionRecipe | FbxActionRecipe = cfg
     elif isinstance(cfg, FbxActionRecipe):
         if solver != "fbx":
-            raise ValueError(f"Expected CoupledIKRecipe for solver={solver!r}, got FbxActionRecipe.")
+            raise ValueError(f"Expected MotionActionRecipe for solver={solver!r}, got FbxActionRecipe.")
         recipe = cfg
     else:
         if not isinstance(cfg, Mapping):
@@ -1246,7 +1246,7 @@ def parse_action_recipe(
         if solver == "fbx":
             recipe = FbxActionRecipe.from_dict(cfg, base_policy=base_policy, allow_unknown_keys=allow_unknown_keys)
         else:
-            recipe = CoupledIKRecipe.from_dict(cfg, base_policy=base_policy, allow_unknown_keys=allow_unknown_keys)
+            recipe = MotionActionRecipe.from_dict(cfg, base_policy=base_policy, allow_unknown_keys=allow_unknown_keys)
 
     reg.get_weapon_strategy(recipe.weapon_strategy)
     if recipe.arm_mode == "weapon-2hand":
@@ -1257,7 +1257,7 @@ def parse_action_recipe(
     if recipe.quality_gate is not None:
         mode_default = default_quality_gate_contract_for_arm_mode(recipe.arm_mode, carry_hand=recipe.carry_hand)
         reg.resolve_quality_gate_contract(recipe.quality_gate, default_contract=mode_default, base_dir=recipe_dir)
-    if isinstance(recipe, CoupledIKRecipe):
+    if isinstance(recipe, MotionActionRecipe):
         reg.get_denoise_strategy(recipe.denoise.mode)
     return recipe
 
@@ -1265,7 +1265,7 @@ def parse_action_recipe(
 def validate_action_recipe(
     cfg: dict,
     *,
-    solver: str = "coupled_ik",
+    solver: str = "motion",
     registry: StrategyRegistry | None = None,
     base_policy: HumanoidRetargetPolicy | None = None,
     allow_unknown_keys: bool = False,

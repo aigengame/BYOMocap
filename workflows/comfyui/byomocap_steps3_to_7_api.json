@@ -77,7 +77,7 @@
     }
   },
   "24": {
-    "class_type": "BYOMocapBlenderCoupledIK",
+    "class_type": "BYOMocapBlenderIKRetarget",
     "inputs": {
       "fullbody_npz": [
         "23",

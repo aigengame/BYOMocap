@@ -2,7 +2,7 @@
   "hardware": {
     "gem_soma_gpu": "Google Colab NVIDIA L4 (23 GB VRAM)",
     "gem_soma_stack": "NVlabs/GEM-X + SOMA-X 0.3.3 (IEEE FP32 FK, --camera-mode static --postprocess)",
-    "retargeting_blender": "Headless Blender 5.2.1 LTS (Coupled Weapon-Hand IK + Motion Quality Gate on external showcase rig matching biped_byorig_staff.example.json)",
+    "retargeting_blender": "Headless Blender 5.2.1 LTS (IK Retargeting & Weapon IK + Motion Quality Gate on external showcase rig matching biped_byorig_staff.example.json)",
     "telemetry_notes": "Preserves the Issue #32 baseline Colab L4 capture (129.82s infer / 136.05s total; planted_skate_p95 26.33 cm/s). All four bundled showcase/data/*_{flowhmr_wilor_fullbody,gem_soma_canonical_v3}.npz fixtures are native 22-bone CanonicalMotion v3 clips (gem_soma refreshed in Issue #42 Slice 4 on Colab L4; flowhmr_wilor deterministically upgraded via SMPL-22 FK in Issue #49 Slice 2), and body_jitter_* metrics below reflect live 22-joint RMS acceleration from compare_extractions.py (2 clavicles lower RMS slightly vs historical 20-joint captures; see docs/EXTRACTION_BACKENDS.md §6). Pre-bundled flowhmr_wilor showcase NPZs do not include matched-L4 runtime or peak_vram_gb logs."
   },
   "postprocess_ablation_gem_soma": {

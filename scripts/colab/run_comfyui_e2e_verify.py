@@ -13,7 +13,7 @@ Followed by shared downstream 3D nodes:
   -> ``BYOMocapFlowHMR`` (auto-releases ComfyUI VRAM -> ``flowhmr_base`` + ``--static_camera``)
   -> ``BYOMocapWiLoRHands`` (1280 + 3D Wrist ROI -> NPZ + ComfyUI QC ``IMAGE``)
   -> ``BYOMocapFuseBodyHands`` (circular-mean world-yaw fusion -> ``motion_fullbody_v2.npz``)
-  -> ``BYOMocapBlenderCoupledIK`` (Headless Blender -> Motion Quality Gate + decoupled ``.glb``)
+  -> ``BYOMocapBlenderIKRetarget`` (Headless Blender -> Motion Quality Gate + decoupled ``.glb``)
 
 Usage (Colab L4 with mounted Google Drive cache):
     python3 scripts/colab/run_comfyui_e2e_verify.py \
@@ -277,7 +277,7 @@ def build_full_e2e_graph(
         "BYOMocapFlowHMR",
         "BYOMocapWiLoRHands",
         "BYOMocapFuseBodyHands",
-        "BYOMocapBlenderCoupledIK",
+        "BYOMocapBlenderIKRetarget",
     ]
     missing = [n for n in required_byo if n not in info_all]
     assert not missing, f"BYOMocap custom nodes failed to register in ComfyUI: {missing}"
@@ -493,7 +493,7 @@ def build_full_e2e_graph(
                 wf["2b"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt_text, "clip": ["2", 0]}}
         video_1080p_ref = ["13", 0]
 
-    # Motion Recovery & Retargeting Domains (Steps 4-7): FlowHMR -> WiLoR-mini -> Fuse -> Headless Blender Coupled IK -> glTF 2.0
+    # Motion Recovery & Retargeting Domains (Steps 4-7): FlowHMR -> WiLoR-mini -> Fuse -> Headless Blender IK Retargeting -> glTF 2.0
     wf.update({
         "20": {
             "class_type": "BYOMocapFlowHMR",
@@ -538,7 +538,7 @@ def build_full_e2e_graph(
             },
         },
         "24": {
-            "class_type": "BYOMocapBlenderCoupledIK",
+            "class_type": "BYOMocapBlenderIKRetarget",
             "inputs": {
                 "fullbody_npz": ["23", 0],
                 "rig_profile": "configs/examples/rig_profiles/testrig54_staff.example.json",

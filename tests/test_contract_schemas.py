@@ -123,10 +123,10 @@ def test_shipped_default_and_workflow_rig_profile_paths_resolve_and_load() -> No
 
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
-    from comfyui_nodes.nodes import BYOMocapBlenderCoupledIK
+    from comfyui_nodes.nodes import BYOMocapBlenderIKRetarget
 
     # 1. Core ComfyUI node INPUT_TYPES default stays empty generic (zero hardcoded example rig path)
-    assert BYOMocapBlenderCoupledIK.INPUT_TYPES()["required"]["rig_profile"][1]["default"] == ""
+    assert BYOMocapBlenderIKRetarget.INPUT_TYPES()["required"]["rig_profile"][1]["default"] == ""
 
     # 2. All shipped ComfyUI workflow JSONs (including byomocap_gem_soma_extract.json)
     wf_paths = sorted((REPO_ROOT / "workflows" / "comfyui").glob("*.json"))
@@ -135,7 +135,7 @@ def test_shipped_default_and_workflow_rig_profile_paths_resolve_and_load() -> No
     for wf_p in wf_paths:
         wf = json.loads(wf_p.read_text(encoding="utf-8"))
         for spec in wf.values():
-            if isinstance(spec, dict) and spec.get("class_type") == "BYOMocapBlenderCoupledIK":
+            if isinstance(spec, dict) and spec.get("class_type") == "BYOMocapBlenderIKRetarget":
                 rp = spec["inputs"]["rig_profile"]
                 cs.RigProfile.from_json_file(REPO_ROOT / rp)
                 checked_wf += 1
@@ -650,7 +650,7 @@ def test_retargeting_source_profile_quality_gate_and_policy_contracts(tmp_path: 
 
     # Legacy "gate4_contract" recipe key fails closed via standard unknown-key rejection (zero compat shims)
     with pytest.raises(ValueError, match="Unknown"):
-        cs.CoupledIKRecipe.from_dict({"action": "a", "npz": "x.npz", "gate4_contract": "unarmed"})
+        cs.MotionActionRecipe.from_dict({"action": "a", "npz": "x.npz", "gate4_contract": "unarmed"})
     with pytest.raises(ValueError, match="Unknown"):
         cs.FbxActionRecipe.from_dict({"action": "a", "fbx": "x.fbx", "gate4_contract": "unarmed"})
 
@@ -727,11 +727,11 @@ def test_retargeting_source_profile_quality_gate_and_policy_contracts(tmp_path: 
 
 
 def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_plugin_abi() -> None:
-    """CoupledIKRecipe & FbxActionRecipe preserve context-dependent `None`, inherit policy layers, and preserve plugin ABI."""
+    """MotionActionRecipe & FbxActionRecipe preserve context-dependent `None`, inherit policy layers, and preserve plugin ABI."""
     staff_spec = cs.RigProfile.from_json_file(
         REPO_ROOT / "configs" / "examples" / "rig_profiles" / "biped_byorig_staff.example.json"
     ).weapon_spec
-    cik = cs.CoupledIKRecipe.from_dict(
+    motion_rec = cs.MotionActionRecipe.from_dict(
         {
             "action": "staff_thrust",
             "npz": "clip.npz",
@@ -740,29 +740,29 @@ def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_pl
         }
     )
     # Context-dependent fields stay None rather than fabricating hidden values
-    assert cik.target_frames is None
-    assert cik.resolve_target_frames(source_frames=31, src_fps=30.0, fps_out=60.0) == 61
-    assert cik.jump_scale == 1.0
-    assert cik.s_r_rail is None
-    assert abs(cik.resolve_s_r_rail(staff_spec) - (-0.52002)) < 1e-6
-    assert cik.carry_rail_pos is None
-    assert abs(cik.resolve_carry_rail_pos(staff_spec) - (-0.34668)) < 1e-6
-    assert cik.r_grip_sign is None
-    assert cik.l_grip_sign is None
-    assert cik.palm_weight is None
-    assert cik.resolve_palm_weight(True) == 180.0
-    assert cik.resolve_palm_weight(False) == 4.0
-    assert cik.tw_free_deg is None
-    assert cik.resolve_tw_free_deg(True) == 148.0
-    assert cik.resolve_tw_free_deg(False) == 95.0
-    assert cik.resolve_arc_radius({}) == 0.41
-    assert cik.resolve_arc_radius({"arc_radius": 0.44}) == 0.44
-    assert cik.resolve_guard_z_m(1.21) == 1.21
-    assert cik.resolve_guard_z_m(1.21, {"guard_z_m": 1.35}) == 1.35
-    assert cik.resolve_guard_x_offset_m({"guard_x_offset_m": -0.05}) == -0.05
-    assert cik.resolve_arc_z(1.21, {"arc_z": 1.12}) == 1.12
-    assert cik.resolve_pelvis_share({"pelvis_share": 0.55}) == 0.55
-    assert cik.strategy_params == {}
+    assert motion_rec.target_frames is None
+    assert motion_rec.resolve_target_frames(source_frames=31, src_fps=30.0, fps_out=60.0) == 61
+    assert motion_rec.jump_scale == 1.0
+    assert motion_rec.s_r_rail is None
+    assert abs(motion_rec.resolve_s_r_rail(staff_spec) - (-0.52002)) < 1e-6
+    assert motion_rec.carry_rail_pos is None
+    assert abs(motion_rec.resolve_carry_rail_pos(staff_spec) - (-0.34668)) < 1e-6
+    assert motion_rec.r_grip_sign is None
+    assert motion_rec.l_grip_sign is None
+    assert motion_rec.palm_weight is None
+    assert motion_rec.resolve_palm_weight(True) == 180.0
+    assert motion_rec.resolve_palm_weight(False) == 4.0
+    assert motion_rec.tw_free_deg is None
+    assert motion_rec.resolve_tw_free_deg(True) == 148.0
+    assert motion_rec.resolve_tw_free_deg(False) == 95.0
+    assert motion_rec.resolve_arc_radius({}) == 0.41
+    assert motion_rec.resolve_arc_radius({"arc_radius": 0.44}) == 0.44
+    assert motion_rec.resolve_guard_z_m(1.21) == 1.21
+    assert motion_rec.resolve_guard_z_m(1.21, {"guard_z_m": 1.35}) == 1.35
+    assert motion_rec.resolve_guard_x_offset_m({"guard_x_offset_m": -0.05}) == -0.05
+    assert motion_rec.resolve_arc_z(1.21, {"arc_z": 1.12}) == 1.12
+    assert motion_rec.resolve_pelvis_share({"pelvis_share": 0.55}) == 0.55
+    assert motion_rec.strategy_params == {}
     # P1-2: resolve_* helpers and validate_plan_defaults fail closed on invalid plan.defaults values
     for bad_defaults in (
         {"arc_radius": float("nan")},
@@ -778,15 +778,15 @@ def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_pl
     with pytest.raises(ValueError):
         cs.validate_plan_defaults(None, strategy_name="test:s")
     with pytest.raises(ValueError):
-        cik.resolve_arc_radius({"arc_radius": float("nan")})
+        motion_rec.resolve_arc_radius({"arc_radius": float("nan")})
     with pytest.raises(ValueError):
-        cik.resolve_guard_dist_m({"guard_dist_m": -5.0})
+        motion_rec.resolve_guard_dist_m({"guard_dist_m": -5.0})
     with pytest.raises(ValueError):
-        cik.resolve_pelvis_share({"pelvis_share": 9.0})
+        motion_rec.resolve_pelvis_share({"pelvis_share": 9.0})
     with pytest.raises(ValueError):
-        cik.resolve_guard_z_m(1.2, {"guard_z_m": True})
-    assert cik.s_l_rail_fixed is None
-    assert cik.smooth_sigma_explicit is None
+        motion_rec.resolve_guard_z_m(1.2, {"guard_z_m": True})
+    assert motion_rec.s_l_rail_fixed is None
+    assert motion_rec.smooth_sigma_explicit is None
 
     # Policy inheritance (SSOT -> base_policy -> ActionRecipe)
     custom_pol = cs.DEFAULT_HUMANOID_POLICY.with_overrides(
@@ -796,29 +796,29 @@ def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_pl
             "solver": {"jump_scale": 1.5, "default_fps_out": 30.0, "palm_weight_with_obs": 120.0},
         }
     )
-    cik_pol = cs.CoupledIKRecipe.from_dict({"action": "a", "npz": "c.npz"}, base_policy=custom_pol)
-    assert cik_pol.clavicle.mode == "source_2dof" and cik_pol.clavicle.gain == 0.7
-    assert cik_pol.denoise.tau_still_s == 0.12
-    assert cik_pol.jump_scale == 1.5
-    assert cik_pol.resolve_palm_weight(True, policy=custom_pol) == 120.0
-    assert cik_pol.to_dict()["denoise_tau_still_s"] == 0.12
-    cik_override = cs.CoupledIKRecipe.from_dict(
+    motion_pol = cs.MotionActionRecipe.from_dict({"action": "a", "npz": "c.npz"}, base_policy=custom_pol)
+    assert motion_pol.clavicle.mode == "source_2dof" and motion_pol.clavicle.gain == 0.7
+    assert motion_pol.denoise.tau_still_s == 0.12
+    assert motion_pol.jump_scale == 1.5
+    assert motion_pol.resolve_palm_weight(True, policy=custom_pol) == 120.0
+    assert motion_pol.to_dict()["denoise_tau_still_s"] == 0.12
+    motion_override = cs.MotionActionRecipe.from_dict(
         {"action": "a", "npz": "c.npz", "jump_scale": 2.1, "clavicle_mode": "ik_elevate"},
         base_policy=custom_pol,
     )
-    assert cik_override.jump_scale == 2.1
-    assert cik_override.clavicle.mode == "ik_elevate"
+    assert motion_override.jump_scale == 2.1
+    assert motion_override.clavicle.mode == "ik_elevate"
 
     # Tier-2 --plugin dict ABI preserves metadata, plugin_params, and omits presence-gated keys
-    cik_dict = cik.to_dict()
-    assert cik_dict["tag"] == "combat"
-    assert cik_dict["plugin_params"] == {"custom_gain": 1.25}
-    assert "smooth_sigma" not in cik_dict
-    assert "clavicle_gain" not in cik_dict
-    assert "s_l_rail_fixed" not in cik_dict
-    assert "r_grip_sign" not in cik_dict
-    assert "s_r_rail" not in cik_dict
-    assert "carry_rail_pos" not in cik_dict
+    motion_dict = motion_rec.to_dict()
+    assert motion_dict["tag"] == "combat"
+    assert motion_dict["plugin_params"] == {"custom_gain": 1.25}
+    assert "smooth_sigma" not in motion_dict
+    assert "clavicle_gain" not in motion_dict
+    assert "s_l_rail_fixed" not in motion_dict
+    assert "r_grip_sign" not in motion_dict
+    assert "s_r_rail" not in motion_dict
+    assert "carry_rail_pos" not in motion_dict
 
     # FBX recipe reconciled min_sep=0.28 + mode-aware posture_modifiers + context-dependent None preservation
     fbx_unarmed = cs.FbxActionRecipe.from_dict({"fbx": "idle.fbx"}, base_policy=custom_pol)
@@ -836,7 +836,7 @@ def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_pl
     assert fbx.to_dict()["min_sep"] == 0.28
 
     # Deep immutability of nested dicts on frozen recipes + plain JSON-serializable to_dict() copies
-    cik_nested = cs.CoupledIKRecipe.from_dict(
+    cik_nested = cs.MotionActionRecipe.from_dict(
         {
             "action": "staff_arc",
             "npz": "clip.npz",
@@ -859,9 +859,9 @@ def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_pl
 
     # Direct constructor fail-closed invariants (__post_init__)
     with pytest.raises(ValueError, match="npz"):
-        cs.CoupledIKRecipe(action="a", npz="")
+        cs.MotionActionRecipe(action="a", npz="")
     with pytest.raises(ValueError, match="arm_mode"):
-        cs.CoupledIKRecipe(action="a", npz="a.npz", arm_mode="INVALID")
+        cs.MotionActionRecipe(action="a", npz="a.npz", arm_mode="INVALID")
     with pytest.raises(ValueError, match="fbx"):
         cs.FbxActionRecipe(action="a", fbx="")
     with pytest.raises(ValueError, match="min_sep"):
@@ -895,7 +895,7 @@ def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_pl
         {"action": "a", "npz": "a.npz", "denoise_mode": "adaptive", "smooth_sigma": 1.2},
     ):
         with pytest.raises(ValueError):
-            cs.CoupledIKRecipe.from_dict(bad_cik)
+            cs.MotionActionRecipe.from_dict(bad_cik)
 
     for bad_fbx in (
         {"fbx": "a.fbx", "action": None},
@@ -941,7 +941,7 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
             "--recipe",
             str(REPO_ROOT / "configs" / "examples" / "thrust_leap_slam_gem_soma.json"),
             "--solver",
-            "coupled_ik",
+            "motion",
             "--json",
         ],
         capture_output=True,
@@ -998,7 +998,7 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
             "--recipe",
             str(bad_sp_rec),
             "--solver",
-            "coupled_ik",
+            "motion",
         ],
         capture_output=True,
         text=True,
@@ -1048,7 +1048,7 @@ def test_validate_config_cli_validates_all_repo_configs_and_fails_closed(tmp_pat
     plug_pol = cs.DEFAULT_HUMANOID_POLICY.with_overrides(
         {"denoise": {"mode": "mygame:custom_denoise", "smooth_sigma": 2.5}}
     )
-    cik_plug = cs.CoupledIKRecipe.from_dict({"action": "a", "npz": "c.npz"}, base_policy=plug_pol)
+    cik_plug = cs.MotionActionRecipe.from_dict({"action": "a", "npz": "c.npz"}, base_policy=plug_pol)
     assert cik_plug.to_dict()["smooth_sigma"] == 2.5
 
 
@@ -1190,9 +1190,9 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
         "arc_radius",
         "arc_z",
     }
-    assert removed_recipe_keys.isdisjoint(cs.COUPLED_IK_RECIPE_KEYS)
+    assert removed_recipe_keys.isdisjoint(cs.MOTION_RECIPE_KEYS)
     assert removed_recipe_keys.isdisjoint(cs.FBX_RECIPE_KEYS)
-    assert "strategy_params" in cs.COUPLED_IK_RECIPE_KEYS
+    assert "strategy_params" in cs.MOTION_RECIPE_KEYS
     assert "strategy_params" in cs.FBX_RECIPE_KEYS
 
     # P1-4 + Issue #61: substring/case-insensitive scan catches combat moves, removed keys, and retired staff defaults

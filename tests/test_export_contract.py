@@ -14,7 +14,7 @@ SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
 if str(SCRIPTS_LOCAL) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_LOCAL))
 IK_CORE_PATH = SCRIPTS_LOCAL / "ik_core.py"
-RETARGET_PATH = SCRIPTS_LOCAL / "retarget_coupled_ik.py"
+RETARGET_PATH = SCRIPTS_LOCAL / "retarget_motion.py"
 
 import contract_schemas as cs  # noqa: E402
 

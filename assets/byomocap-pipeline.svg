@@ -143,18 +143,18 @@
     <text x="10" y="123" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.8">• Hand vectors</text>
   </g>
 
-  <!-- Arrow Fusion -> Coupled IK -->
+  <!-- Arrow Fusion -> IK Retargeting -->
   <line x1="746" y1="168" x2="780" y2="168" stroke="#34D399" stroke-width="2" marker-end="url(#arrGreen)"/>
 
-  <!-- ================= CARD: Coupled IK + QA + glTF (Retargeting Domain) ================= -->
+  <!-- ================= CARD: IK Retargeting + QA + glTF (Retargeting Domain) ================= -->
   <g transform="translate(784, 96)">
     <rect x="0" y="0" width="164" height="168" rx="11" fill="#0F2622" stroke="#34D399" stroke-width="1.8" filter="url(#pGlow)"/>
     <rect x="12" y="10" width="76" height="16" rx="8" fill="#065F46"/>
     <text x="50" y="21.3" text-anchor="middle" fill="#A7F3D0" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="8.3" font-weight="700">GAME-READY</text>
 
-    <text x="12" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="12.2" font-weight="800">Coupled IK + QA</text>
-    <text x="12" y="65" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• 2-Bone Arm/Leg IK</text>
-    <text x="12" y="80" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Sub-4mm grip lock</text>
+    <text x="12" y="46" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="11.6" font-weight="800">IK Retargeting + QA</text>
+    <text x="12" y="65" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Two-Bone &amp; Foot IK</text>
+    <text x="12" y="80" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Weapon IK (&lt;4mm lock)</text>
     <text x="12" y="95" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Timing-knot 60fps</text>
     <text x="12" y="110" fill="#CBD5E1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="9.4">• Quality Gate Scorecard</text>
 

@@ -5,7 +5,7 @@ Compares two or more `CanonicalMotion v3` extraction runs (e.g., `flowhmr_wilor`
 `gem_soma`) on the exact same Jet clip across:
   1. Motion Recovery Domain raw extraction metrics (floor drift, floor span, pelvis lunge span,
      body jitter, wrist speed P95, hand valid ratios, palm-thumb orthogonality).
-  2. Retargeting Domain optional Blender Coupled-IK Motion Quality Gate scorecards
+  2. Retargeting Domain optional Blender IK Retargeting Motion Quality Gate scorecards
      (`gameplay_contract`, `biomechanics`, `weapon_lock`, `overall_pass`).
 Outputs both machine-readable JSON and a Markdown benchmark table.
 """

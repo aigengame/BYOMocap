@@ -181,7 +181,7 @@ def test_four_stage_dry_run_summary_json_parser_parity_and_runtime_forwarding(
     assert parsed_ext.backend == "gem_soma"
     assert parsed_ext.commercial_only is True
 
-    # Stage 4: AUTO_TEST_RIG emits generate_test_rig.py before retarget_coupled_ik.py with full wiring
+    # Stage 4: AUTO_TEST_RIG emits generate_test_rig.py before retarget_motion.py with full wiring
     assert s4["auto_test_rig"] is True
     assert s4["strict_quality_gate"] is False
     assert len(s4["commands"]) == 2
@@ -189,7 +189,7 @@ def test_four_stage_dry_run_summary_json_parser_parity_and_runtime_forwarding(
     assert gen_rig_cmd[0] == "/custom/blender/blender"
     assert gen_rig_cmd[gen_rig_cmd.index("--python") + 1].endswith("generate_test_rig.py")
     assert ret_cmd[0] == "/custom/blender/blender"
-    assert ret_cmd[ret_cmd.index("--python") + 1].endswith("retarget_coupled_ik.py")
+    assert ret_cmd[ret_cmd.index("--python") + 1].endswith("retarget_motion.py")
     assert ret_cmd[ret_cmd.index("--npz-override") + 1] == s3["canonical_npz"]
     assert ret_cmd[ret_cmd.index("--action-filter") + 1] == "clip_a"
     assert "--policy" in ret_cmd and "--contract-pack" in ret_cmd and "--plugin" in ret_cmd
@@ -436,7 +436,7 @@ def test_execute_pipeline_subprocess_boundary_and_temp_config_cleanup(tmp_path: 
     with mock.patch.object(rp.subprocess, "run", side_effect=_fake_run):
         summary = rp.execute_pipeline(plan)
 
-    assert len(observed) == 3  # run_extract + generate_test_rig + retarget_coupled_ik
+    assert len(observed) == 3  # run_extract + generate_test_rig + retarget_motion
     assert observed[0][1]["BYOMOCAP_DRIVE_ROOT"] == str(cache_root.resolve())
     retarget_cmd = observed[2][0]
     assert retarget_cmd[retarget_cmd.index("--npz-override") + 1] == str(emitted_npz)
@@ -596,7 +596,7 @@ def test_jet_staff_thrust_tela_gemsoma_example_recipe_dry_run_and_stage1_parity(
     assert len(st_ret["commands"]) == 2
     gen_rig_cmd, retarget_cmd = st_ret["commands"]
     assert "generate_test_rig.py" in " ".join(gen_rig_cmd)
-    assert "retarget_coupled_ik.py" in " ".join(retarget_cmd)
+    assert "retarget_motion.py" in " ".join(retarget_cmd)
     assert retarget_cmd[retarget_cmd.index("--action-filter") + 1] == "gemsoma_thrust"
     assert retarget_cmd[retarget_cmd.index("--plugin") + 1] == str(
         (REPO_ROOT / "scripts/examples/polearm_combat_plugin.py").resolve()
