@@ -7,7 +7,7 @@ Modular motion-asset production pipeline that turns slow-motion virtual-actor vi
 ### Pipeline Domains
 
 **Video Production Domain**:
-The upstream capture stage that produces high-resolution slow-motion performance footage from the virtual mocap actor `Jet` via generative video models and deterministic super-resolution.
+The upstream capture stage that produces high-resolution slow-motion performance footage of the virtual mocap actor `Jet` via pluggable `VideoGenerationBackend` implementations (`i2v`, `flf2v`, `ref2va`, `viggle_swap`), declarative `PromptSpec` compilation, optional multi-segment splicing, and deterministic 1080p super-resolution.
 _Avoid_: Domain 1, domain1
 
 **Motion Recovery Domain**:
@@ -17,6 +17,32 @@ _Avoid_: Domain 2, domain2
 **Retargeting Domain**:
 The downstream `IK Retargeting`, `Two-Bone IK` / `Weapon IK` solving, quality validation, and engine export stage that transfers `CanonicalMotion` or FBX source clips onto a target character rig and emits game-ready assets.
 _Avoid_: Domain 3, domain3
+
+### Video Generation & CLI Composition Contracts
+
+**VideoGenerationBackend**:
+A pluggable Stage 1 generative video implementation registered in `VideoBackendRegistry` (`scripts/local/video_backends.py`, e.g., `tela_minimax_h3`, `comfyui_minimax_h3`, or custom `--plugin` backends) that turns keyframe anchors or reference videos and a prompt into a slow-motion performance clip.
+_Avoid_: video runner, gen wrapper, tela wrapper
+
+**VideoPreset**:
+A reusable, hardware-agnostic JSON inference preset under `configs/video_presets/` declaring a `VideoGenerationBackend` mode (`i2v`, `flf2v`, `ref2va`, `viggle_swap`), checkpoint, LoRAs, quantization, sampler, schedule knots, and `"vram_budget": "auto"` defaults without hardcoding host hardware.
+_Avoid_: gpu preset, 8gb preset, tela config
+
+**PipelineRecipe**:
+A declarative YAML or JSON end-to-end Mode B composition file executed by `scripts/local/run_pipeline.py` that binds Stage 1 (`video_gen`), Stage 2 (`span_sr`), Stage 3 (`extract`), and Stage 4 (`retarget`) with resumable `--from-stage` / `--to-stage` boundaries and optional `RuntimeConfig`.
+_Avoid_: workflow script, runner yaml, batch config
+
+**RuntimeConfig**:
+The lightweight per-stage execution environment mapping (`tela_bin`, `tela_models_dir`, `gpu_python`, `blender_bin`, `model_cache_root`, `work_dir`) kept orthogonal to `PipelineRecipe` logic and overridable via CLI flags so the same recipe runs across local workstations and cloud GPUs.
+_Avoid_: host paths, local env, machine config
+
+**PromptSpec**:
+A model-agnostic structured shot specification (`subjects`, `camera`, `scene`, `summary`, `timeline`, `constraints`, `soundscape`, `music`) validated for required camera and monotonic timeline invariants before compilation by a `PromptFormatter`.
+_Avoid_: raw prompt, h3 prompt, syntax template
+
+**PromptFormatter**:
+A pluggable compiler registered in `PromptFormatterRegistry` (`scripts/local/prompt_formatters.py`, e.g., `minimax_h3_fl2va`, `minimax_h3_ref2va`, `plain`) that translates a `PromptSpec` into a target video model's native prompt grammar.
+_Avoid_: prompt builder, template renderer
 
 ### Motion & Rig Contracts
 
@@ -58,7 +84,7 @@ The closed-chain weapon-first solver for `weapon-2hand` mode. It stabilizes the 
 _Avoid_: Coupled IK, Coupled Weapon-Hand IK, Two-Pass Coupled Weapon-Hand IK
 
 **StrategyPlugin**:
-An external module supplying custom `ExtractionBackend`, weapon-solving strategy, denoise strategy, posture modifier, weapon tracker, or quality-gate contract definitions without modifying BYOMocap core.
+An external module supplying custom `VideoGenerationBackend`, `PromptFormatter`, `ExtractionBackend`, weapon-solving strategy, denoise strategy, posture modifier, weapon tracker, or quality-gate contract definitions without modifying BYOMocap core.
 _Avoid_: hook script, custom patch
 
 **Pure-LBS**:

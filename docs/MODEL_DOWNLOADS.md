@@ -6,13 +6,16 @@
 
 ## 1. Runtime & Orchestration Environments (Compute-Agnostic)
 
-Downstream GPU stages (`SPAN SR`, `FlowHMR`, `WiLoR-mini`) run interchangeably on a **Local CUDA GPU (`16 GB+ VRAM`)** or on **Google Colab T4/L4** (`~3.5 min/clip`). Video generation hardware requirements depend on the generator you choose.
+Hardware requirements scale cleanly with your chosen Stage 1 video backend and Stage 3 extraction backend — **not** with whether you run locally or on cloud GPUs:
+- **`8 GB+` Local CUDA (or Colab T4/L4)**: Mode B declarative CLI with **`tela_minimax_h3`** (`INT8` block-streaming, `~7.4–7.7 GiB` peak VRAM) + **`2xNomosUni SPAN`** (`~2.4 GiB`) + **`gem_soma`** (`~4.3–4.9 GB` peak VRAM) runs the **entire 4-stage E2E pipeline locally in `4.5–8.3 min/clip` with zero OOM** (see [CLI_PIPELINE.md](CLI_PIPELINE.md)).
+- **`16 GB+` CUDA / Colab T4/L4**: Downstream research-default **`flowhmr_wilor`** (`SPAN SR + FlowHMR + WiLoR-mini`, `~2 min L4 / ~3.5 min T4`).
+- **`24 GB+` CUDA / Colab L4**: Mode A **Full ComfyUI E2E** with 33B `Comfy-Org/MiniMax-H3` (`--fast-disk --cache-none` on 24 GB VRAM / 52 GB RAM hosts).
 
 | Capability | Software / Framework | Where It Runs | Key Packages / Extensions |
 |---|---|---|---|
-| **Full ComfyUI E2E Pipeline (Steps 2–7)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** + built-in **BYOMocap Custom Nodes** | Local CUDA GPU or Colab L4/A100 | `git clone` BYOMocap directly into `ComfyUI/custom_nodes/BYOMocap` (zero external ComfyUI extensions required; on 24 GB VRAM / 52 GB RAM GPUs such as Colab L4, launch ComfyUI with `--fast-disk --cache-none`) |
-| **Standalone Modular CLI (Steps 2–6)** | **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA GPU or Colab T4/L4 (identical setup) | Core declared in `pyproject.toml` and locked in `uv.lock` (`numpy`, `scipy`, `pillow`, `pyyaml`, `imageio`, `imageio-ffmpeg`); on-demand `--extra gpu` + `--torch-backend=auto` + `wilor-mini` covers Steps 3 (SPAN), 4 (FlowHMR), and 5 (WiLoR) |
-| **IK Retargeting & glTF Export (Retargeting Domain)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
+| **Mode B — Standalone Modular CLI (`8 GB+` E2E)** | **[`sfumato-ai/tela`](https://github.com/sfumato-ai/tela)** + **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`) / PyTorch** | Local CUDA (`8 GB+` for `tela` + `gem_soma`; `16 GB+` for `flowhmr_wilor`) or Colab T4/L4 | Declarative `scripts/local/run_pipeline.py` + `RuntimeConfig` (`--tela-bin`, `--tela-models`, `--gpu-python`, `--blender-bin`, `--model-cache-root`); zero ComfyUI dependency ([CLI_PIPELINE.md](CLI_PIPELINE.md)) |
+| **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** + built-in **BYOMocap Custom Nodes** | Local CUDA (`24 GB+` for ComfyUI `MiniMax-H3`) or Colab L4/A100 | `git clone` BYOMocap directly into `ComfyUI/custom_nodes/BYOMocap` (zero external ComfyUI extensions required; on 24 GB VRAM / 52 GB RAM GPUs such as Colab L4, launch ComfyUI with `--fast-disk --cache-none`) |
+| **IK Retargeting & glTF Export (Retargeting Domain)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`–`5.2.3 LTS`)* | Any OS (macOS / Linux / Windows) | System binary (not managed by `uv`): Step 7 runs inside Blender's bundled Python (`bpy`, `mathutils`, `numpy`) via `blender -b --python ...` |
 
 ### Python Environment Setup with `uv` (Identical on Local GPU & Colab)
 
@@ -67,7 +70,15 @@ BYOMocap ships with a live-verified default configuration using the **open-sourc
 | `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | `ComfyUI/models/text_encoders/` | `25.3 GiB` | 24 GB+ VRAM (`CLIPLoader(type="minimax")`) |
 | `minimax_h3_video_vae_fp16.safetensors` | `ComfyUI/models/vae/` | `4.85 GiB` | Shared across INT8 & BF16 tiers |
 
-> **24 GB VRAM / 52 GiB RAM Note (e.g., Colab L4)**: Because the three weights total `~61.8 GiB`, launch ComfyUI with **`--fast-disk --cache-none`** (handled automatically by `scripts/colab/run_minimax_h3_video.py` and `scripts/colab/run_comfyui_e2e_verify.py`). This keeps DynamicVRAM weights disk-backed in reclaimable OS page cache (`~26 GiB` used RAM during 33B sampling with zero speed penalty) and avoids host-RAM OOM during `VAEDecode` and downstream mocap nodes. See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for prompt contracts and alternative models.
+> **24 GB VRAM / 52 GiB RAM Note (e.g., Colab L4 ComfyUI)**: Because the three ComfyUI weights total `~61.8 GiB`, launch ComfyUI with **`--fast-disk --cache-none`** (handled automatically by `scripts/colab/run_minimax_h3_video.py` and `scripts/colab/run_comfyui_e2e_verify.py`). This keeps DynamicVRAM weights disk-backed in reclaimable OS page cache (`~26 GiB` used RAM during 33B sampling with zero speed penalty) and avoids host-RAM OOM during `VAEDecode` and downstream mocap nodes.
+
+### Mode B `8 GB+` Local / Cloud Video Weights (`tela_minimax_h3`)
+
+When running Mode B via [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela) on **`8 GB+` CUDA GPUs**, place the pruned INT8 weights in your `tela_models_dir` (`diffusion_models/`, `loras/`, `text_encoders/`, `vae/`):
+- **Core `i2v` / `flf2v` stack**: `minimax_h3_fl2va_pruned_int8_convrot.safetensors`, `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` (LightX2V 8-step turbo LoRA), `qwen3vl_32b_minimax_h3_int4.safetensors`, and `minimax_h3_video_vae_fp16.safetensors` (optional: `minimax_h3_video_vae_int8_convrot.safetensors` or `minimax_h3_audio_vae_fp32.safetensors`).
+- **Optional mode-specific weights**: `minimax_h3_ref2va_pruned_int8_convrot.safetensors` + `pika_h3_flex_ref2va_v1_bf16.safetensors` (`ref2va`), and `viggle_remake_swap_pruned_int8_convrot.safetensors` (`viggle_swap`).
+
+See [CLI_PIPELINE.md](CLI_PIPELINE.md#3-required-weights-checklist-exact-filenames-by-mode) for the full exact-filename checklist and [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md) for prompt contracts and alternative models.
 
 ---
 
