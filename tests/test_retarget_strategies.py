@@ -461,7 +461,7 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
         assert len(showcase) == 2
         for item in showcase:
             assert "weapon_mode" not in item
-            validated = strat.validate_action_recipe(item, solver="coupled_ik", registry=reg)
+            validated = strat.validate_action_recipe(item, solver="motion", registry=reg)
             assert validated["arm_mode"] in strat.VALID_ARM_MODES
 
     for ex_name in ("fbx_locomotion_combat.example.json", "fbx_locomotion_showcase.json"):
@@ -605,15 +605,15 @@ def test_testrig54_profile_strict_subset_of_byorig64() -> None:
 def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_quality_gate_strict() -> None:
     reg = strat.create_default_registry()
 
-    # REV-1 regression guard: omitted front_hand MUST default to "L" on both coupled_ik and fbx
-    default_ik = strat.validate_action_recipe({"action": "a", "npz": "x.npz"}, solver="coupled_ik", registry=reg)
+    # REV-1 regression guard: omitted front_hand MUST default to "L" on both motion and fbx
+    default_ik = strat.validate_action_recipe({"action": "a", "npz": "x.npz"}, solver="motion", registry=reg)
     assert default_ik["front_hand"] == "L"
     default_fbx = strat.validate_action_recipe({"fbx": "x.fbx"}, solver="fbx", registry=reg)
     assert default_fbx["front_hand"] == "L"
 
     # REV-4 defensive checks: float target_frames, bool/NaN fps_out & smooth_sigma
     with pytest.raises(ValueError, match="target_frames"):
-        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "target_frames": 25.9}, solver="coupled_ik", registry=reg)
+        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "target_frames": 25.9}, solver="motion", registry=reg)
     for bad_fps in (True, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="fps_out"):
             strat.validate_action_recipe({"fbx": "x.fbx", "fps_out": bad_fps}, solver="fbx", registry=reg)
@@ -621,27 +621,27 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_quali
         with pytest.raises(ValueError, match="smooth_sigma"):
             strat.validate_action_recipe(
                 {"action": "a", "npz": "x.npz", "denoise_mode": "fixed", "smooth_sigma": bad_sig},
-                solver="coupled_ik",
+                solver="motion",
                 registry=reg,
             )
 
     # REV-2 (PR #41): mismatched denoise parameters must fail closed instead of silently no-oping
     with pytest.raises(ValueError, match="smooth_sigma"):
-        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "smooth_sigma": 0.9}, solver="coupled_ik", registry=reg)
+        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "smooth_sigma": 0.9}, solver="motion", registry=reg)
     with pytest.raises(ValueError, match="smooth_sigma"):
         strat.validate_action_recipe(
             {"action": "a", "npz": "x.npz", "denoise_mode": "adaptive", "smooth_sigma": 0.0},
-            solver="coupled_ik",
+            solver="motion",
             registry=reg,
         )
     with pytest.raises(ValueError, match="denoise_tau_still_s"):
         strat.validate_action_recipe(
             {"action": "a", "npz": "x.npz", "denoise_mode": "fixed", "denoise_tau_still_s": 0.08},
-            solver="coupled_ik",
+            solver="motion",
             registry=reg,
         )
 
-    # Valid coupled_ik recipe with non-functional metadata annotations (core built-ins only)
+    # Valid motion recipe with non-functional metadata annotations (core built-ins only)
     ok_ik = strat.validate_action_recipe(
         {
             "action": "staff_thrust",
@@ -655,7 +655,7 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_quali
             "tuning_notes": "verified",
             "_meta": {"author": "ci"},
         },
-        solver="coupled_ik",
+        solver="motion",
         registry=reg,
     )
     assert ok_ik["arm_mode"] == "weapon-2hand"
@@ -673,11 +673,11 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_quali
         "head_forward_align",
     ):
         with pytest.raises(ValueError, match="Deprecated legacy"):
-            strat.validate_action_recipe({"action": "a", "npz": "x.npz", bad_key: 1}, solver="coupled_ik", registry=reg)
+            strat.validate_action_recipe({"action": "a", "npz": "x.npz", bad_key: 1}, solver="motion", registry=reg)
 
     # Unknown typo keys must fail closed
     with pytest.raises(ValueError, match="Unknown or unsupported"):
-        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "weapn_strategy": "planar_fit"}, solver="coupled_ik", registry=reg)
+        strat.validate_action_recipe({"action": "a", "npz": "x.npz", "weapn_strategy": "planar_fit"}, solver="motion", registry=reg)
     with pytest.raises(ValueError, match="Unknown or unsupported"):
         strat.validate_action_recipe({"fbx": "a.fbx", "typo_field": 123}, solver="fbx", registry=reg)
 
@@ -685,7 +685,7 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_quali
     with pytest.raises(ValueError, match="clavicle_mode"):
         strat.validate_action_recipe(
             {"action": "a", "npz": "x.npz", "posture_modifiers": ["clavicle_shrug"]},
-            solver="coupled_ik",
+            solver="motion",
             registry=reg,
         )
     with pytest.raises(ValueError, match="clavicle_mode"):
@@ -695,7 +695,7 @@ def test_unified_validate_action_recipe_legacy_typo_modifiers_metadata_and_quali
             registry=reg,
         )
     # Issue #56: overhead_torso_align is no longer a core built-in; fails closed on BOTH solvers without plugin
-    for bad_solver, base_rec in (("coupled_ik", {"action": "a", "npz": "x.npz"}), ("fbx", {"fbx": "a.fbx"})):
+    for bad_solver, base_rec in (("motion", {"action": "a", "npz": "x.npz"}), ("fbx", {"fbx": "a.fbx"})):
         with pytest.raises(ValueError, match="Unknown posture_modifier='overhead_torso_align'"):
             strat.validate_action_recipe(
                 {**base_rec, "posture_modifiers": ["overhead_torso_align"]},
@@ -741,11 +741,11 @@ def test_fuse_body_hands_cli_canonical_flags_and_legacy_rejected() -> None:
 def test_declarative_anchor_mode_validation_and_plan_override() -> None:
     reg = strat.create_default_registry()
 
-    # Both coupled_ik and fbx accept all declarative anchor_modes (and strip whitespace)
+    # Both motion and fbx accept all declarative anchor_modes (and strip whitespace)
     for am in strat.VALID_RECIPE_ANCHOR_MODES:
         ok_ik = strat.validate_action_recipe(
             {"action": "thrust", "npz": "clip.npz", "weapon_strategy": "planar_fit", "anchor_mode": f" {am} "},
-            solver="coupled_ik",
+            solver="motion",
             registry=reg,
         )
         assert ok_ik["anchor_mode"] == am
@@ -761,7 +761,7 @@ def test_declarative_anchor_mode_validation_and_plan_override() -> None:
         with pytest.raises(ValueError, match="anchor_mode"):
             strat.validate_action_recipe(
                 {"action": "thrust", "npz": "clip.npz", "arm_mode": "weapon-2hand", "anchor_mode": bad_am},
-                solver="coupled_ik",
+                solver="motion",
                 registry=reg,
             )
         with pytest.raises(ValueError, match="anchor_mode"):
@@ -776,7 +776,7 @@ def test_declarative_anchor_mode_validation_and_plan_override() -> None:
         with pytest.raises(ValueError, match="weapon-2hand"):
             strat.validate_action_recipe(
                 {"action": "a", "npz": "clip.npz", "arm_mode": non_2h, "anchor_mode": "wrist_midpoint"},
-                solver="coupled_ik",
+                solver="motion",
                 registry=reg,
             )
     with pytest.raises(ValueError, match="weapon-2hand"):
@@ -818,7 +818,7 @@ def test_clavicle_mode_recipe_validation() -> None:
     reg = strat.create_default_registry()
 
     # Default clavicle_mode is "rig_auto" across both solvers
-    ik_def = strat.validate_action_recipe({"action": "a", "npz": "x.npz"}, solver="coupled_ik", registry=reg)
+    ik_def = strat.validate_action_recipe({"action": "a", "npz": "x.npz"}, solver="motion", registry=reg)
     fbx_def = strat.validate_action_recipe({"fbx": "x.fbx"}, solver="fbx", registry=reg)
     assert ik_def["clavicle_mode"] == "rig_auto"
     assert fbx_def["clavicle_mode"] == "rig_auto"
@@ -827,7 +827,7 @@ def test_clavicle_mode_recipe_validation() -> None:
     # All 3 clavicle modes validate across both solvers
     for mode in ("rig_auto", "ik_elevate", "source_2dof"):
         ik_ok = strat.validate_action_recipe(
-            {"action": "a", "npz": "x.npz", "clavicle_mode": mode}, solver="coupled_ik", registry=reg
+            {"action": "a", "npz": "x.npz", "clavicle_mode": mode}, solver="motion", registry=reg
         )
         fbx_ok = strat.validate_action_recipe({"fbx": "x.fbx", "clavicle_mode": mode}, solver="fbx", registry=reg)
         assert ik_ok["clavicle_mode"] == mode
@@ -835,7 +835,7 @@ def test_clavicle_mode_recipe_validation() -> None:
 
     # source_2dof populates anatomical defaults and accepts valid custom bounds
     ik_s2 = strat.validate_action_recipe(
-        {"action": "a", "npz": "x.npz", "clavicle_mode": "source_2dof"}, solver="coupled_ik", registry=reg
+        {"action": "a", "npz": "x.npz", "clavicle_mode": "source_2dof"}, solver="motion", registry=reg
     )
     assert ik_s2["clavicle_gain"] == pytest.approx(0.5)
     assert ik_s2["clavicle_elev_limits_deg"] == [-6.0, 22.0]
@@ -850,7 +850,7 @@ def test_clavicle_mode_recipe_validation() -> None:
             "clavicle_elev_limits_deg": [-10.0, 25.0],
             "clavicle_protract_limits_deg": [-12.0, 18.0],
         },
-        solver="coupled_ik",
+        solver="motion",
         registry=reg,
     )
     assert ik_custom["clavicle_gain"] == pytest.approx(0.8)
@@ -867,7 +867,7 @@ def test_clavicle_mode_recipe_validation() -> None:
             with pytest.raises(ValueError, match="source_2dof"):
                 strat.validate_action_recipe(
                     {"action": "a", "npz": "x.npz", "clavicle_mode": mode, k: v},
-                    solver="coupled_ik",
+                    solver="motion",
                     registry=reg,
                 )
 
@@ -875,13 +875,13 @@ def test_clavicle_mode_recipe_validation() -> None:
     for bad_mode in ("", "raw_3dof", "auto_rig", "shrug", None, 123):
         with pytest.raises(ValueError, match="clavicle_mode"):
             strat.validate_action_recipe(
-                {"action": "a", "npz": "x.npz", "clavicle_mode": bad_mode}, solver="coupled_ik", registry=reg
+                {"action": "a", "npz": "x.npz", "clavicle_mode": bad_mode}, solver="motion", registry=reg
             )
     for bad_gain in (0.0, -0.5, 1.6, True, float("nan"), float("inf"), "0.5"):
         with pytest.raises(ValueError, match="clavicle_gain"):
             strat.validate_action_recipe(
                 {"action": "a", "npz": "x.npz", "clavicle_mode": "source_2dof", "clavicle_gain": bad_gain},
-                solver="coupled_ik",
+                solver="motion",
                 registry=reg,
             )
     for lim_key in ("clavicle_elev_limits_deg", "clavicle_protract_limits_deg"):
@@ -889,7 +889,7 @@ def test_clavicle_mode_recipe_validation() -> None:
             with pytest.raises(ValueError, match=lim_key):
                 strat.validate_action_recipe(
                     {"action": "a", "npz": "x.npz", "clavicle_mode": "source_2dof", lim_key: bad_lim},
-                    solver="coupled_ik",
+                    solver="motion",
                     registry=reg,
                 )
 
@@ -903,7 +903,7 @@ def test_clavicle_mode_recipe_validation() -> None:
     }
     for ex_name, exp_clav in expected_thrust_clav.items():
         entries = json.loads((REPO_ROOT / "configs" / "examples" / ex_name).read_text(encoding="utf-8"))
-        validated = [strat.validate_action_recipe(e, solver="coupled_ik", registry=reg_polearm) for e in entries]
+        validated = [strat.validate_action_recipe(e, solver="motion", registry=reg_polearm) for e in entries]
         assert validated[0]["clavicle_mode"] == exp_clav
         assert validated[1]["clavicle_mode"] == "ik_elevate"
         assert "clavicle_shrug" not in validated[1]["posture_modifiers"]
@@ -918,7 +918,7 @@ def test_clavicle_mode_recipe_validation() -> None:
         with pytest.raises(ValueError, match="preset"):
             strat.validate_action_recipe(
                 {"action": "a", "npz": "x.npz", "quality_gate": {"preset": bad_preset}},
-                solver="coupled_ik",
+                solver="motion",
                 registry=reg,
             )
     reg.register_quality_gate_contract("valid_no_preset", {"max_wb_deg": 40.0})
@@ -1110,7 +1110,7 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
                     "weapon_strategy": "polearm:torso_whip",
                     "strategy_params": {dup_key: dup_val},
                 },
-                solver="coupled_ik",
+                solver="motion",
                 registry=reg_polearm,
             )
 
@@ -1159,7 +1159,7 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
     with pytest.raises(ValueError, match="Unknown strategy_params"):
         strat.parse_action_recipe(
             {"action": "a", "npz": "c.npz", "weapon_strategy": "planar_fit", "strategy_params": {"bogus": 1}},
-            solver="coupled_ik",
+            solver="motion",
             registry=reg,
         )
     with pytest.raises(ValueError, match="Unknown strategy_params"):
@@ -1170,7 +1170,7 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
                 "weapon_strategy": "polearm:linear_thrust",
                 "strategy_params": {"whip_gain": 0.5},
             },
-            solver="coupled_ik",
+            solver="motion",
             registry=reg_polearm,
         )
     with pytest.raises(ValueError, match="pelvis_share"):
@@ -1181,7 +1181,7 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
                 "weapon_strategy": "polearm:parametric_arc",
                 "strategy_params": {"pelvis_share": 1.5},
             },
-            solver="coupled_ik",
+            solver="motion",
             registry=reg_polearm,
         )
     # Valid polearm:diagonal_guard strategy_params propagate cleanly to plan.defaults
@@ -1197,12 +1197,12 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
     # REV-5: parse_action_recipe accepts non-dict Mapping (MappingProxyType) & resolve_posture_modifiers rejects explicit None
     mp_recipe = strat.parse_action_recipe(
         MappingProxyType({"action": "a", "npz": "clip.npz"}),
-        solver="coupled_ik",
+        solver="motion",
         registry=reg,
     )
     assert mp_recipe.action == "a"
     with pytest.raises(ValueError, match="posture_modifiers"):
-        strat.resolve_posture_modifiers({"posture_modifiers": None}, reg, solver="coupled_ik")
+        strat.resolve_posture_modifiers({"posture_modifiers": None}, reg, solver="motion")
 
     # REV-3 / Issue #56: core BUILTIN_POSTURE_MODIFIERS retains only head_forward_gaze & weapon_floor_clamp
     assert strat.BUILTIN_POSTURE_MODIFIERS == ("head_forward_gaze", "weapon_floor_clamp")
@@ -1210,9 +1210,9 @@ def test_pr54_review_regressions_strategy_policy_alignment_and_mapping_parse() -
     fbx_bad_mod = strat.FbxActionRecipe.from_dict({"fbx": "walk.fbx", "posture_modifiers": ["overhead_torso_align"]})
     with pytest.raises(ValueError, match="overhead_torso_align"):
         strat.parse_action_recipe(fbx_bad_mod, solver="fbx", registry=reg)
-    cik_bad_mod = strat.CoupledIKRecipe.from_dict({"action": "a", "npz": "a.npz", "posture_modifiers": ["clavicle_shrug"]})
+    cik_bad_mod = strat.MotionActionRecipe.from_dict({"action": "a", "npz": "a.npz", "posture_modifiers": ["clavicle_shrug"]})
     with pytest.raises(ValueError, match="clavicle_shrug"):
-        strat.parse_action_recipe(cik_bad_mod, solver="coupled_ik", registry=reg)
+        strat.parse_action_recipe(cik_bad_mod, solver="motion", registry=reg)
 
 
 def test_pre_weapon_solve_validator_and_polearm_combat_plugin_registration() -> None:
@@ -1358,7 +1358,7 @@ def test_pre_weapon_solve_validator_and_polearm_combat_plugin_registration() -> 
         for rec in raw_list:
             parsed = strat.parse_action_recipe(
                 rec,
-                solver="coupled_ik",
+                solver="motion",
                 registry=reg,
                 recipe_dir=REPO_ROOT / "configs" / "examples",
             )
@@ -1369,7 +1369,7 @@ def test_pre_weapon_solve_validator_and_polearm_combat_plugin_registration() -> 
     mod_fn(None, {"phase": "pre_weapon_solve", "video_weapon_pitch_deg": 10.0, "w_air": None, "solve": dict(valid_solve)})
     mod_fn(None, {"phase": "post_arm", "video_weapon_pitch_deg": 90.0, "w_air": None})
 
-    # Core retarget_coupled_ik.py must contain zero hardcoded overhead_torso_align branches or OVERHEAD_ constants
-    cik_src = (REPO_ROOT / "scripts" / "local" / "retarget_coupled_ik.py").read_text(encoding="utf-8")
+    # Core retarget_motion.py must contain zero hardcoded overhead_torso_align branches or OVERHEAD_ constants
+    cik_src = (REPO_ROOT / "scripts" / "local" / "retarget_motion.py").read_text(encoding="utf-8")
     assert "overhead_torso_align" not in cik_src
     assert "OVERHEAD_" not in cik_src

@@ -1,4 +1,4 @@
-"""BYOMocap — Strategy-Driven Coupled-IK Retargeter (`retarget_coupled_ik.py`).
+"""BYOMocap — Strategy-Driven IK Retargeter (`retarget_motion.py`).
 
 Decoupled, stateless AI-video / monocular SMPL-H retargeter implementing BYOMocap's
 DDD Ubiquitous Language and 3-tier downstream extension contract:
@@ -37,7 +37,7 @@ import retarget_strategies as strat
 import validate_motion as qa_gate
 
 # ---------------------------------------------------------------------------
-# Coupled-IK Posture, Anchor, Grip-Vote & Bake Constants (Category 3)
+# IK-Retarget Posture, Anchor, Grip-Vote & Bake Constants (Category 3)
 # ---------------------------------------------------------------------------
 
 MIN_BLENDER_VERSION: tuple[int, int, int] = (5, 2, 0)
@@ -79,7 +79,7 @@ WEAPON_UP_REF_Z_THRESH = 0.92
 FALLBACK_POLE_X = 0.6
 FALLBACK_POLE_Y = 0.3
 FALLBACK_POLE_Z = -0.7
-COUPLED_IK_MAX_SWIVEL_DEG = 56
+TWO_HAND_MAX_SWIVEL_DEG = 56
 
 CURL_THUMB_BASE = 0.82
 CURL_THUMB_GAIN = 0.28
@@ -156,7 +156,7 @@ def _compute_anchor_from_plan(
     t: int,
     mf: dict,
     plan: strat.WeaponTrajectoryPlan,
-    recipe: cs.CoupledIKRecipe,
+    recipe: cs.MotionActionRecipe,
     dz_gnd: float,
     hip_drop: float,
     jump_lift: float,
@@ -233,7 +233,7 @@ def _fallback_hand_to_forearm_rest(arm, side: str, profile: cs.RigProfile | None
 
 def retarget_decoupled_action(
     arm,
-    cfg: dict | cs.CoupledIKRecipe,
+    cfg: dict | cs.MotionActionRecipe,
     M_align,
     sole_offsets,
     grip_r,
@@ -245,17 +245,17 @@ def retarget_decoupled_action(
     base_policy: cs.HumanoidRetargetPolicy | None = None,
     config_dir: Path | None = None,
 ):
-    """Retarget a `CanonicalMotion v3` `.npz` clip via `StrategyRegistry`, typed `CoupledIKRecipe`, & `FrameSolverState`."""
+    """Retarget a `CanonicalMotion v3` `.npz` clip via `StrategyRegistry`, typed `MotionActionRecipe`, & `FrameSolverState`."""
     reg = registry if registry is not None else strat.create_default_registry()
     pol = base_policy if base_policy is not None else cs.DEFAULT_HUMANOID_POLICY
     recipe = strat.parse_action_recipe(
         cfg,
-        solver="coupled_ik",
+        solver="motion",
         registry=reg,
         base_policy=pol,
         recipe_dir=config_dir,
     )
-    assert isinstance(recipe, cs.CoupledIKRecipe)
+    assert isinstance(recipe, cs.MotionActionRecipe)
     cfg_dict = recipe.to_dict()
     profile = cs.coerce_rig_profile(profile)
     weapon_spec = profile.weapon_spec
@@ -394,7 +394,7 @@ def retarget_decoupled_action(
             )
         else:
             print(
-                f"[COUPLED-IK] `{action_name}` requested use_foot_contact_grounding=True, "
+                f"[MOTION->RIG] `{action_name}` requested use_foot_contact_grounding=True, "
                 "but motion NPZ has no foot_contact_prob; degrading to legacy grounding.",
                 flush=True,
             )
@@ -1025,7 +1025,7 @@ def retarget_decoupled_action(
                     r_grip_sign=r_gs,
                     l_grip_sign=l_gs,
                     prev_palms=solver_state.prev_palms,
-                    max_swivel_deg=COUPLED_IK_MAX_SWIVEL_DEG,
+                    max_swivel_deg=TWO_HAND_MAX_SWIVEL_DEG,
                     palm_weight=p_weight,
                     tw_free_deg=tw_free,
                     l_reach_ratio=l_reach,
@@ -1093,7 +1093,7 @@ def retarget_decoupled_action(
 
     arm.animation_data.action = None
     print(
-        f"[COUPLED-IK] Built `{action_name}` ({target_frames}f, arm_mode={arm_mode}, "
+        f"[MOTION->RIG] Built `{action_name}` ({target_frames}f, arm_mode={arm_mode}, "
         f"clavicle={clavicle_mode}, strategy={weapon_strategy_name}, yaw={yaw_deg:+.1f}°, "
         f"gs=R:{r_gs:+.0f}/L:{l_gs:+.0f})",
         flush=True,
@@ -1103,7 +1103,7 @@ def retarget_decoupled_action(
 
 def main():
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    ap = argparse.ArgumentParser(description="BYOMocap Coupled-IK Retargeter")
+    ap = argparse.ArgumentParser(description="BYOMocap IK Retargeter")
     ap.add_argument("--config", required=True, help="ActionRecipe JSON config (single dict or list of dicts)")
     ap.add_argument("--blend-in", required=True, help="Input rigged character .blend file")
     ap.add_argument("--rig-profile", required=True, help="Required JSON RigProfile (configs/rig_profiles/*.json or configs/examples/rig_profiles/*.example.json)")
@@ -1187,10 +1187,10 @@ def main():
             c["npz"] = args.npz_override
             for key in ("f_start", "f_end", "t_start", "t_end"):
                 c.pop(key, None)
-    recipes: list[cs.CoupledIKRecipe] = [
+    recipes: list[cs.MotionActionRecipe] = [
         strat.parse_action_recipe(
             c,
-            solver="coupled_ik",
+            solver="motion",
             registry=registry,
             base_policy=base_policy,
             recipe_dir=cfg_dir,

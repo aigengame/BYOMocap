@@ -35,7 +35,7 @@ def test_isolated_import_of_retarget_strategies_and_motion_filters() -> None:
         "mod = importlib.util.module_from_spec(spec)\n"
         "sys.modules['isolated_strat'] = mod\n"
         "spec.loader.exec_module(mod)\n"
-        "cfg = mod.validate_action_recipe({'action': 'a', 'npz': 'x.npz', 'denoise_mode': 'adaptive'}, solver='coupled_ik')\n"
+        "cfg = mod.validate_action_recipe({'action': 'a', 'npz': 'x.npz', 'denoise_mode': 'adaptive'}, solver='motion')\n"
         "assert cfg['denoise_mode'] == 'adaptive'\n"
     )
     proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
@@ -59,14 +59,14 @@ def test_fixed_denoise_preserves_bit_for_bit_legacy_behavior() -> None:
     reg = strat.create_default_registry()
     default_cfg = strat.validate_action_recipe(
         {"action": "default_check", "npz": str(npz_path)},
-        solver="coupled_ik",
+        solver="motion",
         registry=reg,
     )
     assert default_cfg["denoise_mode"] == "adaptive"
 
     cfg = strat.validate_action_recipe(
         {"action": "fixed_check", "npz": str(npz_path), "denoise_mode": "fixed"},
-        solver="coupled_ik",
+        solver="motion",
         registry=reg,
     )
     assert cfg["denoise_mode"] == "fixed"
@@ -292,7 +292,7 @@ def test_action_recipe_denoise_validation_and_plugin_extensibility(tmp_path: Pat
             "denoise_tau_fast_s": 0.02,
             "denoise_v_ref_mps": 0.6,
         },
-        solver="coupled_ik",
+        solver="motion",
         registry=reg,
     )
     assert ok_cfg["denoise_mode"] == "adaptive"
@@ -318,7 +318,7 @@ def test_action_recipe_denoise_validation_and_plugin_extensibility(tmp_path: Pat
     ]
     for bad in bad_cases:
         with pytest.raises(ValueError):
-            strat.validate_action_recipe({"action": "bad", "npz": "clip.npz", **bad}, solver="coupled_ik", registry=reg)
+            strat.validate_action_recipe({"action": "bad", "npz": "clip.npz", **bad}, solver="motion", registry=reg)
 
     # Custom `--plugin` denoise strategy registration
     plugin_file = tmp_path / "custom_denoise_plugin.py"
@@ -334,7 +334,7 @@ def test_action_recipe_denoise_validation_and_plugin_extensibility(tmp_path: Pat
     assert "my_passthrough" in reg_p.list_denoise_strategies()
     cfg_p = strat.validate_action_recipe(
         {"action": "plug_clip", "npz": "clip.npz", "denoise_mode": "my_passthrough"},
-        solver="coupled_ik",
+        solver="motion",
         registry=reg_p,
     )
     pos = np.zeros((6, 2, 3), dtype=np.float64)

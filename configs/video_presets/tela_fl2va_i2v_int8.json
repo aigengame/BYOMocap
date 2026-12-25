@@ -1,0 +1,25 @@
+{
+  "name": "tela_fl2va_i2v_int8",
+  "mode": "i2v",
+  "description": "Generic 8 GB+ single-stage I2V preset using MiniMax-H3 FL2VA INT8 + LightX2V 8-step turbo LoRA + FP16 Video VAE.",
+  "checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+  "loras": [
+    "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors:1.0:fold"
+  ],
+  "quant": [
+    "dit=int8",
+    "text=w4a8",
+    "vae-video-dec=fp16"
+  ],
+  "audio": "none",
+  "width": 1280,
+  "height": 704,
+  "frames": 73,
+  "sampler": "euler",
+  "cfg": 1.0,
+  "shift": "6/3",
+  "knots": "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0",
+  "spark": "on",
+  "spectral": "off",
+  "vram_budget": "auto"
+}

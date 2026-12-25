@@ -18,7 +18,7 @@ character proportions belong in BYORig):
   - `BYORig64`-aligned limb local `+Z` axis orientation (`thigh/shin` -> `-Y`,
     `upper_arm/forearm/hand` -> `+Y`, `clavicle/foot/toe` -> `+Z`), explicit Pure-LBS Armature
     modifiers (`use_deform_preserve_volume = False`), low-poly proxy body mesh, and optional
-    data-driven rigid weapon cylinder mesh for `retarget_coupled_ik.py`, `retarget_fbx.py`,
+    data-driven rigid weapon cylinder mesh for `retarget_motion.py`, `retarget_fbx.py`,
     and decoupled glTF 2.0 export.
 
 Usage:

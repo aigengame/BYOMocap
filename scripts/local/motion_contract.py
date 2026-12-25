@@ -1,7 +1,7 @@
 """Skeleton-agnostic CanonicalMotion v3 contract & adapters for BYOMocap.
 
 Decouples the Motion Recovery Domain (3D Motion Extraction: FlowHMR+WiLoR, GEM-SOMA, MHR, custom plugins)
-from the Retargeting Domain (Headless Blender Coupled Weapon-Hand IK + Motion Quality Gate + glTF 2.0 export).
+from the Retargeting Domain (Headless Blender IK Retargeting & Weapon IK + Motion Quality Gate + glTF 2.0 export).
 
 Coordinate Convention (Canonical Y-up World Frame):
   - Right-handed Y-up: +Y up, +Z forward (facing), +X character-left (viewer-right).
@@ -635,7 +635,7 @@ def derive_soma77_hand_observations(
 ) -> dict[str, np.ndarray]:
     """Derive canonical `[L, R]` hand orientation vectors & finger curls from SOMA-77 3D joints.
 
-    Matches the exact anatomical contract consumed by `retarget_coupled_ik.py` and
+    Matches the exact anatomical contract consumed by `retarget_motion.py` and
     `extract_wilor_hands.py:compute_hand_frame_cam()` in canonical Y-up world space
     (`+Y` up, `+Z` forward, `+X` character-left):
       - `hand_fwd_world`: unit(`*HandMiddle2 - *Hand`), wrist toward middle MCP.
@@ -969,7 +969,7 @@ def canonical_camera_to_blender_pose(
 ) -> BlenderCameraPose:
     """Convert canonical Y-up OpenCV camera `(K, R_w2c, t_w2c, wh)` to a Blender Z-up camera.
 
-    Matches `retarget_coupled_ik.py`'s similarity world transform
+    Matches `retarget_motion.py`'s similarity world transform
     `p_bl = anchor_bl + scale * R_z(yaw_deg) @ R_GV2BL @ (p_yup - anchor_yup)` so the retargeted
     character aligns in screen space with the source video at the anchor frame. Note that when
     `ActionRecipe.xy_motion_scale < 1.0`, large horizontal root travel compresses character XY

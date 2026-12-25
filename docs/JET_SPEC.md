@@ -1,18 +1,21 @@
 # Jet — BYOMocap Canonical Virtual Mocap Actor (`v2` Spec)
 
-**Jet** is **BYOMocap**'s canonical vision-engineered virtual mocap performer (analogous to Unreal Engine's Manny/Quinn, Mixamo's Y-Bot, or Unity's Robot Kyle)—a **software-defined mocap suit** designed specifically for slow-motion AI video generation, 1080p SPAN super-resolution, pluggable 22-joint 3D HMR recovery (`FlowHMR + WiLoR-mini` or `GEM-SOMA`), and Two-Pass Coupled IK (see [ARCHITECTURE.md](ARCHITECTURE.md)). Because **Jet** is decoupled from your final game character, every captured clip retargets cleanly onto any custom rig profile.
+**Jet** is **BYOMocap**'s canonical vision-engineered virtual mocap performer (analogous to Unreal Engine's Manny/Quinn, Mixamo's Y-Bot, or Unity's Robot Kyle)—a **software-defined mocap suit** designed specifically for slow-motion AI video generation, 1080p SPAN super-resolution, pluggable 22-joint 3D HMR recovery (`FlowHMR + WiLoR-mini` or `GEM-SOMA`), and headless Blender IK Retargeting (`Two-Bone IK` + `Weapon IK`; see [ARCHITECTURE.md](ARCHITECTURE.md)). Because **Jet** is decoupled from your final game character, every captured clip retargets cleanly onto any custom rig profile.
 
 | Visual Engineering Feature | Downstream CV / Retargeting Impact |
 |---|---|
 | **35° Fixed Oblique Rig + Diagonal Floor Grid** | Locks static camera geometry & ground plane → **-80%** Thrust ankle height span (`9.72 → 1.91 cm`) & **-97%** Leap Slam landing drift (`4.39 → 0.13 cm`) on `FlowHMR (--static_camera)` ([benchmark definitions](../README.md#3d-extraction--pose-benchmarks-flowhmr_wilor-vs-gem_soma-vs-gvhmr)) |
 | **Jet-Black Compression Suit + 10 Cyan Joint Bands + Silver Pelvis Belt** | Eliminates loose cloth occlusion & anchors shoulder/elbow/wrist/knee/ankle & pelvis yaw |
 | **Bare Hands (Zero Gloves or Sleeve Overlap)** | Paired with 1080p SPAN + 3D Wrist ROI → up to **100%** `WiLoR-mini` recall & clean palm polarity |
-| **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed Coupled IK lock |
+| **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed `Weapon IK` lock |
 
-## Reference Assets (`showcase/actor_ref/`)
+## Reference Assets (`showcase/actor_ref/` & `showcase/keyframes/`)
 
-- [`proxy_actor_v2_35deg_master.png`](../showcase/actor_ref/proxy_actor_v2_35deg_master.png): Locked 35° oblique-front studio master anchor with a straight rigid 2.1 m terracotta-brown wooden bo staff (bright orange tape wraps at both ends). Use as the canonical start/identity anchor for FLF2V / I2V motion generation.
-- [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png): Empty-handed 3-view turnaround (front, 35° oblique 3/4, 90° side profile) showing every suit seam, joint band, bare-hand proportion, and footwear profile unobstructed.
+- [`proxy_actor_v2_35deg_master.png`](../showcase/actor_ref/proxy_actor_v2_35deg_master.png): **Identity & armed-prop appearance reference sheet** on the locked 35° oblique-front studio grid with a straight rigid 2.1 m terracotta-brown wooden bo staff (bright orange tape wraps at both ends). Use this sheet to condition ImageGen when authoring action-specific start/end keyframes — **do not feed this one-handed standing sheet directly as a two-handed combat I2V start frame**, as forcing a mid-clip grip switch can cause weapon-body clipping.
+- [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png): Empty-handed 3-view **identity reference sheet** (front, 35° oblique 3/4, 90° side profile) showing every suit seam, joint band, bare-hand proportion, and footwear profile unobstructed. Used directly as `<Picture 1>` for `Ref2VA` motion transfer (see [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](../configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml) and [`showcase/videos/ref2va_jet_v2_basketball_drill_1080p.mp4`](../showcase/videos/ref2va_jet_v2_basketball_drill_1080p.mp4)).
+- **Pose-Matched Jet v2 Action Keyframes (`showcase/keyframes/`)**:
+  - Single-stage I2V Staff Thrust start anchor: [`thrust_start_anchor_v2.png`](../showcase/keyframes/thrust_start_anchor_v2.png) (two-handed coiled thrust grip, verified on 8 GB local CUDA in [CLI_PIPELINE.md](CLI_PIPELINE.md)).
+  - Two-stage FLF2V Leap Slam keyframes: [`leap_slam_key_a_launch_v2.png`](../showcase/keyframes/leap_slam_key_a_launch_v2.png) → [`leap_slam_key_b_apex_v2.png`](../showcase/keyframes/leap_slam_key_b_apex_v2.png) → [`leap_slam_key_c_impact_v2.png`](../showcase/keyframes/leap_slam_key_c_impact_v2.png) (all 10 cyan bands verified; local 8 GB 1080p output in [`showcase/videos/input_leap_slam_v2_1080p.mp4`](../showcase/videos/input_leap_slam_v2_1080p.mp4)).
 
 ## Visual-Tracking Engineering Spec (Zero OOD Domain Shift)
 

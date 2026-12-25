@@ -1,0 +1,127 @@
+# BYOMocap Declarative Mode B (Standalone Modular CLI) PipelineRecipe Example
+# Hardware Compatibility: Any CUDA GPU with 8 GB+ VRAM (Local Workstation or Cloud GPU via `runtime:` / CLI overrides)
+# Action: Jet Staff Thrust (tela FL2VA INT8 I2V -> 2xNomosUni SPAN 1080p -> commercial-clean GEM-SOMA -> TestRig54 IK Retargeting)
+#
+# Dry-run preview (CPU-only, zero GPU / model weights required):
+#   uv run --no-sync python scripts/local/run_pipeline.py \
+#     --recipe configs/examples/tela_thrust_gemsoma.example.yaml \
+#     --dry-run --summary-json outputs/tela_thrust_gemsoma/dry_run_summary.json
+#
+# Live execution with custom isolated per-stage runtimes (pass your own local/cloud paths via CLI flags):
+#   uv run --no-sync python scripts/local/run_pipeline.py \
+#     --recipe configs/examples/tela_thrust_gemsoma.example.yaml \
+#     --tela-bin /path/to/tela \
+#     --tela-models /path/to/tela_models \
+#     --gpu-python /path/to/.venv-gpu/bin/python \
+#     --blender-bin /path/to/blender \
+#     --model-cache-root /path/to/byomocap_cache_parent \
+#     --work-dir /path/to/persistent_work_dir \
+#     --summary-json outputs/tela_thrust_gemsoma/run_summary.json
+
+name: "tela_thrust_gemsoma"
+tag: "tela_thrust"
+description: >-
+  Hardware-agnostic Mode B CLI PipelineRecipe for Jet Staff Thrust (runs on any 8 GB+ CUDA GPU):
+  tela FL2VA INT8 single-stage I2V -> deterministic 2xNomosUni SPAN 1080p ->
+  commercial-clean GEM-SOMA 3D extraction -> headless Blender AUTO_TEST_RIG (TestRig54)
+  IK Retargeting, Motion Quality Gate scorecard, QA render, and animation-only glTF 2.0 export.
+out_dir: "outputs/tela_thrust_gemsoma"
+
+video_gen:
+  backend: "tela_minimax_h3"
+  mode: "i2v"
+  preset: "configs/video_presets/tela_fl2va_i2v_int8.json"
+  start_image: "showcase/keyframes/thrust_start_anchor_v2.png"
+  prompt_spec:
+    subjects:
+      - id: jet
+        description: >-
+          The exact athletic martial artist in the skin-tight matte dark charcoal compression
+          long-sleeve shirt and leggings with 10 thin bright cyan tracking bands (shoulders, elbows,
+          wrists, knees, ankles), matte light-silver waistband, bare hands, and dark training shoes
+          with bright white outsole rims.
+      - id: bo_staff
+        description: >-
+          Completely straight, rigid, unbent 2.1-meter terracotta-brown wooden bo staff with bright
+          orange tape wraps at both ends.
+    camera:
+      angle: true 35-degree oblique front wide full-body shot
+      motion: 100% static locked-off tripod; zero camera shake, zero pan, zero zoom, zero tilt, zero cuts
+      framing: head, both feet, both bare hands, and both bright orange staff tips remain strictly inside frame at all times
+    scene: >-
+      Realistic motion-capture studio with flat even shadowless lighting, seamless light-gray
+      cyclorama background, and crisp diagonal light-gray perspective grid on the floor.
+    summary: >-
+      Single continuous 0.5x slow-motion take of a two-handed straight bo-staff spear thrust with
+      razor-sharp focus and zero motion blur.
+    timeline:
+      - start_s: 0.0
+        end_s: 0.5
+        action: >-
+          Rooted firmly in a back-weighted coiled thrust stance on the diagonal floor grid, right
+          hand (front) palm-up cradling the shaft and left hand (rear) palm-down gripping near the
+          rear orange tail.
+      - start_s: 0.5
+        end_s: 1.5
+        action: >-
+          Explosively driving off the rear left foot, lunging powerfully forward-left into a deep
+          front bow stance while the rear left hand pistons straight forward-left like a spear,
+          sliding the completely rigid straight horizontal wooden staff smoothly through the front
+          palm-up right hand to extend the front orange striking tip far forward-left at chest
+          height; both bare hands remain clear and unobstructed and the staff stays 100% straight,
+          horizontal, and rigid.
+      - start_s: 1.5
+        end_s: 2.2
+        action: >-
+          Crisp full-extension spear-thrust hold at peak reach forward-left with both feet planted
+          flat and solid on the floor grid.
+      - start_s: 2.2
+        end_s: 3.0
+        action: >-
+          Smoothly retracts hips and pulls the rigid horizontal staff straight back along the same
+          line into guard stance.
+    constraints:
+      - Filmed in crisp 0.5x slow motion, razor-sharp focus, zero motion blur.
+      - Zero camera movement, no zoom, no pan, no tilt, no cuts.
+      - Both bare hands remain clearly visible and firmly locked on the rigid straight bo staff.
+      - No text, letters, numbers, or extra people anywhere in the frame.
+    soundscape: "N/A"
+    music: "N/A"
+  frames: 73
+  seed: 42
+
+super_resolution:
+  mode: "span"
+  model: "2xNomosUni_span_multijpg_ldl.safetensors"
+  target_resolution: "1920x1080"
+  crf: 15
+
+extract:
+  backend: "gem_soma"
+  camera_mode: "static"
+  commercial_only: true
+  postprocess: true
+  backends:
+    gem_soma:
+      device: "cuda"
+
+retarget:
+  rig_profile: "configs/examples/rig_profiles/testrig54_staff.example.json"
+  action_config: "configs/examples/thrust_leap_slam_gem_soma.json"
+  blend_in: "AUTO_TEST_RIG"
+  action_filter: "gemsoma_thrust"
+  plugin:
+    - "scripts/examples/polearm_combat_plugin.py"
+  render_qa: true
+  strict_quality_gate: false
+
+# Leave empty to use defaults (current Python, PATH, $TELA_BIN/$TELA_MODELS/$BLENDER_BIN, <out_dir>/_work),
+# or override via CLI flags / local copy.
+# Note: `model_cache_root` points to the parent directory containing `01_models/` (required for Stage 2 SPAN cache resolution).
+runtime:
+  tela_bin: ""
+  tela_models_dir: ""
+  gpu_python: ""
+  blender_bin: ""
+  model_cache_root: ""
+  work_dir: ""

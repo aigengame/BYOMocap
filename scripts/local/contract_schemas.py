@@ -30,7 +30,7 @@ Slice 3 & Issue #55 contracts (Retargeting solvers, SourceProfile, Motion Qualit
     zero weapon/combat-move keys; supports runtime `--policy` partial overrides)
   - `WeaponCouplingDefaults` & `WeaponStrategyPolicyDefaults` (dimensionless rail ratios on
     `WeaponSpec.rail_bounds_y`; strategy defaults queued for Slice 3 extraction in #57)
-  - `CoupledIKRecipe` & `FbxActionRecipe` (inheriting `HumanoidRetargetPolicy` overrides,
+  - `MotionActionRecipe` & `FbxActionRecipe` (inheriting `HumanoidRetargetPolicy` overrides,
     preserving context-dependent `None` semantics & Tier-2 `--plugin` dict ABI)
 """
 from __future__ import annotations
@@ -88,6 +88,7 @@ PIPELINE_CONFIG_SECTIONS: frozenset[str] = frozenset(
         "body_mocap",
         "wilor_hands",
         "retarget",
+        "runtime",
     }
 )
 
@@ -103,6 +104,97 @@ PLUGIN_HASH_HEX_LEN = 12  # Short SHA-256 hex digest length for unique dynamic p
 DEFAULT_EXTRACTION_BACKEND = "flowhmr_wilor"
 DEFAULT_CAMERA_MODE = "static"
 DEFAULT_GEM_SOMA_DEVICE = "cuda"
+
+# Video Production Domain constants & defaults (SSOT)
+DEFAULT_VIDEO_BACKEND = "comfyui_minimax_h3"
+DEFAULT_VIDEO_GENERATOR = "MiniMax-H3"
+DEFAULT_VIDEO_CANDIDATE_GENERATORS: tuple[str, ...] = (
+    "MiniMax-H3",
+    "Wan2.1-I2V-14B",
+    "Wan2.2-I2V",
+    "Kling",
+    "Seedance",
+    "Veo",
+    "HunyuanVideo",
+    "LTX-Video",
+)
+DEFAULT_VIDEO_RESOLUTION = "1280x704"
+DEFAULT_VIDEO_WIDTH = 1280
+DEFAULT_VIDEO_HEIGHT = 704
+DEFAULT_VIDEO_FPS = 24
+DEFAULT_VIDEO_FPS_F = 24.0
+PROMPT_DURATION_TOLERANCE_S = 0.005  # Half-ULP rounding tolerance for 2-decimal clip timestamps
+MIN_TIMELINE_COVERAGE_RATIO = 0.80  # Minimum fraction of clip duration timeline must cover when frames are known
+DEFAULT_PROMPT_SOUNDSCAPE = "N/A"
+DEFAULT_PROMPT_MUSIC = "N/A"
+VALID_VISUAL_RETENTION_MODES: frozenset[str] = frozenset(
+    {"fully_preserved", "partially_preserved", "attribute_transfer", "weak_reference", "newly_generated"}
+)
+VALID_AUDIO_RETENTION_MODES: frozenset[str] = frozenset(
+    {"fully_copy", "partially_copy", "reference", "weak_reference"}
+)
+VALID_PROMPT_RETENTION_MODES: frozenset[str] = VALID_VISUAL_RETENTION_MODES | VALID_AUDIO_RETENTION_MODES
+PROMPT_REF_TAG_RE = re.compile(r"^<(Picture|Video|Audio) ([1-9][0-9]*)>$")
+PROMPT_ANY_REF_RE = re.compile(r"<\s*(picture|video|audio)(?:\s+([^>]+)|([0-9][^>]*))>", re.IGNORECASE)
+DEFAULT_VIDEO_SPEED_FACTOR = 0.5
+DEFAULT_VIDEO_FRAMES = 73
+DEFAULT_VIDEO_SEED = 42
+DEFAULT_COMFYUI_H3_STEPS = 20
+DEFAULT_COMFYUI_PORT = 8188
+DEFAULT_COMFYUI_H3_TIMEOUT_S = 1800
+MAX_TCP_PORT = 65535
+TELA_SEED_MIN = -1  # tela accepts -1 (random) or non-negative integers
+
+# MiniMax-H3 in tela uses 17k + 5 frame cadence (5, 22, 39, 56, 73, 90, 107, 124, ...)
+H3_TELA_FRAME_MIN = 5
+H3_TELA_FRAME_STRIDE = 17
+H3_TELA_DIMENSION_MULTIPLE = 32
+
+VALID_VIDEO_MODES: frozenset[str] = frozenset({"i2v", "flf2v", "ref2va", "viggle_swap"})
+VALID_TELA_AUDIO_MODES: frozenset[str] = frozenset({"none", "forced", "generate"})
+VALID_TELA_SPARK_MODES: frozenset[str] = frozenset({"auto", "on", "off"})
+VALID_TELA_SPECTRAL_MODES: frozenset[str] = frozenset({"off", "on", "speed"})
+VALID_TELA_QUANT_PARTS: frozenset[str] = frozenset(
+    {"dit", "attn", "attn-dense", "attn-sparse", "vae-video-enc", "vae-video-dec", "text"}
+)
+VALID_TELA_SAMPLERS: frozenset[str] = frozenset(
+    {
+        "lcm",
+        "euler",
+        "piflow",
+        "res_2s",
+        "euler_ancestral",
+        "res_multistep",
+        "dpmpp_2m",
+        "dpmpp_2m_sde",
+        "er_sde",
+        "dpmpp_3m_sde",
+    }
+)
+DEFAULT_TELA_AUDIO_MODE = "none"
+DEFAULT_TELA_QUANT: tuple[str, ...] = (
+    "dit=int8",
+    "text=w4a8",
+    "vae-video-dec=fp16",
+)
+DEFAULT_TELA_PREVIEW_MODE = "off"
+DEFAULT_TELA_VRAM_BUDGET = "auto"
+DEFAULT_TELA_SAMPLER = "euler"
+DEFAULT_TELA_CFG = 1.0
+DEFAULT_TELA_I2V_PRESET_PATH = "configs/video_presets/tela_fl2va_i2v_int8.json"
+DEFAULT_TELA_DROP_SEAM_FRAMES = 1
+_RESOLUTION_RE = re.compile(r"^[1-9][0-9]*x[1-9][0-9]*$")
+
+# Super-Resolution, RuntimeConfig & 4-Stage Mode B PipelineRecipe Constants (SSOT)
+VALID_SUPER_RESOLUTION_MODES: frozenset[str] = frozenset({"span", "off"})
+DEFAULT_SUPER_RESOLUTION_MODE = "span"
+DEFAULT_SUPER_RESOLUTION_MODEL = "2xNomosUni_span_multijpg_ldl.safetensors"
+DEFAULT_SUPER_RESOLUTION_TARGET_RESOLUTION = "1920x1080"
+DEFAULT_SUPER_RESOLUTION_CRF = 15
+MAX_H264_CRF = 51
+PIPELINE_STAGES: tuple[str, ...] = ("video_gen", "span_sr", "extract", "retarget")
+DEFAULT_PIPELINE_OUT_DIR = "outputs/pipeline"
+AUTO_TEST_RIG_SENTINEL = "AUTO_TEST_RIG"
 
 DEFAULT_WILOR_DET_IMGSZ = "auto"
 DEFAULT_WILOR_DET_IMGSZ_MIN = 640
@@ -1431,7 +1523,7 @@ VALID_FINGER_MODES: tuple[str, ...] = ("retarget", "preset")
 VALID_HAND_PRESETS: tuple[str, ...] = ("Grip_Tight", "Grip_Slide", "Grip_ThumbSupport", "Grip_Open")
 VALID_ROOT_MOTION_MODES: tuple[str, ...] = ("in-place", "root-xy", "root-xyz", "hips")
 VALID_FOOT_IK_MODES: tuple[str, ...] = ("none", "ground", "plant-lock")
-VALID_SOLVERS: tuple[str, ...] = ("coupled_ik", "fbx")
+VALID_SOLVERS: tuple[str, ...] = ("motion", "fbx")
 VALID_HAND_SIDES: tuple[str, ...] = ("L", "R")
 VALID_WEAPON_HANDS_MODES: tuple[str, ...] = ("none", "L", "R", "both")
 
@@ -1487,7 +1579,7 @@ VALID_POSTURE_MODIFIER_PHASES: tuple[str, ...] = (
 )
 SOLVER_SUPPORTED_BUILTIN_MODIFIERS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
-        "coupled_ik": BUILTIN_POSTURE_MODIFIERS,
+        "motion": BUILTIN_POSTURE_MODIFIERS,
         "fbx": BUILTIN_POSTURE_MODIFIERS,
     }
 )
@@ -1591,7 +1683,7 @@ _SHARED_STRATEGY_KEYS: frozenset[str] = frozenset(
     }
 )
 
-COUPLED_IK_RECIPE_KEYS: frozenset[str] = frozenset(
+MOTION_RECIPE_KEYS: frozenset[str] = frozenset(
     {
         *_SHARED_STRATEGY_KEYS,
         *METADATA_ACTION_RECIPE_KEYS,
@@ -2625,7 +2717,7 @@ def _validate_recipe_quality_gate(raw: Any) -> Any:
 
 
 def _validate_recipe_common_invariants(recipe: Any, *, solver: str) -> None:
-    """Shared `__post_init__` validator for both `CoupledIKRecipe` and `FbxActionRecipe`."""
+    """Shared `__post_init__` validator for both `MotionActionRecipe` and `FbxActionRecipe`."""
     object.__setattr__(recipe, "action", _require_nonempty_str(recipe.action, "action"))
     if not isinstance(recipe.arm_mode, str) or recipe.arm_mode.strip() not in VALID_ARM_MODES:
         raise ValueError(f"Invalid arm_mode={recipe.arm_mode!r}; expected one of {VALID_ARM_MODES}")
@@ -2705,7 +2797,7 @@ def _validate_recipe_common_invariants(recipe: Any, *, solver: str) -> None:
     if not isinstance(recipe.extra_plugin_keys, Mapping):
         raise ValueError(f"extra_plugin_keys must be a mapping, got {type(recipe.extra_plugin_keys).__name__}")
     object.__setattr__(recipe, "extra_plugin_keys", _freeze_json_value(recipe.extra_plugin_keys))
-    if solver == "coupled_ik":
+    if solver == "motion":
         min_s = _validate_opt_pos_float(recipe.min_sep, "min_sep")
         max_s = _validate_opt_pos_float(recipe.max_sep, "max_sep")
         object.__setattr__(recipe, "min_sep", min_s)
@@ -2730,7 +2822,7 @@ def _check_recipe_common_keys(raw: Any, solver: str, allow_unknown_keys: bool) -
     if legacy_found:
         hints = "; ".join(f"{k!r} -> {LEGACY_ACTION_RECIPE_KEYS[k]}" for k in legacy_found)
         raise ValueError(f"Deprecated legacy ActionRecipe key(s) are not supported: {hints}")
-    allowed = COUPLED_IK_RECIPE_KEYS if solver == "coupled_ik" else FBX_RECIPE_KEYS
+    allowed = MOTION_RECIPE_KEYS if solver == "motion" else FBX_RECIPE_KEYS
     if not allow_unknown_keys:
         unknown = sorted(k for k in raw if k not in allowed)
         if unknown:
@@ -2779,7 +2871,7 @@ def _extract_recipe_metadata_and_extras(raw: Mapping[str, Any], known_keys: froz
 
 
 class _WeaponAnchorRecipeMixin:
-    """Shared context-dependent resolution helpers for `CoupledIKRecipe` and `FbxActionRecipe`."""
+    """Shared context-dependent resolution helpers for `MotionActionRecipe` and `FbxActionRecipe`."""
 
     __slots__ = ()
 
@@ -2889,8 +2981,8 @@ def _parse_timing_knots(raw: Mapping[str, Any]) -> tuple[Any, ...] | None:
 
 
 @dataclass(frozen=True, slots=True)
-class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
-    """Typed ActionRecipe contract for `retarget_coupled_ik.py` (preserving context-dependent `None` fields)."""
+class MotionActionRecipe(_WeaponAnchorRecipeMixin):
+    """Typed ActionRecipe contract for `retarget_motion.py` (preserving context-dependent `None` fields)."""
 
     action: str
     npz: str
@@ -2959,7 +3051,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             _require_nonempty_str(
                 self.npz,
                 "npz",
-                msg="ActionRecipe for solver='coupled_ik' requires a non-empty 'npz' path.",
+                msg="ActionRecipe for solver='motion' requires a non-empty 'npz' path.",
             ),
         )
         if not isinstance(self.denoise, DenoisePolicy):
@@ -2977,7 +3069,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
         object.__setattr__(self, "denoise_v_ref_explicit", _validate_opt_pos_float(self.denoise_v_ref_explicit, "denoise_v_ref_mps"))
         object.__setattr__(self, "palm_weight", _validate_opt_nonneg_float(self.palm_weight, "palm_weight"))
         object.__setattr__(self, "tw_free_deg", _validate_opt_nonneg_float(self.tw_free_deg, "tw_free_deg"))
-        _validate_recipe_common_invariants(self, solver="coupled_ik")
+        _validate_recipe_common_invariants(self, solver="motion")
 
     def resolve_target_frames(
         self,
@@ -3022,18 +3114,18 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
         *,
         base_policy: HumanoidRetargetPolicy | None = None,
         allow_unknown_keys: bool = False,
-    ) -> CoupledIKRecipe:
-        _check_recipe_common_keys(raw, "coupled_ik", allow_unknown_keys)
+    ) -> MotionActionRecipe:
+        _check_recipe_common_keys(raw, "motion", allow_unknown_keys)
         pol = base_policy if base_policy is not None else DEFAULT_HUMANOID_POLICY
         npz = _require_nonempty_str(
             raw.get("npz"),
             "npz",
-            msg="ActionRecipe for solver='coupled_ik' requires a non-empty 'npz' path.",
+            msg="ActionRecipe for solver='motion' requires a non-empty 'npz' path.",
         )
         action = _require_nonempty_str(
             raw.get("action"),
             "action",
-            msg="ActionRecipe for solver='coupled_ik' requires a non-empty 'action' name.",
+            msg="ActionRecipe for solver='motion' requires a non-empty 'action' name.",
         )
 
         arm_mode = _parse_enum_str(raw, "arm_mode", "weapon-2hand", VALID_ARM_MODES)
@@ -3121,7 +3213,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
         min_sep = _validate_opt_pos_float(raw.get("min_sep"), "min_sep")
         max_sep = _validate_opt_pos_float(raw.get("max_sep"), "max_sep")
 
-        meta, extras = _extract_recipe_metadata_and_extras(raw, COUPLED_IK_RECIPE_KEYS)
+        meta, extras = _extract_recipe_metadata_and_extras(raw, MOTION_RECIPE_KEYS)
         return cls(
             action=action,
             npz=npz,
@@ -3566,3 +3658,1364 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
         out.update(_unfreeze_json_value(self.metadata))
         out.update(_unfreeze_json_value(self.extra_plugin_keys))
         return out
+
+
+# ---------------------------------------------------------------------------
+# Video Production Domain Contracts (SSOT: VideoPreset & VideoGenerationConfig)
+# ---------------------------------------------------------------------------
+
+
+def snap_h3_frame_count(frames: int) -> int:
+    """Snap a requested video frame count upward to `tela`'s MiniMax-H3 `17k + 5` cadence.
+
+    Scoped strictly to `tela_minimax_h3` (not ComfyUI `4n + 1`). Fails closed on `frames < 5`
+    or non-integer/boolean inputs.
+    """
+    n = validate_int(frames, "frames", min_value=H3_TELA_FRAME_MIN)
+    rem = (n - H3_TELA_FRAME_MIN) % H3_TELA_FRAME_STRIDE
+    if rem == 0:
+        return n
+    return n + (H3_TELA_FRAME_STRIDE - rem)
+
+
+def _validate_tela_quant_specs(raw: Sequence[str], field_name: str) -> tuple[str, ...]:
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        raise ValueError(f"{field_name} must be a list of '<part>=<type>' strings, got {type(raw).__name__}")
+    out: list[str] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field_name}[{idx}] must be a non-empty '<part>=<type>' string, got {item!r}")
+        cleaned = item.strip()
+        if cleaned.count("=") != 1:
+            raise ValueError(f"{field_name}[{idx}] must have form '<part>=<type>', got {item!r}")
+        part, qtype = cleaned.split("=", 1)
+        part_norm = part.strip().lower()
+        qtype_norm = qtype.strip().lower()
+        if part_norm not in VALID_TELA_QUANT_PARTS or not qtype_norm:
+            raise ValueError(
+                f"{field_name}[{idx}] has invalid quant spec {item!r}; "
+                f"part must be one of {sorted(VALID_TELA_QUANT_PARTS)} with non-empty type."
+            )
+        out.append(f"{part_norm}={qtype_norm}")
+    return tuple(out)
+
+
+def _validate_str_tuple(raw: Any, field_name: str) -> tuple[str, ...]:
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        raise ValueError(f"{field_name} must be a list of non-empty strings, got {type(raw).__name__}")
+    out: list[str] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field_name}[{idx}] must be a non-empty string, got {item!r}")
+        out.append(item.strip())
+    return tuple(out)
+
+
+def _validate_tela_dim(value: Any, field_name: str) -> int | None:
+    if value is None:
+        return None
+    dim = validate_int(value, field_name, min_value=H3_TELA_DIMENSION_MULTIPLE)
+    if dim % H3_TELA_DIMENSION_MULTIPLE != 0:
+        raise ValueError(
+            f"{field_name} must be a positive multiple of {H3_TELA_DIMENSION_MULTIPLE}, got {dim}."
+        )
+    return dim
+
+
+@dataclass(frozen=True, slots=True)
+class VideoPreset:
+    """Pure-stdlib declarative `tela` video generation preset contract (generic core layer)."""
+
+    name: str
+    mode: str = "i2v"
+    description: str = ""
+    checkpoint: str = ""
+    tela_preset: str = ""
+    loras: tuple[str, ...] = ()
+    quant: tuple[str, ...] = DEFAULT_TELA_QUANT
+    audio: str = DEFAULT_TELA_AUDIO_MODE
+    width: int | None = None
+    height: int | None = None
+    frames: int | None = None
+    steps: int | None = None
+    knots: str = ""
+    sampler: str = DEFAULT_TELA_SAMPLER
+    cfg: float = DEFAULT_TELA_CFG
+    shift: str = ""
+    spark: str = "auto"
+    spectral: str = "off"
+    vram_budget: str = DEFAULT_TELA_VRAM_BUDGET
+    ram_budget: str = ""
+    guide_max_mp: float | None = None
+    keyframe_until: float | None = None
+    window_frames: int = 0
+    drop_seam_frames: int = DEFAULT_TELA_DROP_SEAM_FRAMES
+    extra_args: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError(f"VideoPreset.name must be a non-empty string, got {self.name!r}")
+        object.__setattr__(self, "name", self.name.strip())
+
+        if not isinstance(self.mode, str) or self.mode.strip().lower() not in VALID_VIDEO_MODES:
+            raise ValueError(
+                f"VideoPreset.mode must be one of {sorted(VALID_VIDEO_MODES)}, got {self.mode!r}"
+            )
+        object.__setattr__(self, "mode", self.mode.strip().lower())
+
+        for sk in ("description", "checkpoint", "tela_preset", "knots", "shift", "vram_budget", "ram_budget"):
+            val = getattr(self, sk)
+            if not isinstance(val, str):
+                raise ValueError(f"VideoPreset.{sk} must be a string, got {type(val).__name__}")
+            object.__setattr__(self, sk, val.strip())
+
+        object.__setattr__(self, "loras", _validate_str_tuple(self.loras, "VideoPreset.loras"))
+        object.__setattr__(self, "quant", _validate_tela_quant_specs(self.quant, "VideoPreset.quant"))
+        object.__setattr__(self, "extra_args", _validate_str_tuple(self.extra_args, "VideoPreset.extra_args"))
+
+        if not isinstance(self.audio, str) or self.audio.strip().lower() not in VALID_TELA_AUDIO_MODES:
+            raise ValueError(
+                f"VideoPreset.audio must be one of {sorted(VALID_TELA_AUDIO_MODES)}, got {self.audio!r}"
+            )
+        object.__setattr__(self, "audio", self.audio.strip().lower())
+
+        w = _validate_tela_dim(self.width, "VideoPreset.width")
+        h = _validate_tela_dim(self.height, "VideoPreset.height")
+        if (w is None) != (h is None):
+            raise ValueError("VideoPreset.width and VideoPreset.height must be set together or both omitted.")
+        object.__setattr__(self, "width", w)
+        object.__setattr__(self, "height", h)
+
+        if self.frames is not None:
+            object.__setattr__(
+                self, "frames", validate_int(self.frames, "VideoPreset.frames", min_value=H3_TELA_FRAME_MIN)
+            )
+
+        if self.steps is not None:
+            object.__setattr__(self, "steps", validate_int(self.steps, "VideoPreset.steps", min_value=1))
+        if self.steps is not None and self.knots:
+            raise ValueError("VideoPreset cannot specify both `steps` and `knots` (mutually exclusive in tela).")
+
+        if not isinstance(self.sampler, str) or self.sampler.strip().lower() not in VALID_TELA_SAMPLERS:
+            raise ValueError(
+                f"VideoPreset.sampler must be one of {sorted(VALID_TELA_SAMPLERS)}, got {self.sampler!r}"
+            )
+        object.__setattr__(self, "sampler", self.sampler.strip().lower())
+
+        object.__setattr__(self, "cfg", validate_finite_float(self.cfg, "VideoPreset.cfg", positive=True))
+
+        if not isinstance(self.spark, str) or self.spark.strip().lower() not in VALID_TELA_SPARK_MODES:
+            raise ValueError(
+                f"VideoPreset.spark must be one of {sorted(VALID_TELA_SPARK_MODES)}, got {self.spark!r}"
+            )
+        object.__setattr__(self, "spark", self.spark.strip().lower())
+
+        if not isinstance(self.spectral, str) or self.spectral.strip().lower() not in VALID_TELA_SPECTRAL_MODES:
+            raise ValueError(
+                f"VideoPreset.spectral must be one of {sorted(VALID_TELA_SPECTRAL_MODES)}, got {self.spectral!r}"
+            )
+        object.__setattr__(self, "spectral", self.spectral.strip().lower())
+
+        if self.guide_max_mp is not None:
+            object.__setattr__(
+                self,
+                "guide_max_mp",
+                validate_finite_float(self.guide_max_mp, "VideoPreset.guide_max_mp", positive=True),
+            )
+        if self.keyframe_until is not None:
+            object.__setattr__(
+                self,
+                "keyframe_until",
+                validate_unit_interval(self.keyframe_until, "VideoPreset.keyframe_until"),
+            )
+        object.__setattr__(
+            self, "window_frames", validate_int(self.window_frames, "VideoPreset.window_frames", min_value=0)
+        )
+        object.__setattr__(
+            self, "drop_seam_frames", validate_int(self.drop_seam_frames, "VideoPreset.drop_seam_frames", min_value=0)
+        )
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> VideoPreset:
+        ctx = f" in {source}" if source else ""
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected JSON/YAML object for VideoPreset{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "VideoPreset", source)
+        if "name" not in raw:
+            raise ValueError(f"VideoPreset{ctx} missing required key 'name'.")
+        kwargs: dict[str, Any] = dict(raw)
+        for seq_k in ("loras", "quant", "extra_args"):
+            if seq_k in kwargs:
+                kwargs[seq_k] = _validate_str_tuple(kwargs[seq_k], f"VideoPreset.{seq_k}{ctx}")
+        return cls(**kwargs)
+
+    @classmethod
+    def from_json_file(cls, path: str | Path) -> VideoPreset:
+        p = Path(path).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"VideoPreset JSON not found: {p}")
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        return cls.from_dict(raw, source=str(p))
+
+    def to_json_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "name": self.name,
+            "mode": self.mode,
+        }
+        if self.description:
+            out["description"] = self.description
+        if self.checkpoint:
+            out["checkpoint"] = self.checkpoint
+        if self.tela_preset:
+            out["tela_preset"] = self.tela_preset
+        if self.loras:
+            out["loras"] = list(self.loras)
+        out["quant"] = list(self.quant)
+        out["audio"] = self.audio
+        if self.width is not None:
+            out["width"] = self.width
+        if self.height is not None:
+            out["height"] = self.height
+        if self.frames is not None:
+            out["frames"] = self.frames
+        if self.steps is not None:
+            out["steps"] = self.steps
+        out["sampler"] = self.sampler
+        out["cfg"] = self.cfg
+        if self.shift:
+            out["shift"] = self.shift
+        if self.knots:
+            out["knots"] = self.knots
+        out["spark"] = self.spark
+        out["spectral"] = self.spectral
+        out["vram_budget"] = self.vram_budget
+        if self.ram_budget:
+            out["ram_budget"] = self.ram_budget
+        if self.guide_max_mp is not None:
+            out["guide_max_mp"] = self.guide_max_mp
+        if self.keyframe_until is not None:
+            out["keyframe_until"] = self.keyframe_until
+        if self.window_frames != 0:
+            out["window_frames"] = self.window_frames
+        if self.drop_seam_frames != DEFAULT_TELA_DROP_SEAM_FRAMES:
+            out["drop_seam_frames"] = self.drop_seam_frames
+        if self.extra_args:
+            out["extra_args"] = list(self.extra_args)
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class PromptSubject:
+    """Model-agnostic subject/asset definition inside a declarative `PromptSpec`."""
+
+    id: str
+    description: str
+    ref: str = ""
+    retention: str = ""
+    retention_note: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError(f"PromptSubject.id must be a non-empty string, got {self.id!r}")
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError(f"PromptSubject.description must be a non-empty string, got {self.description!r}")
+        if not isinstance(self.ref, str):
+            raise ValueError(f"PromptSubject.ref must be a string, got {type(self.ref).__name__}")
+        if not isinstance(self.retention, str):
+            raise ValueError(f"PromptSubject.retention must be a string, got {type(self.retention).__name__}")
+        if not isinstance(self.retention_note, str):
+            raise ValueError(
+                f"PromptSubject.retention_note must be a string, got {type(self.retention_note).__name__}"
+            )
+
+        clean_ref = self.ref.strip()
+        ref_kind = ""
+        if clean_ref:
+            m = PROMPT_REF_TAG_RE.match(clean_ref)
+            if m is None:
+                raise ValueError(
+                    f"PromptSubject.ref must match '<Picture N>', '<Video K>', or '<Audio M>' (1-based), "
+                    f"got {self.ref!r}."
+                )
+            ref_kind = m.group(1)
+
+        clean_retention = self.retention.strip().lower()
+        if clean_retention:
+            if clean_retention not in VALID_PROMPT_RETENTION_MODES:
+                raise ValueError(
+                    f"PromptSubject.retention must be one of {sorted(VALID_PROMPT_RETENTION_MODES)}, "
+                    f"got {self.retention!r}."
+                )
+            if ref_kind == "Audio" and clean_retention not in VALID_AUDIO_RETENTION_MODES:
+                raise ValueError(
+                    f"PromptSubject.retention={clean_retention!r} is invalid for audio ref {clean_ref!r}; "
+                    f"expected one of {sorted(VALID_AUDIO_RETENTION_MODES)}."
+                )
+            if ref_kind in ("Picture", "Video") and clean_retention not in VALID_VISUAL_RETENTION_MODES:
+                raise ValueError(
+                    f"PromptSubject.retention={clean_retention!r} is invalid for visual ref {clean_ref!r}; "
+                    f"expected one of {sorted(VALID_VISUAL_RETENTION_MODES)}."
+                )
+
+        object.__setattr__(self, "id", self.id.strip())
+        object.__setattr__(self, "description", self.description.strip())
+        object.__setattr__(self, "ref", clean_ref)
+        object.__setattr__(self, "retention", clean_retention)
+        object.__setattr__(self, "retention_note", self.retention_note.strip())
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> PromptSubject:
+        ctx = f" in {source}" if source else ""
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected mapping for PromptSubject{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "PromptSubject", source)
+        for req_k in ("id", "description"):
+            if req_k not in raw:
+                raise ValueError(f"PromptSubject{ctx} missing required key {req_k!r}.")
+        kwargs: dict[str, Any] = {}
+        for k, v in raw.items():
+            if v is None and k in ("ref", "retention", "retention_note"):
+                kwargs[k] = ""
+            else:
+                kwargs[k] = v
+        return cls(**kwargs)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "description": self.description,
+        }
+        if self.ref:
+            out["ref"] = self.ref
+        if self.retention:
+            out["retention"] = self.retention
+        if self.retention_note:
+            out["retention_note"] = self.retention_note
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class PromptBeat:
+    """Single monotonic time-bounded motion beat inside `PromptSpec.timeline`."""
+
+    start_s: float
+    end_s: float
+    action: str
+    shot: int = 1
+
+    def __post_init__(self) -> None:
+        s0 = validate_non_negative_float(self.start_s, "PromptBeat.start_s")
+        s1 = validate_finite_float(self.end_s, "PromptBeat.end_s", positive=True)
+        if s1 <= s0:
+            raise ValueError(f"PromptBeat.end_s ({s1}) must be strictly greater than start_s ({s0}).")
+        if not isinstance(self.action, str) or not self.action.strip():
+            raise ValueError(f"PromptBeat.action must be a non-empty string, got {self.action!r}")
+        shot_val = validate_int(self.shot, "PromptBeat.shot", min_value=1)
+        object.__setattr__(self, "start_s", s0)
+        object.__setattr__(self, "end_s", s1)
+        object.__setattr__(self, "action", self.action.strip())
+        object.__setattr__(self, "shot", shot_val)
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> PromptBeat:
+        ctx = f" in {source}" if source else ""
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected mapping for PromptBeat{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "PromptBeat", source)
+        for req_k in ("start_s", "end_s", "action"):
+            if req_k not in raw:
+                raise ValueError(f"PromptBeat{ctx} missing required key {req_k!r}.")
+        return cls(**dict(raw))
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "start_s": self.start_s,
+            "end_s": self.end_s,
+            "action": self.action,
+        }
+        if self.shot != 1:
+            out["shot"] = self.shot
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class PromptSpec:
+    """Model-agnostic structured creative intent contract compiled by `PromptFormatterRegistry`.
+
+    Required creative invariants (fail-closed, zero hardcoded defaults):
+      - `subjects`: non-empty sequence of unique subject definitions
+      - `camera`: non-empty camera angle, lens/motion lock, and framing specification (string or mapping)
+      - `timeline`: non-empty monotonic, non-overlapping beat sequence with non-decreasing shot indices
+    Optional / neutral defaults:
+      - `scene=""`, `summary=""`, `constraints=()`, `soundscape="N/A"`, `music="N/A"`, `negative_prompt=""`
+    """
+
+    subjects: tuple[PromptSubject, ...] = ()
+    camera: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    timeline: tuple[PromptBeat, ...] = ()
+    scene: str = ""
+    summary: str = ""
+    constraints: tuple[str, ...] = ()
+    soundscape: str = DEFAULT_PROMPT_SOUNDSCAPE
+    music: str = DEFAULT_PROMPT_MUSIC
+    negative_prompt: str = ""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.subjects, (str, bytes)) or not isinstance(self.subjects, Sequence):
+            raise ValueError(f"PromptSpec.subjects must be a sequence of PromptSubject, got {type(self.subjects).__name__}")
+        clean_subjects: list[PromptSubject] = []
+        seen_ids: set[str] = set()
+        for idx, item in enumerate(self.subjects):
+            subj = item if isinstance(item, PromptSubject) else PromptSubject.from_dict(item)
+            key = subj.id.lower()
+            if key in seen_ids:
+                raise ValueError(f"Duplicate PromptSpec.subjects id {subj.id!r} at index {idx}.")
+            seen_ids.add(key)
+            clean_subjects.append(subj)
+        if not clean_subjects:
+            raise ValueError("PromptSpec.subjects must contain at least one subject definition.")
+        object.__setattr__(self, "subjects", tuple(clean_subjects))
+
+        if isinstance(self.camera, str):
+            cam_text = self.camera.strip()
+            frozen_cam: Mapping[str, str] = MappingProxyType({"description": cam_text}) if cam_text else MappingProxyType({})
+        else:
+            cam_map = _freeze_str_map(
+                self.camera,
+                "PromptSpec.camera",
+                require_non_empty_keys=True,
+                require_non_empty_values=True,
+                strip_values=True,
+            )
+            frozen_cam = MappingProxyType({}) if cam_map is None else cam_map
+        if not frozen_cam:
+            raise ValueError(
+                "PromptSpec.camera is required and must be a non-empty string or mapping "
+                "(e.g. camera angle, motion lock, and framing)."
+            )
+        object.__setattr__(self, "camera", frozen_cam)
+
+        if isinstance(self.timeline, (str, bytes)) or not isinstance(self.timeline, Sequence):
+            raise ValueError(f"PromptSpec.timeline must be a sequence of PromptBeat, got {type(self.timeline).__name__}")
+        clean_beats: list[PromptBeat] = []
+        for idx, item in enumerate(self.timeline):
+            beat = item if isinstance(item, PromptBeat) else PromptBeat.from_dict(item)
+            if clean_beats:
+                prev = clean_beats[-1]
+                if beat.start_s < prev.end_s:
+                    raise ValueError(
+                        f"PromptSpec.timeline[{idx}] start_s ({beat.start_s}) overlaps or precedes "
+                        f"previous beat end_s ({prev.end_s})."
+                    )
+                if beat.shot < prev.shot:
+                    raise ValueError(
+                        f"PromptSpec.timeline[{idx}] shot ({beat.shot}) cannot decrease after "
+                        f"previous beat shot ({prev.shot})."
+                    )
+            clean_beats.append(beat)
+        if not clean_beats:
+            raise ValueError("PromptSpec.timeline must contain at least one motion beat.")
+        if clean_beats[0].start_s > PROMPT_DURATION_TOLERANCE_S:
+            raise ValueError(
+                f"PromptSpec.timeline must start at 0.00s (got {clean_beats[0].start_s:.2f}s)."
+            )
+        object.__setattr__(self, "timeline", tuple(clean_beats))
+
+        for opt_str in ("scene", "summary"):
+            val = getattr(self, opt_str)
+            if not isinstance(val, str):
+                raise ValueError(f"PromptSpec.{opt_str} must be a string, got {type(val).__name__}")
+            object.__setattr__(self, opt_str, val.strip())
+
+        object.__setattr__(self, "constraints", _validate_str_tuple(self.constraints, "PromptSpec.constraints"))
+
+        for field_name, default_val in (
+            ("soundscape", DEFAULT_PROMPT_SOUNDSCAPE),
+            ("music", DEFAULT_PROMPT_MUSIC),
+        ):
+            raw_v = getattr(self, field_name)
+            if not isinstance(raw_v, str):
+                raise ValueError(f"PromptSpec.{field_name} must be a string, got {type(raw_v).__name__}")
+            cleaned = raw_v.strip()
+            object.__setattr__(self, field_name, cleaned if cleaned else default_val)
+
+        if not isinstance(self.negative_prompt, str):
+            raise ValueError(
+                f"PromptSpec.negative_prompt must be a string, got {type(self.negative_prompt).__name__}"
+            )
+        object.__setattr__(self, "negative_prompt", self.negative_prompt.strip())
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> PromptSpec:
+        ctx = f" in {source}" if source else ""
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected YAML/JSON object for PromptSpec{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "PromptSpec", source)
+        kwargs: dict[str, Any] = {}
+        if "subjects" in raw:
+            raw_subjs = raw["subjects"]
+            if isinstance(raw_subjs, (str, bytes)) or not isinstance(raw_subjs, Sequence):
+                raise ValueError(f"PromptSpec.subjects{ctx} must be a list of subject objects.")
+            kwargs["subjects"] = tuple(
+                s if isinstance(s, PromptSubject) else PromptSubject.from_dict(s, source=source) for s in raw_subjs
+            )
+        if "camera" in raw:
+            kwargs["camera"] = raw["camera"]
+        if "timeline" in raw and raw["timeline"] is not None:
+            raw_tl = raw["timeline"]
+            if isinstance(raw_tl, (str, bytes)) or not isinstance(raw_tl, Sequence):
+                raise ValueError(f"PromptSpec.timeline{ctx} must be a list of timeline beats.")
+            kwargs["timeline"] = tuple(
+                b if isinstance(b, PromptBeat) else PromptBeat.from_dict(b, source=source) for b in raw_tl
+            )
+        if "scene" in raw and raw["scene"] is not None:
+            kwargs["scene"] = raw["scene"]
+        if "summary" in raw and raw["summary"] is not None:
+            kwargs["summary"] = raw["summary"]
+        if "constraints" in raw:
+            kwargs["constraints"] = () if raw["constraints"] is None else raw["constraints"]
+        if "soundscape" in raw:
+            kwargs["soundscape"] = DEFAULT_PROMPT_SOUNDSCAPE if raw["soundscape"] is None else raw["soundscape"]
+        if "music" in raw:
+            kwargs["music"] = DEFAULT_PROMPT_MUSIC if raw["music"] is None else raw["music"]
+        if "negative_prompt" in raw:
+            kwargs["negative_prompt"] = "" if raw["negative_prompt"] is None else raw["negative_prompt"]
+        return cls(**kwargs)
+
+    @classmethod
+    def from_json_file(cls, path: str | Path) -> PromptSpec:
+        p = Path(path).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"PromptSpec JSON not found: {p}")
+        return cls.from_dict(json.loads(p.read_text(encoding="utf-8")), source=str(p))
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "subjects": [s.to_dict() for s in self.subjects],
+            "camera": dict(self.camera),
+            "timeline": [b.to_dict() for b in self.timeline],
+        }
+        if self.scene:
+            out["scene"] = self.scene
+        if self.summary:
+            out["summary"] = self.summary
+        if self.constraints:
+            out["constraints"] = list(self.constraints)
+        out["soundscape"] = self.soundscape
+        out["music"] = self.music
+        if self.negative_prompt:
+            out["negative_prompt"] = self.negative_prompt
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class ComfyUIVideoOptions:
+    """Typed `video_generation.backends.comfyui_minimax_h3` options (fail-closed on unknown keys)."""
+
+    width: int = DEFAULT_VIDEO_WIDTH
+    height: int = DEFAULT_VIDEO_HEIGHT
+    length: int = DEFAULT_VIDEO_FRAMES
+    steps: int = DEFAULT_COMFYUI_H3_STEPS
+    seed: int = DEFAULT_VIDEO_SEED
+    comfy_dir: str | None = None
+    comfy_python: str | None = None
+    model_cache_dir: str | None = None
+    port: int = DEFAULT_COMFYUI_PORT
+    timeout: int = DEFAULT_COMFYUI_H3_TIMEOUT_S
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "width", validate_int(self.width, "comfyui_minimax_h3.width", min_value=1))
+        object.__setattr__(self, "height", validate_int(self.height, "comfyui_minimax_h3.height", min_value=1))
+        object.__setattr__(self, "length", validate_int(self.length, "comfyui_minimax_h3.length", min_value=1))
+        object.__setattr__(self, "steps", validate_int(self.steps, "comfyui_minimax_h3.steps", min_value=1))
+        object.__setattr__(self, "seed", validate_int(self.seed, "comfyui_minimax_h3.seed"))
+        port = validate_int(self.port, "comfyui_minimax_h3.port", min_value=1)
+        if port > MAX_TCP_PORT:
+            raise ValueError(f"comfyui_minimax_h3.port must be <= {MAX_TCP_PORT}, got {port}.")
+        object.__setattr__(self, "port", port)
+        object.__setattr__(self, "timeout", validate_int(self.timeout, "comfyui_minimax_h3.timeout", min_value=1))
+        for key in ("comfy_dir", "comfy_python", "model_cache_dir"):
+            object.__setattr__(
+                self,
+                key,
+                _validate_opt_nonempty_str(getattr(self, key), f"comfyui_minimax_h3.{key}"),
+            )
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> ComfyUIVideoOptions:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                f"Expected mapping under `video_generation.backends.comfyui_minimax_h3:`{ctx}, "
+                f"got {type(raw).__name__}"
+            )
+        _check_unknown_keys(raw, _field_names(cls), "video_generation.backends.comfyui_minimax_h3", source)
+        return cls(**dict(raw))
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "width": self.width,
+            "height": self.height,
+            "length": self.length,
+            "steps": self.steps,
+            "seed": self.seed,
+            "port": self.port,
+            "timeout": self.timeout,
+        }
+        for key in ("comfy_dir", "comfy_python", "model_cache_dir"):
+            val = getattr(self, key)
+            if val is not None:
+                out[key] = val
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class TelaVideoOptions:
+    """Typed `video_generation.backends.tela_minimax_h3` options (fail-closed on unknown keys)."""
+
+    preset: str = DEFAULT_TELA_I2V_PRESET_PATH
+    mode: str | None = None
+    width: int | None = None
+    height: int | None = None
+    frames: int | None = None
+    steps: int | None = None
+    seed: int = DEFAULT_VIDEO_SEED
+    audio: str | None = None
+    vram_budget: str | None = None
+    ram_budget: str | None = None
+    tela_bin: str | None = None
+    tela_models_dir: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.preset, str) or not self.preset.strip():
+            raise ValueError(f"tela_minimax_h3.preset must be a non-empty string, got {self.preset!r}")
+        object.__setattr__(self, "preset", self.preset.strip())
+        if self.mode is not None:
+            if not isinstance(self.mode, str) or self.mode.strip().lower() not in VALID_VIDEO_MODES:
+                raise ValueError(
+                    f"tela_minimax_h3.mode must be one of {sorted(VALID_VIDEO_MODES)}, got {self.mode!r}"
+                )
+            object.__setattr__(self, "mode", self.mode.strip().lower())
+        w = _validate_tela_dim(self.width, "tela_minimax_h3.width")
+        h = _validate_tela_dim(self.height, "tela_minimax_h3.height")
+        if (w is None) != (h is None):
+            raise ValueError("tela_minimax_h3.width and height must be set together or both omitted.")
+        object.__setattr__(self, "width", w)
+        object.__setattr__(self, "height", h)
+        if self.frames is not None:
+            object.__setattr__(
+                self, "frames", validate_int(self.frames, "tela_minimax_h3.frames", min_value=H3_TELA_FRAME_MIN)
+            )
+        if self.steps is not None:
+            object.__setattr__(self, "steps", validate_int(self.steps, "tela_minimax_h3.steps", min_value=1))
+        object.__setattr__(self, "seed", validate_int(self.seed, "tela_minimax_h3.seed", min_value=TELA_SEED_MIN))
+        if self.audio is not None:
+            if not isinstance(self.audio, str) or self.audio.strip().lower() not in VALID_TELA_AUDIO_MODES:
+                raise ValueError(
+                    f"tela_minimax_h3.audio must be one of {sorted(VALID_TELA_AUDIO_MODES)}, got {self.audio!r}"
+                )
+            object.__setattr__(self, "audio", self.audio.strip().lower())
+        for key in ("vram_budget", "ram_budget", "tela_bin", "tela_models_dir"):
+            object.__setattr__(
+                self,
+                key,
+                _validate_opt_nonempty_str(getattr(self, key), f"tela_minimax_h3.{key}"),
+            )
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> TelaVideoOptions:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                f"Expected mapping under `video_generation.backends.tela_minimax_h3:`{ctx}, "
+                f"got {type(raw).__name__}"
+            )
+        _check_unknown_keys(raw, _field_names(cls), "video_generation.backends.tela_minimax_h3", source)
+        return cls(**dict(raw))
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "preset": self.preset,
+            "seed": self.seed,
+        }
+        for key in (
+            "mode",
+            "width",
+            "height",
+            "frames",
+            "steps",
+            "audio",
+            "vram_budget",
+            "ram_budget",
+            "tela_bin",
+            "tela_models_dir",
+        ):
+            val = getattr(self, key)
+            if val is not None:
+                out[key] = val
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class VideoGenerationConfig:
+    """Authoritative Video Production `video_generation:` config contract (bidirectionally locked to pipeline template).
+
+    `actor_reference_dir` defaults to `""` in core code so zero example or showcase literals appear in core modules,
+    while preserving any non-empty reference path present in `configs/pipeline.example.yaml` on round-trip.
+    """
+
+    backend: str = DEFAULT_VIDEO_BACKEND
+    actor_reference_dir: str = ""
+    generator: str = DEFAULT_VIDEO_GENERATOR
+    candidate_generators: tuple[str, ...] = DEFAULT_VIDEO_CANDIDATE_GENERATORS
+    resolution: str = DEFAULT_VIDEO_RESOLUTION
+    fps: int = DEFAULT_VIDEO_FPS
+    speed_factor: float = DEFAULT_VIDEO_SPEED_FACTOR
+    comfyui_minimax_h3: ComfyUIVideoOptions = field(default_factory=ComfyUIVideoOptions)
+    tela_minimax_h3: TelaVideoOptions = field(default_factory=TelaVideoOptions)
+    plugin_backends: Mapping[str, Mapping[str, Any]] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.backend, str) or not self.backend.strip():
+            raise ValueError(f"`video_generation.backend` must be a non-empty string, got {self.backend!r}")
+        if not isinstance(self.actor_reference_dir, str):
+            raise ValueError(
+                f"`video_generation.actor_reference_dir` must be a string, "
+                f"got {type(self.actor_reference_dir).__name__}"
+            )
+        if not isinstance(self.generator, str) or not self.generator.strip():
+            raise ValueError(f"`video_generation.generator` must be a non-empty string, got {self.generator!r}")
+        object.__setattr__(
+            self,
+            "candidate_generators",
+            _validate_str_tuple(self.candidate_generators, "video_generation.candidate_generators"),
+        )
+        if not isinstance(self.resolution, str) or not _RESOLUTION_RE.match(self.resolution.strip()):
+            raise ValueError(
+                f"`video_generation.resolution` must have form '<W>x<H>', got {self.resolution!r}"
+            )
+        object.__setattr__(self, "fps", validate_int(self.fps, "video_generation.fps", min_value=1))
+        object.__setattr__(
+            self,
+            "speed_factor",
+            validate_finite_float(self.speed_factor, "video_generation.speed_factor", positive=True),
+        )
+        if not isinstance(self.comfyui_minimax_h3, ComfyUIVideoOptions):
+            raise ValueError(
+                f"video_generation.comfyui_minimax_h3 must be ComfyUIVideoOptions, "
+                f"got {type(self.comfyui_minimax_h3).__name__}"
+            )
+        if not isinstance(self.tela_minimax_h3, TelaVideoOptions):
+            raise ValueError(
+                f"video_generation.tela_minimax_h3 must be TelaVideoOptions, "
+                f"got {type(self.tela_minimax_h3).__name__}"
+            )
+        if not isinstance(self.plugin_backends, Mapping):
+            raise ValueError(
+                f"video_generation.plugin_backends must be a mapping, got {type(self.plugin_backends).__name__}"
+            )
+        frozen_plugins: dict[str, Mapping[str, Any]] = {}
+        for bk, bv in self.plugin_backends.items():
+            if not isinstance(bk, str) or not bk.strip():
+                raise ValueError(f"video_generation.backends key must be a non-empty string, got {bk!r}")
+            norm_bk = bk.strip()
+            if norm_bk in frozen_plugins:
+                raise ValueError(f"Duplicate video_generation.backends key after trimming: {norm_bk!r}")
+            if not isinstance(bv, Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `video_generation.backends.{bk}:`, got {type(bv).__name__}"
+                )
+            frozen_plugins[norm_bk] = _freeze_json_value(dict(bv))
+        object.__setattr__(self, "backend", self.backend.strip())
+        object.__setattr__(self, "actor_reference_dir", self.actor_reference_dir.strip())
+        object.__setattr__(self, "generator", self.generator.strip())
+        object.__setattr__(self, "resolution", self.resolution.strip())
+        object.__setattr__(self, "plugin_backends", MappingProxyType(frozen_plugins))
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> VideoGenerationConfig:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected YAML mapping under `video_generation:`{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(
+            raw,
+            frozenset(
+                {
+                    "backend",
+                    "actor_reference_dir",
+                    "generator",
+                    "candidate_generators",
+                    "resolution",
+                    "fps",
+                    "speed_factor",
+                    "backends",
+                }
+            ),
+            "video_generation",
+            source,
+        )
+        kwargs: dict[str, Any] = {}
+        for key in (
+            "backend",
+            "actor_reference_dir",
+            "generator",
+            "candidate_generators",
+            "resolution",
+            "fps",
+            "speed_factor",
+        ):
+            if key in raw:
+                kwargs[key] = raw[key]
+
+        if "backends" in raw:
+            raw_backends = raw["backends"]
+            if not isinstance(raw_backends, Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `video_generation.backends:`{ctx}, "
+                    f"got {type(raw_backends).__name__}"
+                )
+            backends_map: Mapping[str, Any] = raw_backends
+        else:
+            backends_map = {}
+
+        if "comfyui_minimax_h3" in backends_map:
+            if not isinstance(backends_map["comfyui_minimax_h3"], Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `video_generation.backends.comfyui_minimax_h3:`{ctx}, "
+                    f"got {type(backends_map['comfyui_minimax_h3']).__name__}"
+                )
+            kwargs["comfyui_minimax_h3"] = ComfyUIVideoOptions.from_dict(
+                backends_map["comfyui_minimax_h3"], source=source
+            )
+        if "tela_minimax_h3" in backends_map:
+            if not isinstance(backends_map["tela_minimax_h3"], Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `video_generation.backends.tela_minimax_h3:`{ctx}, "
+                    f"got {type(backends_map['tela_minimax_h3']).__name__}"
+                )
+            kwargs["tela_minimax_h3"] = TelaVideoOptions.from_dict(
+                backends_map["tela_minimax_h3"], source=source
+            )
+
+        plugin_backends: dict[str, Mapping[str, Any]] = {}
+        for bk, bv in backends_map.items():
+            if bk in ("comfyui_minimax_h3", "tela_minimax_h3"):
+                continue
+            if not isinstance(bv, Mapping):
+                raise ValueError(
+                    f"Expected YAML mapping under `video_generation.backends.{bk}:`{ctx}, got {type(bv).__name__}"
+                )
+            plugin_backends[bk] = dict(bv)
+        kwargs["plugin_backends"] = plugin_backends
+        return cls(**kwargs)
+
+    def options_for_backend(self, backend_name: str) -> dict[str, Any]:
+        if backend_name == "comfyui_minimax_h3":
+            return self.comfyui_minimax_h3.to_dict()
+        if backend_name == "tela_minimax_h3":
+            return self.tela_minimax_h3.to_dict()
+        if backend_name in self.plugin_backends:
+            return _unfreeze_json_value(self.plugin_backends[backend_name])
+        return {}
+
+    def to_yaml_dict(self) -> dict[str, Any]:
+        backends: dict[str, Any] = {
+            "comfyui_minimax_h3": self.comfyui_minimax_h3.to_dict(),
+            "tela_minimax_h3": self.tela_minimax_h3.to_dict(),
+        }
+        for bk, bv in self.plugin_backends.items():
+            backends[bk] = _unfreeze_json_value(bv)
+        out: dict[str, Any] = {
+            "backend": self.backend,
+        }
+        if self.actor_reference_dir:
+            out["actor_reference_dir"] = self.actor_reference_dir
+        out.update(
+            {
+                "generator": self.generator,
+                "candidate_generators": list(self.candidate_generators),
+                "resolution": self.resolution,
+                "fps": self.fps,
+                "speed_factor": self.speed_factor,
+                "backends": backends,
+            }
+        )
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Super-Resolution, Pluggable RuntimeConfig & Mode B PipelineRecipe (SSOT)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SuperResolutionConfig:
+    """Deterministic super-resolution contract (`super_resolution:` in `configs/pipeline.example.yaml`)."""
+
+    mode: str = DEFAULT_SUPER_RESOLUTION_MODE
+    model: str = DEFAULT_SUPER_RESOLUTION_MODEL
+    target_resolution: str = DEFAULT_SUPER_RESOLUTION_TARGET_RESOLUTION
+    crf: int = DEFAULT_SUPER_RESOLUTION_CRF
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, str) or self.mode.strip().lower() not in VALID_SUPER_RESOLUTION_MODES:
+            raise ValueError(
+                f"super_resolution.mode must be one of {sorted(VALID_SUPER_RESOLUTION_MODES)}, got {self.mode!r}"
+            )
+        if not isinstance(self.model, str) or not self.model.strip():
+            raise ValueError(f"super_resolution.model must be a non-empty string, got {self.model!r}")
+        if not isinstance(self.target_resolution, str) or not _RESOLUTION_RE.match(self.target_resolution.strip()):
+            raise ValueError(
+                f"super_resolution.target_resolution must have form '<W>x<H>', got {self.target_resolution!r}"
+            )
+        crf_val = validate_int(self.crf, "super_resolution.crf", min_value=0)
+        if crf_val > MAX_H264_CRF:
+            raise ValueError(f"super_resolution.crf must be <= {MAX_H264_CRF}, got {crf_val}.")
+        object.__setattr__(self, "mode", self.mode.strip().lower())
+        object.__setattr__(self, "model", self.model.strip())
+        object.__setattr__(self, "target_resolution", self.target_resolution.strip())
+        object.__setattr__(self, "crf", crf_val)
+
+    def target_dimensions(self) -> tuple[int, int]:
+        w_s, h_s = self.target_resolution.split("x", 1)
+        return int(w_s), int(h_s)
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> SuperResolutionConfig:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected YAML mapping under `super_resolution:`{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "super_resolution", source)
+        return cls(**dict(raw))
+
+    def to_yaml_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "model": self.model,
+            "target_resolution": self.target_resolution,
+            "crf": self.crf,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeConfig:
+    """Lightweight Tier-2B pluggable per-stage runtime bindings (`runtime:` in `configs/pipeline.example.yaml`).
+
+    Empty string fields fall back cleanly to default system/environment executables and caches.
+    """
+
+    tela_bin: str = ""
+    tela_models_dir: str = ""
+    gpu_python: str = ""
+    blender_bin: str = ""
+    model_cache_root: str = ""
+    work_dir: str = ""
+
+    def __post_init__(self) -> None:
+        for fk in ("tela_bin", "tela_models_dir", "gpu_python", "blender_bin", "model_cache_root", "work_dir"):
+            val = getattr(self, fk)
+            if not isinstance(val, str):
+                raise ValueError(f"runtime.{fk} must be a string, got {type(val).__name__}")
+            object.__setattr__(self, fk, val.strip())
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> RuntimeConfig:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected YAML mapping under `runtime:`{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "runtime", source)
+        return cls(**dict(raw))
+
+    def to_yaml_dict(self) -> dict[str, Any]:
+        return {
+            "tela_bin": self.tela_bin,
+            "tela_models_dir": self.tela_models_dir,
+            "gpu_python": self.gpu_python,
+            "blender_bin": self.blender_bin,
+            "model_cache_root": self.model_cache_root,
+            "work_dir": self.work_dir,
+        }
+
+
+def _validate_opt_str_or_seq(raw: Any, field_name: str) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        return (cleaned,) if cleaned else ()
+    return _validate_str_tuple(raw, field_name)
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineVideoStageConfig:
+    """Stage 1 (`video_gen`) configuration inside a declarative `PipelineRecipe`."""
+
+    backend: str = DEFAULT_VIDEO_BACKEND
+    mode: str = ""
+    preset: str = ""
+    start_image: str = ""
+    end_image: str = ""
+    refs: tuple[str, ...] = ()
+    pins: str = ""
+    segments: tuple[Mapping[str, Any], ...] = ()
+    prompt: str = ""
+    prompt_file: str = ""
+    prompt_spec: PromptSpec | str | None = None
+    prompt_format: str = ""
+    width: int | None = None
+    height: int | None = None
+    frames: int | None = None
+    steps: int | None = None
+    seed: int | None = None
+    audio: str | None = None
+    spectral: str | None = None
+    keyframe_until: float | None = None
+    drop_seam_frames: int | None = None
+    vram_budget: str | None = None
+    ram_budget: str | None = None
+    plugin: tuple[str, ...] = ()
+    extra_options: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.backend, str) or not self.backend.strip():
+            raise ValueError(f"video_gen.backend must be a non-empty string, got {self.backend!r}")
+        object.__setattr__(self, "backend", self.backend.strip())
+        if not isinstance(self.mode, str):
+            raise ValueError(f"video_gen.mode must be a string, got {type(self.mode).__name__}")
+        norm_mode = self.mode.strip().lower()
+        if norm_mode and norm_mode not in VALID_VIDEO_MODES:
+            raise ValueError(f"video_gen.mode must be one of {sorted(VALID_VIDEO_MODES)}, got {self.mode!r}")
+        object.__setattr__(self, "mode", norm_mode)
+        for sk in ("preset", "start_image", "end_image", "pins", "prompt", "prompt_file"):
+            val = getattr(self, sk)
+            if not isinstance(val, str):
+                raise ValueError(f"video_gen.{sk} must be a string, got {type(val).__name__}")
+            object.__setattr__(self, sk, val.strip())
+        if not isinstance(self.prompt_format, str):
+            raise ValueError(
+                f"video_gen.prompt_format must be a string, got {type(self.prompt_format).__name__}"
+            )
+        object.__setattr__(self, "prompt_format", self.prompt_format.strip().lower())
+        if self.prompt_spec is None:
+            norm_pspec: PromptSpec | str | None = None
+        elif isinstance(self.prompt_spec, PromptSpec):
+            norm_pspec = self.prompt_spec
+        elif isinstance(self.prompt_spec, Mapping):
+            norm_pspec = PromptSpec.from_dict(self.prompt_spec)
+        elif isinstance(self.prompt_spec, str):
+            cleaned_ps = self.prompt_spec.strip()
+            norm_pspec = cleaned_ps if cleaned_ps else None
+        else:
+            raise ValueError(
+                "video_gen.prompt_spec must be a PromptSpec mapping, file path string, or null, "
+                f"got {type(self.prompt_spec).__name__}."
+            )
+        object.__setattr__(self, "prompt_spec", norm_pspec)
+
+        prompt_sources = [
+            name
+            for name, active in (
+                ("prompt", bool(self.prompt)),
+                ("prompt_file", bool(self.prompt_file)),
+                ("prompt_spec", self.prompt_spec is not None),
+            )
+            if active
+        ]
+        if len(prompt_sources) > 1:
+            raise ValueError(
+                f"video_gen prompt sources are mutually exclusive; specify at most one of {prompt_sources}."
+            )
+        if self.prompt_format and self.prompt_spec is None:
+            raise ValueError(
+                "video_gen.prompt_format requires `video_gen.prompt_spec` "
+                "(raw `prompt`/`prompt_file` text is passed verbatim without reformatting)."
+            )
+        if self.prompt_spec is not None and self.segments:
+            raise ValueError(
+                "video_gen.prompt_spec cannot be combined with multi-segment `video_gen.segments`; "
+                "use per-segment raw `prompt` strings or invoke single-pass generation."
+            )
+        object.__setattr__(self, "refs", _validate_str_tuple(self.refs, "video_gen.refs"))
+        object.__setattr__(self, "plugin", _validate_opt_str_or_seq(self.plugin, "video_gen.plugin"))
+        if isinstance(self.segments, (str, bytes)) or not isinstance(self.segments, Sequence):
+            raise ValueError(f"video_gen.segments must be a list of mappings, got {type(self.segments).__name__}")
+        frozen_segs: list[Mapping[str, Any]] = []
+        for idx, seg in enumerate(self.segments):
+            if not isinstance(seg, Mapping):
+                raise ValueError(f"video_gen.segments[{idx}] must be a mapping, got {type(seg).__name__}")
+            frozen_segs.append(_freeze_json_value(dict(seg)))
+        object.__setattr__(self, "segments", tuple(frozen_segs))
+        if self.width is not None:
+            object.__setattr__(self, "width", validate_int(self.width, "video_gen.width", min_value=1))
+        if self.height is not None:
+            object.__setattr__(self, "height", validate_int(self.height, "video_gen.height", min_value=1))
+        if self.frames is not None:
+            object.__setattr__(self, "frames", validate_int(self.frames, "video_gen.frames", min_value=1))
+        if self.steps is not None:
+            object.__setattr__(self, "steps", validate_int(self.steps, "video_gen.steps", min_value=1))
+        if self.seed is not None:
+            object.__setattr__(self, "seed", validate_int(self.seed, "video_gen.seed"))
+        if self.audio is not None:
+            if not isinstance(self.audio, str) or self.audio.strip().lower() not in VALID_TELA_AUDIO_MODES:
+                raise ValueError(
+                    f"video_gen.audio must be one of {sorted(VALID_TELA_AUDIO_MODES)}, got {self.audio!r}"
+                )
+            object.__setattr__(self, "audio", self.audio.strip().lower())
+        if self.spectral is not None:
+            if not isinstance(self.spectral, str) or self.spectral.strip().lower() not in VALID_TELA_SPECTRAL_MODES:
+                raise ValueError(
+                    f"video_gen.spectral must be one of {sorted(VALID_TELA_SPECTRAL_MODES)}, got {self.spectral!r}"
+                )
+            object.__setattr__(self, "spectral", self.spectral.strip().lower())
+        if self.keyframe_until is not None:
+            object.__setattr__(
+                self, "keyframe_until", validate_unit_interval(self.keyframe_until, "video_gen.keyframe_until")
+            )
+        if self.drop_seam_frames is not None:
+            object.__setattr__(
+                self, "drop_seam_frames", validate_int(self.drop_seam_frames, "video_gen.drop_seam_frames", min_value=0)
+            )
+        for ok in ("vram_budget", "ram_budget"):
+            object.__setattr__(self, ok, _validate_opt_nonempty_str(getattr(self, ok), f"video_gen.{ok}"))
+        if not isinstance(self.extra_options, Mapping):
+            raise ValueError(f"video_gen.extra_options must be a mapping, got {type(self.extra_options).__name__}")
+        object.__setattr__(self, "extra_options", _freeze_json_value(dict(self.extra_options)))
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> PipelineVideoStageConfig:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected mapping under `video_gen:`{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "video_gen", source)
+        kwargs: dict[str, Any] = dict(raw)
+        if "refs" in kwargs:
+            kwargs["refs"] = _validate_str_tuple(kwargs["refs"], f"video_gen.refs{ctx}")
+        if "plugin" in kwargs:
+            kwargs["plugin"] = _validate_opt_str_or_seq(kwargs["plugin"], f"video_gen.plugin{ctx}")
+        if "prompt_spec" in kwargs and isinstance(kwargs["prompt_spec"], Mapping):
+            kwargs["prompt_spec"] = PromptSpec.from_dict(kwargs["prompt_spec"], source=source)
+        return cls(**kwargs)
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineExtractStageConfig:
+    """Stage 3 (`extract`) configuration inside a declarative `PipelineRecipe`."""
+
+    backend: str = DEFAULT_EXTRACTION_BACKEND
+    camera_mode: str = DEFAULT_CAMERA_MODE
+    commercial_only: bool = False
+    postprocess: bool | None = None
+    plugin: tuple[str, ...] = ()
+    backends: Mapping[str, Mapping[str, Any]] = field(default_factory=lambda: MappingProxyType({}))
+    wilor_hands: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.backend, str) or not self.backend.strip():
+            raise ValueError(f"extract.backend must be a non-empty string, got {self.backend!r}")
+        if not isinstance(self.camera_mode, str) or self.camera_mode.strip() not in VALID_CAMERA_MODES:
+            raise ValueError(
+                f"extract.camera_mode must be one of {sorted(VALID_CAMERA_MODES)}, got {self.camera_mode!r}"
+            )
+        _validate_strict_bool(self.commercial_only, "extract.commercial_only")
+        if self.postprocess is not None:
+            _validate_strict_bool(self.postprocess, "extract.postprocess")
+        object.__setattr__(self, "backend", self.backend.strip())
+        object.__setattr__(self, "camera_mode", self.camera_mode.strip())
+        object.__setattr__(self, "plugin", _validate_opt_str_or_seq(self.plugin, "extract.plugin"))
+        if not isinstance(self.backends, Mapping):
+            raise ValueError(f"extract.backends must be a mapping, got {type(self.backends).__name__}")
+        # Validate nested extraction config via ExtractionConfig SSOT
+        ext_check = ExtractionConfig.from_dict(
+            {"backend": self.backend, "camera_mode": self.camera_mode, "backends": dict(self.backends)}
+        )
+        frozen_b = {bk: _freeze_json_value(dict(bv)) for bk, bv in self.backends.items()}
+        object.__setattr__(self, "backends", MappingProxyType(frozen_b))
+        if self.wilor_hands is not None:
+            if not isinstance(self.wilor_hands, Mapping):
+                raise ValueError(f"extract.wilor_hands must be a mapping, got {type(self.wilor_hands).__name__}")
+            WiLoRHandsConfig.from_dict(self.wilor_hands)
+            object.__setattr__(self, "wilor_hands", _freeze_json_value(dict(self.wilor_hands)))
+        _ = ext_check
+
+    def to_extraction_config_dict(self) -> dict[str, Any]:
+        """Return a minimal pipeline config dict containing ONLY recognized extraction/wilor_hands sections."""
+        ext_sec: dict[str, Any] = {
+            "backend": self.backend,
+            "camera_mode": self.camera_mode,
+        }
+        if self.backends:
+            ext_sec["backends"] = {bk: _unfreeze_json_value(bv) for bk, bv in self.backends.items()}
+        payload: dict[str, Any] = {"extraction": ext_sec}
+        if self.wilor_hands is not None:
+            payload["wilor_hands"] = _unfreeze_json_value(self.wilor_hands)
+        return payload
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> PipelineExtractStageConfig:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected mapping under `extract:`{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "extract", source)
+        kwargs: dict[str, Any] = dict(raw)
+        if "plugin" in kwargs:
+            kwargs["plugin"] = _validate_opt_str_or_seq(kwargs["plugin"], f"extract.plugin{ctx}")
+        return cls(**kwargs)
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineRetargetStageConfig:
+    """Stage 4 (`retarget`) configuration inside a declarative `PipelineRecipe`."""
+
+    rig_profile: str = ""
+    action_config: str = ""
+    blend_in: str = AUTO_TEST_RIG_SENTINEL
+    action_filter: str = ""
+    policy: tuple[str, ...] = ()
+    contract_pack: tuple[str, ...] = ()
+    plugin: tuple[str, ...] = ()
+    anims_out: str = ""
+    export_glb_dir: str = ""
+    blend_out: str = ""
+    eval_dir: str = ""
+    render_qa: bool = False
+    source_video: str = ""
+    strict_quality_gate: bool = False
+
+    def __post_init__(self) -> None:
+        for sk in (
+            "rig_profile",
+            "action_config",
+            "blend_in",
+            "action_filter",
+            "anims_out",
+            "export_glb_dir",
+            "blend_out",
+            "eval_dir",
+            "source_video",
+        ):
+            val = getattr(self, sk)
+            if not isinstance(val, str):
+                raise ValueError(f"retarget.{sk} must be a string, got {type(val).__name__}")
+            object.__setattr__(self, sk, val.strip())
+        if self.anims_out and self.export_glb_dir:
+            raise ValueError("retarget.anims_out and retarget.export_glb_dir are mutually exclusive.")
+        object.__setattr__(self, "policy", _validate_opt_str_or_seq(self.policy, "retarget.policy"))
+        object.__setattr__(
+            self, "contract_pack", _validate_opt_str_or_seq(self.contract_pack, "retarget.contract_pack")
+        )
+        object.__setattr__(self, "plugin", _validate_opt_str_or_seq(self.plugin, "retarget.plugin"))
+        _validate_strict_bool(self.render_qa, "retarget.render_qa")
+        _validate_strict_bool(self.strict_quality_gate, "retarget.strict_quality_gate")
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> PipelineRetargetStageConfig:
+        ctx = f" in {source}" if source else ""
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected mapping under `retarget:`{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "retarget", source)
+        kwargs: dict[str, Any] = dict(raw)
+        for seq_k in ("policy", "contract_pack", "plugin"):
+            if seq_k in kwargs:
+                kwargs[seq_k] = _validate_opt_str_or_seq(kwargs[seq_k], f"retarget.{seq_k}{ctx}")
+        return cls(**kwargs)
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineRecipe:
+    """Declarative 4-stage Mode B CLI composition recipe (`video_gen` -> `span_sr` -> `extract` -> `retarget`)."""
+
+    name: str
+    tag: str = "clip"
+    description: str = ""
+    out_dir: str = DEFAULT_PIPELINE_OUT_DIR
+    input_video: str = ""
+    input_npz: str = ""
+    video_gen: PipelineVideoStageConfig = field(default_factory=PipelineVideoStageConfig)
+    super_resolution: SuperResolutionConfig = field(default_factory=SuperResolutionConfig)
+    extract: PipelineExtractStageConfig = field(default_factory=PipelineExtractStageConfig)
+    retarget: PipelineRetargetStageConfig = field(default_factory=PipelineRetargetStageConfig)
+    runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError(f"PipelineRecipe.name must be a non-empty string, got {self.name!r}")
+        if not isinstance(self.tag, str) or not self.tag.strip():
+            raise ValueError(f"PipelineRecipe.tag must be a non-empty string, got {self.tag!r}")
+        if not isinstance(self.out_dir, str) or not self.out_dir.strip():
+            raise ValueError(f"PipelineRecipe.out_dir must be a non-empty string, got {self.out_dir!r}")
+        for sk in ("description", "input_video", "input_npz"):
+            val = getattr(self, sk)
+            if not isinstance(val, str):
+                raise ValueError(f"PipelineRecipe.{sk} must be a string, got {type(val).__name__}")
+            object.__setattr__(self, sk, val.strip())
+        object.__setattr__(self, "name", self.name.strip())
+        object.__setattr__(self, "tag", validate_single_segment_filename(self.tag, "PipelineRecipe.tag"))
+        object.__setattr__(self, "out_dir", self.out_dir.strip())
+        if not isinstance(self.video_gen, PipelineVideoStageConfig):
+            raise ValueError(f"PipelineRecipe.video_gen must be PipelineVideoStageConfig, got {type(self.video_gen).__name__}")
+        if not isinstance(self.super_resolution, SuperResolutionConfig):
+            raise ValueError(
+                f"PipelineRecipe.super_resolution must be SuperResolutionConfig, got {type(self.super_resolution).__name__}"
+            )
+        if not isinstance(self.extract, PipelineExtractStageConfig):
+            raise ValueError(
+                f"PipelineRecipe.extract must be PipelineExtractStageConfig, got {type(self.extract).__name__}"
+            )
+        if not isinstance(self.retarget, PipelineRetargetStageConfig):
+            raise ValueError(
+                f"PipelineRecipe.retarget must be PipelineRetargetStageConfig, got {type(self.retarget).__name__}"
+            )
+        if not isinstance(self.runtime, RuntimeConfig):
+            raise ValueError(f"PipelineRecipe.runtime must be RuntimeConfig, got {type(self.runtime).__name__}")
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, source: str = "") -> PipelineRecipe:
+        ctx = f" in {source}" if source else ""
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected YAML/JSON object for PipelineRecipe{ctx}, got {type(raw).__name__}")
+        _check_unknown_keys(raw, _field_names(cls), "PipelineRecipe", source)
+        if "name" not in raw:
+            raise ValueError(f"PipelineRecipe{ctx} missing required key 'name'.")
+        kwargs: dict[str, Any] = {}
+        for sk in ("name", "tag", "description", "out_dir", "input_video", "input_npz"):
+            if sk in raw:
+                kwargs[sk] = raw[sk]
+        if "video_gen" in raw:
+            kwargs["video_gen"] = PipelineVideoStageConfig.from_dict(raw["video_gen"], source=source)
+        if "super_resolution" in raw:
+            kwargs["super_resolution"] = SuperResolutionConfig.from_dict(raw["super_resolution"], source=source)
+        if "extract" in raw:
+            kwargs["extract"] = PipelineExtractStageConfig.from_dict(raw["extract"], source=source)
+        if "retarget" in raw:
+            kwargs["retarget"] = PipelineRetargetStageConfig.from_dict(raw["retarget"], source=source)
+        if "runtime" in raw:
+            kwargs["runtime"] = RuntimeConfig.from_dict(raw["runtime"], source=source)
+        return cls(**kwargs)
+
+    @classmethod
+    def from_json_file(cls, path: str | Path) -> PipelineRecipe:
+        p = Path(path).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"PipelineRecipe JSON not found: {p}")
+        return cls.from_dict(json.loads(p.read_text(encoding="utf-8")), source=str(p))
+
+
+def unfreeze_json_value(val: Any) -> Any:
+    """Recursively convert frozen `MappingProxyType`/tuple values back to plain JSON-serializable dicts/lists."""
+    return _unfreeze_json_value(val)

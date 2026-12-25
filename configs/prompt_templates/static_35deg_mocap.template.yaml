@@ -1,0 +1,42 @@
+# Reusable generic PromptSpec starter template for static 35-degree oblique capture (I2V / FLF2V).
+# Copy this file and replace `subjects`, `summary`, and `timeline` for your specific shot.
+# Default target duration assumes 73 frames @ 24 fps (3.04 s).
+
+subjects:
+  - id: actor
+    description: >-
+      Adult athletic performer wearing fitted dark training attire with clear limb silhouettes
+      and flat-soled athletic footwear.
+
+camera:
+  angle: 35-degree oblique front
+  motion: static locked tripod; zero pan, zero zoom, zero tilt, zero tracking
+  framing: full body from head and raised limbs to shoes remains completely inside the frame
+
+scene: >-
+  Empty neutral light-grey room with flat even diffuse lighting and a crisp diagonal
+  perspective grid on the floor; nothing else in the space.
+
+summary: >-
+  Single continuous 0.5x slow-motion capture take with crisp anatomical legibility and
+  stable foot contact on the floor grid.
+
+timeline:
+  - start_s: 0.0
+    end_s: 0.8
+    action: Performer settles into a balanced starting stance on the floor grid.
+  - start_s: 0.8
+    end_s: 2.0
+    action: Performer executes the primary full-body motion arc cleanly across the frame.
+  - start_s: 2.0
+    end_s: 3.0
+    action: Performer decelerates into a grounded finish stance with both feet planted cleanly.
+
+constraints:
+  - Smooth 0.5x slow motion, crisp and sharp, zero motion blur.
+  - Full body from head to shoes stays completely inside the frame at all times.
+  - No camera pan, no zoom, no tilt, no tracking.
+  - No text, letters, numbers, or extra people anywhere in the frame.
+
+soundscape: "N/A"
+music: "N/A"

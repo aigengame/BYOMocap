@@ -1,7 +1,7 @@
 [project]
 name = "byomocap"
 version = "0.9.0"
-description = "Build Your Own Mocap — virtual-actor AI video to 3D full-body/hand recovery, coupled weapon-hand IK, and game-ready glTF 2.0."
+description = "Build Your Own Mocap — virtual-actor AI video to 3D full-body/hand recovery, IK retargeting & weapon IK, and game-ready glTF 2.0."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10,<3.13"
@@ -76,7 +76,7 @@ addopts = "-q"
 [tool.ruff]
 target-version = "py310"
 line-length = 120
-exclude = [".git", ".venv", "__pycache__", "showcase", "outputs", "work"]
+exclude = [".git", ".venv*", "__pycache__", "showcase", "outputs", "work"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]

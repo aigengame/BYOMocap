@@ -201,25 +201,25 @@ def test_extract_foot_contact_from_real_gemx_static_conf_logits() -> None:
 
 def test_action_recipe_foot_contact_grounding_validation() -> None:
     base = {"action": "test_leap", "npz": "dummy.npz"}
-    out_default = strat.validate_action_recipe(base, solver="coupled_ik")
+    out_default = strat.validate_action_recipe(base, solver="motion")
     assert out_default["use_foot_contact_grounding"] is False
     assert out_default["foot_contact_low"] == pytest.approx(0.25)
     assert out_default["foot_contact_high"] == pytest.approx(0.65)
 
     out_enabled = strat.validate_action_recipe(
         {**base, "use_foot_contact_grounding": True, "foot_contact_low": 0.2, "foot_contact_high": 0.7},
-        solver="coupled_ik",
+        solver="motion",
     )
     assert out_enabled["use_foot_contact_grounding"] is True
     assert out_enabled["foot_contact_low"] == pytest.approx(0.2)
     assert out_enabled["foot_contact_high"] == pytest.approx(0.7)
 
     with pytest.raises(ValueError, match="use_foot_contact_grounding"):
-        strat.validate_action_recipe({**base, "use_foot_contact_grounding": "yes"}, solver="coupled_ik")
+        strat.validate_action_recipe({**base, "use_foot_contact_grounding": "yes"}, solver="motion")
     with pytest.raises(ValueError, match="foot_contact_low"):
-        strat.validate_action_recipe({**base, "foot_contact_low": 0.8, "foot_contact_high": 0.5}, solver="coupled_ik")
+        strat.validate_action_recipe({**base, "foot_contact_low": 0.8, "foot_contact_high": 0.5}, solver="motion")
     with pytest.raises(ValueError, match="foot_contact_high"):
-        strat.validate_action_recipe({**base, "foot_contact_high": 1.2}, solver="coupled_ik")
+        strat.validate_action_recipe({**base, "foot_contact_high": 1.2}, solver="motion")
 
     # solver="fbx" must fail closed on all three Slice 4 keys
     for key, val in (

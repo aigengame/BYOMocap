@@ -505,8 +505,8 @@ def _resolve_profile_export_names(rig_profile_path: str) -> tuple[str, str]:
     )
 
 
-class BYOMocapBlenderCoupledIK:
-    """Step 7: Headless Blender coupled weapon-hand IK, Motion Quality Gate, and decoupled glTF 2.0 export."""
+class BYOMocapBlenderIKRetarget:
+    """Step 7: Headless Blender IK Retargeting, Weapon IK, Motion Quality Gate, and decoupled glTF 2.0 export."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -548,13 +548,13 @@ class BYOMocapBlenderCoupledIK:
     ):
         resolved_fullbody_npz = resolve_repo_path(fullbody_npz)
         if not resolved_fullbody_npz:
-            raise ValueError("BYOMocapBlenderCoupledIK requires a non-empty `fullbody_npz` path.")
+            raise ValueError("BYOMocapBlenderIKRetarget requires a non-empty `fullbody_npz` path.")
         resolved_rig_profile = resolve_repo_path(rig_profile)
         if not resolved_rig_profile:
-            raise ValueError("BYOMocapBlenderCoupledIK requires a non-empty `rig_profile` path.")
+            raise ValueError("BYOMocapBlenderIKRetarget requires a non-empty `rig_profile` path.")
         resolved_action_config = resolve_repo_path(action_config)
         if not resolved_action_config:
-            raise ValueError("BYOMocapBlenderCoupledIK requires a non-empty `action_config` path.")
+            raise ValueError("BYOMocapBlenderIKRetarget requires a non-empty `action_config` path.")
 
         blender = resolve_blender_exe(blender_exe)
         od = Path(out_dir).expanduser()
@@ -590,7 +590,7 @@ class BYOMocapBlenderCoupledIK:
         else:
             resolved_blend_in = resolve_repo_path(raw_blend_in)
 
-        retarget_script = str(REPO_ROOT / "scripts/local/retarget_coupled_ik.py")
+        retarget_script = str(REPO_ROOT / "scripts/local/retarget_motion.py")
         cmd = [
             blender, "-b", "--python-exit-code", "1",
             "--python", retarget_script, "--",
@@ -618,7 +618,7 @@ class BYOMocapBlenderCoupledIK:
             if p_clean:
                 cmd.extend(["--plugin", resolve_repo_path(p_clean)])
 
-        run_cli(cmd, label="BYOMocapBlenderCoupledIK")
+        run_cli(cmd, label="BYOMocapBlenderIKRetarget")
 
         model_name, anims_name = _resolve_profile_export_names(resolved_rig_profile)
         model_glb = (glb_dir / model_name).resolve()
@@ -800,7 +800,7 @@ NODE_CLASS_MAPPINGS = {
     "BYOMocapFlowHMR": BYOMocapFlowHMR,
     "BYOMocapWiLoRHands": BYOMocapWiLoRHands,
     "BYOMocapFuseBodyHands": BYOMocapFuseBodyHands,
-    "BYOMocapBlenderCoupledIK": BYOMocapBlenderCoupledIK,
+    "BYOMocapBlenderIKRetarget": BYOMocapBlenderIKRetarget,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -811,5 +811,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "BYOMocapFlowHMR": "BYOMocap · FlowHMR Body 3D",
     "BYOMocapWiLoRHands": "BYOMocap · WiLoR-mini Hands 3D",
     "BYOMocapFuseBodyHands": "BYOMocap · Fuse Body + Hands",
-    "BYOMocapBlenderCoupledIK": "BYOMocap · Blender Coupled IK & glTF",
+    "BYOMocapBlenderIKRetarget": "BYOMocap · Blender IK Retarget & glTF",
 }

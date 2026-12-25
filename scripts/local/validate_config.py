@@ -65,9 +65,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--solver",
-        default="coupled_ik",
+        default="motion",
         choices=cs.VALID_SOLVERS,
-        help="Target retargeter solver contract for --recipe validation (coupled_ik | fbx)",
+        help="Target retargeter solver contract for --recipe validation (motion | fbx)",
     )
     ap.add_argument(
         "--json",
@@ -95,7 +95,7 @@ def validate_configs(
     contract_packs: Sequence[str | Path] = (),
     plugins: Sequence[str | Path] = (),
     recipes: Sequence[str | Path] = (),
-    solver: str = "coupled_ik",
+    solver: str = "motion",
 ) -> dict[str, Any]:
     """Validate all provided BYOMocap config artifacts fail-closed and return a structured summary."""
     if not any((rig_profiles, source_profiles, policies, contract_packs, plugins, recipes)):
