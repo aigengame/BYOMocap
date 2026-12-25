@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.10.0](https://github.com/aigengame/BYOMocap/compare/v0.9.0...v0.10.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **retarget:** Removed all legacy `Coupled IK` names with zero compatibility aliases:
+    - Script: `scripts/local/retarget_coupled_ik.py` -> `scripts/local/retarget_motion.py`
+    - ComfyUI node: `BYOMocapBlenderCoupledIK` -> `BYOMocapBlenderIKRetarget` (all 4 `workflows/comfyui/*.json` updated)
+    - Solver ID: `solver="coupled_ik"` / `--solver coupled_ik` -> `solver="motion"` / `--solver motion`
+    - Classes & constants: `CoupledIKRecipe` -> `MotionActionRecipe`, `COUPLED_IK_RECIPE_KEYS` -> `MOTION_RECIPE_KEYS`, `COUPLED_IK_MAX_SWIVEL_DEG` -> `TWO_HAND_MAX_SWIVEL_DEG`
+
+### Features
+
+* **pipeline:** add declarative 4-stage CLI pipeline orchestrator with RuntimeConfig ([#99](https://github.com/aigengame/BYOMocap/issues/99)) ([#105](https://github.com/aigengame/BYOMocap/issues/105)) ([fff6964](https://github.com/aigengame/BYOMocap/commit/fff69643c35f3a6f8ad5e086890973c3e19792b4))
+* **pipeline:** add declarative tela+GEM-SOMA Jet Staff Thrust PipelineRecipe example ([#100](https://github.com/aigengame/BYOMocap/issues/100)) ([#106](https://github.com/aigengame/BYOMocap/issues/106)) ([6f9a7a6](https://github.com/aigengame/BYOMocap/commit/6f9a7a6470f8c400e5239a24b8f457597fd1a3f7))
+* **pipeline:** adopt declarative PromptSpec in Jet thrust recipe and add Ref2VA example ([#111](https://github.com/aigengame/BYOMocap/issues/111)) ([ccd07ef](https://github.com/aigengame/BYOMocap/commit/ccd07efa05a57bb0053c95cf4c794a509da20a9a)), closes [#109](https://github.com/aigengame/BYOMocap/issues/109)
+* **showcase:** add clean JET_SPEC-compliant Jet v2 leap_slam keyframes and 1080p video ([#114](https://github.com/aigengame/BYOMocap/issues/114)) ([f4e93fe](https://github.com/aigengame/BYOMocap/commit/f4e93fe100ef7da502a16ba9d770c256fe25996a))
+* **showcase:** add sparkle-free 16:9 Ref2VA Jet v2 basketball drill clip and demo rig (BYORig64) retarget previews ([#115](https://github.com/aigengame/BYOMocap/issues/115)) ([c9f71af](https://github.com/aigengame/BYOMocap/commit/c9f71af50039be1ab68554728a81a799d4278f72))
+* **video:** add model-agnostic PromptSpec contract and pluggable PromptFormatterRegistry ([#108](https://github.com/aigengame/BYOMocap/issues/108)) ([#110](https://github.com/aigengame/BYOMocap/issues/110)) ([07779b5](https://github.com/aigengame/BYOMocap/commit/07779b5471addca335048f2f17ce2a77789630bf))
+* **video:** add multi-stage FLF2V splice, Ref2VA, and Viggle Swap modes to tela backend ([#98](https://github.com/aigengame/BYOMocap/issues/98)) ([#104](https://github.com/aigengame/BYOMocap/issues/104)) ([f88913d](https://github.com/aigengame/BYOMocap/commit/f88913d6e70b2e3554ecc2e0a4e6fbfa6beb18d6))
+* **video:** add pluggable VideoBackend registry with tela single-stage I2V ([#97](https://github.com/aigengame/BYOMocap/issues/97)) ([#103](https://github.com/aigengame/BYOMocap/issues/103)) ([7fbe074](https://github.com/aigengame/BYOMocap/commit/7fbe074f1b0205e0cb17cbeed74f82450346534e))
+
+
+### Bug Fixes
+
+* **video:** align LightX2V 8-step LoRA filename, add Jet v2 thrust anchor, and sync example prompt ([#102](https://github.com/aigengame/BYOMocap/issues/102)) ([#107](https://github.com/aigengame/BYOMocap/issues/107)) ([edb465d](https://github.com/aigengame/BYOMocap/commit/edb465d106955b8897cebcc488d3bff294a0e745))
+
+
+### Documentation
+
+* **pipeline:** document Mode B 8 GB CLI composition, sync glossary/docs/SVG, and upgrade bilingual README ([#101](https://github.com/aigengame/BYOMocap/issues/101)) ([#117](https://github.com/aigengame/BYOMocap/issues/117)) ([2906f80](https://github.com/aigengame/BYOMocap/commit/2906f80c4adac66242a0217e25553d2db102df38))
+
+
+### Code Refactoring
+
+* **retarget:** replace Coupled IK terminology with IK Retargeting and Weapon IK ([#118](https://github.com/aigengame/BYOMocap/issues/118)) ([#119](https://github.com/aigengame/BYOMocap/issues/119)) ([3095562](https://github.com/aigengame/BYOMocap/commit/3095562d946a77af8561c1e7a682872491ccb0a4))
+
 ## [0.9.0](https://github.com/aigengame/BYOMocap/compare/v0.8.0...v0.9.0) (2026-12-22)
 
 
