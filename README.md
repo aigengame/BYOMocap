@@ -23,11 +23,11 @@
 
 ---
 
-> **No mocap suit. No studio. No 24 GB cloud rental required — run full AI Video → 3D Mocap → 60fps glTF 2.0 locally on an 8 GB gaming GPU in under 5 minutes.**
+> **No mocap suit. No studio. No human actor — direct Jet, our vision-engineered virtual actor, to build *Your Own Mocap* locally on an 8 GB consumer GPU in under 5 minutes.**
 
 Stop buying canned animation packs or renting optical mocap studios: direct **Jet** (our vision-engineered virtual mocap actor) from **1 keyframe (I2V)**, **3 keyframes (2-Stage FLF2V)**, or **any real-world human video (Ref2VA motion transfer)** using **your own** video model (`MiniMax-H3` via `tela` or `ComfyUI`, `Wan`, etc.) and compute (`8 GB+ Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready. For standard locomotion and routine combat, the built-in FBX/Mixamo retargeter (`scripts/local/retarget_fbx.py`) closes the **dual-source motion loop** on the exact same `rig_profile.json`, Two-Bone IK / Foot IK / Weapon IK solvers, and `--anims-out` glTF 2.0 contract.
 
-### Verified Live on an 8 GB Consumer Laptop GPU (Zero OOM, Commercial-Friendly `GEM-SOMA`)
+### Verified Live on an 8 GB Consumer GPU (Zero OOM, Commercial-Friendly `GEM-SOMA`)
 
 All three workflows below run end-to-end locally on an **8 GB RTX 4060 Laptop GPU** via **Mode B Declarative CLI** (`tela_minimax_h3` INT8 + `2xNomosUni SPAN` 1080p + `gem_soma` + Headless Blender 5.2; full scorecards & caveats in [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks)):
 
@@ -37,10 +37,10 @@ All three workflows below run end-to-end locally on an **8 GB RTX 4060 Laptop GP
 | **Pattern B — Two-Stage FLF2V + Splice (`Leap Slam v2`)** | **`8m20s`** (`499.5 s`, Stages 1–3) | `7.67 GiB` / `4.73 GB` | Seamless `128f @ 24 fps` splice (zero mid-air freeze), **`floor_drift 0.47 cm`**, 10/10 Jet v2 bands, `100%` hands |
 | **Pattern C — Ref2VA Motion Transfer (`Basketball Drill`)** | **`~5m04s`** (`~304 s`, 4 stages) | `7.46 GiB` / `4.85 GB` | External video → Jet v2 → **`demo martial-arts character rig (BYORig64)`** unarmed IK **`overall_pass: true`** |
 
-Built on a **3-Tier Orthogonal Architecture** so orchestration, inference runtimes, and hardware never lock each other in:
-- **Tier 1 — Dual-Mode Orchestration**: Run **Mode A (Full ComfyUI E2E Custom Nodes)** visually (Colab L4 live-verified: single-stage I2V in `13m55s`, two-stage FLF2V + splice in `26m01s`), **or** run **Mode B (Standalone Modular CLI with declarative `PipelineRecipe` YAML/JSON composition)** via `scripts/local/run_pipeline.py` with zero ComfyUI dependency and resumable `--from-stage` / `--to-stage` execution.
-- **Tier 2 — Pluggable Backends, `PromptSpec` & `RuntimeConfig`**: Swap `VideoGenerationBackend` (`tela_minimax_h3` with 4 reusable `VideoPreset` modes: `i2v`, `flf2v`, `ref2va`, `viggle_swap`, or `comfyui_minimax_h3`), compile model-agnostic `PromptSpec` YAML via `PromptFormatterRegistry`, swap `ExtractionBackend` (**commercial-friendly `gem_soma`** vs. **research-default `flowhmr_wilor`**), and isolate per-stage runtimes via `RuntimeConfig` (plus `--plugin` extensibility).
-- **Tier 3 — Compute-Agnostic Topologies**: Runs identically on **`8 GB+` Local Consumer CUDA** (`tela` + `gem_soma`), **`16–24 GB+` Local Workstations**, or **Cloud GPUs (Colab T4/L4)** paired with cross-platform headless `Blender 5.2` (Windows / macOS / Linux).
+Built on a **3-Tier Orthogonal Architecture** so orchestration, inference runtimes, and hardware never lock each other in (see [BYOMocap Pipeline](#byomocap-pipeline)):
+- **Tier 1 · Dual-Mode Orchestration**: Run **Mode A (ComfyUI visual node graph)** or **Mode B (declarative modular CLI)** over the exact same contracts with zero duplicated logic.
+- **Tier 2 · Pluggable Backends & Runtimes**: Hot-swap video engines (`tela` / `ComfyUI`), `PromptSpec` compilers, and 3D HMR extractors (commercial-friendly `GEM-SOMA` / research-default `FlowHMR + WiLoR`).
+- **Tier 3 · Compute-Agnostic Topologies**: Run the same recipe seamlessly on an **`8 GB+` consumer CUDA GPU**, a high-VRAM workstation, or **Colab cloud GPUs**, paired with cross-platform headless `Blender 5.2`.
 
 ## Showcase: `Jet` → Keyframe-Anchored Video → Game-Ready 3D
 
@@ -63,26 +63,26 @@ See [docs/JET_SPEC.md](docs/JET_SPEC.md) for **Jet**'s full visual tracking spec
 ### 2. Directing `Jet` — Keyframe-Anchored Slow-Motion Video Generation
 High-precision downstream 3D extraction depends on clean source video. First, generate **keyframe anchors** of **Jet** via ImageGen on the exact same locked 35° diagonal floor grid. Next, direct a video generator (e.g. open-source 33B **MiniMax-H3**) under locked-camera prompt and timing constraints (**`720p+`, native `24 fps`, `0.5×` slow motion**) before deterministic `1080p` SPAN super-resolution. Grounded strikes run as **Single-Stage I2V**, while extreme multi-beat airborne actions split into **Multi-Stage FLF2V** and splice frame-accurately (`drop_seam_frames=1` on Segment 2):
 
-- **Pattern A — Single-Stage I2V (`Staff Thrust`)**: 1 pose-matched ImageGen start anchor (e.g. Jet v2 [`thrust_start_anchor_v2.png`](showcase/keyframes/thrust_start_anchor_v2.png) or v1 [`thrust_start_anchor.png`](showcase/keyframes/thrust_start_anchor.png)) + structured 4-beat `PromptSpec` (`[0–0.5s]` coil → `[0.5–1.5s]` bow-stance lunge → `[1.5–2.2s]` peak hold → `[2.2–3.0s]` recoil) produces explosive continuous physics without over-constraining recovery.
+- **Pattern A — Single-Stage I2V (`Staff Thrust`, Jet v2)**: 1 pose-matched Jet v2 ImageGen start anchor ([`thrust_start_anchor_v2.png`](showcase/keyframes/thrust_start_anchor_v2.png)) + structured 4-beat `PromptSpec` (`[0–0.5s]` coil → `[0.5–1.5s]` bow-stance lunge → `[1.5–2.2s]` peak hold → `[2.2–3.0s]` recoil) produces explosive continuous physics without over-constraining recovery (generated locally on 8 GB RTX 4060 via `tela_thrust_gemsoma.example.yaml`; preserved v1 anchor remains at [`thrust_start_anchor.png`](showcase/keyframes/thrust_start_anchor.png)).
 
-| ImageGen Start Anchor (`I2V` Input) | Generated `0.5×` Slow-Mo Key Beats (`720p @ 24 fps → 1080p SPAN`) |
+| Jet v2 Start Anchor (`I2V` Input) | Generated `0.5×` Slow-Mo Key Beats (`720p @ 24 fps → 1080p SPAN`) |
 | :---: | :---: |
-| ![Thrust Start Anchor](showcase/keyframes/thrust_start_anchor.png) | ![Thrust I2V Key Beats](showcase/keyframes/thrust_i2v_key_beats.png) |
+| ![Jet v2 Thrust Start Anchor](showcase/keyframes/thrust_start_anchor_v2.png) | ![Jet v2 Thrust I2V Key Beats](showcase/keyframes/thrust_i2v_key_beats_v2.png) |
 
-- **Pattern B — Two-Stage FLF2V + Frame-Accurate Splice (`Leap Slam`)**: 3 studio-consistent ImageGen keyframes anchor two independent slow-motion segments (**Stage 1**: `Key-A → Key-B`, **Stage 2**: `Key-B → Key-C`), sharing `Key-B` as the exact boundary frame for zero-jump splicing (`drop_seam_frames=1`). Both the preserved Colab v1 assets below and the **local 8 GB Jet v2** keyframes ([`leap_slam_key_a_launch_v2.png`](showcase/keyframes/leap_slam_key_a_launch_v2.png), [`leap_slam_key_b_apex_v2.png`](showcase/keyframes/leap_slam_key_b_apex_v2.png), [`leap_slam_key_c_impact_v2.png`](showcase/keyframes/leap_slam_key_c_impact_v2.png)) + 1080p clip ([`input_leap_slam_v2_1080p.mp4`](showcase/videos/input_leap_slam_v2_1080p.mp4), `floor_drift_cm = 0.47 cm` on 8 GB RTX 4060) are bundled in `showcase/`.
+- **Pattern B — Two-Stage FLF2V + Frame-Accurate Splice (`Leap Slam`, Jet v2)**: 3 studio-consistent Jet v2 ImageGen keyframes anchor two independent slow-motion segments (**Stage 1**: `Key-A → Key-B`, **Stage 2**: `Key-B → Key-C`), sharing `Key-B` as the exact boundary frame for zero-jump splicing (`drop_seam_frames=1`, verified locally on 8 GB RTX 4060 in [`input_leap_slam_v2_1080p.mp4`](showcase/videos/input_leap_slam_v2_1080p.mp4), `128f @ 24 fps`, `GEM-SOMA floor_drift_cm = 0.47 cm`; preserved v1 baseline assets remain in `showcase/` for historical A/B benchmarks).
 
 | `Key-A` · Grounded Launch (S1 Start) | `Key-B` · Airborne Apex (S1 End / S2 Start) | `Key-C` · Grounded Impact (S2 End) |
 | :---: | :---: | :---: |
-| ![Leap Slam Key-A Launch](showcase/keyframes/leap_slam_key_a_launch.png) | ![Leap Slam Key-B Apex](showcase/keyframes/leap_slam_key_b_apex.png) | ![Leap Slam Key-C Impact](showcase/keyframes/leap_slam_key_c_impact.png) |
+| ![Jet v2 Leap Slam Key-A Launch](showcase/keyframes/leap_slam_key_a_launch_v2.png) | ![Jet v2 Leap Slam Key-B Apex](showcase/keyframes/leap_slam_key_b_apex_v2.png) | ![Jet v2 Leap Slam Key-C Impact](showcase/keyframes/leap_slam_key_c_impact_v2.png) |
 
 <details>
-<summary><strong>Inspect 16-Frame Seamless Splice Strip (93f Reference Showcase Clip: S1 → f55 S2 SEAM → S2)</strong></summary>
+<summary><strong>Inspect 16-Frame Seamless Splice Strip (128f Local 8 GB Jet v2 Clip: S1 → f73 S2 SEAM → S2)</strong></summary>
 
-![Leap Slam 16-Frame Spliced Strip](showcase/keyframes/leap_slam_spliced_16f_strip.png)
+![Jet v2 Leap Slam 16-Frame Spliced Strip](showcase/keyframes/leap_slam_v2_spliced_16f_strip.png)
 
 </details>
 
-- **Pattern C — Single-Pass Ref2VA Motion Transfer (`External Human Video → Jet v2`)**: Pair `Jet`'s empty-handed 3-view sheet (`<Picture 1>`) with any static-camera real-world reference clip (`<Video 1>`) via `tela_ref2va_spectral_int8.json` (`8 GB+` VRAM, `~3m04s`) to transfer human footwork, posture, and choreography directly onto `Jet v2` inside a clean mocap studio — ready for downstream `GEM-SOMA` and Blender retargeting (see §3.3 below and [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml)).
+- **Pattern C — Single-Pass Ref2VA Motion Transfer (`External Human Video → Jet v2`)**: Pair `Jet`'s empty-handed 3-view sheet (`<Picture 1>`) with any static-camera real-world reference clip (`<Video 1>`) via `tela_ref2va_spectral_int8.json` (`8 GB+` VRAM, `~3m04s`) to transfer human footwork, posture, and choreography directly onto `Jet v2` inside a clean mocap studio — ready for downstream `GEM-SOMA` and Blender retargeting (see §3.1 below and [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml)).
 
 See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) and [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md) for declarative `PromptSpec` templates, negative prompts, and multi-segment recipes.
 
@@ -92,26 +92,28 @@ See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) and [docs/CLI_PIPELINE.md
 - **Source A — AI Video via `Jet` (Signature Custom Skills)**: Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clothing occlusion, camera drift, and prop warping at the source, downstream **pluggable 3D HMR backends** (`GEM-SOMA` commercial-friendly or `FlowHMR + WiLoR` research default) + Two-Bone IK & Weapon IK recover clean 3D motion and retarget it onto **any** target game character.
 - **Source B — Mixamo / Optical-Mocap FBX (Base Locomotion & Acrobatic Rolls)**: For standard locomotion and routine actions, `scripts/local/retarget_fbx.py` retargets external Mixamo / optical-mocap FBX clips onto the **same** character rig with weapon-carry lock, ground foot-clamping, seamless loop preservation, and automated Motion Quality Gate validation.
 
-#### 3.1 Staff Thrust (Source A · `Jet` AI Video — Low Bow-Stance Lunge)
-![Thrust Side-by-Side Hero](showcase/videos/hero_thrust.gif)
+> **Version note**: **§3.1** showcases the latest **8 GB local Jet v2** end-to-end Ref2VA pipeline; **§3.2–3.3** preserve the original **Colab v1** armed-combat showcase clips so they remain matched 1:1 with the bundled `.npz` fixtures and `FlowHMR vs. GEM-SOMA vs. GVHMR` A/B benchmark table below.
 
-- Videos: [1080p Input AI Video](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_thrust_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_thrust.mp4)
-- Keyframe A/B Sheets: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_thrust.png) · [GEM-SOMA vs. FlowHMR (2×5 frames)](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png)
-- Sample Data: [`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz) · [`thrust_gem_soma_canonical_v3.npz`](showcase/data/thrust_gem_soma_canonical_v3.npz)
-
-#### 3.2 Leap Slam (Source A · `Jet` AI Video — Airborne Scissor-Tuck Overhead Cleave)
-![Leap Slam Side-by-Side Hero](showcase/videos/hero_leap_slam.gif)
-
-- Videos: [1080p Input AI Video (v1)](showcase/videos/input_leap_slam_1080p.mp4) · [1080p Local 8 GB Jet v2 Video](showcase/videos/input_leap_slam_v2_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_leap_slam_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_leap_slam.mp4)
-- Keyframe A/B Sheets: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_leap_slam.png) · [GEM-SOMA vs. FlowHMR (2×5 frames)](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png)
-- Sample Data: [`leap_slam_flowhmr_wilor_fullbody.npz`](showcase/data/leap_slam_flowhmr_wilor_fullbody.npz) · [`leap_slam_gem_soma_canonical_v3.npz`](showcase/data/leap_slam_gem_soma_canonical_v3.npz)
-
-#### 3.3 Basketball Drill Motion Transfer (Source A · 8 GB Local `Ref2VA` → `GEM-SOMA` → Unarmed `BYORig64` IK)
+#### 3.1 Basketball Drill Motion Transfer (Source A · 8 GB Local `Ref2VA` Jet v2 → `GEM-SOMA` → Unarmed `BYORig64` IK)
 ![Ref2VA Jet v2 Basketball Drill to 3D Character Retarget Hero](showcase/videos/hero_ref2va_basketball_drill.gif)
 
 - Produced end-to-end locally on an **8 GB RTX 4060 Laptop** in **`~5m04s`** (`Ref2VA 3m04s / 7.46 GiB` → `SPAN 1080p` → `GEM-SOMA 86.3 s / 4.85 GB` → `Blender 5.2 unarmed IK 18.2 s` on the `demo martial-arts character rig (BYORig64)`, `overall_pass: true`; unarmed `ik-hand` transfers wrist position + thumb/index finger curl without wrist-rotation transfer, and rear-foot toes clip slightly in `f7–12` — full caveats in [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks)).
 - Videos: [1080p Ref2VA Jet v2 Video](showcase/videos/ref2va_jet_v2_basketball_drill_1080p.mp4) · [3D Demo Rig Render](showcase/videos/blender_ref2va_basketball_drill.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_ref2va_basketball_drill.mp4)
 - PromptSpec Example: [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml)
+
+#### 3.2 Staff Thrust (Source A · `Jet` AI Video — Low Bow-Stance Lunge, Historical Colab v1 Baseline)
+![Thrust Side-by-Side Hero (Colab v1 Baseline)](showcase/videos/hero_thrust.gif)
+
+- Videos: [1080p Input AI Video (v1)](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_thrust_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_thrust.mp4)
+- Keyframe A/B Sheets: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_thrust.png) · [GEM-SOMA vs. FlowHMR (2×5 frames)](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png)
+- Sample Data: [`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz) · [`thrust_gem_soma_canonical_v3.npz`](showcase/data/thrust_gem_soma_canonical_v3.npz)
+
+#### 3.3 Leap Slam (Source A · `Jet` AI Video — Airborne Scissor-Tuck Overhead Cleave, Historical Colab v1 Baseline)
+![Leap Slam Side-by-Side Hero (Colab v1 Baseline)](showcase/videos/hero_leap_slam.gif)
+
+- Videos: [1080p Input AI Video (v1)](showcase/videos/input_leap_slam_1080p.mp4) · [1080p Local 8 GB Jet v2 Video](showcase/videos/input_leap_slam_v2_1080p.mp4) · [60fps Blender Render](showcase/videos/blender_leap_slam_flowhmr.mp4) · [Side-by-Side MP4](showcase/videos/sidebyside_leap_slam.mp4)
+- Keyframe A/B Sheets: [FlowHMR vs. GVHMR (2×6 frames)](showcase/charts/ab_keyframes_leap_slam.png) · [GEM-SOMA vs. FlowHMR (2×5 frames)](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png)
+- Sample Data: [`leap_slam_flowhmr_wilor_fullbody.npz`](showcase/data/leap_slam_flowhmr_wilor_fullbody.npz) · [`leap_slam_gem_soma_canonical_v3.npz`](showcase/data/leap_slam_gem_soma_canonical_v3.npz)
 
 #### 3.4 Mixamo Optical-Mocap Locomotion (Source B · FBX — `Walking` · `Running` · `Dodging`)
 ![Mixamo Optical-Mocap Locomotion Hero](showcase/videos/hero_mixamo_locomotion.gif)
@@ -152,14 +154,16 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   <img src="assets/byomocap-pipeline.svg" alt="BYOMocap 3-Tier Orthogonal AI Mocap Pipeline — Mode A ComfyUI E2E Custom Nodes or Mode B Declarative CLI (PipelineRecipe + RuntimeConfig + tela 8 GB+ INT8) across Video Production Domain, Motion Recovery Domain (GEM-SOMA or FlowHMR + WiLoR), and Retargeting Domain (Blender glTF 2.0)" width="100%" />
 </p>
 
-- **Tier 1 — Dual-Mode Orchestration (Mode A Full ComfyUI E2E vs. Mode B Declarative Modular CLI)**:
+- **Tier 1 — Dual-Mode Orchestration (Top Bar of Diagram)**:
   - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 8 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapExtract3D`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderIKRetarget`). Pattern A single-stage I2V (`13m55s` graph) and Pattern B two-stage FLF2V + seam-deduplicated splice (`26m01s` graph) are live-verified on Colab L4 (`--fast-disk --cache-none`); `workflows/comfyui/byomocap_gem_soma_extract.json` provides a schema- and CLI-verified commercial-friendly graph — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
-  - **Mode B — Standalone Modular CLI with Declarative Composition (Single Source of Truth)**: Every stage is a standalone script (`scripts/local/*.py`, `scripts/colab/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, and **`scripts/local/run_pipeline.py`** composes all 4 stages declaratively from a resumable YAML/JSON **`PipelineRecipe`** (`--dry-run`, `--from-stage` / `--to-stage`) with lightweight per-stage **`RuntimeConfig`** overrides and zero ComfyUI dependency ([`docs/CLI_PIPELINE.md`](docs/CLI_PIPELINE.md)).
-- **Tier 2 — Pluggable Video, Prompt & 3D HMR Backends**:
-  - **Video Generation & `PromptSpec`**: `VideoBackendRegistry` (`scripts/local/run_video_gen.py`) supports native **`tela_minimax_h3`** (`8 GB+` VRAM across `i2v`, `flf2v`, `ref2va`, `viggle_swap` via `configs/video_presets/*.json`) and **`comfyui_minimax_h3`** (`24 GB+` VRAM), while `PromptFormatterRegistry` compiles model-agnostic `PromptSpec` YAML into native target grammars (`minimax_h3_fl2va`, `minimax_h3_ref2va`, `plain`) and supports custom `--plugin` extensions.
+  - **Mode B — Standalone Modular CLI with Declarative Composition (Single Source of Truth)**: Every stage is a standalone script (`scripts/local/*.py`, `scripts/colab/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, and **`scripts/local/run_pipeline.py`** composes all 4 stages declaratively from a resumable YAML/JSON **`PipelineRecipe`** (`--dry-run`, `--from-stage` / `--to-stage`) with zero ComfyUI dependency ([`docs/CLI_PIPELINE.md`](docs/CLI_PIPELINE.md)).
+- **Tier 2 — Pluggable Backends, `PromptSpec` & `RuntimeConfig` (Middle Domains of Diagram)**:
+  - **Video Generation & `PromptSpec`**: `VideoBackendRegistry` (`scripts/local/run_video_gen.py`) supports native **`tela_minimax_h3`** (`8 GB+` VRAM across `i2v`, `flf2v`, `ref2va`, `viggle_swap` via hardware-agnostic `configs/video_presets/*.json`) and **`comfyui_minimax_h3`** (`24 GB+` VRAM), while `PromptFormatterRegistry` compiles model-agnostic `PromptSpec` YAML into native target grammars (`minimax_h3_fl2va`, `minimax_h3_ref2va`, `plain`) and supports custom `--plugin` extensions.
   - **Commercial-Friendly 3D HMR (`--backend gem_soma --commercial-only`)**: NVIDIA `GEM-X` + `SOMA-X 0.3.3` single-pass 77-joint whole-body extraction without SMPL-H, MANO, or AGPL dependencies (`~4.3–4.9 GB` peak VRAM on 8 GB local CUDA and Colab L4; commercial use conditional on NVIDIA Open Model, Apache-2.0, and Meta SAM/DINOv3 terms). See [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md).
   - **Research-Default 3D HMR (`--backend flowhmr_wilor`)**: `flowhmr_base` + `--static_camera` + `WiLoR-mini` (`1.33 cm` end-to-end drift / `1.91 cm` ankle-Y span on Thrust; `0.13 cm` drift on Leap Slam; upstream uses non-commercial SMPL-H / MANO / WiLoR / Ultralytics AGPL).
-- **Dual-Source Motion Loop (AI Video Custom Skills + Mixamo / Commercial Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_motion.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative `SourceProfile` configs (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, unarmed Two-Bone IK, single-hand weapon carry, and two-handed Weapon IK. Both paths share a unified `ActionRecipe` schema, `StrategyRegistry` (extensible via `--plugin`), `RigProfile`, and `--anims-out` export contract with zero Auto-Rig Pro runtime dependency.
+  - **Lightweight `RuntimeConfig` Isolation**: Overrides per-stage binaries and caches (`--tela-bin`, `--tela-models`, `--gpu-python`, `--blender-bin`, `--model-cache-root`) over subprocess boundaries so GPU VRAM is fully reclaimed between stages.
+- **Tier 3 — Compute-Agnostic Topologies (Bottom Bar of Diagram)**: Neither Mode A nor Mode B is tied to a fixed host — override only `RuntimeConfig` to run the same recipe on **`8 GB+` Local Consumer CUDA** (`tela` + `gem_soma`, zero OOM), **`16 GB+` (`flowhmr_wilor`)**, **`24 GB+` (ComfyUI `MiniMax-H3`)**, or **Colab T4/L4 cloud GPUs**, paired with cross-platform headless `Blender 5.2` (Windows / macOS / Linux); see [Which Mode & Hardware Path Should I Pick?](#which-mode--hardware-path-should-i-pick).
+- **Input-Source Extension — Dual-Source Motion Loop (AI Video + Mixamo / Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_motion.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative `SourceProfile` configs (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, unarmed Two-Bone IK, single-hand weapon carry, and two-handed Weapon IK. Both paths share a unified `ActionRecipe` schema, `StrategyRegistry` (extensible via `--plugin`), `RigProfile`, and `--anims-out` export contract with zero Auto-Rig Pro runtime dependency.
 
 ---
 
@@ -238,7 +242,7 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 
 ### Mode B (Recommended for `8 GB+` Local CUDA) — Declarative One-Command CLI (`PipelineRecipe`)
 
-Run all 4 stages (`tela` INT8 Video Gen → `1080p` SPAN SR → commercial-clean `GEM-SOMA` → Headless Blender 5.2 Coupled IK & `60fps` `.glb` export) with zero ComfyUI dependency and resumable `--from-stage` / `--to-stage` checkpoints. See [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md) for the exact `tela` weight checklist and all 4 `VideoPreset` modes (`i2v`, `flf2v`, `ref2va`, `viggle_swap`):
+Run all 4 stages (`tela` INT8 Video Gen → `1080p` SPAN SR → commercial-clean `GEM-SOMA` → Headless Blender 5.2 IK Retargeting & `60fps` `.glb` export) with zero ComfyUI dependency and resumable `--from-stage` / `--to-stage` checkpoints. See [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md) for the exact `tela` weight checklist and all 4 `VideoPreset` modes (`i2v`, `flf2v`, `ref2va`, `viggle_swap`):
 
 ```bash
 # 1. CPU-only dry run (zero GPU or model weights needed) — validates recipe & compiles PromptSpec:

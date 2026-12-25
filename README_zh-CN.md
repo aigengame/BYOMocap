@@ -23,11 +23,11 @@
 
 ---
 
-> **无需动捕服，无需动捕棚，无需租用 24 GB 云卡——在 8 GB 消费级游戏本显卡上，5 分钟内本地跑通「AI 视频生成 → 3D 动作提取 → 60fps glTF 2.0 游戏角色重定向」。**
+> **无需动捕服，无需动捕棚，无需真人演员——用专为 3D 视觉设计的虚拟演员 Jet，在 8 GB 消费级显卡上，5分钟内打造属于你自己的动捕（Build Your Own Mocap）**
 
 告别千篇一律的现成动作包与高成本棚拍：无论是 **单张首帧（I2V）**、**三帧锚定（两段式 FLF2V）**，还是**任意外部真人参考视频（Ref2VA 动作迁移）**，你都可以用自选的 AI 视频模型（`MiniMax-H3` 搭配 `tela` 或 `ComfyUI`、`Wan` 等）与算力（`8 GB+ 本地 CUDA` 或 `Colab`）“执导”虚拟动捕演员 **Jet**，并将干净的 3D 动作直接重定向至**你自己的游戏角色**（`glTF 2.0`）——稳健贴地、`< 4 mm` 双手持械锁定、60fps 开箱即用。同时内置通用 FBX / Mixamo 重定向器（`scripts/local/retarget_fbx.py`），在完全相同的 `rig_profile.json`、求解器与 `--anims-out` 导出契约上**打通双源动作闭环**。
 
-### 8 GB 消费级笔记本实测全链路数据（零 OOM，商用友好 `GEM-SOMA`）
+### 8 GB 消费级显卡实测全链路数据（零 OOM，商用友好 `GEM-SOMA`）
 
 以下三类核心场景均已在一台 **8 GB RTX 4060 笔记本显卡**上通过 **模式 B 声明式 CLI**（`tela_minimax_h3` INT8 + `2xNomosUni SPAN` 1080p + `gem_soma` + headless Blender 5.2）本地实机跑通（完整评分卡与已知局限见 [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks)）：
 
@@ -37,10 +37,10 @@
 | **方案 B — 两段式 FLF2V + 拼接（`Leap Slam v2` 腾空下劈）** | **`8m20s`**（`499.5 s`，第 1–3 阶段） | `7.67 GiB` / `4.73 GB` | `128f @ 24 fps` 无缝接（无空中停顿）、**`floor_drift 0.47 cm`**、Jet v2 10/10 青带达标、`100%` 手部有效 |
 | **方案 C — Ref2VA 动作迁移（`Basketball Drill` 运球训练）** | **`~5m04s`**（`~304 s`，4 阶段全流程） | `7.46 GiB` / `4.85 GB` | 外部视频 → Jet v2 → **`demo martial-arts character rig (BYORig64)`** 徒手 IK **`overall_pass: true`** |
 
-基于 **三层正交架构**，编排方式、推理后端与硬件算力彼此完全解耦：
-- **第一层 — 双模式编排**：既可使用 **模式 A（Full ComfyUI E2E 节点图）**（Colab L4 实测单段 I2V `13m55s`、两段式 FLF2V + 拼接 `26m01s`），也可使用 **模式 B（独立模块化 CLI + 声明式 `PipelineRecipe` YAML/JSON 组合）**（`scripts/local/run_pipeline.py`，零 ComfyUI 依赖，支持 `--from-stage` / `--to-stage` 断点续跑）。
-- **第二层 — 可插拔后端、`PromptSpec` 与 `RuntimeConfig`**：按需切换 `VideoGenerationBackend`（`tela_minimax_h3` 内置 `i2v` / `flf2v` / `ref2va` / `viggle_swap` 四套通用 `VideoPreset`，或 `comfyui_minimax_h3`）、经 `PromptFormatterRegistry` 将模型无关 `PromptSpec` 编译为目标模型语法、切换 `ExtractionBackend`（**商用友好 `gem_soma`** 或 **研究默认 `flowhmr_wilor`**），并通过 `RuntimeConfig` 子进程隔离各阶段运行环境（全面支持 `--plugin` 扩展）。
-- **第三层 — 算力无关部署拓扑**：同一套配方可直接运行于 **`8 GB+` 本地消费级 CUDA**（`tela` + `gem_soma`）、**`16–24 GB+` 本地工作站** 或 **云端 GPU（Colab T4/L4）**，配合跨平台 headless `Blender 5.2`（Windows / macOS / Linux）导出。
+基于 **三层正交架构**，编排方式、推理后端与硬件算力彼此完全解耦（详见[端到端管线](#端到端管线)）：
+- **第一层 · 双模式编排**：支持 **模式 A（ComfyUI 可视化节点图）** 与 **模式 B（声明式模块化 CLI）**，零代码重复。
+- **第二层 · 可插拔后端与运行时**：视频模型（`tela` / `ComfyUI`）、`PromptSpec` 编译器与 3D 动作恢复（商用友好 `GEM-SOMA` / 研究默认 `FlowHMR + WiLoR`）均可自由热插拔。
+- **第三层 · 算力无关拓扑**：同一套配方无缝运行于 **`8 GB+` 本地消费级显卡**、高配工作站或 **Colab 云端 GPU**，搭配跨平台 headless `Blender 5.2` 导出。
 
 ## 效果展示：`Jet` → 关键帧锚定视频生成 → 游戏级 3D 动作
 
@@ -63,26 +63,26 @@
 ### 2. 执导 `Jet` — 基于关键帧锚定的慢放动作视频生成
 下游 3D 动作提取的精度高度依赖源视频质量。我们首先基于 `Jet` 在严格一致的 35° 固定机位与斜向地面网格上，通过 ImageGen 设计并产出**关键帧锚点**；随后在锁定机位提示词与配置约束下（**`720p+`、原生 `24 fps`、`0.5×` 慢放**）交由视频模型（如开源 33B **MiniMax-H3**）生成原始动作视频，再经无幻觉的 `1080p` SPAN 超分进入 3D 提取。对于平地连贯招式采用**单段 I2V（图生视频）**，对于复杂腾空/多节拍招式采用**两段式 FLF2V（首尾帧生视频）+ 逐帧对齐拼接**（第二段 `drop_seam_frames=1` 去重边界帧）：
 
-- **方案 A — 单段 I2V（`Staff Thrust` 弓步直刺）**：仅需 1 张姿势匹配的 ImageGen 起始锚点图（如 Jet v2 [`thrust_start_anchor_v2.png`](showcase/keyframes/thrust_start_anchor_v2.png) 或 v1 [`thrust_start_anchor.png`](showcase/keyframes/thrust_start_anchor.png)）+ 结构化 4 拍 `PromptSpec`（`[0–0.5s]` 蓄势 → `[0.5–1.5s]` 低弓步直刺 → `[1.5–2.2s]` 峰值定格 → `[2.2–3.0s]` 收势），既保证爆发轨迹精准，又不限制自然收势。
+- **方案 A — 单段 I2V（`Staff Thrust` 弓步直刺，Jet v2）**：仅需 1 张姿势匹配的 Jet v2 起始锚点图（[`thrust_start_anchor_v2.png`](showcase/keyframes/thrust_start_anchor_v2.png)）+ 结构化 4 拍 `PromptSpec`（`[0–0.5s]` 蓄势 → `[0.5–1.5s]` 低弓步直刺 → `[1.5–2.2s]` 峰值定格 → `[2.2–3.0s]` 收势），既保证爆发轨迹精准，又不限制自然收势（8 GB RTX 4060 本地经 `tela_thrust_gemsoma.example.yaml` 实测生成；历史 v1 锚点保留于 [`thrust_start_anchor.png`](showcase/keyframes/thrust_start_anchor.png)）。
 
-| ImageGen 起始锚点图（`I2V` 输入） | 生成的 `0.5×` 慢放核心节拍（`720p @ 24 fps → 1080p SPAN`） |
+| Jet v2 起始锚点图（`I2V` 输入） | 生成的 `0.5×` 慢放核心节拍（`720p @ 24 fps → 1080p SPAN`） |
 | :---: | :---: |
-| ![弓步直刺起始锚点图](showcase/keyframes/thrust_start_anchor.png) | ![弓步直刺 I2V 核心节拍](showcase/keyframes/thrust_i2v_key_beats.png) |
+| ![Jet v2 弓步直刺起始锚点图](showcase/keyframes/thrust_start_anchor_v2.png) | ![Jet v2 弓步直刺 I2V 核心节拍](showcase/keyframes/thrust_i2v_key_beats_v2.png) |
 
-- **方案 B — 两段式 FLF2V + 无缝拼接（`Leap Slam` 腾空下劈）**：3 张棚拍完全一致的 ImageGen 关键帧分别锚定两段慢放视频（**第一段**：`Key-A → Key-B`，**第二段**：`Key-B → Key-C`），以 `Key-B` 为共享边界帧去重接缝（`drop_seam_frames=1`）并平滑拼接。仓库同时保留下方 Colab v1 基线资产，并新增**本地 8 GB 实测 Jet v2** 关键帧（[`leap_slam_key_a_launch_v2.png`](showcase/keyframes/leap_slam_key_a_launch_v2.png)、[`leap_slam_key_b_apex_v2.png`](showcase/keyframes/leap_slam_key_b_apex_v2.png)、[`leap_slam_key_c_impact_v2.png`](showcase/keyframes/leap_slam_key_c_impact_v2.png)）与 1080p 成片（[`input_leap_slam_v2_1080p.mp4`](showcase/videos/input_leap_slam_v2_1080p.mp4)，8 GB RTX 4060 `GEM-SOMA` `floor_drift_cm = 0.47 cm`）。
+- **方案 B — 两段式 FLF2V + 无缝拼接（`Leap Slam` 腾空下劈，Jet v2）**：3 张棚拍完全一致的 Jet v2 关键帧分别锚定两段慢放视频（**第一段**：`Key-A → Key-B`，**第二段**：`Key-B → Key-C`），以 `Key-B` 为共享边界帧去重接缝（`drop_seam_frames=1`）并平滑拼接（8 GB RTX 4060 本地实测成片见 [`input_leap_slam_v2_1080p.mp4`](showcase/videos/input_leap_slam_v2_1080p.mp4)，`128f @ 24 fps`，`GEM-SOMA floor_drift_cm = 0.47 cm`；历史 Colab v1 资产仍保留在 `showcase/` 中供 A/B 基准复现）。
 
 | `Key-A` · 下蹲起跳（S1 首帧） | `Key-B` · 腾空剪刀跃最高点（S1 尾帧 / S2 首帧） | `Key-C` · 落地重劈（S2 尾帧） |
 | :---: | :---: | :---: |
-| ![腾空下劈 Key-A 起跳](showcase/keyframes/leap_slam_key_a_launch.png) | ![腾空下劈 Key-B 空中最高点](showcase/keyframes/leap_slam_key_b_apex.png) | ![腾空下劈 Key-C 落地重劈](showcase/keyframes/leap_slam_key_c_impact.png) |
+| ![Jet v2 腾空下劈 Key-A 起跳](showcase/keyframes/leap_slam_key_a_launch_v2.png) | ![Jet v2 腾空下劈 Key-B 空中最高点](showcase/keyframes/leap_slam_key_b_apex_v2.png) | ![Jet v2 腾空下劈 Key-C 落地重劈](showcase/keyframes/leap_slam_key_c_impact_v2.png) |
 
 <details>
-<summary><strong>展开查看 16 帧无缝拼接质检条（93f 示例素材：S1 → f55 S2 SEAM → S2）</strong></summary>
+<summary><strong>展开查看 16 帧无缝拼接质检条（128f 本地 8 GB Jet v2 成片：S1 → f73 S2 SEAM → S2）</strong></summary>
 
-![腾空下劈 16 帧无缝拼接条](showcase/keyframes/leap_slam_spliced_16f_strip.png)
+![Jet v2 腾空下劈 16 帧无缝拼接条](showcase/keyframes/leap_slam_v2_spliced_16f_strip.png)
 
 </details>
 
-- **方案 C — 单通 Ref2VA 外部视频动作迁移（`外部真人视频 → Jet v2`）**：将空手 Jet v2 三视图参考（`<Picture 1>`）与任意静态机位真人参考视频（`<Video 1>`）搭配 `tela_ref2va_spectral_int8.json`（`8 GB+` 显存，约 `3m04s`），无需手工制作关键帧即可将步法、身体律动与节奏直接迁移到干净棚拍的 `Jet v2` 身上，直连下游 `GEM-SOMA` 与 Blender 重定向（见下文 §3.3 与 [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml)）。
+- **方案 C — 单通 Ref2VA 外部视频动作迁移（`外部真人视频 → Jet v2`）**：将空手 Jet v2 三视图参考（`<Picture 1>`）与任意静态机位真人参考视频（`<Video 1>`）搭配 `tela_ref2va_spectral_int8.json`（`8 GB+` 显存，约 `3m04s`），无需手工制作关键帧即可将步法、身体律动与节奏直接迁移到干净棚拍的 `Jet v2` 身上，直连下游 `GEM-SOMA` 与 Blender 重定向（见下文 §3.1 与 [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml)）。
 
 完整 `PromptSpec` 模板、负向提示词与两段式 FLF2V 拼接配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) 与 [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md)。
 
@@ -92,26 +92,28 @@
 - **源 A — `Jet` AI 视频（定制核心招式）**：依靠 **Jet** 与关键帧锚定的 `0.5×` 慢放拍摄从源头消除衣物遮挡、机位漂移与道具形变，下游 **可插拔 3D HMR 后端**（商用友好 `GEM-SOMA` 或研究默认 `FlowHMR + WiLoR`）+ Two-Bone IK 与 Weapon IK 稳定恢复高保真 3D 动作并重定向到任意目标角色。
 - **源 B — Mixamo / 光学动捕 FBX（基础移动与翻滚闪避）**：对于标准移动循环与常规闪避动作，`scripts/local/retarget_fbx.py` 将外部 Mixamo / 光学动捕 FBX 批量重定向至**同一个**目标角色，原生集成单手持械锁定、脚底贴地防穿模、无缝循环与自动化动作质量评估门禁。
 
-#### 3.1 弓步直刺（源 A · `Jet` AI 视频 — 低弓步爆发突刺）
-![弓步直刺同屏对比](showcase/videos/hero_thrust.gif)
+> **版本说明**：**§3.1** 展示最新的 **8 GB 本地 Jet v2** 端到端 Ref2VA 实战效果；**§3.2–3.3** 保留早期 **Colab v1** 持械动作展示成片，以保证与下方随仓 `.npz` 样本及 `FlowHMR vs. GEM-SOMA vs. GVHMR` 量化 A/B 基准表严格一一对应。
 
-- 完整视频：[1080p 输入 AI 视频](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_thrust_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_thrust.mp4)
-- 关键帧 A/B 对比图：[FlowHMR vs. GVHMR（2×6 帧）](showcase/charts/ab_keyframes_thrust.png) · [GEM-SOMA vs. FlowHMR（2×5 帧）](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png)
-- 示例姿态数据：[`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz) · [`thrust_gem_soma_canonical_v3.npz`](showcase/data/thrust_gem_soma_canonical_v3.npz)
-
-#### 3.2 腾空下劈（源 A · `Jet` AI 视频 — 空中收腿剪刀跃过顶劈砍）
-![腾空下劈同屏对比](showcase/videos/hero_leap_slam.gif)
-
-- 完整视频：[1080p 输入 AI 视频（v1）](showcase/videos/input_leap_slam_1080p.mp4) · [1080p 本地 8 GB Jet v2 视频](showcase/videos/input_leap_slam_v2_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_leap_slam_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_leap_slam.mp4)
-- 关键帧 A/B 对比图：[FlowHMR vs. GVHMR（2×6 帧）](showcase/charts/ab_keyframes_leap_slam.png) · [GEM-SOMA vs. FlowHMR（2×5 帧）](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png)
-- 示例姿态数据：[`leap_slam_flowhmr_wilor_fullbody.npz`](showcase/data/leap_slam_flowhmr_wilor_fullbody.npz) · [`leap_slam_gem_soma_canonical_v3.npz`](showcase/data/leap_slam_gem_soma_canonical_v3.npz)
-
-#### 3.3 篮球运球训练动作迁移（源 A · 8 GB 本地 `Ref2VA` → `GEM-SOMA` → 徒手 `BYORig64` IK）
+#### 3.1 篮球运球训练动作迁移（源 A · 8 GB 本地 `Ref2VA` Jet v2 → `GEM-SOMA` → 徒手 `BYORig64` IK）
 ![Ref2VA Jet v2 篮球运球训练 3D 角色重定向同屏预览](showcase/videos/hero_ref2va_basketball_drill.gif)
 
 - 全流程在 **8 GB RTX 4060 笔记本**本地 **`~5m04s`** 跑通（`Ref2VA 3m04s / 7.46 GiB` → `SPAN 1080p` → `GEM-SOMA 86.3 s / 4.85 GB` → `Blender 5.2` 在 `demo martial-arts character rig (BYORig64)` 上徒手 IK `18.2 s`，动作质量门禁 **`overall_pass: true`**；徒手 `ik-hand` 迁移手腕位置与拇指/食指弯曲、不迁移手腕旋转，且 `f7–12` 后脚趾有轻微穿地，完整边界说明见 [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks)）。
 - 完整视频：[1080p Ref2VA Jet v2 视频](showcase/videos/ref2va_jet_v2_basketball_drill_1080p.mp4) · [3D 演示角色独立渲染](showcase/videos/blender_ref2va_basketball_drill.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_ref2va_basketball_drill.mp4)
 - `PromptSpec` 示例：[`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml)
+
+#### 3.2 弓步直刺（源 A · `Jet` AI 视频 — 低弓步爆发突刺，历史 Colab v1 基线）
+![弓步直刺同屏对比（Colab v1 基线）](showcase/videos/hero_thrust.gif)
+
+- 完整视频：[1080p 输入 AI 视频（v1）](showcase/videos/input_thrust_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_thrust_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_thrust.mp4)
+- 关键帧 A/B 对比图：[FlowHMR vs. GVHMR（2×6 帧）](showcase/charts/ab_keyframes_thrust.png) · [GEM-SOMA vs. FlowHMR（2×5 帧）](showcase/charts/ab_keyframes_thrust_gem_vs_flowhmr.png)
+- 示例姿态数据：[`thrust_flowhmr_wilor_fullbody.npz`](showcase/data/thrust_flowhmr_wilor_fullbody.npz) · [`thrust_gem_soma_canonical_v3.npz`](showcase/data/thrust_gem_soma_canonical_v3.npz)
+
+#### 3.3 腾空下劈（源 A · `Jet` AI 视频 — 空中收腿剪刀跃过顶劈砍，历史 Colab v1 基线）
+![腾空下劈同屏对比（Colab v1 基线）](showcase/videos/hero_leap_slam.gif)
+
+- 完整视频：[1080p 输入 AI 视频（v1）](showcase/videos/input_leap_slam_1080p.mp4) · [1080p 本地 8 GB Jet v2 视频](showcase/videos/input_leap_slam_v2_1080p.mp4) · [60fps Blender 独立渲染](showcase/videos/blender_leap_slam_flowhmr.mp4) · [同屏对比 MP4](showcase/videos/sidebyside_leap_slam.mp4)
+- 关键帧 A/B 对比图：[FlowHMR vs. GVHMR（2×6 帧）](showcase/charts/ab_keyframes_leap_slam.png) · [GEM-SOMA vs. FlowHMR（2×5 帧）](showcase/charts/ab_keyframes_leap_slam_gem_vs_flowhmr.png)
+- 示例姿态数据：[`leap_slam_flowhmr_wilor_fullbody.npz`](showcase/data/leap_slam_flowhmr_wilor_fullbody.npz) · [`leap_slam_gem_soma_canonical_v3.npz`](showcase/data/leap_slam_gem_soma_canonical_v3.npz)
 
 #### 3.4 Mixamo 光学动捕基础移动与闪避（源 B · FBX — `Walking` · `Running` · `Dodging`）
 ![Mixamo 光学动捕移动与闪避三联预览](showcase/videos/hero_mixamo_locomotion.gif)
@@ -152,14 +154,16 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
   <img src="assets/byomocap-pipeline.svg" alt="BYOMocap 三层正交 AI 动捕管线 — 模式 A Full ComfyUI E2E 自定义节点与模式 B 声明式 CLI（PipelineRecipe + RuntimeConfig + tela 8 GB+ INT8），串联视频生产域、动作恢复域（GEM-SOMA 或 FlowHMR + WiLoR）与重定向域（Blender glTF 2.0）" width="100%" />
 </p>
 
-- **第一层 — 双模式编排架构（模式 A Full ComfyUI E2E vs. 模式 B 声明式模块化 CLI）**：
+- **第一层 — 双模式编排架构（对应架构图顶栏）**：
   - **模式 A — Full ComfyUI E2E 全管线（第 2–7 步）**：将本仓库直接克隆/软链至 `ComfyUI/custom_nodes/BYOMocap`，即可启用 8 个内置子进程隔离自定义节点（`BYOMocapSaveVideo`、`BYOMocapSpliceVideos`、`BYOMocapSpanSR`、`BYOMocapExtract3D`、`BYOMocapFlowHMR`、`BYOMocapWiLoRHands`、`BYOMocapFuseBodyHands`、`BYOMocapBlenderIKRetarget`），**零额外第三方 ComfyUI 插件依赖**。其中方案 A 单段 I2V（`13m55s`）与方案 B 两段式 FLF2V + 无缝拼接（`26m01s`）已在 Colab L4（`--fast-disk --cache-none`）实测跑通；[`workflows/comfyui/byomocap_gem_soma_extract.json`](workflows/comfyui/byomocap_gem_soma_extract.json) 提供面向商用友好 3D HMR 提取的工作流（详见 [`workflows/comfyui/`](workflows/comfyui/README.md)）。
-  - **模式 B — 独立模块化 CLI 与声明式组合（单一事实源）**：所有阶段均为独立 CLI 脚本（`scripts/local/*.py`、`scripts/colab/*.py`），通过 `.mp4` / `.npz` / `.glb` 契约衔接；**`scripts/local/run_pipeline.py`** 通过可断点续跑的 YAML/JSON **`PipelineRecipe`**（`--dry-run`、`--from-stage` / `--to-stage`）与轻量 **`RuntimeConfig`** 一键串联 4 阶段，彻底摆脱 ComfyUI 依赖（详见 [`docs/CLI_PIPELINE.md`](docs/CLI_PIPELINE.md)）。
-- **第二层 — 可插拔视频后端、`PromptSpec` 与 3D HMR 后端**：
-  - **视频生成与 `PromptSpec`**：`VideoBackendRegistry`（`scripts/local/run_video_gen.py`）支持原生 **`tela_minimax_h3`**（`8 GB+` 显存，内置 `i2v` / `flf2v` / `ref2va` / `viggle_swap` 四套 `configs/video_presets/*.json`）与 **`comfyui_minimax_h3`**（`24 GB+` 显存），`PromptFormatterRegistry` 将模型无关 `PromptSpec` 自动编译为目标模型语法（`minimax_h3_fl2va`、`minimax_h3_ref2va`、`plain`），并支持 `--plugin` 扩展。
+  - **模式 B — 独立模块化 CLI 与声明式组合（单一事实源）**：所有阶段均为独立 CLI 脚本（`scripts/local/*.py`、`scripts/colab/*.py`），通过 `.mp4` / `.npz` / `.glb` 契约衔接；**`scripts/local/run_pipeline.py`** 通过可断点续跑的 YAML/JSON **`PipelineRecipe`**（`--dry-run`、`--from-stage` / `--to-stage`）一键串联 4 阶段，彻底摆脱 ComfyUI 依赖（详见 [`docs/CLI_PIPELINE.md`](docs/CLI_PIPELINE.md)）。
+- **第二层 — 可插拔后端、`PromptSpec` 与 `RuntimeConfig`（对应架构图中栏三大功能域）**：
+  - **视频生成与 `PromptSpec`**：`VideoBackendRegistry`（`scripts/local/run_video_gen.py`）支持原生 **`tela_minimax_h3`**（`8 GB+` 显存，内置 `i2v` / `flf2v` / `ref2va` / `viggle_swap` 四套通用 `configs/video_presets/*.json`）与 **`comfyui_minimax_h3`**（`24 GB+` 显存）；`PromptFormatterRegistry` 将模型无关 `PromptSpec` 自动编译为目标模型语法（`minimax_h3_fl2va`、`minimax_h3_ref2va`、`plain`），并支持 `--plugin` 扩展。
   - **商用友好 3D HMR（`--backend gem_soma --commercial-only`）**：NVIDIA `GEM-X` + `SOMA-X 0.3.3` 单阶段 77 关节全身提取，零 SMPL-H / MANO / AGPL 依赖（8 GB 本地 CUDA 与 Colab L4 实测显存峰值 `~4.3–4.9 GB`；商业使用须遵循 NVIDIA Open Model、Apache-2.0 与 Meta SAM/DINOv3 条款）。详见 [docs/EXTRACTION_BACKENDS.md](docs/EXTRACTION_BACKENDS.md)。
   - **研究默认 3D HMR（`--backend flowhmr_wilor`）**：`flowhmr_base` + `--static_camera` + `WiLoR-mini`（直刺端到端漂移 `1.33 cm` / 极差 `1.91 cm`，腾空下劈漂移 `0.13 cm`；上游依赖非商用 SMPL-H / MANO / WiLoR / Ultralytics AGPL）。
-- **双源动作闭环（AI 视频定制招式 + Mixamo 或商业光学动捕 FBX）**：用第 2–7 步（`retarget_motion.py`）从 AI 视频生产高辨识度定制招式，用 `scripts/local/retarget_fbx.py` 与声明式 `SourceProfile`（`configs/source_profiles/mixamo_humanoid.json`）批量接入 Mixamo 或商业光学动捕 FBX 补齐基础移动与常规招式——原生支持 30 骨手指重定向、`CTRL-root → DEF-root` 根运动（Root Motion）提取、支撑脚 XY 防滑步锁、徒手 Two-Bone IK、单手持械与双手 Weapon IK。双源共享统一 `ActionRecipe`、`StrategyRegistry`（支持 `--plugin` 扩展）、`RigProfile` 与 `--anims-out` 导出契约，且零 Auto-Rig Pro 运行时依赖。
+  - **轻量 `RuntimeConfig` 运行时隔离**：通过 `--tela-bin` / `--tela-models` / `--gpu-python` / `--blender-bin` / `--model-cache-root` 为各阶段隔离独立二进制与虚拟环境，子进程退出即全量释放显存。
+- **第三层 — 算力无关部署拓扑（对应架构图底栏）**：上述模式 A / 模式 B 均不绑定固定宿主，同一套配方通过覆盖 `RuntimeConfig` 即可平滑切换 **`8 GB+` 本地消费级显卡**（`tela` + `gem_soma` 零 OOM）、**`16 GB+`（`flowhmr_wilor`）**、**`24 GB+`（ComfyUI `MiniMax-H3`）** 或 **Colab T4/L4 云端混合部署**，配合跨平台 headless `Blender 5.2`（Windows / macOS / Linux）导出（具体配置对照见下方[场景与硬件选型速查](#场景与硬件选型速查)）。
+- **输入源扩展 — 双源动作闭环（AI 视频 + Mixamo / 商业光学 FBX）**：用第 2–7 步（`retarget_motion.py`）从 AI 视频生产高辨识度定制招式，用 `scripts/local/retarget_fbx.py` 与声明式 `SourceProfile`（`configs/source_profiles/mixamo_humanoid.json`）批量接入 Mixamo 或商业光学动捕 FBX 补齐基础移动与常规招式——原生支持 30 骨手指重定向、`CTRL-root → DEF-root` 根运动（Root Motion）提取、支撑脚 XY 防滑步锁、徒手 Two-Bone IK、单手持械与双手 Weapon IK。双源共享统一 `ActionRecipe`、`StrategyRegistry`（支持 `--plugin` 扩展）、`RigProfile` 与 `--anims-out` 导出契约，且零 Auto-Rig Pro 运行时依赖。
 
 ---
 
@@ -238,7 +242,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 ### 模式 B（`8 GB+` 本地 CUDA 推荐）— 声明式一键全流程 CLI（`PipelineRecipe`）
 
-零 ComfyUI 依赖，一条命令跑通全 4 阶段（`tela` INT8 视频生成 → `1080p` SPAN 超分 → 商用友好 `GEM-SOMA` → Headless Blender 5.2 耦合 IK 与 `60fps` `.glb` 导出），原生支持 `--from-stage` / `--to-stage` 断点续跑。完整 `tela` 权重文件名清单与四套 `VideoPreset`（`i2v` / `flf2v` / `ref2va` / `viggle_swap`）详见 [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md)：
+零 ComfyUI 依赖，一条命令跑通全 4 阶段（`tela` INT8 视频生成 → `1080p` SPAN 超分 → 商用友好 `GEM-SOMA` → Headless Blender 5.2 IK 重定向与 `60fps` `.glb` 导出），原生支持 `--from-stage` / `--to-stage` 断点续跑。完整 `tela` 权重文件名清单与四套 `VideoPreset`（`i2v` / `flf2v` / `ref2va` / `viggle_swap`）详见 [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md)：
 
 ```bash
 # 1. 纯 CPU 干跑校验（无需 GPU 或模型权重）— 校验配方并编译 PromptSpec：

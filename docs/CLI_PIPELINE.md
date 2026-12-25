@@ -29,7 +29,7 @@ Every field in `runtime:` inside a `PipelineRecipe` defaults to empty (`""`, res
 | `tela_bin` | `--tela-bin` | `$TELA_BIN` → `tela` on `PATH` → platform default (`%LOCALAPPDATA%\tela\bin\tela.exe` on Windows, `~/.local/bin/tela` on POSIX) | Native [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela) video inference binary (`BUSL-1.1`, free under $1M revenue) |
 | `tela_models_dir` | `--tela-models` | `$TELA_MODELS` → `tela` default model root | Root directory containing `diffusion_models/`, `loras/`, `text_encoders/`, and `vae/` |
 | `gpu_python` | `--gpu-python` | Current `sys.executable` | Isolated PyTorch/CUDA venv Python (e.g. `.venv-gpu`) for Stage 2 (`SPAN SR`) and Stage 3 (`gem_soma` / `flowhmr_wilor`) |
-| `blender_bin` | `--blender-bin` | `$BLENDER_BIN` → `blender` on `PATH` | Headless **Blender 5.2 LTS** executable for Stage 4 Coupled IK & glTF 2.0 export |
+| `blender_bin` | `--blender-bin` | `$BLENDER_BIN` → `blender` on `PATH` | Headless **Blender 5.2 LTS** executable for Stage 4 IK Retargeting & glTF 2.0 export |
 | `model_cache_root` | `--model-cache-root` | Stage script defaults | **Parent directory containing `01_models/`** (works identically for local NVMe mirrors and mounted Colab Google Drive caches; resolves `01_models/upscale_models/2xNomosUni_span_multijpg_ldl.safetensors` and `01_models/gem_soma/`) |
 | `work_dir` | `--work-dir` | `<out_dir>/_work` | Persistent working directory for cloned/cached extraction repos (`GEM-X`) and intermediate prompt/segment artifacts |
 
