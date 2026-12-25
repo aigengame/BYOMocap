@@ -1,13 +1,13 @@
 # Jet — BYOMocap Canonical Virtual Mocap Actor (`v2` Spec)
 
-**Jet** is **BYOMocap**'s canonical vision-engineered virtual mocap performer (analogous to Unreal Engine's Manny/Quinn, Mixamo's Y-Bot, or Unity's Robot Kyle)—a **software-defined mocap suit** designed specifically for slow-motion AI video generation, 1080p SPAN super-resolution, pluggable 22-joint 3D HMR recovery (`FlowHMR + WiLoR-mini` or `GEM-SOMA`), and Two-Pass Coupled IK (see [ARCHITECTURE.md](ARCHITECTURE.md)). Because **Jet** is decoupled from your final game character, every captured clip retargets cleanly onto any custom rig profile.
+**Jet** is **BYOMocap**'s canonical vision-engineered virtual mocap performer (analogous to Unreal Engine's Manny/Quinn, Mixamo's Y-Bot, or Unity's Robot Kyle)—a **software-defined mocap suit** designed specifically for slow-motion AI video generation, 1080p SPAN super-resolution, pluggable 22-joint 3D HMR recovery (`FlowHMR + WiLoR-mini` or `GEM-SOMA`), and headless Blender IK Retargeting (`Two-Bone IK` + `Weapon IK`; see [ARCHITECTURE.md](ARCHITECTURE.md)). Because **Jet** is decoupled from your final game character, every captured clip retargets cleanly onto any custom rig profile.
 
 | Visual Engineering Feature | Downstream CV / Retargeting Impact |
 |---|---|
 | **35° Fixed Oblique Rig + Diagonal Floor Grid** | Locks static camera geometry & ground plane → **-80%** Thrust ankle height span (`9.72 → 1.91 cm`) & **-97%** Leap Slam landing drift (`4.39 → 0.13 cm`) on `FlowHMR (--static_camera)` ([benchmark definitions](../README.md#3d-extraction--pose-benchmarks-flowhmr_wilor-vs-gem_soma-vs-gvhmr)) |
 | **Jet-Black Compression Suit + 10 Cyan Joint Bands + Silver Pelvis Belt** | Eliminates loose cloth occlusion & anchors shoulder/elbow/wrist/knee/ankle & pelvis yaw |
 | **Bare Hands (Zero Gloves or Sleeve Overlap)** | Paired with 1080p SPAN + 3D Wrist ROI → up to **100%** `WiLoR-mini` recall & clean palm polarity |
-| **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed Coupled IK lock |
+| **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed `Weapon IK` lock |
 
 ## Reference Assets (`showcase/actor_ref/`)
 

@@ -1,6 +1,6 @@
 # BYOMocap Declarative Mode B (Standalone Modular CLI) PipelineRecipe Example
 # Hardware Compatibility: Any CUDA GPU with 8 GB+ VRAM (Local Workstation or Cloud GPU via `runtime:` / CLI overrides)
-# Action: Jet Staff Thrust (tela FL2VA INT8 I2V -> 2xNomosUni SPAN 1080p -> commercial-clean GEM-SOMA -> TestRig54 Coupled IK)
+# Action: Jet Staff Thrust (tela FL2VA INT8 I2V -> 2xNomosUni SPAN 1080p -> commercial-clean GEM-SOMA -> TestRig54 IK Retargeting)
 #
 # Dry-run preview (CPU-only, zero GPU / model weights required):
 #   uv run --no-sync python scripts/local/run_pipeline.py \
@@ -24,7 +24,7 @@ description: >-
   Hardware-agnostic Mode B CLI PipelineRecipe for Jet Staff Thrust (runs on any 8 GB+ CUDA GPU):
   tela FL2VA INT8 single-stage I2V -> deterministic 2xNomosUni SPAN 1080p ->
   commercial-clean GEM-SOMA 3D extraction -> headless Blender AUTO_TEST_RIG (TestRig54)
-  Coupled IK, Motion Quality Gate scorecard, QA render, and animation-only glTF 2.0 export.
+  IK Retargeting, Motion Quality Gate scorecard, QA render, and animation-only glTF 2.0 export.
 out_dir: "outputs/tela_thrust_gemsoma"
 
 video_gen:

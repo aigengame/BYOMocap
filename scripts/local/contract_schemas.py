@@ -30,7 +30,7 @@ Slice 3 & Issue #55 contracts (Retargeting solvers, SourceProfile, Motion Qualit
     zero weapon/combat-move keys; supports runtime `--policy` partial overrides)
   - `WeaponCouplingDefaults` & `WeaponStrategyPolicyDefaults` (dimensionless rail ratios on
     `WeaponSpec.rail_bounds_y`; strategy defaults queued for Slice 3 extraction in #57)
-  - `CoupledIKRecipe` & `FbxActionRecipe` (inheriting `HumanoidRetargetPolicy` overrides,
+  - `MotionActionRecipe` & `FbxActionRecipe` (inheriting `HumanoidRetargetPolicy` overrides,
     preserving context-dependent `None` semantics & Tier-2 `--plugin` dict ABI)
 """
 from __future__ import annotations
@@ -1523,7 +1523,7 @@ VALID_FINGER_MODES: tuple[str, ...] = ("retarget", "preset")
 VALID_HAND_PRESETS: tuple[str, ...] = ("Grip_Tight", "Grip_Slide", "Grip_ThumbSupport", "Grip_Open")
 VALID_ROOT_MOTION_MODES: tuple[str, ...] = ("in-place", "root-xy", "root-xyz", "hips")
 VALID_FOOT_IK_MODES: tuple[str, ...] = ("none", "ground", "plant-lock")
-VALID_SOLVERS: tuple[str, ...] = ("coupled_ik", "fbx")
+VALID_SOLVERS: tuple[str, ...] = ("motion", "fbx")
 VALID_HAND_SIDES: tuple[str, ...] = ("L", "R")
 VALID_WEAPON_HANDS_MODES: tuple[str, ...] = ("none", "L", "R", "both")
 
@@ -1579,7 +1579,7 @@ VALID_POSTURE_MODIFIER_PHASES: tuple[str, ...] = (
 )
 SOLVER_SUPPORTED_BUILTIN_MODIFIERS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
-        "coupled_ik": BUILTIN_POSTURE_MODIFIERS,
+        "motion": BUILTIN_POSTURE_MODIFIERS,
         "fbx": BUILTIN_POSTURE_MODIFIERS,
     }
 )
@@ -1683,7 +1683,7 @@ _SHARED_STRATEGY_KEYS: frozenset[str] = frozenset(
     }
 )
 
-COUPLED_IK_RECIPE_KEYS: frozenset[str] = frozenset(
+MOTION_RECIPE_KEYS: frozenset[str] = frozenset(
     {
         *_SHARED_STRATEGY_KEYS,
         *METADATA_ACTION_RECIPE_KEYS,
@@ -2717,7 +2717,7 @@ def _validate_recipe_quality_gate(raw: Any) -> Any:
 
 
 def _validate_recipe_common_invariants(recipe: Any, *, solver: str) -> None:
-    """Shared `__post_init__` validator for both `CoupledIKRecipe` and `FbxActionRecipe`."""
+    """Shared `__post_init__` validator for both `MotionActionRecipe` and `FbxActionRecipe`."""
     object.__setattr__(recipe, "action", _require_nonempty_str(recipe.action, "action"))
     if not isinstance(recipe.arm_mode, str) or recipe.arm_mode.strip() not in VALID_ARM_MODES:
         raise ValueError(f"Invalid arm_mode={recipe.arm_mode!r}; expected one of {VALID_ARM_MODES}")
@@ -2797,7 +2797,7 @@ def _validate_recipe_common_invariants(recipe: Any, *, solver: str) -> None:
     if not isinstance(recipe.extra_plugin_keys, Mapping):
         raise ValueError(f"extra_plugin_keys must be a mapping, got {type(recipe.extra_plugin_keys).__name__}")
     object.__setattr__(recipe, "extra_plugin_keys", _freeze_json_value(recipe.extra_plugin_keys))
-    if solver == "coupled_ik":
+    if solver == "motion":
         min_s = _validate_opt_pos_float(recipe.min_sep, "min_sep")
         max_s = _validate_opt_pos_float(recipe.max_sep, "max_sep")
         object.__setattr__(recipe, "min_sep", min_s)
@@ -2822,7 +2822,7 @@ def _check_recipe_common_keys(raw: Any, solver: str, allow_unknown_keys: bool) -
     if legacy_found:
         hints = "; ".join(f"{k!r} -> {LEGACY_ACTION_RECIPE_KEYS[k]}" for k in legacy_found)
         raise ValueError(f"Deprecated legacy ActionRecipe key(s) are not supported: {hints}")
-    allowed = COUPLED_IK_RECIPE_KEYS if solver == "coupled_ik" else FBX_RECIPE_KEYS
+    allowed = MOTION_RECIPE_KEYS if solver == "motion" else FBX_RECIPE_KEYS
     if not allow_unknown_keys:
         unknown = sorted(k for k in raw if k not in allowed)
         if unknown:
@@ -2871,7 +2871,7 @@ def _extract_recipe_metadata_and_extras(raw: Mapping[str, Any], known_keys: froz
 
 
 class _WeaponAnchorRecipeMixin:
-    """Shared context-dependent resolution helpers for `CoupledIKRecipe` and `FbxActionRecipe`."""
+    """Shared context-dependent resolution helpers for `MotionActionRecipe` and `FbxActionRecipe`."""
 
     __slots__ = ()
 
@@ -2981,8 +2981,8 @@ def _parse_timing_knots(raw: Mapping[str, Any]) -> tuple[Any, ...] | None:
 
 
 @dataclass(frozen=True, slots=True)
-class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
-    """Typed ActionRecipe contract for `retarget_coupled_ik.py` (preserving context-dependent `None` fields)."""
+class MotionActionRecipe(_WeaponAnchorRecipeMixin):
+    """Typed ActionRecipe contract for `retarget_motion.py` (preserving context-dependent `None` fields)."""
 
     action: str
     npz: str
@@ -3051,7 +3051,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
             _require_nonempty_str(
                 self.npz,
                 "npz",
-                msg="ActionRecipe for solver='coupled_ik' requires a non-empty 'npz' path.",
+                msg="ActionRecipe for solver='motion' requires a non-empty 'npz' path.",
             ),
         )
         if not isinstance(self.denoise, DenoisePolicy):
@@ -3069,7 +3069,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
         object.__setattr__(self, "denoise_v_ref_explicit", _validate_opt_pos_float(self.denoise_v_ref_explicit, "denoise_v_ref_mps"))
         object.__setattr__(self, "palm_weight", _validate_opt_nonneg_float(self.palm_weight, "palm_weight"))
         object.__setattr__(self, "tw_free_deg", _validate_opt_nonneg_float(self.tw_free_deg, "tw_free_deg"))
-        _validate_recipe_common_invariants(self, solver="coupled_ik")
+        _validate_recipe_common_invariants(self, solver="motion")
 
     def resolve_target_frames(
         self,
@@ -3114,18 +3114,18 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
         *,
         base_policy: HumanoidRetargetPolicy | None = None,
         allow_unknown_keys: bool = False,
-    ) -> CoupledIKRecipe:
-        _check_recipe_common_keys(raw, "coupled_ik", allow_unknown_keys)
+    ) -> MotionActionRecipe:
+        _check_recipe_common_keys(raw, "motion", allow_unknown_keys)
         pol = base_policy if base_policy is not None else DEFAULT_HUMANOID_POLICY
         npz = _require_nonempty_str(
             raw.get("npz"),
             "npz",
-            msg="ActionRecipe for solver='coupled_ik' requires a non-empty 'npz' path.",
+            msg="ActionRecipe for solver='motion' requires a non-empty 'npz' path.",
         )
         action = _require_nonempty_str(
             raw.get("action"),
             "action",
-            msg="ActionRecipe for solver='coupled_ik' requires a non-empty 'action' name.",
+            msg="ActionRecipe for solver='motion' requires a non-empty 'action' name.",
         )
 
         arm_mode = _parse_enum_str(raw, "arm_mode", "weapon-2hand", VALID_ARM_MODES)
@@ -3213,7 +3213,7 @@ class CoupledIKRecipe(_WeaponAnchorRecipeMixin):
         min_sep = _validate_opt_pos_float(raw.get("min_sep"), "min_sep")
         max_sep = _validate_opt_pos_float(raw.get("max_sep"), "max_sep")
 
-        meta, extras = _extract_recipe_metadata_and_extras(raw, COUPLED_IK_RECIPE_KEYS)
+        meta, extras = _extract_recipe_metadata_and_extras(raw, MOTION_RECIPE_KEYS)
         return cls(
             action=action,
             npz=npz,

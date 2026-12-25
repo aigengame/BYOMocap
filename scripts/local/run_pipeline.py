@@ -5,7 +5,7 @@ Composes all three BYOMocap domains end-to-end across isolated OS subprocesses:
   1. `video_gen`: Pluggable `VideoBackend` (including internal multi-segment FLF2V splicing) -> finalized MP4
   2. `span_sr`: Deterministic `2xNomosUni SPAN` 1080p super-resolution (`mode: span`) or clean bypass (`mode: off`)
   3. `extract`: Pluggable `ExtractionBackend` (e.g. `gem_soma` or `flowhmr_wilor`) -> `CanonicalMotion v3` NPZ
-  4. `retarget`: Headless Blender Coupled IK (`AUTO_TEST_RIG` or explicit `.blend`) -> scorecard & `.glb`
+  4. `retarget`: Headless Blender IK Retargeting (`AUTO_TEST_RIG` or explicit `.blend`) -> scorecard & `.glb`
 """
 from __future__ import annotations
 
@@ -555,7 +555,7 @@ def build_pipeline_plan(
             }
         )
 
-    # Stage 4: retarget (headless Blender Coupled IK with optional AUTO_TEST_RIG generation)
+    # Stage 4: retarget (headless Blender IK Retargeting with optional AUTO_TEST_RIG generation)
     if "retarget" in active_stages:
         assert current_npz is not None
         ret = recipe.retarget
@@ -608,7 +608,7 @@ def build_pipeline_plan(
             "--python-exit-code",
             "1",
             "--python",
-            str(REPO_ROOT / "scripts/local/retarget_coupled_ik.py"),
+            str(REPO_ROOT / "scripts/local/retarget_motion.py"),
             "--",
             "--blend-in",
             str(resolved_blend_in),

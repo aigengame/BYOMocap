@@ -4,7 +4,7 @@ Guarded by `BYOMOCAP_RUN_BLENDER_TESTS=1` so fast pure-Python unit tests stay un
 a few seconds, while CI's `blender-integration` job (and local developers with
 Blender 5.2 LTS installed) verify real `bpy` execution across BOTH motion sources:
   1. `generate_test_rig.py` -> MIT procedural rig `.blend`
-  2. Source A: `retarget_coupled_ik.py` on bundled `showcase/data/thrust_flowhmr_wilor_fullbody.npz`
+  2. Source A: `retarget_motion.py` on bundled `showcase/data/thrust_flowhmr_wilor_fullbody.npz`
      + `validate_motion.py --no-render --no-strict` + binary glTF 2.0 contract check
   3. Source B: synthetic animated Mixamo-style FBX -> `retarget_fbx.py` (`fk`, `weapon-carry`,
      `weapon-2hand` with `timing_knots` and `--run-quality-gate`) + binary glTF 2.0 contract check
@@ -312,8 +312,8 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
     )
     assert test_rig.is_file() and test_rig.stat().st_size > 0
 
-    # 2. Source A: Coupled-IK retarget on bundled showcase NPZ + animation-only GLB + Motion Quality Gate validation
-    ik_cfg = tmp_path / "coupled_ik_smoke.json"
+    # 2. Source A: IK retarget on bundled showcase NPZ + animation-only GLB + Motion Quality Gate validation
+    ik_cfg = tmp_path / "motion_ik_smoke.json"
     ik_cfg.write_text(
         json.dumps(
             [
@@ -341,7 +341,7 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(ik_cfg),
@@ -719,7 +719,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     v3_npz = tmp_path / "thrust_canonical_v3.npz"
     mc.save_canonical_motion_v3(loaded_v3, v3_npz)
 
-    # 3. Generate MIT procedural rig and run retarget_coupled_ik.py strictly on v3 NPZ + canonical_to_ctrl
+    # 3. Generate MIT procedural rig and run retarget_motion.py strictly on v3 NPZ + canonical_to_ctrl
     test_rig = tmp_path / "test_rig_v3.blend"
     _run_blender(
         blender_bin,
@@ -762,7 +762,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(ik_cfg),
@@ -819,7 +819,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(ik_ref_cfg),
@@ -844,7 +844,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     assert abs(sc_v3["biomechanics"]["max_wb_R_deg"] - sc_ref["biomechanics"]["max_wb_R_deg"]) < 0.5
     assert abs(sc_v3["gameplay_contract"]["max_tip_forward_m"] - sc_ref["gameplay_contract"]["max_tip_forward_m"]) < 0.02
 
-    # 5. Pure SOMA-77 synthetic clip (zero SMPL origin) through soma77_to_canonical_v3 -> Blender Coupled IK
+    # 5. Pure SOMA-77 synthetic clip (zero SMPL origin) through soma77_to_canonical_v3 -> Blender IK Retargeting
     import numpy as np
 
     T_s = 14
@@ -905,7 +905,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(soma_cfg),
@@ -929,7 +929,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     sc_soma = json.loads((eval_soma / "ci_soma_ci_soma_thrust_scorecard.json").read_text(encoding="utf-8"))
     _assert_scorecard_valid(sc_soma, expected_action="ci_soma_thrust", expected_frames=10)
 
-    # 6. Real Colab L4 GEM-SOMA v3 clip (`showcase/data/thrust_gem_soma_canonical_v3.npz`) -> Blender Coupled IK + GLB
+    # 6. Real Colab L4 GEM-SOMA v3 clip (`showcase/data/thrust_gem_soma_canonical_v3.npz`) -> Blender IK Retargeting + GLB
     real_gem_npz = REPO_ROOT / "showcase" / "data" / "thrust_gem_soma_canonical_v3.npz"
     assert real_gem_npz.is_file(), f"Missing bundled GEM-SOMA sample: {real_gem_npz}"
     gem_cfg = tmp_path / "real_gem_smoke.json"
@@ -960,7 +960,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(gem_cfg),
@@ -985,7 +985,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     _assert_scorecard_valid(sc_gem, expected_action="ci_real_gem_thrust", expected_frames=12)
 
     # 7. Real GEM-SOMA v3 clip with opt-in `denoise_mode="fixed"` + `smooth_sigma` AND a second action
-    #    exercising declarative `anchor_mode="wrist_midpoint"` with `plane_z` -> Blender Coupled IK + GLB
+    #    exercising declarative `anchor_mode="wrist_midpoint"` with `plane_z` -> Blender IK Retargeting + GLB
     #    (Step 6 already exercises the default `denoise_mode="adaptive"` + `"wrist_r"` path end-to-end.)
     gem_fix_cfg = tmp_path / "real_gem_fixed_smoke.json"
     gem_fix_cfg.write_text(
@@ -1033,7 +1033,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(gem_fix_cfg),
@@ -1067,7 +1067,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         f"anchor_mode='wrist_midpoint' had no measurable effect vs wrist_r: {sc_gem_mid['biomechanics']}"
     )
 
-    # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA & 24 fps FlowHMR Leap Slam) -> Blender Coupled IK + Motion Quality Gate QA
+    # 8. 2D weapon-axis prior (24 fps video -> 30 fps GEM-SOMA & 24 fps FlowHMR Leap Slam) -> Blender IK Retargeting + Motion Quality Gate QA
     import extract_weapon_prior as ewp
 
     leap_video = REPO_ROOT / "showcase" / "videos" / "input_leap_slam_1080p.mp4"
@@ -1118,7 +1118,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(leap_prior_cfg),
@@ -1174,7 +1174,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
 
     # 9. Matched-Camera Overlay QA (`SourceCam`):
     #    - real Blender world_to_camera_view projection check (non-square fx!=fy + off-center cx/cy + portrait tile rounding)
-    #    - retarget_coupled_ik.py --render --source-video with omitted yaw_deg (auto-yaw) & sliced timing_knots
+    #    - retarget_motion.py --render --source-video with omitted yaw_deg (auto-yaw) & sliced timing_knots
     #    - unconditional side_by_side & overlay PNG verification + clean .blend (no leaked QA_SourceCam)
     #    - standalone validate_motion.py auto-inheriting Action yaw/timing metadata + graceful no-camera degradation
     cam_probe_script = tmp_path / "probe_sourcecam_proj.py"
@@ -1298,7 +1298,7 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(sc_cfg),
@@ -1330,14 +1330,14 @@ print("BLENDER_SOURCECAM_PROJ_OK=1")
     )
     assert sc_blend.is_file()
     rt_4v_manifest = eval_sc / "ci_sc_ci_sc_thrust_manifest.json"
-    assert rt_4v_manifest.is_file(), "retarget_coupled_ik.py --render --render-mode all must emit 4-view manifest"
+    assert rt_4v_manifest.is_file(), "retarget_motion.py --render --render-mode all must emit 4-view manifest"
     rt_4v = json.loads(rt_4v_manifest.read_text(encoding="utf-8"))
     assert len(rt_4v["tiles"]) == 16
     for tile in rt_4v["tiles"]:
         tile_path = eval_sc / tile["file"]
         assert tile_path.is_file() and tile_path.stat().st_size > 0, f"Missing 4-view EEVEE tile: {tile_path}"
     rt_sc_manifest = eval_sc / "ci_sc_ci_sc_thrust_SourceCam_manifest.json"
-    assert rt_sc_manifest.is_file(), "retarget_coupled_ik.py --render --source-video must emit SourceCam manifest"
+    assert rt_sc_manifest.is_file(), "retarget_motion.py --render --source-video must emit SourceCam manifest"
     rt_man = json.loads(rt_sc_manifest.read_text(encoding="utf-8"))
     # Auto-computed yaw_deg must be preserved (non-zero on GEM-SOMA thrust)
     assert abs(rt_man["camera_pose"]["yaw_deg"]) > 10.0, f"Auto-yaw dropped: {rt_man['camera_pose']}"
@@ -1682,7 +1682,7 @@ bpy.ops.wm.save_as_mainfile(filepath={str(cli_user_in)!r})
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(sc_cfg),
@@ -1837,7 +1837,7 @@ print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(fc_cfg),
@@ -1978,7 +1978,7 @@ print("FC_EDGE_PROBES_OK=1")
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(fc_jump_cfg),
@@ -2636,7 +2636,7 @@ print("CUSTOM_AND_UNARMED_OK=1")
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(unarmed_cfg),
@@ -2695,7 +2695,7 @@ def test_headless_blender_clavicle_mode_contract(tmp_path: Path) -> None:
       - Post-IK counter-compensation on `MCH-clavicle_auto` + unmuted constraint invariant
       - No `CTRL-upper_arm` double-rotation under `arm_mode="fk"` on `TestRig54`
       - Contract-level fail-closed rejection of a legacy 20-joint clip even under default `clavicle_mode="rig_auto"`
-      - Parity across both `retarget_coupled_ik.py` and `retarget_fbx.py`
+      - Parity across both `retarget_motion.py` and `retarget_fbx.py`
     """
     if str(SCRIPTS_LOCAL) not in sys.path:
         sys.path.insert(0, str(SCRIPTS_LOCAL))
@@ -2839,7 +2839,7 @@ print("AUTO_CLAV_RIG_READY=1")
         fps=np.array([30.0], dtype=np.float32),
     )
 
-    # 3. Run retarget_coupled_ik.py on BOTH TestRig54 and auto_clav_rig across modes & arm_modes
+    # 3. Run retarget_motion.py on BOTH TestRig54 and auto_clav_rig across modes & arm_modes
     recipes = [
         {
             "action": "ik_fk_auto",
@@ -3042,7 +3042,7 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
             blender_bin,
             [
                 "--python",
-                str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+                str(SCRIPTS_LOCAL / "retarget_motion.py"),
                 "--",
                 "--config",
                 str(ik_cfg),
@@ -3091,7 +3091,7 @@ print("CLAVICLE_INSPECT_OK=1", flush=True)
             "--python-exit-code",
             "1",
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(bad_cfg),
@@ -3501,7 +3501,7 @@ def test_headless_blender_pre_weapon_solve_and_polearm_combat_plugin(tmp_path: P
             "--python-exit-code",
             "1",
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(leap_cfg),
@@ -3532,7 +3532,7 @@ def test_headless_blender_pre_weapon_solve_and_polearm_combat_plugin(tmp_path: P
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--config",
             str(leap_cfg),
@@ -3753,7 +3753,7 @@ def test_documented_strict_flowhmr_thrust_export_and_foot_contact_continuity(tmp
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--blend-in",
             str(test_rig),
@@ -3794,7 +3794,7 @@ def test_documented_strict_flowhmr_thrust_export_and_foot_contact_continuity(tmp
         blender_bin,
         [
             "--python",
-            str(SCRIPTS_LOCAL / "retarget_coupled_ik.py"),
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
             "--",
             "--blend-in",
             str(test_rig),

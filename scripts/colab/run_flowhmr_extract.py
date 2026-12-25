@@ -4,7 +4,7 @@
 Part of the BYOMocap pipeline:
   Proxy Actor v2 -> Video Gen (720p+@24fps, 0.5x slow) -> 1080p SPAN SR
   -> FlowHMR (`--checkpoint base|rl_smooth|both` + `--static_camera`) -> WiLoR-mini
-  -> Body-Hand Fusion -> Coupled Weapon-Hand IK
+  -> Body-Hand Fusion -> IK Retargeting & Weapon IK
 
 Model resolution order:
   1. Direct `--smplh-npz` path (for SMPL-H) or local/mounted Drive model cache (`--drive-root`)

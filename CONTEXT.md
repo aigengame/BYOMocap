@@ -1,6 +1,6 @@
 # BYOMocap
 
-Modular motion-asset production pipeline that turns slow-motion virtual-actor videos or optical-mocap FBX clips into skeleton-agnostic 3D canonical motions, coupled weapon-hand IK retargets, automated quality-gate scorecards, and engine-ready glTF 2.0 animation assets.
+Modular motion-asset production pipeline that turns slow-motion virtual-actor videos or optical-mocap FBX clips into skeleton-agnostic 3D canonical motions, IK retargeted animations (Two-Bone IK, Foot IK, and Weapon IK), automated quality-gate scorecards, and engine-ready glTF 2.0 animation assets.
 
 ## Language
 
@@ -15,7 +15,7 @@ The 3D pose-estimation and fusion stage that converts monocular performance vide
 _Avoid_: Domain 2, domain2
 
 **Retargeting Domain**:
-The downstream rig retargeting, coupled IK, quality validation, and engine export stage that transfers `CanonicalMotion` or FBX source clips onto a target character rig and emits game-ready assets.
+The downstream `IK Retargeting`, `Two-Bone IK` / `Weapon IK` solving, quality validation, and engine export stage that transfers `CanonicalMotion` or FBX source clips onto a target character rig and emits game-ready assets.
 _Avoid_: Domain 3, domain3
 
 ### Motion & Rig Contracts
@@ -45,6 +45,18 @@ The move-agnostic baseline policy defining generic humanoid solver, denoising, c
 _Avoid_: global defaults, solver constants
 
 ### Retargeting & Quality Gate
+
+**IK Retargeting**:
+The headless Blender retargeting stage (`scripts/local/retarget_motion.py` for `CanonicalMotion v3`, `scripts/local/retarget_fbx.py` for FBX, and the ComfyUI node `BYOMocapBlenderIKRetarget`) that maps source motion onto a target `RigProfile` using `Two-Bone IK`, `Foot IK`, and optional `Weapon IK`.
+_Avoid_: Coupled IK, coupled_ik, retarget_coupled_ik, BYOMocapBlenderCoupledIK
+
+**Two-Bone IK**:
+The analytical 3-joint limb inverse kinematics solver used for arm chains (`upper_arm -> forearm -> hand`) and grounded leg chains (`Foot IK`: `thigh -> shin -> foot`) to enforce reach, pole alignment, and floor contact without elbow axial twist.
+_Avoid_: custom arm ik, generic limb ik
+
+**Weapon IK**:
+The two-pass closed-chain constraint solver (`weapon-carry` and `weapon-2hand` modes) that stabilizes the weapon axis first and solves hand grip targets, `Two-Bone IK` arms, and clavicle lift against the weapon rail so hands stay locked under `< 4 mm` error without lever-arm whipping.
+_Avoid_: Coupled IK, Coupled Weapon-Hand IK, Two-Pass Coupled Weapon-Hand IK
 
 **StrategyPlugin**:
 An external module supplying custom `ExtractionBackend`, weapon-solving strategy, denoise strategy, posture modifier, weapon tracker, or quality-gate contract definitions without modifying BYOMocap core.

@@ -24,11 +24,11 @@
 
 > **No mocap suit. No studio. No human actor — build *Your Own Mocap* with Jet, our vision-engineered virtual actor.**
 
-Stop buying canned animation packs or renting studios: direct **Jet** using **your own** choice of AI video model (`MiniMax-H3`, `Wan`, etc.) and compute (`Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready. And when you need standard locomotion or routine combat clips, the built-in generic FBX/Mixamo retargeter (`scripts/local/retarget_fbx.py`) closes the **dual-source motion loop**: **AI video for signature custom skills + Mixamo / commercial optical-mocap FBX for base locomotion and routine actions**, sharing the exact same `rig_profile.json`, Coupled IK solvers, and `--anims-out` glTF 2.0 export contract.
+Stop buying canned animation packs or renting studios: direct **Jet** using **your own** choice of AI video model (`MiniMax-H3`, `Wan`, etc.) and compute (`Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready. And when you need standard locomotion or routine combat clips, the built-in generic FBX/Mixamo retargeter (`scripts/local/retarget_fbx.py`) closes the **dual-source motion loop**: **AI video for signature custom skills + Mixamo / commercial optical-mocap FBX for base locomotion and routine actions**, sharing the exact same `rig_profile.json`, IK Retargeting & Weapon IK solvers, and `--anims-out` glTF 2.0 export contract.
 
 Built on two orthogonal axes — **Dual-Mode Orchestration** and **Pluggable 3D HMR (Human Motion Recovery)**:
 - **Dual-Mode Orchestration**: Run **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated Custom Nodes, **or** invoke each stage independently as a **Standalone Modular CLI** over the exact same scripts and `.mp4` / `.npz` / `.glb` contracts (reference open-source 33B `MiniMax-H3` + `FlowHMR + WiLoR` graph live-verified on Colab L4: single-stage I2V in `13m55s`, two-stage FLF2V + splice in `26m01s`).
-- **Pluggable 3D HMR**: Swap 3D motion recovery backends by license or accuracy needs — built-in **commercial-friendly (conditional on upstream licenses)** **`GEM-SOMA`** (`NVIDIA GEM-X + SOMA-X` single-pass whole-body + hands; verified in `~2.3 min/clip` on 23 GB Colab L4) or **research-default** **`FlowHMR + WiLoR`** (`SPAN SR + FlowHMR + WiLoR` in `~2 min on L4 / ~3.5 min on T4`, `16 GB+` GPU), plus custom backends via `--plugin`, paired with headless `Blender 5.2` Coupled IK on macOS / Linux / Windows.
+- **Pluggable 3D HMR**: Swap 3D motion recovery backends by license or accuracy needs — built-in **commercial-friendly (conditional on upstream licenses)** **`GEM-SOMA`** (`NVIDIA GEM-X + SOMA-X` single-pass whole-body + hands; verified in `~2.3 min/clip` on 23 GB Colab L4) or **research-default** **`FlowHMR + WiLoR`** (`SPAN SR + FlowHMR + WiLoR` in `~2 min on L4 / ~3.5 min on T4`, `16 GB+` GPU), plus custom backends via `--plugin`, paired with headless `Blender 5.2` IK Retargeting on macOS / Linux / Windows.
 
 ## Showcase: `Jet` → Keyframe-Anchored Video → Game-Ready 3D
 
@@ -44,7 +44,7 @@ Built on two orthogonal axes — **Dual-Mode Orchestration** and **Pluggable 3D 
 | **35° Fixed Oblique Rig + Diagonal Floor Grid** | Locks static camera geometry & ground plane → **-80%** Thrust ankle height span (`9.72 → 1.91 cm`) & **-97%** Leap Slam landing drift (`4.39 → 0.13 cm`) on `FlowHMR (--static_camera)` |
 | **Jet-Black Compression Suit + 10 Cyan Joint Bands + Silver Pelvis Belt** | Eliminates loose cloth occlusion & anchors shoulder/elbow/wrist/knee/ankle & pelvis yaw |
 | **Bare Hands (Zero Gloves or Sleeve Overlap)** | Paired with 1080p SPAN + 3D Wrist ROI → up to **100%** `WiLoR-mini` recall & clean palm polarity |
-| **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed Coupled IK lock |
+| **Rigid Orange-Tipped Prop** | Suppresses weapon bending/melting in AI video → enables **`< 4 mm`** two-handed Weapon IK lock |
 
 See [docs/JET_SPEC.md](docs/JET_SPEC.md) for **Jet**'s full visual tracking specification and prompt guidelines.
 
@@ -73,9 +73,9 @@ High-precision downstream 3D extraction depends on clean source video. First, ge
 See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for canonical prompt contracts, negative prompts, and two-stage FLF2V splicing recipes.
 
 ### 3. In Action — Dual-Source 3D Motion Extraction & Retargeting
-**BYOMocap** unifies two complementary motion sources onto the exact same target character rig, `rig_profile.json`, Coupled IK solvers, and `--anims-out` glTF 2.0 export contract:
+**BYOMocap** unifies two complementary motion sources onto the exact same target character rig, `rig_profile.json`, IK Retargeting & Weapon IK solvers, and `--anims-out` glTF 2.0 export contract:
 
-- **Source A — AI Video via `Jet` (Signature Custom Skills)**: Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clothing occlusion, camera drift, and prop warping at the source, downstream **pluggable 3D HMR backends** (`GEM-SOMA` commercial-friendly or `FlowHMR + WiLoR` research default) + Coupled IK recover clean 3D motion and retarget it onto **any** target game character.
+- **Source A — AI Video via `Jet` (Signature Custom Skills)**: Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clothing occlusion, camera drift, and prop warping at the source, downstream **pluggable 3D HMR backends** (`GEM-SOMA` commercial-friendly or `FlowHMR + WiLoR` research default) + Two-Bone IK & Weapon IK recover clean 3D motion and retarget it onto **any** target game character.
 - **Source B — Mixamo / Optical-Mocap FBX (Base Locomotion & Acrobatic Rolls)**: For standard locomotion and routine actions, `scripts/local/retarget_fbx.py` retargets external Mixamo / optical-mocap FBX clips onto the **same** character rig with weapon-carry lock, ground foot-clamping, seamless loop preservation, and automated Motion Quality Gate validation.
 
 #### 3.1 Staff Thrust (Source A · `Jet` AI Video — Low Bow-Stance Lunge)
@@ -132,12 +132,12 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 </p>
 
 - **Dual-Mode Orchestration (Full ComfyUI E2E Pipeline + Standalone Modular CLI)**:
-  - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 8 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapExtract3D`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderCoupledIK`). Pattern A single-stage I2V (`13m55s` graph) and Pattern B two-stage FLF2V + seam-deduplicated splice (`26m01s` graph) are live-verified on Colab L4 (`--fast-disk --cache-none`); `workflows/comfyui/byomocap_gem_soma_extract.json` provides a schema- and CLI-verified commercial-friendly graph over the L4-verified `run_gem_soma_extract.py` + Blender Coupled IK pipeline — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
+  - **Mode A — Full ComfyUI E2E Pipeline (Steps 2–7)**: `git clone` this repo directly into `ComfyUI/custom_nodes/BYOMocap` to unlock 8 built-in subprocess-isolated Custom Nodes (`BYOMocapSaveVideo`, `BYOMocapSpliceVideos`, `BYOMocapSpanSR`, `BYOMocapExtract3D`, `BYOMocapFlowHMR`, `BYOMocapWiLoRHands`, `BYOMocapFuseBodyHands`, `BYOMocapBlenderIKRetarget`). Pattern A single-stage I2V (`13m55s` graph) and Pattern B two-stage FLF2V + seam-deduplicated splice (`26m01s` graph) are live-verified on Colab L4 (`--fast-disk --cache-none`); `workflows/comfyui/byomocap_gem_soma_extract.json` provides a schema- and CLI-verified commercial-friendly graph over the L4-verified `run_gem_soma_extract.py` + Blender IK Retargeting pipeline — zero external ComfyUI extensions required ([`workflows/comfyui/`](workflows/comfyui/README.md)).
   - **Mode B — Standalone Modular CLI (Single Source of Truth)**: Every Custom Node is a thin wrapper over the decoupled atomic CLI scripts (`scripts/colab/*.py`, `scripts/local/*.py`) communicating via `.mp4` / `.npz` / `.glb` contracts, so you can invoke, script, or re-run any individual step without ComfyUI.
 - **Pluggable 3D HMR Backends (Commercial-Friendly vs. Research Default)**: The Motion Recovery Domain dispatches through `scripts/local/run_extract.py` (`ExtractionBackendRegistry` + native `CanonicalMotion v3` contract, extensible via `--plugin`):
   - **Commercial-Friendly (`--backend gem_soma --commercial-only`)** uses NVIDIA GEM-X and SOMA-X 0.3.3 for 77-joint whole-body extraction without SMPL-H, MANO or AGPL dependencies. Commercial use is conditional on NVIDIA Open Model License, Apache-2.0 and Meta SAM/DINOv3 terms. See the [license audit and benchmark](docs/EXTRACTION_BACKENDS.md) for the ankle-speed proxy, hand geometry checks and Motion Quality Gate results on the two Jet clips.
   - **Research Default (`--backend flowhmr_wilor`)**: `flowhmr_base` + `--static_camera` + `WiLoR-mini` (`1.33 cm` end-to-end drift / `1.91 cm` ankle-Y span on Thrust; `0.13 cm` drift on Leap Slam; best untuned airborne stability & wrist biomechanics; upstream uses non-commercial SMPL-H / MANO / WiLoR / Ultralytics AGPL).
-- **Dual-Source Motion Loop (AI Video Custom Skills + Mixamo / Commercial Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_coupled_ik.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative `SourceProfile` configs (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, unarmed 2-bone arm IK, single-hand weapon carry, and two-handed Coupled IK. Both paths share a unified `ActionRecipe` schema, `StrategyRegistry` (extensible via `--plugin`), `RigProfile`, and `--anims-out` export contract with zero Auto-Rig Pro runtime dependency.
+- **Dual-Source Motion Loop (AI Video Custom Skills + Mixamo / Commercial Optical-Mocap FBX)**: Use Steps 2–7 (`retarget_motion.py`) to synthesize signature custom skills from AI video, and use `scripts/local/retarget_fbx.py` + declarative `SourceProfile` configs (`configs/source_profiles/mixamo_humanoid.json`) to batch-retarget Mixamo or commercial optical-mocap FBX clips for base locomotion and routine combat—with 30-bone finger retargeting, `CTRL-root → DEF-root` Root Motion extraction, stance-foot XY plant lock, unarmed Two-Bone IK, single-hand weapon carry, and two-handed Weapon IK. Both paths share a unified `ActionRecipe` schema, `StrategyRegistry` (extensible via `--plugin`), `RigProfile`, and `--anims-out` export contract with zero Auto-Rig Pro runtime dependency.
 
 ---
 
@@ -195,7 +195,7 @@ BYOMocap builds on the open-source 3D vision ecosystem to deliver an end-to-end 
 | **Source Footage & Orchestration** | Requires human performers, cameras, and studio space | Assumes pre-recorded real-world video | **Dual-Mode ComfyUI E2E & Modular CLI**: **Jet** (virtual mocap actor v2) + pluggable `0.5×` slow-mo AI video (default open-source 33B `MiniMax-H3`, swappable for `Wan / etc.`) + streaming 1080p SPAN SR |
 | **3D HMR (Motion Recovery)** | Optical / IMU hardware or multi-view calibration | Standard monocular estimators (can drift vertically on leaps/lunges) | **Pluggable 3D HMR**: declared `commercial_clean` **`GEM-SOMA`** (`SOMA-77` whole-body; on tested clips: `-17% to -31%` per-interval slower-ankle P95 speed proxy vs. `FlowHMR`, `100%` geometry-valid hands) or research-default **`FlowHMR (base_static)`** (`-80%` Thrust height span & `-97%` Leap Slam landing drift vs. `GVHMR`; optional `--checkpoint rl_smooth` or `--checkpoint both`, where the second pass adds `~+1.3 s` on cached Colab L4 features with `~26%` lower jitter on tested clips) |
 | **Hand Fidelity** | Dedicated mocap gloves | Often omitted or degraded under arm/prop occlusion | **Dual-path hand recovery**: native `SOMA-77` whole-body hands (`GEM-SOMA`, `100%` binary geometry validity on tested clips, zero MANO) or **`WiLoR-mini (<=1280 + 3D Wrist ROI)`** (`hand_conf > 0.5` detection validity, fused via circular-mean world-yaw alignment with `FlowHMR`) |
-| **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass Coupled Weapon-Hand IK** (analytical 2-bone arm/leg + weapon rail) + automated **Motion Quality Gate** (biomechanical & gameplay checks) |
+| **Retargeting & QA** | Manual frame-by-frame DCC mocap cleanup | Direct FK bone copy (prone to foot skating / prop detachment) | **Two-Pass IK Retargeting & Weapon IK** (analytical Two-Bone IK / Foot IK + weapon rail) + automated **Motion Quality Gate** (biomechanical & gameplay checks) |
 | **Runtime & Cost** | Specialized studio hardware | Often tied to a fixed local GPU or single-OS app | **Compute-agnostic & low-cost**: `16 GB+` CUDA / Colab GPU (`SPAN + FlowHMR + WiLoR` `~2 min L4 / ~3.5 min T4`; `GEM-SOMA` `~2.3 min` on 23 GB L4) + cross-platform headless Blender → decoupled glTF 2.0 |
 
 ---
@@ -344,7 +344,7 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
   --out-npz my_thrust_fullbody.npz
 ```
 
-#### Step 7 — Headless Blender Retargeting with Coupled Weapon-Hand IK, QA & Decoupled glTF 2.0 Export
+#### Step 7 — Headless Blender IK Retargeting, Weapon IK, QA & Decoupled glTF 2.0 Export
 ```bash
 # Don't have a rigged .blend yet? Generate an MIT-licensed procedural test rig first:
 # blender -b --factory-startup --python-exit-code 1 --python scripts/local/generate_test_rig.py -- --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json --out test_rig.blend
@@ -356,7 +356,7 @@ uv run --no-sync python scripts/local/fuse_body_hands.py \
 # (Bundled polearm recipes use polearm:* strategies/modifiers via --plugin scripts/examples/polearm_combat_plugin.py.)
 #
 # Option B (FlowHMR + WiLoR from Steps 4–6 — `staff_light_thrust` is verified --strict-quality-gate PASS on TestRig54):
-blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_motion.py -- \
   --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
   --plugin scripts/examples/polearm_combat_plugin.py \
@@ -372,7 +372,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 # Note: GEM-SOMA example clips and FlowHMR Leap Slam are tuned for a full BYORig64 production rig and exceed
 # TestRig54's Biomechanics wrist-bend threshold; omit --strict-quality-gate when smoke-testing them on TestRig54, or swap in a
 # calibrated BYORig64 .blend + matching RigProfile.
-blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_coupled_ik.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarget_motion.py -- \
   --blend-in test_rig.blend \
   --rig-profile configs/examples/rig_profiles/testrig54_staff.example.json \
   --plugin scripts/examples/polearm_combat_plugin.py \
@@ -417,13 +417,13 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 | Pipeline / Layer | Sole Ownership (SSOT) | Recommended Output (`snake_case`) |
 |---|---|---|
 | **[BYORig](https://github.com/aigengame/BYORig)** | Character/creature meshes, PBR materials, `DEF-*` rig, weapons & props | `chr_<name>_base.glb`, `wpn_<name>.glb`, `--rig-profile` JSON |
-| **BYOMocap** (this repo) | Video → 3D motion recovery, FBX / Mixamo retargeting, Coupled Weapon-Hand IK, skeleton-only clips (default 60 FPS) | `anim_<name>_<set>.glb` (via `--anims-out`, `0` meshes) |
+| **BYOMocap** (this repo) | Video → 3D motion recovery, FBX / Mixamo retargeting, IK Retargeting & Weapon IK, skeleton-only clips (default 60 FPS) | `anim_<name>_<set>.glb` (via `--anims-out`, `0` meshes) |
 | **Game Engine (Godot 4)** | Scene composition, `BoneAttachment3D` weapon attachment, `AnimationPlayer` / `AnimationTree` | Imports `anim_*.glb` as standalone `AnimationLibrary` (`.res`) |
 
 ### Godot 4 `AnimationLibrary` Import Guidelines
 - **Import As `Animation Library` (`.res`)**: Set `anim_*.glb` to `Import As: Animation Library` (`importer="animation_library"`, `animation/fps=60`) so iterating combat moves never requires reimporting `chr_*_base.glb`.
 - **Keep `SkeletonProfileHumanoid` Retargeting OFF for Same-Rig Exports**: `BYOMocap` performs closed-loop IK retargeting directly onto your target rig's `DEF-*` skeleton in Blender. Enabling Godot's 56-bone `SkeletonProfileHumanoid` retargeter on a rig with auxiliary twist/helper bones (for example, a 64-bone `BYORig` Pure-LBS rig containing `DEF-forearm_twist.01/.02`, `DEF-upper_arm_twist.01`, `DEF-shoulder_helper`, `DEF-elbow_helper`, which are not present in `generate_test_rig.py`'s 54-bone smoke-test rig) or a 6-DOF weapon bone (`DEF-weapon_root`) rewrites primary bone rest spaces while leaving unmapped bones behind—causing arm twist artifacts or weapon drift. Use direct same-skeleton `AnimationLibrary` loading for `BYOMocap` clips, and reserve `BoneMap` / `SkeletonProfileHumanoid` for optional third-party external animations.
-- **Export Modes**: `--anims-out <file.glb>` (recommended CLI mode) exports only the animation `.glb` and is mutually exclusive with `--export-glb-dir <dir>`. Passing `--export-glb-dir <dir>` (also used by `BYOMocapBlenderCoupledIK`) exports both `character_model.glb` and `character_anims.glb`, or custom single-segment filenames configured via `"export_names": {"model": ..., "anims": ...}` in your `--rig-profile` JSON (e.g., emitted by `BYORig` or adapted from `configs/rig_profiles/*.json`; see [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md)).
+- **Export Modes**: `--anims-out <file.glb>` (recommended CLI mode) exports only the animation `.glb` and is mutually exclusive with `--export-glb-dir <dir>`. Passing `--export-glb-dir <dir>` (also used by `BYOMocapBlenderIKRetarget`) exports both `character_model.glb` and `character_anims.glb`, or custom single-segment filenames configured via `"export_names": {"model": ..., "anims": ...}` in your `--rig-profile` JSON (e.g., emitted by `BYORig` or adapted from `configs/rig_profiles/*.json`; see [docs/RETARGET_AND_IK.md](docs/RETARGET_AND_IK.md)).
 
 ---
 
@@ -433,7 +433,7 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 - [x] **Dual-Source Motion Loop (AI Video + Mixamo / Commercial Optical-Mocap FBX)**: Headless project-agnostic `scripts/local/retarget_fbx.py` + declarative `configs/source_profiles/mixamo_humanoid.json` with 30-bone fingers, Root Motion extraction, stance-foot plant lock, and unarmed/armed IK ([`docs/RETARGET_AND_IK.md`](docs/RETARGET_AND_IK.md)).
 - [x] **Pluggable 3D HMR Backends & Commercial-Friendly Path**: Decoupled `ExtractionBackendRegistry` + `CanonicalMotion v3` contract with live Colab L4-verified `GEM-SOMA` (NVIDIA `GEM-X` + `SOMA-X 0.3.3`, zero SMPL/MANO/AGPL), `BYOMocapExtract3D` ComfyUI node, and FPS-normalized A/B benchmarks ([`docs/EXTRACTION_BACKENDS.md`](docs/EXTRACTION_BACKENDS.md)).
 - [x] **Pure-Stdlib Contract SSOT & Clean Core/Example Boundaries**: Frozen `@dataclass` SSOT (`scripts/local/contract_schemas.py`), Three-Category Numeric Change Boundaries enforced via full-repo zero-bare-magic-numbers & core-to-example AST guards, generic policy/rig templates cleanly separated from combat `--plugin` examples, and 45° A-pose `TestRig54` ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#4-pure-stdlib-contract-ssot-numeric-change-boundaries--pre-v10-breaking-changes)).
-- [ ] **Expanded Target Rig Profiles**: Full coupled-IK & production-tested target profiles for native Auto-Rig Pro, Rigify, Unreal Mannequin (UE5), and Unity Humanoid in addition to verified `CTRL+DEF` / BYORig rigs.
+- [ ] **Expanded Target Rig Profiles**: Full IK Retargeting & Weapon IK production-tested target profiles for native Auto-Rig Pro, Rigify, Unreal Mannequin (UE5), and Unity Humanoid in addition to verified `CTRL+DEF` / BYORig rigs.
 
 ---
 
@@ -445,7 +445,7 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 - [AI Slow-Motion Video Generation Guide (Step 2 — ComfyUI)](docs/VIDEO_GEN_GUIDE.md)
 - [ComfyUI Orchestration Workflows](workflows/comfyui/README.md)
 - [Jet — Virtual Mocap Actor v2 Visual Specification](docs/JET_SPEC.md)
-- [Two-Pass Coupled Weapon-Hand IK & Rig Profiles](docs/RETARGET_AND_IK.md)
+- [IK Retargeting, Weapon IK & Rig Profiles](docs/RETARGET_AND_IK.md)
 - [Third-Party Licenses & Compliance Notice](THIRD_PARTY_LICENSES.md)
 
 ## License
