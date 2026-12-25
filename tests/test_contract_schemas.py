@@ -731,7 +731,7 @@ def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_pl
     staff_spec = cs.RigProfile.from_json_file(
         REPO_ROOT / "configs" / "examples" / "rig_profiles" / "biped_byorig_staff.example.json"
     ).weapon_spec
-    cik = cs.MotionActionRecipe.from_dict(
+    motion_rec = cs.MotionActionRecipe.from_dict(
         {
             "action": "staff_thrust",
             "npz": "clip.npz",
@@ -740,29 +740,29 @@ def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_pl
         }
     )
     # Context-dependent fields stay None rather than fabricating hidden values
-    assert cik.target_frames is None
-    assert cik.resolve_target_frames(source_frames=31, src_fps=30.0, fps_out=60.0) == 61
-    assert cik.jump_scale == 1.0
-    assert cik.s_r_rail is None
-    assert abs(cik.resolve_s_r_rail(staff_spec) - (-0.52002)) < 1e-6
-    assert cik.carry_rail_pos is None
-    assert abs(cik.resolve_carry_rail_pos(staff_spec) - (-0.34668)) < 1e-6
-    assert cik.r_grip_sign is None
-    assert cik.l_grip_sign is None
-    assert cik.palm_weight is None
-    assert cik.resolve_palm_weight(True) == 180.0
-    assert cik.resolve_palm_weight(False) == 4.0
-    assert cik.tw_free_deg is None
-    assert cik.resolve_tw_free_deg(True) == 148.0
-    assert cik.resolve_tw_free_deg(False) == 95.0
-    assert cik.resolve_arc_radius({}) == 0.41
-    assert cik.resolve_arc_radius({"arc_radius": 0.44}) == 0.44
-    assert cik.resolve_guard_z_m(1.21) == 1.21
-    assert cik.resolve_guard_z_m(1.21, {"guard_z_m": 1.35}) == 1.35
-    assert cik.resolve_guard_x_offset_m({"guard_x_offset_m": -0.05}) == -0.05
-    assert cik.resolve_arc_z(1.21, {"arc_z": 1.12}) == 1.12
-    assert cik.resolve_pelvis_share({"pelvis_share": 0.55}) == 0.55
-    assert cik.strategy_params == {}
+    assert motion_rec.target_frames is None
+    assert motion_rec.resolve_target_frames(source_frames=31, src_fps=30.0, fps_out=60.0) == 61
+    assert motion_rec.jump_scale == 1.0
+    assert motion_rec.s_r_rail is None
+    assert abs(motion_rec.resolve_s_r_rail(staff_spec) - (-0.52002)) < 1e-6
+    assert motion_rec.carry_rail_pos is None
+    assert abs(motion_rec.resolve_carry_rail_pos(staff_spec) - (-0.34668)) < 1e-6
+    assert motion_rec.r_grip_sign is None
+    assert motion_rec.l_grip_sign is None
+    assert motion_rec.palm_weight is None
+    assert motion_rec.resolve_palm_weight(True) == 180.0
+    assert motion_rec.resolve_palm_weight(False) == 4.0
+    assert motion_rec.tw_free_deg is None
+    assert motion_rec.resolve_tw_free_deg(True) == 148.0
+    assert motion_rec.resolve_tw_free_deg(False) == 95.0
+    assert motion_rec.resolve_arc_radius({}) == 0.41
+    assert motion_rec.resolve_arc_radius({"arc_radius": 0.44}) == 0.44
+    assert motion_rec.resolve_guard_z_m(1.21) == 1.21
+    assert motion_rec.resolve_guard_z_m(1.21, {"guard_z_m": 1.35}) == 1.35
+    assert motion_rec.resolve_guard_x_offset_m({"guard_x_offset_m": -0.05}) == -0.05
+    assert motion_rec.resolve_arc_z(1.21, {"arc_z": 1.12}) == 1.12
+    assert motion_rec.resolve_pelvis_share({"pelvis_share": 0.55}) == 0.55
+    assert motion_rec.strategy_params == {}
     # P1-2: resolve_* helpers and validate_plan_defaults fail closed on invalid plan.defaults values
     for bad_defaults in (
         {"arc_radius": float("nan")},
@@ -778,15 +778,15 @@ def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_pl
     with pytest.raises(ValueError):
         cs.validate_plan_defaults(None, strategy_name="test:s")
     with pytest.raises(ValueError):
-        cik.resolve_arc_radius({"arc_radius": float("nan")})
+        motion_rec.resolve_arc_radius({"arc_radius": float("nan")})
     with pytest.raises(ValueError):
-        cik.resolve_guard_dist_m({"guard_dist_m": -5.0})
+        motion_rec.resolve_guard_dist_m({"guard_dist_m": -5.0})
     with pytest.raises(ValueError):
-        cik.resolve_pelvis_share({"pelvis_share": 9.0})
+        motion_rec.resolve_pelvis_share({"pelvis_share": 9.0})
     with pytest.raises(ValueError):
-        cik.resolve_guard_z_m(1.2, {"guard_z_m": True})
-    assert cik.s_l_rail_fixed is None
-    assert cik.smooth_sigma_explicit is None
+        motion_rec.resolve_guard_z_m(1.2, {"guard_z_m": True})
+    assert motion_rec.s_l_rail_fixed is None
+    assert motion_rec.smooth_sigma_explicit is None
 
     # Policy inheritance (SSOT -> base_policy -> ActionRecipe)
     custom_pol = cs.DEFAULT_HUMANOID_POLICY.with_overrides(
@@ -796,29 +796,29 @@ def test_retargeting_typed_action_recipes_preserve_context_dependent_none_and_pl
             "solver": {"jump_scale": 1.5, "default_fps_out": 30.0, "palm_weight_with_obs": 120.0},
         }
     )
-    cik_pol = cs.MotionActionRecipe.from_dict({"action": "a", "npz": "c.npz"}, base_policy=custom_pol)
-    assert cik_pol.clavicle.mode == "source_2dof" and cik_pol.clavicle.gain == 0.7
-    assert cik_pol.denoise.tau_still_s == 0.12
-    assert cik_pol.jump_scale == 1.5
-    assert cik_pol.resolve_palm_weight(True, policy=custom_pol) == 120.0
-    assert cik_pol.to_dict()["denoise_tau_still_s"] == 0.12
-    cik_override = cs.MotionActionRecipe.from_dict(
+    motion_pol = cs.MotionActionRecipe.from_dict({"action": "a", "npz": "c.npz"}, base_policy=custom_pol)
+    assert motion_pol.clavicle.mode == "source_2dof" and motion_pol.clavicle.gain == 0.7
+    assert motion_pol.denoise.tau_still_s == 0.12
+    assert motion_pol.jump_scale == 1.5
+    assert motion_pol.resolve_palm_weight(True, policy=custom_pol) == 120.0
+    assert motion_pol.to_dict()["denoise_tau_still_s"] == 0.12
+    motion_override = cs.MotionActionRecipe.from_dict(
         {"action": "a", "npz": "c.npz", "jump_scale": 2.1, "clavicle_mode": "ik_elevate"},
         base_policy=custom_pol,
     )
-    assert cik_override.jump_scale == 2.1
-    assert cik_override.clavicle.mode == "ik_elevate"
+    assert motion_override.jump_scale == 2.1
+    assert motion_override.clavicle.mode == "ik_elevate"
 
     # Tier-2 --plugin dict ABI preserves metadata, plugin_params, and omits presence-gated keys
-    cik_dict = cik.to_dict()
-    assert cik_dict["tag"] == "combat"
-    assert cik_dict["plugin_params"] == {"custom_gain": 1.25}
-    assert "smooth_sigma" not in cik_dict
-    assert "clavicle_gain" not in cik_dict
-    assert "s_l_rail_fixed" not in cik_dict
-    assert "r_grip_sign" not in cik_dict
-    assert "s_r_rail" not in cik_dict
-    assert "carry_rail_pos" not in cik_dict
+    motion_dict = motion_rec.to_dict()
+    assert motion_dict["tag"] == "combat"
+    assert motion_dict["plugin_params"] == {"custom_gain": 1.25}
+    assert "smooth_sigma" not in motion_dict
+    assert "clavicle_gain" not in motion_dict
+    assert "s_l_rail_fixed" not in motion_dict
+    assert "r_grip_sign" not in motion_dict
+    assert "s_r_rail" not in motion_dict
+    assert "carry_rail_pos" not in motion_dict
 
     # FBX recipe reconciled min_sep=0.28 + mode-aware posture_modifiers + context-dependent None preservation
     fbx_unarmed = cs.FbxActionRecipe.from_dict({"fbx": "idle.fbx"}, base_policy=custom_pol)

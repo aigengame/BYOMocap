@@ -334,8 +334,8 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
         ),
         encoding="utf-8",
     )
-    coupled_blend = tmp_path / "coupled_out.blend"
-    coupled_glb = tmp_path / "anim_coupled.glb"
+    motion_blend = tmp_path / "motion_out.blend"
+    motion_glb = tmp_path / "anim_motion.glb"
     eval_ik = tmp_path / "eval_ik"
     _run_blender(
         blender_bin,
@@ -354,24 +354,24 @@ def test_headless_blender_dual_source_retarget_and_export(tmp_path: Path) -> Non
             "--plugin",
             str(POLEARM_PLUGIN),
             "--blend-out",
-            str(coupled_blend),
+            str(motion_blend),
             "--anims-out",
-            str(coupled_glb),
+            str(motion_glb),
             "--eval-dir",
             str(eval_ik),
             "--tag",
             "ci_ik",
         ],
     )
-    assert coupled_blend.is_file()
-    _assert_anims_only_glb(coupled_glb, {"ci_thrust"})
+    assert motion_blend.is_file()
+    _assert_anims_only_glb(motion_glb, {"ci_thrust"})
     assert (eval_ik / "ci_ik_ci_thrust_scorecard.json").is_file()
 
     eval_val = tmp_path / "eval_val"
     _run_blender(
         blender_bin,
         [
-            str(coupled_blend),
+            str(motion_blend),
             "--python",
             str(SCRIPTS_LOCAL / "validate_motion.py"),
             "--",

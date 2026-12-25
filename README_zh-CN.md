@@ -73,7 +73,7 @@
 完整提示词契约、负向提示词与两段式 FLF2V 拼接配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md)。
 
 ### 3. 实战案例 — 双源 3D 动作提取与游戏角色重定向
-**BYOMocap** 将两类互补的动作源统一收敛到同一套目标角色骨架、`rig_profile.json`、IK 重定向与 Weapon IK 求解器以及 `--anims-out` glTF 2.0 导出契约之上：
+**BYOMocap** 将两类互补的动作源统一收敛到同一套目标角色骨架、`rig_profile.json`、Two-Bone IK / Foot IK / Weapon IK 求解器以及 `--anims-out` glTF 2.0 导出契约之上：
 
 - **源 A — `Jet` AI 视频（定制核心招式）**：依靠 **Jet** 与关键帧锚定的 `0.5×` 慢放拍摄从源头消除衣物遮挡、机位漂移与道具形变，下游 **可插拔 3D HMR 后端**（商用友好 `GEM-SOMA` 或研究默认 `FlowHMR + WiLoR`）+ Two-Bone IK 与 Weapon IK 稳定恢复高保真 3D 动作并重定向到任意目标角色。
 - **源 B — Mixamo / 光学动捕 FBX（基础移动与翻滚闪避）**：对于标准移动循环与常规闪避动作，`scripts/local/retarget_fbx.py` 将外部 Mixamo / 光学动捕 FBX 批量重定向至**同一个**目标角色，原生集成单手持械锁定、脚底贴地防穿模、无缝循环与自动化动作质量评估门禁。
@@ -414,7 +414,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | 管线 / 层级 | 唯一职责（SSOT） | 推荐交付物（`snake_case`） |
 |---|---|---|
 | **[BYORig](https://github.com/aigengame/BYORig)** | 角色/生物网格、PBR 材质、`DEF-*` 骨架、独立武器与道具 | `chr_<name>_base.glb`、`wpn_<name>.glb`、`--rig-profile` JSON |
-| **BYOMocap**（本仓库） | 视频→3D 动捕提取、FBX / Mixamo 重定向、IK 重定向与 Weapon IK、纯骨骼动作库（默认 60 FPS） | `anim_<name>_<set>.glb`（经 `--anims-out`，`0` 网格） |
+| **BYOMocap**（本仓库） | 视频→3D 动捕提取、双源 IK 重定向（AI 视频与 FBX / Mixamo）与 Weapon IK、纯骨骼动作库（默认 60 FPS） | `anim_<name>_<set>.glb`（经 `--anims-out`，`0` 网格） |
 | **游戏引擎（Godot 4）** | 场景组装、`BoneAttachment3D` 武器挂载、`AnimationPlayer` / `AnimationTree` | 将 `anim_*.glb` 导入为独立 `AnimationLibrary`（`.res`） |
 
 ### Godot 4 `AnimationLibrary` 导入规范

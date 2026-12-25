@@ -52,10 +52,9 @@ _Avoid_: Coupled IK, coupled_ik, retarget_coupled_ik, BYOMocapBlenderCoupledIK
 
 **Two-Bone IK**:
 The analytical 3-joint limb inverse kinematics solver used for arm chains (`upper_arm -> forearm -> hand`) and grounded leg chains (`Foot IK`: `thigh -> shin -> foot`) to enforce reach, pole alignment, and floor contact without elbow axial twist.
-_Avoid_: custom arm ik, generic limb ik
 
 **Weapon IK**:
-The two-pass closed-chain constraint solver (`weapon-carry` and `weapon-2hand` modes) that stabilizes the weapon axis first and solves hand grip targets, `Two-Bone IK` arms, and clavicle lift against the weapon rail so hands stay locked under `< 4 mm` error without lever-arm whipping.
+The closed-chain weapon-first solver for `weapon-2hand` mode. It stabilizes the weapon axis first, then solves both hand grip targets, `Two-Bone IK` arm chains, and clavicle lift against the weapon rail to prevent lever-arm whipping. Single-hand `weapon-carry` defaults to hand-follow (with optional 3-DOF IK-guided carry in `retarget_fbx.py`).
 _Avoid_: Coupled IK, Coupled Weapon-Hand IK, Two-Pass Coupled Weapon-Hand IK
 
 **StrategyPlugin**:

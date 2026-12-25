@@ -24,7 +24,7 @@
 
 > **No mocap suit. No studio. No human actor — build *Your Own Mocap* with Jet, our vision-engineered virtual actor.**
 
-Stop buying canned animation packs or renting studios: direct **Jet** using **your own** choice of AI video model (`MiniMax-H3`, `Wan`, etc.) and compute (`Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready. And when you need standard locomotion or routine combat clips, the built-in generic FBX/Mixamo retargeter (`scripts/local/retarget_fbx.py`) closes the **dual-source motion loop**: **AI video for signature custom skills + Mixamo / commercial optical-mocap FBX for base locomotion and routine actions**, sharing the exact same `rig_profile.json`, IK Retargeting & Weapon IK solvers, and `--anims-out` glTF 2.0 export contract.
+Stop buying canned animation packs or renting studios: direct **Jet** using **your own** choice of AI video model (`MiniMax-H3`, `Wan`, etc.) and compute (`Local CUDA` or `Colab`), then retarget clean 3D motion straight onto **your own** game character (`glTF 2.0`)—foot-grounded, `< 4 mm` weapon-locked, and 60fps game-ready. And when you need standard locomotion or routine combat clips, the built-in generic FBX/Mixamo retargeter (`scripts/local/retarget_fbx.py`) closes the **dual-source motion loop**: **AI video for signature custom skills + Mixamo / commercial optical-mocap FBX for base locomotion and routine actions**, sharing the exact same `rig_profile.json`, Two-Bone IK / Foot IK / Weapon IK solvers, and `--anims-out` glTF 2.0 export contract.
 
 Built on two orthogonal axes — **Dual-Mode Orchestration** and **Pluggable 3D HMR (Human Motion Recovery)**:
 - **Dual-Mode Orchestration**: Run **Steps 2–7 end-to-end inside ComfyUI** via built-in subprocess-isolated Custom Nodes, **or** invoke each stage independently as a **Standalone Modular CLI** over the exact same scripts and `.mp4` / `.npz` / `.glb` contracts (reference open-source 33B `MiniMax-H3` + `FlowHMR + WiLoR` graph live-verified on Colab L4: single-stage I2V in `13m55s`, two-stage FLF2V + splice in `26m01s`).
@@ -73,7 +73,7 @@ High-precision downstream 3D extraction depends on clean source video. First, ge
 See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) for canonical prompt contracts, negative prompts, and two-stage FLF2V splicing recipes.
 
 ### 3. In Action — Dual-Source 3D Motion Extraction & Retargeting
-**BYOMocap** unifies two complementary motion sources onto the exact same target character rig, `rig_profile.json`, IK Retargeting & Weapon IK solvers, and `--anims-out` glTF 2.0 export contract:
+**BYOMocap** unifies two complementary motion sources onto the exact same target character rig, `rig_profile.json`, Two-Bone IK / Foot IK / Weapon IK solvers, and `--anims-out` glTF 2.0 export contract:
 
 - **Source A — AI Video via `Jet` (Signature Custom Skills)**: Because **Jet** and keyframe-anchored `0.5×` slow-motion capture eliminate clothing occlusion, camera drift, and prop warping at the source, downstream **pluggable 3D HMR backends** (`GEM-SOMA` commercial-friendly or `FlowHMR + WiLoR` research default) + Two-Bone IK & Weapon IK recover clean 3D motion and retarget it onto **any** target game character.
 - **Source B — Mixamo / Optical-Mocap FBX (Base Locomotion & Acrobatic Rolls)**: For standard locomotion and routine actions, `scripts/local/retarget_fbx.py` retargets external Mixamo / optical-mocap FBX clips onto the **same** character rig with weapon-carry lock, ground foot-clamping, seamless loop preservation, and automated Motion Quality Gate validation.
@@ -417,7 +417,7 @@ To keep each pipeline responsible for one asset type (Single Source of Truth), s
 | Pipeline / Layer | Sole Ownership (SSOT) | Recommended Output (`snake_case`) |
 |---|---|---|
 | **[BYORig](https://github.com/aigengame/BYORig)** | Character/creature meshes, PBR materials, `DEF-*` rig, weapons & props | `chr_<name>_base.glb`, `wpn_<name>.glb`, `--rig-profile` JSON |
-| **BYOMocap** (this repo) | Video → 3D motion recovery, FBX / Mixamo retargeting, IK Retargeting & Weapon IK, skeleton-only clips (default 60 FPS) | `anim_<name>_<set>.glb` (via `--anims-out`, `0` meshes) |
+| **BYOMocap** (this repo) | Video → 3D motion recovery, dual-source IK Retargeting (AI video & FBX / Mixamo) with Weapon IK, skeleton-only clips (default 60 FPS) | `anim_<name>_<set>.glb` (via `--anims-out`, `0` meshes) |
 | **Game Engine (Godot 4)** | Scene composition, `BoneAttachment3D` weapon attachment, `AnimationPlayer` / `AnimationTree` | Imports `anim_*.glb` as standalone `AnimationLibrary` (`.res`) |
 
 ### Godot 4 `AnimationLibrary` Import Guidelines
