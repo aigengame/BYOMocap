@@ -238,7 +238,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 
 ## 快速开始
 
-> **关于模型权重与第三方资产**：本仓库不包含任何第三方模型权重、人体模型 `.npz` 或演示角色 `.blend` 网格。请按 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) 按所选 3D HMR 后端准备上游资产：**`gem_soma`（商用友好）**下载公开的 `nvidia/GEM-X` 权重（内置 DINOv3 主干与 `ViTPose`）、`nvidia/SOMA-X@v0.3.3` 资产及 OpenMMLab `YOLOX-X HumanArt ONNX`——**零 SMPL-H / MANO / AGPL，无需受限 HF Token**（商业使用须遵循 NVIDIA Open Model、Apache-2.0 及 Meta SAM / DINOv3 条款）；**`flowhmr_wilor`（研究默认）**需准备 `AMASS SMPL-H / MANO`、需申请授权的 Meta `SAM 3D Body`、`FlowHMR`、`YOLO26m` 与 `WiLoR-mini`（视频生成侧按需搭配 `ComfyUI`、`2xNomosUni SPAN` 与开源 `Comfy-Org/MiniMax-H3` 或自选视频模型）。
+> **关于模型权重与第三方资产**：本仓库不包含任何第三方模型权重、人体模型 `.npz` 或演示角色 `.blend` 网格。请按 [docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md) 按所选 3D HMR 后端准备上游资产：**`gem_soma`（商用友好）** 下载公开的 `nvidia/GEM-X` 权重（内置 DINOv3 主干与 `ViTPose`）、`nvidia/SOMA-X@v0.3.3` 资产及 OpenMMLab `YOLOX-X HumanArt ONNX`——**零 SMPL-H / MANO / AGPL，无需受限 HF Token**（商业使用须遵循 NVIDIA Open Model、Apache-2.0 及 Meta SAM / DINOv3 条款）；**`flowhmr_wilor`（研究默认）** 需准备 `AMASS SMPL-H / MANO`、需申请授权的 Meta `SAM 3D Body`、`FlowHMR`、`YOLO26m` 与 `WiLoR-mini`（视频生成侧按需搭配 `ComfyUI`、`2xNomosUni SPAN` 与开源 `Comfy-Org/MiniMax-H3` 或自选视频模型）。
 
 ### 模式 B（`8 GB+` 本地 CUDA 推荐）— 声明式一键全流程 CLI（`PipelineRecipe`）
 
