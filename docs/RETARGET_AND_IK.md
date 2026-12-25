@@ -3,7 +3,7 @@
 ## 1. Why Naive FK Retargeting Fails for Armed Combat
 In monocular 3D human recovery, even a small `2–3 cm` relative Z-depth error between left and right wrists (`~30 cm` apart) is amplified by a **~7× lever arm** on a `2.1 m` staff or polearm — causing the weapon tip to whip `15–20 cm` off-plane, hands to detach from the shaft, or wrists to snap past anatomical limits.
 
-**BYOMocap** solves this with a two-pass IK Retargeting solver (`scripts/local/retarget_motion.py` + `scripts/local/ik_core.py`):
+**BYOMocap** solves this with a two-pass IK Retargeting stage (`scripts/local/retarget_motion.py` + `scripts/local/ik_core.py`):
 1. **Pass 1 (Temporal Denoise & Authentic Body Prior)**: Applies the registered `denoise_mode` (default FPS-invariant speed-adaptive zero-phase `adaptive` in `motion_filters.py`, or explicit `fixed` via `smooth_sigma`) to canonical positions, root translation, and SO(3) rotations, then maps Y-up world poses to Blender Z-up using exact T-pose→A-pose rest-alignment matrices (`ik_core.compute_rest_alignment`), preserving authentic pelvis lunge, spine torque, and head gaze.
 2. **Pass 2 (Two-Handed Weapon IK & Foot IK Grounding)**:
    - Stabilizes `CTRL-weapon` via a registered `weapon_strategy` (generic core built-ins `wrist_diff` and `planar_fit`, or `--plugin` strategies such as `polearm:*` from `scripts/examples/polearm_combat_plugin.py`) with generic weapon-direction smoothing (`dir_smooth_sigma`), strategy-private `strategy_params`, and weapon dimensions read strictly from `RigProfile["weapon_spec"]`.

@@ -1,7 +1,7 @@
 {
   "name": "biped_mixamo",
   "archetype": "biped_unarmed",
-  "description": "Generic unarmed 22-bone skeleton mapping template for standard Adobe Mixamo humanoid rigs (`mixamorig:*`, no separate root bone). For Weapon IK modes on custom weapon-extended Mixamo rigs, copy this template to an asset-specific profile with explicit `weapon_spec` geometry and rail bones.",
+  "description": "Generic unarmed 22-bone skeleton mapping template for standard Adobe Mixamo humanoid rigs (`mixamorig:*`, no separate root bone). For weapon modes (`weapon-carry` / `weapon-2hand`) on custom weapon-extended Mixamo rigs, copy this template to an asset-specific profile with explicit `weapon_spec` geometry and rail bones.",
   "armature_name": "Armature",
   "weapon_mesh_name": "",
   "character_mesh_prefix": "",
