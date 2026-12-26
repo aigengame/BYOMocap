@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/aigengame/BYOMocap/compare/v0.10.0...v0.10.1) (2026-12-26)
+
+
+### Documentation
+
+* **readme:** align subtitle and benchmark heading with About tagline ([#122](https://github.com/aigengame/BYOMocap/issues/122)) ([73cc734](https://github.com/aigengame/BYOMocap/commit/73cc73440ac5c87b5322099faa734afc8f6b45de))
+
 ## [0.10.0](https://github.com/aigengame/BYOMocap/compare/v0.9.0...v0.10.0) (2026-12-25)
 
 
