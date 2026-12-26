@@ -1,7 +1,7 @@
 # BYOMocap — Build Your Own Mocap
 
 <p align="center">
-  <strong>开源 AI 动捕管线：从生成式视频到游戏级 3D 动作 —— 8 GB 消费级显卡即可本地全链路跑通</strong>
+  <strong>开源 AI 动捕管线：从生成式视频到游戏级 3D 动作 —— 8 GB 消费级显卡分钟级全链路跑通</strong>
 </p>
 
 <p align="center">
