@@ -11,128 +11,189 @@
 
 ---
 
-## 1. Problem Statement & Scope Boundaries
+## 1. Problem Statement and Scope Boundaries
 
-For standard locomotion—walking, running, and dodging—retargeting optical-mocap FBX clips via `scripts/local/retarget_fbx.py` is fast and deterministic. Production bottlenecks appear on **signature martial-arts combat moves**: a horizontal human-flag pole-spin delivering alternating side-kicks across a `360°` surround does not exist in stock animation packs and takes days to keyframe manually.
+For standard locomotion, `scripts/local/retarget_fbx.py` retargets optical-mocap FBX clips quickly. Bottlenecks appear on custom martial-arts combat moves. A horizontal pole spin with alternating `360°` side-kicks is absent from stock animation packs. Keyframing it by hand takes days.
 
-For monocular video-to-3D motion capture on an **8 GB consumer GPU**, this move combines four compounding failure modes:
-1. **Continuous `360°` self-occlusion**: limbs cross repeatedly in front of and behind the torso as the body orbits the vertical staff.
-2. **Closed-chain two-handed contact**: both hands must hold fixed grips on a rigid planted pole; minor IK drift causes vertical pole sliding, drifting hand separation, or shaft-through-head clipping.
-3. **High-frequency anti-phase kicks**: one leg must extend fully while the opposite leg chambers tightly, rather than floating in a static split.
-4. **Multi-revolution combat choreography**: game combat needs crisp startup/landing framing, multi-revolution kick cadence, crowd impact timing, and readable camerawork.
+On an **8 GB consumer GPU**, monocular video-to-3D capture faces four failure modes on this move:
+1. **Continuous `360°` self-occlusion**: limbs cross in front of and behind the torso throughout the orbit.
+2. **Closed-chain two-handed contact**: both hands must hold fixed grips on a rigid planted staff without vertical sliding or head clipping.
+3. **Anti-phase kick articulation**: one leg must extend straight while the opposite leg chambers tightly.
+4. **Multi-revolution choreography**: game combat requires crisp entry/exit stances, multi-revolution kick cadence, crowd impacts, and readable camerawork.
 
-### Explicit Architectural Scope Boundary
+### Architectural Ownership and Prototype Status
 
-To keep responsibilities orthogonal, this production separates **upstream guide authoring**, **BYOMocap core (`Stages 1–4`, MIT)**, and **downstream Blender scene composition**:
+This case study is a **one-off exploratory prototype**, not yet a bundled `v0.10.0` preset. Issue `#116` evaluated `73f` `Leap Slam` controllability using three decoupled image references (`8.00 GiB` Stage 1 peak VRAM). This `107f` pole-spin experiment followed separately and evaluated unmerged Stage 4 extensions alongside external Blender scripts. Both exploratory runs remain excluded from the verified `v0.10.0` benchmark tables in [CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks) until formal previs and vertical-pole support merge into `dev`.
 
-| Layer | Ownership | Stages & Artifacts |
+| Layer | Ownership | Mechanism & Status |
 |---|---|---|
-| **Upstream Guide Input** *(Blender)* | Locked camera geometry, `107f` `0.5×` slow-motion spin timing, anti-phase kick rhythm, and 3 `Jet v2` reference images | `3D Previs` guide video (`107f @ 24 fps`) + [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) + frame-`0` / frame-`106` `Keyframe Anchors` |
-| **BYOMocap Core (`Stages 1–4`)** *(This Repository, MIT)* | `Video Production Domain` → `Motion Recovery Domain` → `Retargeting Domain` on an **8 GB consumer CUDA GPU** | `PipelineRecipe` & `PromptSpec` (`minimax_h3_ref2va`) → `tela_minimax_h3` INT8 `Ref2VA` → `2xNomosUni` `1080p SPAN` → commercial-friendly `GEM-SOMA` (`CanonicalMotion v3`) → headless Blender 5.2 `IK Retargeting` (`weapon-2hand` `Weapon IK`, `Motion Quality Gate`, and `--plugin` `StrategyPlugin` hook loading an external limb-contrast plugin) → editable `60fps` `.glb` / `.blend` clip |
-| **Downstream Scene Composition** *(External Declarative Blender Scripts)* | Game/cinematic combo assembly, rigid-body encounter physics, and virtual camerawork built on BYOMocap's exported `.glb` / `.blend` tracks | `216f` (`60fps`) 2-revolution 8-kick `Action Montage` & `Motion Warping`, 12-NPC swept `Hitbox / Hurtbox` detection & Bullet 6-DOF `Ragdoll Physics` (baked to `Quaternion F-Curves`), and continuous `Bullet-Time` one-take camera |
+| **Upstream Motion Guide** *(Blender)* | Static camera geometry, `107f` `0.5×` slow-motion timing, anti-phase kick rhythm, and 3 `Jet v2` reference images | Rough 3D blocking video (`3D previs`, `107f @ 24 fps`) + [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) + frame-`0` / frame-`106` keyframe anchors *(not bundled in repo)* |
+| **Stages 1–3 (`v0.10.0` Core)** *(This Repo, MIT)* | `Video Production Domain` → `Motion Recovery Domain` on an **8 GB consumer CUDA GPU** | `PipelineRecipe` & `PromptSpec` (`minimax_h3_ref2va`, `frames: 107`, `pins: "none,0,106"`) → `tela_minimax_h3` INT8 `Ref2VA` → `2xNomosUni` `1080p SPAN` → `GEM-SOMA` (`CanonicalMotion v3`) |
+| **Stage 4 (`v0.10.0` Core + Prototype Extensions)** | `Retargeting Domain` in headless Blender 5.2 | `v0.10.0` core `weapon-2hand` grip solver (`hand_sep: 0.52`, `Motion Quality Gate`, `.glb` export) + **unmerged prototype fields** (`yaw_align_mode: "auto"`, `weapon_strategy: "world_axis"`) + **external `--plugin` `StrategyPlugin`** (`stylized:airborne_leg_contrast`) |
+| **Downstream Scene Composition** *(External Blender Scripts)* | Combo assembly, rigid-body encounter physics, and virtual camera over exported `.glb` / `.blend` tracks | `216f` (`60fps`) 2-revolution 8-kick timeline assembly (`action montage`) & root/yaw curve remapping (`motion warping`), 14-ragdoll collision simulation, and bullet-time camera |
 
-> **Asset Policy**: Per repository guidelines, zero proprietary character `.blend` or `.glb` meshes are distributed in this repository. All core mechanisms used in Stages 1–4 (`run_pipeline.py`, `PromptSpec`, `tela_ref2va_spectral_int8.json`, `run_extract.py --backend gem_soma`, `retarget_motion.py`, `Weapon IK`, and `--plugin` `StrategyPlugin`) ship in BYOMocap core.
-
----
-
-## 2. Upstream `3D Previs`: Why Single-Revolution Slow Motion Beats One-Shot Prompts
-
-Early iterations attempted two shortcuts that degraded output quality:
-1. Posing grey Previs mannequins for detailed martial-arts aesthetics while pinning four intermediate keyframes into video generation. Over-constraining intermediate frames caused background pops and stiffened airborne kicks.
-2. Packing two fast revolutions and 6–8 kicks into ~100 video frames. At `< 2` video VAE temporal tokens per kick, generative video models blurred the kicks or hallucinated a third leg.
-
-Defining a strict boundary for **`3D Previs`** resolved both issues:
-- **`3D Previs` controls**: static camera intrinsics/extrinsics, spatial framing, takeoff/airborne/landing frame counts, and anti-phase leg rhythm.
-- **`3D Previs` leaves open**: anatomical muscle tension and natural secondary motion, which `Ref2VA` synthesizes onto `Jet v2`.
-
-Key verified Previs parameters:
-- **Model-native frame count**: `107` frames at `24 fps` (matching MiniMax-H3's `12k + 11` temporal grid at `k = 8` to avoid temporal resampling blur).
-- **Camera geometry**: `45 mm` focal length (`36 mm` sensor) at `[0.0, -6.20, 2.75]` aiming at `[0.0, 0.0, 1.05]` (`15.3°` downward elevation; labeled `12deg` in the early preset name). This slight high angle separates the near and far legs in depth without foreshortening the vertical pole.
-- **One closed `0.5×` slow-motion revolution**: `-30° → +330°`, closing at `0.0°` camera-facing yaw on both `f000` and `f106`, with `76` airborne spin frames (`4.2°/frame`).
-- **Temporal token budget**: `4` alternating kicks across `76` airborne frames allocate **`19.0` frames (`≈ 4.75` video VAE temporal tokens) per kick**, preserving distinct extension and chamber phases.
+> **Asset Policy**: Zero proprietary character `.blend` or `.glb` meshes are distributed in this repository.
 
 ---
 
-## 3. Stages 1–2 (`Video Production Domain`): `PromptSpec`, `Jet v2` Refs & 8 GB `Ref2VA`
+## 2. Upstream 3D Previs: Single-Revolution Slow-Motion Guide
 
-Generating video directly with a robed or armored game character (wide trousers, sleeves, headgear) obscures joints and destabilizes monocular 3D depth. BYOMocap captures motion on **`Jet` (`v2` spec, [docs/JET_SPEC.md](JET_SPEC.md))**—matte-black compression suit, 10 cyan joint bands, silver pelvis belt, bare hands, and an orange-tipped rigid staff.
+Here, **3D previs** means a rough 3D block-mannequin animation rendered as a motion guide for `Ref2VA`. Early iterations exposed two failure modes:
+1. Pinning four intermediate keyframes over-constrained the generator. The background popped on frame 3, and airborne kicks floated stiffly.
+2. Packing two fast revolutions and 6–8 kicks into ~100 video frames blurred the legs and caused three-legged hallucinations.
 
-### Declarative `PipelineRecipe` Binding (`pins: "none,0,106"`)
+Separating responsibilities resolved both problems:
+- **3D previs controls**: static camera geometry, spatial framing, takeoff/airborne/landing frame counts, and anti-phase leg timing.
+- **3D previs omits**: anatomical muscle tension and cloth/secondary motion, which `Ref2VA` synthesizes onto `Jet v2`.
 
-In `PipelineRecipe`, `video_gen` (`backend: "tela_minimax_h3"`, `mode: "ref2va"`, `preset: "configs/video_presets/tela_ref2va_spectral_int8.json"`) binds **three reference images** plus the `107f` `3D Previs` guide video with `pins: "none,0,106"`:
-1. `proxy_actor_v2_turnaround_3view.png` (`none` — unpinned identity reference locking `Jet v2` markers across all `360°` angles).
-2. Start `Keyframe Anchor` (`0` — pinned to `f000` front stance).
-3. Landing `Keyframe Anchor` (`106` — pinned to `f106` landing stance, leaving frames `1..105` free to follow the Previs motion guide).
-
-`PromptFormatterRegistry` (`minimax_h3_ref2va`) compiles the structured `PromptSpec` YAML, `tela` generates the `720p` slow-motion performance video locally on an **8 GB consumer CUDA GPU**, and Stage 2 upscales deterministically to `1920×1080` via `2xNomosUni SPAN` (`crf: 15`) without hallucinating extra fingers.
-
-### Architectural Pivot: Treat `Ref2VA` as a Motion Clip Source, Not a Final-Cut Editor
-
-Across six failed one-shot iterations (`v1`–`v6`), asking one video generation pass to deliver startup choreography, two high-speed revolutions, eight sharp kicks, and a defensive landing produced a three-way deadlock:
-- High angular speed caused extra-limb hallucinations and chest-to-back staff teleportation.
-- `0.5×` slow motion preserved clean limb topology, but lacked combat impact speed when played raw.
-- Adjusting startup or landing stances required regenerating the entire video clip (`~3+` minutes per iteration).
-
-In `v7`, `Ref2VA` was scoped strictly to **capturing one high-purity, occlusion-stable `0.5×` revolution (`107f` reference video)**, deferring multi-revolution count, kick speed ramps, and startup/landing choreography to deterministic 3D space.
+Verified previs settings:
+- **Frame cadence (`17k + 5`)**: `107` frames at `24 fps` (`17 × 6 + 5`, matching `H3_TELA_FRAME_MIN = 5` and `H3_TELA_FRAME_STRIDE = 17` in `scripts/local/contract_schemas.py`).
+- **Camera geometry**: `45 mm` lens (`36 mm` sensor) at `[0.0, -6.20, 2.75]` looking at `[0.0, 0.0, 1.05]`. That placement gives a `15.3°` downward elevation (labeled `12deg` in the early preset name).
+- **Closed `360°` turn**: orbital azimuth sweeps from `-30°` to `+330°` across all `107` frames. Adding a `+30°` local standing yaw offset (`stand_yaw_deg: 30.0`) aligns the actor to `0.0°` camera-facing yaw on both `f000` and `f106`.
+- **Airborne spin rate & kick budget**: coil and launch cover `30°` (`f0..15`), airborne spin covers `322°` across `76` frames (`f15..91`, `4.24°/frame`), and landing covers `8°` (`f91..106`). Four alternating kicks divide those `76` airborne frames into **`19.0` frames (`0.79 s @ 24 fps`) per kick**.
 
 ---
 
-## 4. Stage 3 (`Motion Recovery Domain`): Commercial-Friendly `GEM-SOMA` Telemetry
+## 3. Stages 1–2 (`Video Production Domain`): `PromptSpec`, Keyframe Anchors & 8 GB `Ref2VA`
 
-BYOMocap's `ExtractionBackendRegistry` (`scripts/local/run_extract.py --backend gem_soma --commercial-only`) extracted 77 whole-body and hand joints (`somaskel77`) in static-camera mode and emitted a skeleton-agnostic 22-joint Y-up **`CanonicalMotion v3`** `.npz` clip.
+Loose garments and headwear hide joint centers from monocular 3D extractors. BYOMocap captures performance footage on **`Jet` (`v2` spec, [docs/JET_SPEC.md](JET_SPEC.md))** with 10 cyan joint bands, bare hands, and an orange-tipped rigid staff.
 
-Verified Stage 3 telemetry (`#116`, 8 GB local CUDA GPU):
-- **Backend & license tier**: `gem_soma` (`commercial_clean` declared tier; zero SMPL-H, MANO, WiLoR CC-BY-NC-ND, or Ultralytics AGPL dependencies; subject to upstream NVIDIA Open Model, Apache-2.0, and Meta SAM/DINOv3 terms in [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md))
+### Prototype `PipelineRecipe` Video Settings (`frames: 107`, `pins: "none,0,106"`)
+
+Because `tela_ref2va_spectral_int8.json` defaults to `73` frames, pinning frame `106` requires setting `frames: 107` explicitly:
+
+```yaml
+video_gen:
+  backend: "tela_minimax_h3"
+  mode: "ref2va"
+  preset: "configs/video_presets/tela_ref2va_spectral_int8.json"
+  refs:
+    - "showcase/actor_ref/proxy_actor_v2_turnaround_3view.png"
+    - "<work-dir>/neo_pin_f00_start_anchor.jpg"
+    - "<work-dir>/neo_pin_f72_land_anchor.jpg"
+    - "<work-dir>/previs_v7_1rev_4kick_slowmo_107f.mp4"
+  pins: "none,0,106"
+  prompt_spec: "<work-dir>/neo_polespin_v7_1rev_slowmo_ref2va.prompt.yaml"
+  frames: 107
+  seed: 42
+```
+
+*(Issue `#116` Phase 1b avoided pose keyframes by combining three decoupled identity, studio, and prop stills. This one-off run instead pinned start and landing pose anchors to `f000` and `f106` alongside the 3-view sheet.)*
+
+`PromptFormatter` (`minimax_h3_ref2va`) compiled the `PromptSpec` YAML for `tela` on the 8 GB GPU. Stage 2 then upscaled the `720p` output to `1920×1080` via `2xNomosUni SPAN` (`crf: 15`).
+
+### Why Capture One Slow-Motion Revolution Instead of a Full Combo?
+
+Across six earlier attempts (`v1`–`v6`), generating the full two-revolution combo in one video pass created a three-way tradeoff:
+- High spin speed produced extra-limb artifacts and chest-to-back staff jumps.
+- `0.5×` slow motion preserved limb geometry, but lacked combat speed when played directly.
+- Changing startup or landing stances required regenerating the entire video clip.
+
+In `v7`, `Ref2VA` generated **one occlusion-stable `0.5×` revolution (`107f` 2D reference video)**. Multi-revolution cadence and combat stances moved to deterministic 3D editing in Stage 6.
+
+---
+
+## 4. Stage 3 (`Motion Recovery Domain`): `GEM-SOMA` Telemetry Record
+
+`scripts/local/run_extract.py --backend gem_soma --commercial-only` recovered 77 whole-body and hand joints (`somaskel77`) in static-camera mode and wrote a 22-joint **`CanonicalMotion v3`** `.npz` clip.
+
+Stages 1–4 ran on the same 8 GB RTX 4060 Laptop GPU without separate Stage 1, 2, or 4 timing logs. Recorded Stage 3 fields from `neo_polespin_v7_gem_soma_meta.json`:
+- **Schema & tier**: `somaskel77`, `schema_version: "3.0"`, `license_tier: "commercial_clean"` (subject to upstream terms in [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md))
+- **Resampled length**: `T = 134` frames at `30.0 fps`
 - **Peak GPU VRAM**: **`5.58 GiB`**
-- **Stage 3 wall-clock time**: `113.17 s` inference / **`135.68 s` total** *(Stages 1, 2, and 4 ran on the same 8 GB GPU without separate per-stage wall-clock/VRAM logs in this run)*
-- **Hand geometry validity (L / R)**: **`100.0% / 100.0%`** across all frames
+- **Stage 3 runtime**: `113.17 s` inference / **`135.68 s` total**
+- **Hand geometry validity (L / R)**: **`100.0% / 100.0%`** (`hand_valid_ratio_L: 1.0`, `hand_valid_ratio_R: 1.0`)
 
 ---
 
-## 5. Stage 4 (`Retargeting Domain`): Closed-Chain `Weapon IK`, `StrategyPlugin` & Honest Scorecard
+## 5. Stage 4 (`Retargeting Domain`): Solver Configuration, Prototype Extensions & Scorecard
 
-Standard FK or unconstrained limb retargeting onto the 64-bone `Pure-LBS` martial-arts target rig (`BYORig64`) exposed four structural defects on a horizontal pole spin:
+Retargeting a horizontal pole spin onto the 64-bone `Pure-LBS` target rig (`BYORig64`) with generic upright settings produced four defects:
 1. **180° heading flip** between `Jet` and the target rig during horizontal torso pitch.
-2. **Vertical pole slide** (gradual downward drift along the planted shaft followed by an abrupt snap).
-3. **Shaft-through-head clipping** at mid-orbit azimuths.
-4. **Drifting hand separation** along a rigid staff.
+2. **Vertical pole slide** down the shaft followed by an upward snap.
+3. **Shaft-through-head clipping** at mid-orbit angles.
+4. **Drifting hand separation** along the rigid staff.
 
-### Root-Cause Fixes in BYOMocap's Retargeting Architecture
+### Mapping Each Fix to Core vs. Prototype Mechanisms
 
-- **Weapon-first closed-chain `Weapon IK` (`weapon-2hand` mode)**: `retarget_motion.py` stabilizes the planted staff axis and fixed grip separation first, then solves right/left hand grip targets, analytical `Two-Bone IK` arm chains, and clavicle lift against the weapon rail. Locking the orbital pivot and vertical anchor to the staff axis eliminated vertical sliding, head clipping, and hand-spacing drift simultaneously.
-- **Non-invasive stylization via `--plugin` `StrategyPlugin`**: Wide martial-arts trousers visually damped realistic leg extension angles. Instead of hardcoding move-specific rules inside BYOMocap's core solver, an external `StrategyPlugin` (`stylized_limb_contrast_plugin.py`) was passed via `--plugin` to increase kick-extension vs. chamber contrast while keeping core retargeting generic.
+In `v0.10.0` core, built-in `weapon-2hand` strategies (`wrist_diff` and `planar_fit`) derive weapon orientation and anchor positions from the source wrists. Resolving all four horizontal pole-spin defects required combining `v0.10.0` core with two unmerged prototype solver features and an external `--plugin` module:
 
-### Full `Motion Quality Gate` (`QualityGateContract`) Readout
+- **Defect 1 (180° heading flip) — Prototype `yaw_align_mode: "auto"`**: Unmerged `ActionRecipe` field that aligns initial pelvis/torso facing before horizontal pitch begins.
+- **Defects 2 & 3 (slide & clipping) — Prototype `world_axis`**: Unmerged `weapon_strategy` locking `axis_world: [0,0,1]` to `start_midpoint` XY and `floor_contact` Z. Unit axial/root weights, `orbit_plane_align_weight: 1.0`, and `min_body_clearance_m: 0.22` keep the head and torso clear of the shaft.
+- **Defect 4 (grip drift) — Core `Weapon IK`**: `v0.10.0` `weapon-2hand` solver (`hand_sep: 0.52`) locked both hands to the shaft at `0.00 / 0.00 cm` grip error.
+- **Leg contrast & knee clearance — External `--plugin` `StrategyPlugin`**: `stylized_limb_contrast_plugin.py` registered posture modifier `stylized:airborne_leg_contrast`. In airborne frames, it straightens the kicking knee (`~2.5°`), chambers the opposite leg horizontally, and keeps `>= 0.21 m` knee-to-shaft clearance.
+- **1:1 intermediate frame count (`target_frames: 107`)**: A default `60 fps` export of a `4.42 s` clip produces `~265` frames. Setting `target_frames: 107` exported `107` frames tagged at `60 fps` (`1.77 s`, `2.5×` faster playback) so Stage 6 could remap source frame indices 1:1.
 
-| Gate Category | Status | Verified Metrics (`107` frames @ `60 fps` export) |
-|---|---|---|
-| **`gameplay_contract`** | **PASS** | `max_active_elev_deg: 90.0°`, `max_tip_forward_m: 0.53 m` |
-| **`weapon_lock`** (`weapon_2hand`) | **PASS** | **`max_ge_R_cm: 0.00 cm`**, **`max_ge_L_cm: 0.00 cm`**, **`mean_hand_sep_cm: 52.0 cm`** |
-| **`biomechanics`** *(grounded defaults)* | **FAIL** | `max_wb_L_deg: 66.6°` (`R: 44.2°`), `max_tw_R_deg: 110.4°` (`L: 55.8°`), `min_chest_cm: 21.2 cm`, `min_sole_cm: -2.7 cm` |
-| **`overall_pass`** | **`false`** | Exported with `strict_quality_gate: false` as a raw single-revolution motion clip |
+### Motion Quality Gate Scorecard
 
-**Why disclose `biomechanics: FAIL`?** Default `biomechanics` bounds assume upright grounded combat; suspending the body horizontally around a vertical pole naturally increases wrist bend (`66.6°`) and forearm pronation/supination twist (`110.4°`), while `-2.7 cm` min sole reflects pre-montage landing dip. Exporting the raw `.glb` / `.blend` clip with `strict_quality_gate: false` preserved exact `0.00 cm` weapon lock while letting downstream `Action Montage` ground the entry/exit stances cleanly.
+Verbatim `byomocap_v7_quality_scorecard.json` from `validate_motion.py` (default `weapon_2hand` `QualityGateContract`):
+
+```json
+{
+  "action": "staff_skill_neo_polespin_v7_styled",
+  "contract": "weapon_2hand",
+  "frames": [1, 107],
+  "fps": 60.0,
+  "gameplay_contract": {
+    "pass": true,
+    "sweep_az_span_deg": 0.0,
+    "min_req_az_deg": 0.0,
+    "max_active_elev_deg": 90.0,
+    "max_req_elev_deg": 90.0,
+    "peak_angvel_dps": 0.0,
+    "min_req_angvel_dps": 0.0,
+    "max_tip_forward_m": 0.53
+  },
+  "biomechanics": {
+    "pass": false,
+    "max_wb_R_deg": 44.2,
+    "max_wb_L_deg": 66.6,
+    "max_tw_R_deg": 110.4,
+    "max_tw_L_deg": 55.8,
+    "min_chest_cm": 21.2,
+    "min_sole_cm": -2.7
+  },
+  "weapon_lock": {
+    "pass": true,
+    "max_ge_R_cm": 0.0,
+    "max_ge_L_cm": 0.0,
+    "mean_hand_sep_cm": 52.0
+  },
+  "overall_pass": false
+}
+```
+
+How to read these three pillars (see [docs/RETARGET_AND_IK.md](RETARGET_AND_IK.md#4-motion-quality-gate-automated-validator-scriptslocalvalidate_motionpy)):
+- **`weapon_lock: PASS`**: Right and left radial grip errors stayed at **`0.00 cm / 0.00 cm`** across all `107` frames (`52.0 cm` mean separation vs. `1.2 cm` limit).
+- **`biomechanics: FAIL`**: Three upright-default limits failed. Wrist bends hit **`66.6°`** left and **`44.2°`** right (`> 35.0°` limit), and minimum sole height reached **`-2.7 cm`** (`< -2.0 cm` limit). Forearm twists (`110.4°` right, `55.8°` left) are report-only diagnostic metrics with no pass/fail limit.
+- **`gameplay_contract: PASS` (uninformative here)**: The baseline `weapon_2hand` contract sets `min_req_az_deg = 0.0°`, `min_req_angvel_dps = 0.0`, and `max_req_elev_deg = 90.0°`. It therefore imposes almost no constraint on a stationary vertical pole (`90.0°` elevation, `0.0°` weapon sweep).
+
+The recipe ran with `strict_quality_gate: false` to export the raw `.glb` / `.blend` clip, leaving stance grounding to Stage 6.
 
 ---
 
-## 6. Downstream Composition: From Editable `.glb` Clip to `60fps` One-Take Encounter
+## 6. Downstream Blender Composition: Action Montage, 14-Ragdoll Physics & Camera
 
-Because BYOMocap outputs standard editable `DEF-*` skeletal tracks (`.glb` / `.blend`) rather than a black-box video, downstream declarative Blender scripts composed the full combat sequence without regenerating AI video:
+Separate declarative Blender Python scripts consumed the Stage 4 `.blend` / `.glb` tracks without regenerating AI video:
 
-1. **`Action Montage` & `Motion Warping` (`216` frames, `3.60 s @ 60 fps`)**:
-   - Extracted the cleanest alternating-kick cycle (`f54.6–f60.0`), looped **8 alternating kicks** across **2.0 counter-clockwise revolutions**, and warped orbital yaw to square landing cleanly at `0.0°` toward the camera.
-   - Added a grounded front-back horse-stance startup with a two-beat open-palm invite gesture, a 3-phase staff plant (`6f` lift → `15f` apex coil → `4f` slam into a `0.24 m` crater + `4f` hitstop), arc-coupled right-hand finger cascade onto the shaft, `0.105 m` centrifugal mid-shaft flex, and a `26°` diagonal defensive guard on exit.
-2. **Swept `Hitbox / Hurtbox` Detection & 12-NPC `Ragdoll Physics`**:
-   - Back-solved spawn radius and sprint trigger frame for 12 11-segment Bullet 6-DOF ragdolls (`75 kg`, `2.25–3.00 m/s`) from each kick's sweep azimuth so attackers enter range on the exact impact frame, evaluated with 4-substep swept collision detection.
-   - Baked all **154 rigid-body segments** across the slow-motion window (`f107..156`) into continuous **`Quaternion F-Curves`** and disabled live Bullet integer-frame stepping, preventing `20 fps` ragdoll stutter during `1/3×` sub-frame motion blur.
-3. **Continuous One-Take `Bullet-Time` Camera (`305` frames, `5.08 s @ 60 fps`)**:
-   - Replaced disorienting multi-camera hard cuts with one subject-locked polar-orbit virtual camera around the staff pivot (`yaw(w) = θ(w) + π`, pitch clamped to `[-18.0°, -16.6°]`, `roll = 0°`).
-   - Delayed Dive-In until **`90°` of character spin (`f111 = 88.8°`)** so viewers read the wide launch silhouette first, shaped a smooth `C²` **`1.0× → 0.15× → 0.333×`** bullet-time speed dip across `90° → 180°` (stretching 9 source frames into 39 output frames), orbited **between the kicking feet across `180°–360°`** (`22 mm` lens, `0.24×` hit micro-dwell), and pulled back smoothly to the wide defensive guard.
+1. **Action montage and motion warping (`216` frames, `3.60 s @ 60 fps`)**:
+   - Here, **action montage** means timeline slicing and clip assembly, and **motion warping** means remapping root timing and orbital yaw curves.
+   - Frames `54.6–60.0` (`5.4` frames) of the `107`-frame Stage 4 clip bracket one half-cycle. It spans Pose A (`54.6–56.0`), leg swap (`56.0–58.0`), and Pose B (`58.0–60.0`). The montage script ping-ponged and time-warped that slice across **8 alternating kicks** and **2.0 counter-clockwise revolutions**, landing at `0.0°` camera-facing yaw.
+   - Entry choreography adds a horse stance, a two-beat invite gesture, and a 3-phase staff plant (`6f` lift, `15f` coil, `4f` slam). The slam drives the staff tip **`0.24 m` into the ground** (`plant_depth_m: 0.24`), forming a cracked crater (`0.28 m` rim radius).
+   - During the spin, procedural mid-shaft deformation flexes the pole up to `0.105 m`. Landing transitions into a `26°` diagonal defensive guard (`0.72 m` hand separation).
+2. **Swept Hitbox/Hurtbox collision and 14-ragdoll physics**:
+   - The combat script spawned **14 articulated ragdoll opponents** (`12` ring grunts from `enemy_count: 12` plus `2` `featured_slots` camera-flyby rushers). Each `75 kg` opponent uses `11` Bullet 6-DOF rigid-body segments (**`14 × 11 = 154` rigid-body segments** in total).
+   - Sprint start frames were back-solved from each kick's sweep azimuth (`2.25–3.00 m/s` ring grunts, `3.75–3.95 m/s` flyby rushers) under 4-substep swept Hitbox/Hurtbox detection.
+   - Across the slow-motion window (`f107..156`), all **154 rigid-body segments** were baked to continuous quaternion F-curves with live Bullet stepping disabled. That bake eliminated `20 fps` integer-frame cache stutter during `1/3×` sub-frame motion blur.
+3. **Continuous one-take bullet-time camera (`305` frames, `5.08 s @ 60 fps`)**:
+   - One virtual camera orbits the staff pivot in subject-locked polar coordinates (`yaw(w) = θ(w) + π`, pitch clamped to `[-18.0°, -16.6°]`, `roll = 0°`).
+   - Dive-in starts at **`90°` of character spin (`f111 = 88.8°`)**. A `C²` **`1.0× → 0.15× → 0.333×`** speed dip stretches `9` source frames (`90°–180°`) into `39` output frames.
+   - From **`180°–360°`**, the `22 mm` lens tracks between the kicking feet (`0.24×` hit micro-dwell), then pulls back to the final wide guard.
 
 ---
 
-## 7. Key Takeaways for Indie & Technical Animation Pipelines
+## 7. Engineering Takeaways
 
-1. **Use `3D Previs` for camera geometry and temporal token budgeting (`≥ 4–5` VAE tokens per high-speed limb beat)**, and let `Jet v2` + `PromptSpec` give monocular 3D extractors an occlusion-clean signal.
-2. **Treat `Ref2VA` + `GEM-SOMA` as a single-cycle 3D motion clip capture tool** for complex moves rather than forcing multi-revolution combat choreography into a single generative video pass.
-3. **Enforce closed-chain `Weapon IK` (`0.00 cm` grip error) and isolate character-specific stylization in external `--plugin` `StrategyPlugin` modules**, handing clean `.glb` animation contracts to Blender or Godot 4 (`AnimationLibrary`).
+1. **Match generator frame grids (`17k + 5` for `tela` MiniMax-H3) and budget enough slow-motion frames (`19f/kick` here) for high-speed limb swaps.**
+2. **Use `Ref2VA` + `GEM-SOMA` to capture one clean motion cycle**, then assemble multi-revolution speed ramps and stances in 3D skeletal space.
+3. **Keep core solvers generic**: vertical-pole axis locking (`world_axis`) and stylized leg shaping (`--plugin`) layer onto `Weapon IK` without hardcoding move rules into core retargeting.

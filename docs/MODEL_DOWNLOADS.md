@@ -7,7 +7,7 @@
 ## 1. Runtime & Orchestration Environments (Compute-Agnostic)
 
 Hardware requirements scale cleanly with your chosen Stage 1 video backend and Stage 3 extraction backend — **not** with whether you run locally or on cloud GPUs:
-- **`8 GB+` Local CUDA**: Mode B declarative CLI with **`tela_minimax_h3`** (`INT8` block-streaming, `~7.38–7.67 GiB` peak VRAM) + **`2xNomosUni SPAN`** (`~2.4 GiB`) + **`gem_soma`** (`4.21–5.58 GiB` peak VRAM) runs 4-stage single-clip E2E pipelines locally in `~4.6–5.1 min/clip` (`4m36s` I2V Staff Thrust, `~5m04s` Ref2VA Basketball Drill; 2-stage FLF2V Leap Slam Stages 1–3 in `8m20s`; `360°` Pole-Spin Stage 3 in `135.7 s`) with zero OOM (see [CLI_PIPELINE.md](CLI_PIPELINE.md)). Running `tela` on Colab is not yet live-tested (and T4 `sm_75` requires building `tela` from source per upstream docs).
+- **`8 GB+` Local CUDA**: Mode B declarative CLI with **`tela_minimax_h3`** (`INT8` block-streaming, `~7.38–7.67 GiB` peak VRAM) + **`2xNomosUni SPAN`** (`~2.4 GiB`) + **`gem_soma`** (`~4.21–4.85 GiB` peak VRAM) runs 4-stage single-clip E2E pipelines locally in `~4.6–5.1 min/clip` (`4m36s` I2V Staff Thrust, `~5m04s` Ref2VA Basketball Drill; 2-stage FLF2V Leap Slam Stages 1–3 in `8m20s`) with zero OOM (see [CLI_PIPELINE.md](CLI_PIPELINE.md)). Running `tela` on Colab is not yet live-tested (and T4 `sm_75` requires building `tela` from source per upstream docs).
 - **`16 GB+` CUDA / Colab T4/L4**: Downstream research-default **`flowhmr_wilor`** (`SPAN SR + FlowHMR + WiLoR-mini`, `~2 min L4 / ~3.5 min T4`).
 - **`24 GB+` CUDA / Colab L4**: Mode A **Full ComfyUI E2E** with 33B `Comfy-Org/MiniMax-H3` (`--fast-disk --cache-none` on 24 GB VRAM / 52 GB RAM hosts).
 
