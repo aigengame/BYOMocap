@@ -21,15 +21,15 @@ On an **8 GB consumer GPU**, monocular video-to-3D capture faces four failure mo
 3. **Anti-phase kick articulation**: one leg must extend straight while the opposite leg chambers tightly.
 4. **Multi-revolution choreography**: game combat requires crisp entry/exit stances, multi-revolution kick cadence, crowd impacts, and readable camerawork.
 
-### Architectural Ownership and Prototype Status
+### Architectural Ownership Across Stages
 
-This case study is a **one-off exploratory prototype**, not yet a bundled `v0.10.0` preset. Issue `#116` evaluated `73f` `Leap Slam` controllability using three decoupled image references (`8.00 GiB` Stage 1 peak VRAM). This `107f` pole-spin experiment followed separately and evaluated unmerged Stage 4 extensions alongside external Blender scripts. Both exploratory runs remain excluded from the verified `v0.10.0` benchmark tables in [CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks) until formal previs and vertical-pole support merge into `dev`.
+This case study shows how BYOMocap handles closed-chain aerial combat across core stages, solver extensions, and downstream Blender choreography. Issue `#116` earlier evaluated `73f` `Leap Slam` controllability with three decoupled stills (`8.00 GiB` Stage 1 peak VRAM). This `107f` showcase pairs 3D-previs `Ref2VA` with upcoming vertical-pole Stage 4 extensions and external Blender montage scripts. Because these scripts and extensions are not yet bundled in `configs/examples/`, [CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks) lists only bundled `v0.10.0` presets.
 
 | Layer | Ownership | Mechanism & Status |
 |---|---|---|
 | **Upstream Motion Guide** *(Blender)* | Static camera geometry, `107f` `0.5×` slow-motion timing, anti-phase kick rhythm, and 3 `Jet v2` reference images | Rough 3D blocking video (`3D previs`, `107f @ 24 fps`) + [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) + frame-`0` / frame-`106` keyframe anchors *(not bundled in repo)* |
 | **Stages 1–3 (`v0.10.0` Core)** *(This Repo, MIT)* | `Video Production Domain` → `Motion Recovery Domain` on an **8 GB consumer CUDA GPU** | `PipelineRecipe` & `PromptSpec` (`minimax_h3_ref2va`, `frames: 107`, `pins: "none,0,106"`) → `tela_minimax_h3` INT8 `Ref2VA` → `2xNomosUni` `1080p SPAN` → `GEM-SOMA` (`CanonicalMotion v3`) |
-| **Stage 4 (`v0.10.0` Core + Prototype Extensions)** | `Retargeting Domain` in headless Blender 5.2 | `v0.10.0` core `weapon-2hand` grip solver (`hand_sep: 0.52`, `Motion Quality Gate`, `.glb` export) + **unmerged prototype fields** (`yaw_align_mode: "auto"`, `weapon_strategy: "world_axis"`) + **external `--plugin` `StrategyPlugin`** (`stylized:airborne_leg_contrast`) |
+| **Stage 4 (`v0.10.0` Core + Vertical-Pole Extensions)** | `Retargeting Domain` in headless Blender 5.2 | `v0.10.0` core `weapon-2hand` grip solver (`hand_sep: 0.52`, `Motion Quality Gate`, `.glb` export) + **upcoming vertical-pole fields** (`yaw_align_mode: "auto"`, `weapon_strategy: "world_axis"`) + **external `--plugin` `StrategyPlugin`** (`stylized:airborne_leg_contrast`) |
 | **Downstream Scene Composition** *(External Blender Scripts)* | Combo assembly, rigid-body encounter physics, and virtual camera over exported `.glb` / `.blend` tracks | `216f` (`60fps`) 2-revolution 8-kick timeline assembly (`action montage`) & root/yaw curve remapping (`motion warping`), 14-ragdoll collision simulation, and bullet-time camera |
 
 > **Asset Policy**: Zero proprietary character `.blend` or `.glb` meshes are distributed in this repository.
@@ -58,7 +58,7 @@ Verified previs settings:
 
 Loose garments and headwear hide joint centers from monocular 3D extractors. BYOMocap captures performance footage on **`Jet` (`v2` spec, [docs/JET_SPEC.md](JET_SPEC.md))** with 10 cyan joint bands, bare hands, and an orange-tipped rigid staff.
 
-### Prototype `PipelineRecipe` Video Settings (`frames: 107`, `pins: "none,0,106"`)
+### `PipelineRecipe` Video Settings (`frames: 107`, `pins: "none,0,106"`)
 
 Because `tela_ref2va_spectral_int8.json` defaults to `73` frames, pinning frame `106` requires setting `frames: 107` explicitly:
 
@@ -78,7 +78,7 @@ video_gen:
   seed: 42
 ```
 
-*(Issue `#116` Phase 1b avoided pose keyframes by combining three decoupled identity, studio, and prop stills. This one-off run instead pinned start and landing pose anchors to `f000` and `f106` alongside the 3-view sheet.)*
+*(Issue `#116` Phase 1b avoided pose keyframes by combining three decoupled identity, studio, and prop stills. This showcase run instead pinned start and landing pose anchors to `f000` and `f106` alongside the 3-view sheet.)*
 
 `PromptFormatter` (`minimax_h3_ref2va`) compiled the `PromptSpec` YAML for `tela` on the 8 GB GPU. Stage 2 then upscaled the `720p` output to `1920×1080` via `2xNomosUni SPAN` (`crf: 15`).
 
@@ -106,7 +106,7 @@ Stages 1–4 ran on the same 8 GB RTX 4060 Laptop GPU without separate Stage 1, 
 
 ---
 
-## 5. Stage 4 (`Retargeting Domain`): Solver Configuration, Prototype Extensions & Scorecard
+## 5. Stage 4 (`Retargeting Domain`): Solver Configuration, Vertical-Pole Extensions & Scorecard
 
 Retargeting a horizontal pole spin onto the 64-bone `Pure-LBS` target rig (`BYORig64`) with generic upright settings produced four defects:
 1. **180° heading flip** between `Jet` and the target rig during horizontal torso pitch.
@@ -114,12 +114,12 @@ Retargeting a horizontal pole spin onto the 64-bone `Pure-LBS` target rig (`BYOR
 3. **Shaft-through-head clipping** at mid-orbit angles.
 4. **Drifting hand separation** along the rigid staff.
 
-### Mapping Each Fix to Core vs. Prototype Mechanisms
+### Core `Weapon IK`, Vertical-Pole Extensions & `--plugin` Division
 
-In `v0.10.0` core, built-in `weapon-2hand` strategies (`wrist_diff` and `planar_fit`) derive weapon orientation and anchor positions from the source wrists. Resolving all four horizontal pole-spin defects required combining `v0.10.0` core with two unmerged prototype solver features and an external `--plugin` module:
+In `v0.10.0` core, built-in `weapon-2hand` strategies (`wrist_diff` and `planar_fit`) derive weapon orientation and anchor positions from the source wrists. Resolving all four horizontal pole-spin defects combined `v0.10.0` core `Weapon IK` with two upcoming vertical-pole solver extensions and a `--plugin` module:
 
-- **Defect 1 (180° heading flip) — Prototype `yaw_align_mode: "auto"`**: Unmerged `ActionRecipe` field that aligns initial pelvis/torso facing before horizontal pitch begins.
-- **Defects 2 & 3 (slide & clipping) — Prototype `world_axis`**: Unmerged `weapon_strategy` locking `axis_world: [0,0,1]` to `start_midpoint` XY and `floor_contact` Z. Unit axial/root weights, `orbit_plane_align_weight: 1.0`, and `min_body_clearance_m: 0.22` keep the head and torso clear of the shaft.
+- **Defect 1 (180° heading flip) — `yaw_align_mode: "auto"` (upcoming in `dev`)**: `ActionRecipe` option aligning initial pelvis and torso facing before horizontal pitch begins.
+- **Defects 2 & 3 (slide & clipping) — `weapon_strategy: "world_axis"` (upcoming in `dev`)**: Locks `axis_world: [0,0,1]` to `start_midpoint` XY and `floor_contact` Z. Unit axial/root weights, `orbit_plane_align_weight: 1.0`, and `min_body_clearance_m: 0.22` keep the head and torso clear of the shaft.
 - **Defect 4 (grip drift) — Core `Weapon IK`**: `v0.10.0` `weapon-2hand` solver (`hand_sep: 0.52`) locked both hands to the shaft at `0.00 / 0.00 cm` grip error.
 - **Leg contrast & knee clearance — External `--plugin` `StrategyPlugin`**: `stylized_limb_contrast_plugin.py` registered posture modifier `stylized:airborne_leg_contrast`. In airborne frames, it straightens the kicking knee (`~2.5°`), chambers the opposite leg horizontally, and keeps `>= 0.21 m` knee-to-shaft clearance.
 - **1:1 intermediate frame count (`target_frames: 107`)**: A default `60 fps` export of a `4.42 s` clip produces `~265` frames. Setting `target_frames: 107` exported `107` frames tagged at `60 fps` (`1.77 s`, `2.5×` faster playback) so Stage 6 could remap source frame indices 1:1.

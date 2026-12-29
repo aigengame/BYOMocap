@@ -92,7 +92,7 @@
 
 </details>
 
-- **方案 C — 单通 Ref2VA 外部视频动作迁移（`外部真人视频 → Jet v2`）**：将空手 Jet v2 三视图参考（`<Picture 1>`）与任意静态机位真人参考视频（`<Video 1>`）搭配 `tela_ref2va_spectral_int8.json`（`8 GB+` 显存，约 `3m04s`），无需手工制作关键帧即可将步法、身体律动与节奏直接迁移到干净棚拍的 `Jet v2` 身上，直连下游 `GEM-SOMA` 与 Blender 重定向（见下文 §3.2 与 [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml)）。*一次性探索案例*：下文 §3.1 与 [docs/CASE_STUDY_POLE_SPIN_zh-CN.md](docs/CASE_STUDY_POLE_SPIN_zh-CN.md) 另记录了一次用合成 Blender 3D 体块预演引导 `Ref2VA` 的原型实验（`frames: 107`、`pins: "none,0,106"`，尚未作为通用预设内置）。
+- **方案 C — 单通 Ref2VA 外部视频动作迁移（`外部真人视频 → Jet v2`）**：将空手 Jet v2 三视图参考（`<Picture 1>`）与任意静态机位真人参考视频（`<Video 1>`）搭配 `tela_ref2va_spectral_int8.json`（`8 GB+` 显存，约 `3m04s`），无需手工制作关键帧即可将步法、身体律动与节奏直接迁移到干净棚拍的 `Jet v2` 身上，直连下游 `GEM-SOMA` 与 Blender 重定向（见下文 §3.2 与 [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml)）。
 
 完整 `PromptSpec` 模板、负向提示词与两段式 FLF2V 拼接配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) 与 [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md)。
 
@@ -102,16 +102,16 @@
 - **源 A — `Jet` AI 视频（定制核心招式）**：依靠 **Jet** 与关键帧锚定的 `0.5×` 慢放拍摄从源头消除衣物遮挡、机位漂移与道具形变，下游 **可插拔 3D HMR 后端**（商用友好 `GEM-SOMA` 或研究默认 `FlowHMR + WiLoR`）+ Two-Bone IK 与 Weapon IK 稳定恢复高保真 3D 动作并重定向到任意目标角色。
 - **源 B — Mixamo / 光学动捕 FBX（基础移动与翻滚闪避）**：对于标准移动循环与常规闪避动作，`scripts/local/retarget_fbx.py` 将外部 Mixamo / 光学动捕 FBX 批量重定向至**同一个**目标角色，原生集成单手持械锁定、脚底贴地防穿模、无缝循环与自动化动作质量评估门禁。
 
-> **版本说明**：**§3.1** 展示一项一次性的 **8 GB 本地 Jet v2** 复杂武打原型案例（串联 `v0.10.0` 核心阶段、未合入的 `world_axis` 重定向原型及下游 Blender 脚本）；**§3.2** 展示随仓内置的 **8 GB 本地 Jet v2** `Ref2VA` 流程；**§3.3–3.4** 保留早期 **Colab v1** 持械展示成片，与下方随仓 `.npz` 样本及 A/B 基准表严格一一对应。
+> **版本说明**：**§3.1–3.2** 展示 **8 GB 本地 Jet v2** `Ref2VA` 实战案例（**§3.1** 为复杂武打动作编排，**§3.2** 为外部真人视频单通迁移）；**§3.3–3.4** 保留早期 **Colab v1** 持械展示成片，与下方随仓 `.npz` 样本及 A/B 基准表严格一一对应。
 
 <a id="polespin-breakdown"></a>
 
-#### 3.1 360° 绕棍旋踢（一次性原型案例 · 8 GB 本地 `Ref2VA` → `GEM-SOMA` → `Weapon IK` → 下游 Blender 蒙太奇）
+#### 3.1 360° 绕棍旋踢（源 A · 8 GB 本地 `Ref2VA` Jet v2 → `GEM-SOMA` → `Weapon IK` → Blender 蒙太奇）
 [![360 度绕棍旋踢三幕全管线拆解](showcase/videos/hero_polespin_breakdown.webp)](showcase/videos/breakdown_polespin_pipeline.mp4)
 
-- **职责与原型边界**：上游 `107f` Blender 3D 体块预演（3D previs）与 3 张 `Jet v2` 参考图（`frames: 107`、`pins: "none,0,106"`）在 8 GB 显卡上驱动 `tela Ref2VA`、`1080p SPAN` 与 `GEM-SOMA`。第 4 阶段结合了 `v0.10.0` `weapon-2hand` `Weapon IK`（`0.00 / 0.00 cm` 握持误差）、尚未合入主干的原型扩展（`yaw_align_mode: "auto"`、`weapon_strategy: "world_axis"`）与外部 `--plugin` `StrategyPlugin`。因常规地面默认 `biomechanics` 未通过（左腕折角 `66.6°` 与右腕 `44.2° > 35°`，最低脚底 `-2.7 cm < -2.0 cm`），片段以 `strict_quality_gate: false` 导出；再由独立的下游 Blender 脚本编排为 `216f`（`60fps`）两圈八连踢蒙太奇、14 名布娃娃碰撞物理与子弹时间运镜。
+- **管线与职责边界**：上游 `107f` Blender 3D 体块预演（3D previs）与 3 张 `Jet v2` 参考图（`frames: 107`、`pins: "none,0,106"`）在 8 GB 显卡上驱动 `tela Ref2VA`、`1080p SPAN` 与 `GEM-SOMA`（峰值显存 `5.58 GiB`）。第 4 阶段结合了 `v0.10.0` `Weapon IK`（`0.00 / 0.00 cm` 握持误差）、待合入的竖棍扩展字段（`yaw_align_mode: "auto"`、`weapon_strategy: "world_axis"`）与 `--plugin` 姿态修饰插件。因常规地面默认 `biomechanics` 未通过（左腕折角 `66.6°` 与右腕 `44.2° > 35°`，最低脚底 `-2.7 cm < -2.0 cm`），片段以 `strict_quality_gate: false` 导出；再由独立的下游 Blender 脚本编排为 `216f`（`60fps`）两圈八连踢蒙太奇、14 名布娃娃碰撞物理与子弹时间运镜。
 - **视频与运镜分镜**：[三幕全管线拆解 MP4（`8.2 s`）](showcase/videos/breakdown_polespin_pipeline.mp4) · [第 1–4 阶段同步重定向对比 MP4](showcase/videos/sidebyside_polespin_retarget.mp4) · [60fps 一镜到底群战 MP4（`5.08 s`）](showcase/videos/combat_polespin_onetake.mp4) · [8 帧连续运镜分镜图](showcase/charts/story_polespin_onetake_8f.jpg)
-- **案例复盘与完整遥测**：[docs/CASE_STUDY_POLE_SPIN_zh-CN.md](docs/CASE_STUDY_POLE_SPIN_zh-CN.md) *（完整记录第 3–4 阶段遥测、原始 Motion Quality Gate 计分卡、核心与原型扩展边界及下游 Blender 编排细节）*
+- **案例复盘与完整遥测**：[docs/CASE_STUDY_POLE_SPIN_zh-CN.md](docs/CASE_STUDY_POLE_SPIN_zh-CN.md) *（完整记录第 3–4 阶段遥测、原始 Motion Quality Gate 计分卡、求解器扩展分工及下游 Blender 编排细节）*
 
 #### 3.2 篮球运球训练动作迁移（源 A · 8 GB 本地 `Ref2VA` Jet v2 → `GEM-SOMA` → 徒手 `BYORig64` IK）
 ![Ref2VA Jet v2 篮球运球训练 3D 角色重定向同屏预览](showcase/videos/hero_ref2va_basketball_drill.gif)
