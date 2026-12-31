@@ -67,6 +67,8 @@ ARM_TORSO_ELBOW_MIN_R_M = 0.24
 ARM_TORSO_FOREARM_MIN_R_M = 0.23
 ARM_TORSO_CLEARANCE_Z_MIN_M = 0.72
 ARM_TORSO_CLEARANCE_Z_MAX_M = 1.48
+ARM_TORSO_SPINE_U_MIN = -0.25
+ARM_TORSO_SPINE_U_MAX = 1.15
 ARM_TORSO_PENALTY_GAIN = 2400.0
 ARM_TWIST_LINEAR_WEIGHT = 0.06
 ARM_TWIST_EXCESS_WEIGHT = 6.0
@@ -733,6 +735,7 @@ def solve_arm_on_weapon_closed_loop(
     palm_weight=cs.DEFAULT_PALM_WEIGHT_NO_OBS,
     tw_free_deg=cs.DEFAULT_TW_FREE_DEG_NO_OBS,
     elbow_cont_weight=ARM_DEFAULT_ELBOW_CONT_WEIGHT,
+    use_spine_axis_clearance: bool = False,
 ):
     pb_u = arm.pose.bones[f"CTRL-upper_arm.{side}"]
     pb_f = arm.pose.bones[f"CTRL-forearm.{side}"]
@@ -761,6 +764,13 @@ def solve_arm_on_weapon_closed_loop(
         bpy.context.view_layer.update()
         S = mw @ def_u.head
         C_chest = mw @ arm.pose.bones["DEF-spine.002"].head
+        pb_sp1 = arm.pose.bones.get("DEF-spine.001")
+        pb_sp3 = arm.pose.bones.get("DEF-spine.003")
+        torso_p0 = (mw @ pb_sp1.head) if pb_sp1 is not None else None
+        torso_p1 = (mw @ pb_sp3.tail) if pb_sp3 is not None else None
+        torso_vec = (torso_p1 - torso_p0) if (torso_p0 is not None and torso_p1 is not None) else None
+        torso_len = torso_vec.length if torso_vec is not None else 0.0
+        torso_ax = (torso_vec / torso_len) if torso_len > EPS_NORM else None
 
         def eval_cand(palm_c, sw_list):
             R_h_w = build_explicit_grip_hand_rot(s_ax, float(grip_sign), palm_c, grip_data)
@@ -800,7 +810,14 @@ def solve_arm_on_weapon_closed_loop(
 
                 torso_pen = 0.0
                 for pt_chk, min_r in ((E, ARM_TORSO_ELBOW_MIN_R_M), (E.lerp(W_c, 0.5), ARM_TORSO_FOREARM_MIN_R_M)):
-                    if ARM_TORSO_CLEARANCE_Z_MIN_M <= pt_chk.z <= ARM_TORSO_CLEARANCE_Z_MAX_M:
+                    if use_spine_axis_clearance and torso_ax is not None and torso_p0 is not None:
+                        u_sp = (pt_chk - torso_p0).dot(torso_ax) / torso_len
+                        if ARM_TORSO_SPINE_U_MIN <= u_sp <= ARM_TORSO_SPINE_U_MAX:
+                            proj_sp = torso_p0 + torso_ax * (u_sp * torso_len)
+                            r_torso = (pt_chk - proj_sp).length
+                            if r_torso < min_r:
+                                torso_pen += (min_r - r_torso) * ARM_TORSO_PENALTY_GAIN
+                    elif ARM_TORSO_CLEARANCE_Z_MIN_M <= pt_chk.z <= ARM_TORSO_CLEARANCE_Z_MAX_M:
                         r_xy = math.hypot(pt_chk.x - C_chest.x, pt_chk.y - C_chest.y)
                         if r_xy < min_r:
                             torso_pen += (min_r - r_xy) * ARM_TORSO_PENALTY_GAIN
@@ -916,6 +933,7 @@ def place_weapon_and_solve_hands(
     mch_grip_l_bone=cs.DEFAULT_MCH_GRIP_L_BONE,
     *,
     grip_l_rest_offset_y: float,
+    pin_in_world: bool = False,
 ):
     grip_l_off = cs.validate_finite_float(grip_l_rest_offset_y, "grip_l_rest_offset_y")
     mw = arm.matrix_world
@@ -942,12 +960,17 @@ def place_weapon_and_solve_hands(
         grip_sign=r_grip_sign, pref_palm_w=pref_r_palm, prev_palm_w=prev_r, prev_pole_w=prev_rp,
         lock_palm=lock_r_palm, max_swivel_deg=max_swivel_deg,
         palm_weight=palm_weight, tw_free_deg=tw_free_deg,
+        use_spine_axis_clearance=pin_in_world,
     )
 
-    live_r_grip = (mw @ arm.pose.bones["DEF-hand.R"].matrix) @ grip_r["grip_ctr_loc"]
-    C_weapon_live = live_r_grip - s_ax * float(s_R)
-    set_pose_bone_world_transform(arm, pb_w, C_weapon_live, R_weapon_w)
-    bpy.context.view_layer.update()
+    if pin_in_world:
+        anchor_r_ref = r_grip_world
+    else:
+        live_r_grip = (mw @ arm.pose.bones["DEF-hand.R"].matrix) @ grip_r["grip_ctr_loc"]
+        C_weapon_live = live_r_grip - s_ax * float(s_R)
+        set_pose_bone_world_transform(arm, pb_w, C_weapon_live, R_weapon_w)
+        bpy.context.view_layer.update()
+        anchor_r_ref = live_r_grip
 
     if prev_palms is not None:
         prev_palms["R"] = palm_r
@@ -959,25 +982,46 @@ def place_weapon_and_solve_hands(
         L2_l = (mw @ arm.data.bones["DEF-forearm.L"].tail_local - mw @ arm.data.bones["DEF-forearm.L"].head_local).length
         R_safe = (L1_l + L2_l) * float(l_reach_ratio)
         s_sep = float(s_L - s_R)
-        l_tgt = live_r_grip + s_ax * s_sep
+        l_tgt = anchor_r_ref + s_ax * s_sep
         if (l_tgt - S_l).length > R_safe:
             sgn_sep = 1.0 if s_sep >= 0.0 else -1.0
-            abs_sep = abs(s_sep)
-            best_sep = sgn_sep * HAND_SEP_FALLBACK_MIN_M
-            best_d = SENTINEL_DIST_M
-            for k in range(HAND_SEP_SEARCH_STEPS + 1):
-                sc = abs_sep * (1.0 - k / float(HAND_SEP_SEARCH_STEPS))
-                if sc < HAND_SEP_SEARCH_MIN_M:
-                    break
-                dc = ((live_r_grip + s_ax * (sgn_sep * sc)) - S_l).length
-                if dc <= R_safe:
-                    best_sep = sgn_sep * sc
-                    break
-                if dc < best_d:
-                    best_d = dc
-                    best_sep = sgn_sep * sc
+            if pin_in_world:
+                rel_s = S_l - anchor_r_ref
+                s_proj = rel_s.dot(s_ax)
+                d_perp = (rel_s - s_ax * s_proj).length
+                if d_perp <= R_safe:
+                    half_chord = math.sqrt(max(0.0, R_safe * R_safe - d_perp * d_perp))
+                    if sgn_sep > 0.0:
+                        lo_s = max(HAND_SEP_SEARCH_MIN_M, s_proj - half_chord)
+                        hi_s = s_proj + half_chord
+                        best_sep = max(lo_s, min(hi_s, s_sep)) if lo_s <= hi_s else max(HAND_SEP_SEARCH_MIN_M, s_proj)
+                    else:
+                        lo_s = s_proj - half_chord
+                        hi_s = min(-HAND_SEP_SEARCH_MIN_M, s_proj + half_chord)
+                        best_sep = max(lo_s, min(hi_s, s_sep)) if lo_s <= hi_s else min(-HAND_SEP_SEARCH_MIN_M, s_proj)
+                else:
+                    best_sep = (
+                        max(HAND_SEP_SEARCH_MIN_M, s_proj)
+                        if sgn_sep > 0.0
+                        else min(-HAND_SEP_SEARCH_MIN_M, s_proj)
+                    )
+            else:
+                abs_sep = abs(s_sep)
+                best_sep = sgn_sep * HAND_SEP_FALLBACK_MIN_M
+                best_d = SENTINEL_DIST_M
+                for k in range(HAND_SEP_SEARCH_STEPS + 1):
+                    sc = abs_sep * (1.0 - k / float(HAND_SEP_SEARCH_STEPS))
+                    if sc < HAND_SEP_SEARCH_MIN_M:
+                        break
+                    dc = ((anchor_r_ref + s_ax * (sgn_sep * sc)) - S_l).length
+                    if dc <= R_safe:
+                        best_sep = sgn_sep * sc
+                        break
+                    if dc < best_d:
+                        best_d = dc
+                        best_sep = sgn_sep * sc
             s_sep = best_sep
-            l_tgt = live_r_grip + s_ax * s_sep
+            l_tgt = anchor_r_ref + s_ax * s_sep
             pb_gl.location = Vector((0.0, float(s_R + s_sep) - grip_l_off, 0.0))
             bpy.context.view_layer.update()
 
@@ -988,6 +1032,7 @@ def place_weapon_and_solve_hands(
             grip_sign=l_grip_sign, pref_palm_w=pref_l_palm, prev_palm_w=prev_l, prev_pole_w=prev_lp,
             lock_palm=lock_l_palm, max_swivel_deg=max_swivel_deg,
             palm_weight=palm_weight, tw_free_deg=tw_free_deg,
+            use_spine_axis_clearance=pin_in_world,
         )
         if prev_palms is not None:
             prev_palms["L"] = palm_l

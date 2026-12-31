@@ -37,6 +37,7 @@
     "default_root_xy_scale": 1.0,
     "default_loop_blend_frames": 4,
     "xy_motion_scale": 0.35,
+    "yaw_align_mode": "auto",
     "jump_scale": 1.0,
     "airborne_thresh_m": 0.015,
     "head_forward_weight": 0.85,

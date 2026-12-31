@@ -3874,4 +3874,359 @@ print("FOOT_CONTACT_C1_SWEEP_OK=1")
     assert "FOOT_CONTACT_C1_SWEEP_OK=1" in fproc.stdout
 
 
+def test_source_a_world_axis_360_spin_and_yaw_align_invariants(tmp_path: Path) -> None:
+    """Issue #130 headless Blender verification on TestRig54 for world_axis [0,0,1] 360-deg spin and yaw_align_mode."""
+    blender_bin = _resolve_blender()
+    test_rig = tmp_path / "test_rig_world_axis.blend"
+    rig_profile = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
+    synth_npz = tmp_path / "synth_360_spin_canonical_v3.npz"
+    out_blend = tmp_path / "retargeted_world_axis.blend"
+    recipe_path = tmp_path / "world_axis_recipe.json"
+    audit_script = tmp_path / "audit_world_axis_spin.py"
+
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--out",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile),
+        ],
+    )
+
+    # Build a synthetic 360-deg vertical-pole spin CanonicalMotion v3 NPZ (45 frames @ 30 fps)
+    build_npz_script = tmp_path / "build_spin_npz.py"
+    build_npz_script.write_text(
+        f"""
+import math, sys
+from pathlib import Path
+import numpy as np
+
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import contract_schemas as cs
+import motion_contract as mc
+
+T = 45
+J = len(cs.CANONICAL_JOINT_NAMES)
+names = list(cs.CANONICAL_JOINT_NAMES)
+idx = {{n: i for i, n in enumerate(names)}}
+
+def rot_y(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+def rot_x(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=np.float64)
+
+def rot_z(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+# Base rest skeleton positions in Y-up canonical space (+Y up, +Z forward, +X left)
+rest = {{
+    "hips":       np.array([0.00, 0.95, 0.00]),
+    "spine.001":  np.array([0.00, 1.07, 0.00]),
+    "spine.002":  np.array([0.00, 1.21, 0.00]),
+    "spine.003":  np.array([0.00, 1.37, 0.00]),
+    "neck":       np.array([0.00, 1.49, 0.00]),
+    "head":       np.array([0.00, 1.58, 0.00]),
+    "clavicle.L": np.array([0.04, 1.45, 0.00]),
+    "upper_arm.L":np.array([0.18, 1.45, 0.00]),
+    "forearm.L":  np.array([0.44, 1.45, 0.00]),
+    "hand.L":     np.array([0.68, 1.45, 0.00]),
+    "clavicle.R": np.array([-0.04, 1.45, 0.00]),
+    "upper_arm.R":np.array([-0.18, 1.45, 0.00]),
+    "forearm.R":  np.array([-0.44, 1.45, 0.00]),
+    "hand.R":     np.array([-0.68, 1.45, 0.00]),
+    "thigh.L":    np.array([0.10, 0.92, 0.00]),
+    "shin.L":     np.array([0.10, 0.50, 0.00]),
+    "foot.L":     np.array([0.10, 0.08, 0.00]),
+    "toe.L":      np.array([0.10, 0.02, 0.14]),
+    "thigh.R":    np.array([-0.10, 0.92, 0.00]),
+    "shin.R":     np.array([-0.10, 0.50, 0.00]),
+    "foot.R":     np.array([-0.10, 0.08, 0.00]),
+    "toe.R":      np.array([-0.10, 0.02, 0.14]),
+}}
+
+rot_w = np.zeros((T, J, 3, 3), dtype=np.float32)
+pos_w = np.zeros((T, J, 3), dtype=np.float32)
+transl = np.zeros((T, 3), dtype=np.float32)
+
+# Pole sits at (0, y, +0.36) in Y-up; actor starts facing +Z (0 deg), launches into 360-deg spin around pole
+start_yaw = math.radians(25.0)
+for t in range(T):
+    u = float(t) / float(T - 1)
+    if t < 6:
+        yaw = start_yaw
+        tilt = math.radians(10.0) * (t / 6.0)
+    elif t < 39:
+        su = float(t - 6) / 33.0
+        yaw = start_yaw + 2.0 * math.pi * su
+        tilt = math.radians(55.0) * math.sin(math.pi * su)
+    else:
+        yaw = start_yaw + 2.0 * math.pi
+        tilt = 0.0
+    # Slight monocular XY/Y/radial drift to stress world_axis pinning & body clearance
+    drift_x = 0.05 * math.sin(2.0 * math.pi * u)
+    drift_y = 0.06 * math.sin(math.pi * u)
+    drift_z = 0.08 * math.sin(math.pi * u)
+    # Lateral (sideways) spin tilt around forward axis (+Z) keeps spine tangent to the pole orbit
+    R_body = rot_y(yaw) @ rot_z(tilt)
+    pole_c = np.array([0.0, 0.95, 0.36])
+    # Orbit body slightly behind pole along rotated -Z so arms reach forward to grip vertical pole
+    body_c = pole_c + rot_y(yaw) @ np.array([drift_x, drift_y, -0.28 + drift_z])
+    transl[t] = body_c.astype(np.float32)
+
+    for jn, j_i in idx.items():
+        R_j = R_body.copy()
+        # Fold elbows so raw FK wrists sit ~0.10 m in front of chest; without clearance push-out
+        # the torso/head penetrates < 0.18 m into the pinned pole, proving clearance is actively enforced.
+        if jn == "upper_arm.L":
+            R_j = R_body @ rot_y(math.radians(5.0)) @ rot_z(math.radians(-20.0))
+        elif jn in ("forearm.L", "hand.L"):
+            R_j = R_body @ rot_y(math.radians(-150.0)) @ rot_z(math.radians(-10.0))
+        elif jn == "upper_arm.R":
+            R_j = R_body @ rot_y(math.radians(-5.0)) @ rot_z(math.radians(20.0))
+        elif jn in ("forearm.R", "hand.R"):
+            R_j = R_body @ rot_y(math.radians(150.0)) @ rot_z(math.radians(10.0))
+        rot_w[t, j_i] = R_j.astype(np.float32)
+        p_rel = rest[jn] - rest["hips"]
+        p_j = body_c + R_body @ p_rel
+        # Place hands near vertical pole axis with slight noise to test locking & hand_sep
+        if jn == "hand.R":
+            p_j = pole_c + np.array([0.03 * math.cos(yaw), 0.12 + drift_y, 0.03 * math.sin(yaw)])
+        elif jn == "hand.L":
+            p_j = pole_c + np.array([0.03 * math.cos(yaw), -0.36 + drift_y, 0.03 * math.sin(yaw)])
+        pos_w[t, j_i] = p_j.astype(np.float32)
+
+motion = mc.CanonicalMotion(
+    joint_names=tuple(names),
+    joint_rot_world=rot_w,
+    joint_pos_world=pos_w,
+    root_transl=transl,
+    fps=30.0,
+    backend="synthetic_test",
+    source_skeleton="canonical22",
+    license_tier="commercial_clean",
+)
+mc.save_canonical_motion_v3(motion, Path({str(synth_npz)!r}))
+""",
+        encoding="utf-8",
+    )
+    subprocess.run([sys.executable, str(build_npz_script)], check=True)
+
+    recipe_path.write_text(
+        json.dumps(
+            [
+                {
+                    "action": "test_world_axis_spin_360_noclr",
+                    "npz": str(synth_npz),
+                    "target_frames": 45,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "world_axis",
+                    "yaw_align_mode": "auto",
+                    "front_hand": "R",
+                    "hand_sep": 0.48,
+                    "plant_both_feet": False,
+                    "strategy_params": {
+                        "axis_world": [0.0, 0.0, 1.0],
+                        "anchor_xy_mode": "start_midpoint",
+                        "anchor_z_mode": "floor_contact",
+                        "min_body_clearance_m": 0.0,
+                    },
+                },
+                {
+                    "action": "test_world_axis_spin_360",
+                    "npz": str(synth_npz),
+                    "target_frames": 45,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "world_axis",
+                    "yaw_align_mode": "auto",
+                    "front_hand": "R",
+                    "hand_sep": 0.48,
+                    "plant_both_feet": False,
+                    "strategy_params": {
+                        "axis_world": [0.0, 0.0, 1.0],
+                        "anchor_xy_mode": "start_midpoint",
+                        "anchor_z_mode": "floor_contact",
+                        "min_body_clearance_m": 0.22,
+                    },
+                },
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "retarget_motion.py"),
+            "--",
+            "--blend-in",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile),
+            "--config",
+            str(recipe_path),
+            "--blend-out",
+            str(out_blend),
+        ],
+    )
+
+    audit_script.write_text(
+        f"""
+import math, sys
+import bpy
+import numpy as np
+from mathutils import Vector
+
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+
+profile = base.load_rig_profile({str(rig_profile)!r})
+arm = base.resolve_armature(profile)
+mw = arm.matrix_world
+grip_r = base.measure_curled_grip_data(arm, "R", grip_radius_m=profile.weapon_spec.grip_radius_m)
+grip_l = base.measure_curled_grip_data(arm, "L", grip_radius_m=profile.weapon_spec.grip_radius_m)
+act = bpy.data.actions["test_world_axis_spin_360"]
+if arm.animation_data is None:
+    arm.animation_data_create()
+arm.animation_data.action = act
+
+def seg_seg_dist(a0, a1, b0, b1):
+    # Sample dense segment-to-segment distance cleanly via exact closest-point check
+    u = a1 - a0
+    v = b1 - b0
+    w = a0 - b0
+    a = float(np.dot(u, u))
+    b = float(np.dot(u, v))
+    c = float(np.dot(v, v))
+    d = float(np.dot(u, w))
+    e = float(np.dot(v, w))
+    denom = a * c - b * b
+    if denom < 1e-12:
+        sc = 0.0
+        tc = max(0.0, min(1.0, e / c)) if c > 1e-12 else 0.0
+    else:
+        sc = max(0.0, min(1.0, (b * e - c * d) / denom))
+        tc = max(0.0, min(1.0, (a * e - b * d) / denom))
+    # Refine endpoints
+    best = float(np.linalg.norm((a0 + sc * u) - (b0 + tc * v)))
+    for p in (a0, a1):
+        t_p = max(0.0, min(1.0, float(np.dot(p - b0, v)) / c)) if c > 1e-12 else 0.0
+        best = min(best, float(np.linalg.norm(p - (b0 + t_p * v))))
+    for q in (b0, b1):
+        s_q = max(0.0, min(1.0, float(np.dot(q - a0, u)) / a)) if a > 1e-12 else 0.0
+        best = min(best, float(np.linalg.norm(q - (a0 + s_q * u))))
+    return best
+
+w_def = profile.weapon_spec.weapon_socket
+half_len = profile.weapon_spec.half_length_m or 1.07
+target_axis = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+
+def measure_action_clearance(action_name):
+    arm.animation_data.action = bpy.data.actions[action_name]
+    min_clr = 999.0
+    for fr in range(7, 40):
+        bpy.context.scene.frame_set(fr)
+        bpy.context.view_layer.update()
+        wm = mw @ arm.pose.bones[w_def].matrix
+        w_origin = np.array(wm.translation, dtype=np.float64)
+        w_y = np.array(wm.to_3x3() @ Vector((0.0, 1.0, 0.0)), dtype=np.float64)
+        w_y = w_y / np.linalg.norm(w_y)
+        shaft_a = w_origin - half_len * w_y
+        shaft_b = w_origin + half_len * w_y
+        pb_hips = np.array(mw @ arm.pose.bones["DEF-hips"].head, dtype=np.float64)
+        pb_sp1 = np.array(mw @ arm.pose.bones["DEF-spine.001"].head, dtype=np.float64)
+        pb_sp2 = np.array(mw @ arm.pose.bones["DEF-spine.002"].head, dtype=np.float64)
+        pb_neck = np.array(mw @ arm.pose.bones["DEF-neck"].head, dtype=np.float64)
+        pb_hh = np.array(mw @ arm.pose.bones["DEF-head"].head, dtype=np.float64)
+        pb_ht = np.array(mw @ arm.pose.bones["DEF-head"].tail, dtype=np.float64)
+        for sa, sb in ((pb_hips, pb_sp1), (pb_sp1, pb_sp2), (pb_sp2, pb_neck), (pb_neck, pb_hh), (pb_hh, pb_ht)):
+            min_clr = min(min_clr, seg_seg_dist(sa, sb, shaft_a, shaft_b))
+    return min_clr
+
+# Negative control: with min_body_clearance_m=0.0, fixture must genuinely penetrate < 0.18 m
+noclr_min = measure_action_clearance("test_world_axis_spin_360_noclr")
+assert noclr_min < 0.18, f"fixture did not stress body clearance: noclr_min={{noclr_min:.4f}} m >= 0.18"
+
+arm.animation_data.action = bpy.data.actions["test_world_axis_spin_360"]
+
+# Verify yaw_align_mode="auto" aligned opening frame (f01) facing toward -Y (instead of ~180-deg flip)
+bpy.context.scene.frame_set(1)
+bpy.context.view_layer.update()
+s_l_0 = np.array(mw @ arm.pose.bones["DEF-upper_arm.L"].head, dtype=np.float64)
+s_r_0 = np.array(mw @ arm.pose.bones["DEF-upper_arm.R"].head, dtype=np.float64)
+lr_xy = np.array([s_l_0[0] - s_r_0[0], s_l_0[1] - s_r_0[1], 0.0], dtype=np.float64)
+fwd_0 = np.cross(lr_xy, np.array([0.0, 0.0, 1.0], dtype=np.float64))
+fwd_0_n = float(np.linalg.norm(fwd_0[:2]))
+assert fwd_0_n > 1e-6, "degenerate opening shoulder line"
+fwd_0_xy = fwd_0[:2] / fwd_0_n
+open_yaw_err_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(fwd_0_xy, np.array([0.0, -1.0])))))))
+assert open_yaw_err_deg <= 5.0, f"opening facing yaw error {{open_yaw_err_deg:.2f}} deg > 5.0"
+
+ax_devs = []
+anchor_xys = []
+grip_r_zs = []
+hand_seps = []
+min_body_clr = 999.0
+
+# Active spin frames [7..39] (1-based)
+for fr in range(7, 40):
+    bpy.context.scene.frame_set(fr)
+    bpy.context.view_layer.update()
+    wm = mw @ arm.pose.bones[w_def].matrix
+    w_origin = np.array(wm.translation, dtype=np.float64)
+    w_y = np.array(wm.to_3x3() @ Vector((0.0, 1.0, 0.0)), dtype=np.float64)
+    w_y = w_y / np.linalg.norm(w_y)
+    dev_deg = math.degrees(math.acos(max(-1.0, min(1.0, abs(float(np.dot(w_y, target_axis)))))))
+    ax_devs.append(dev_deg)
+    anchor_xys.append(w_origin[:2])
+
+    hr = np.array((mw @ arm.pose.bones["DEF-hand.R"].matrix) @ grip_r["grip_ctr_loc"], dtype=np.float64)
+    hl = np.array((mw @ arm.pose.bones["DEF-hand.L"].matrix) @ grip_l["grip_ctr_loc"], dtype=np.float64)
+    grip_r_zs.append(float(np.dot(hr - w_origin, target_axis)))
+    hand_seps.append(float(np.linalg.norm(hr - hl)))
+
+    shaft_a = w_origin - half_len * w_y
+    shaft_b = w_origin + half_len * w_y
+    pb_hips = np.array(mw @ arm.pose.bones["DEF-hips"].head, dtype=np.float64)
+    pb_sp1 = np.array(mw @ arm.pose.bones["DEF-spine.001"].head, dtype=np.float64)
+    pb_sp2 = np.array(mw @ arm.pose.bones["DEF-spine.002"].head, dtype=np.float64)
+    pb_neck = np.array(mw @ arm.pose.bones["DEF-neck"].head, dtype=np.float64)
+    pb_hh = np.array(mw @ arm.pose.bones["DEF-head"].head, dtype=np.float64)
+    pb_ht = np.array(mw @ arm.pose.bones["DEF-head"].tail, dtype=np.float64)
+    for sa, sb in ((pb_hips, pb_sp1), (pb_sp1, pb_sp2), (pb_sp2, pb_neck), (pb_neck, pb_hh), (pb_hh, pb_ht)):
+        d_clr = seg_seg_dist(sa, sb, shaft_a, shaft_b)
+        min_body_clr = min(min_body_clr, d_clr)
+
+anchor_xys_arr = np.asarray(anchor_xys)
+xy_drift_cm = float(np.max(np.linalg.norm(anchor_xys_arr - anchor_xys_arr[0], axis=1))) * 100.0
+max_ax_dev = float(max(ax_devs))
+axial_slide_cm = (float(max(grip_r_zs)) - float(min(grip_r_zs))) * 100.0
+mean_sep_err_cm = abs(float(np.mean(hand_seps)) - 0.48) * 100.0
+
+assert max_ax_dev <= 0.5, f"axis deviation {{max_ax_dev:.3f}} deg > 0.5"
+assert xy_drift_cm <= 0.5, f"anchor XY drift {{xy_drift_cm:.3f}} cm > 0.5"
+assert axial_slide_cm <= 1.0, f"axial grip slide {{axial_slide_cm:.3f}} cm > 1.0"
+assert mean_sep_err_cm <= 0.5, f"mean hand_sep error {{mean_sep_err_cm:.3f}} cm > 0.5"
+assert min_body_clr >= 0.22, f"torso/head clearance {{min_body_clr:.4f}} m < 0.22"
+print(f"WORLD_AXIS_360_OK yaw={{open_yaw_err_deg:.2f}} ax={{max_ax_dev:.3f}} xy={{xy_drift_cm:.3f}} slide={{axial_slide_cm:.3f}} sep_err={{mean_sep_err_cm:.3f}} noclr={{noclr_min:.4f}} clr={{min_body_clr:.4f}}")
+""",
+        encoding="utf-8",
+    )
+    aproc = _run_blender(blender_bin, [str(out_blend), "--python", str(audit_script)])
+    assert "WORLD_AXIS_360_OK" in aproc.stdout
+    for line in aproc.stdout.splitlines():
+        if "WORLD_AXIS_360_OK" in line:
+            print(line)
+
+
+
 

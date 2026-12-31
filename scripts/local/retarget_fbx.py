@@ -2469,7 +2469,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--weapon-strategy",
         default="wrist_diff",
-        help="Registered weapon_strategy for --arm-mode weapon-2hand (core built-ins: wrist_diff, planar_fit; or a custom --plugin strategy)",
+        help=(
+            "Registered weapon_strategy for --arm-mode weapon-2hand "
+            "(core built-ins: wrist_diff, planar_fit; world_axis is not supported in retarget_fbx.py; "
+            "or a custom --plugin strategy)"
+        ),
     )
     ap.add_argument(
         "--r-preset",

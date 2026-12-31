@@ -92,7 +92,7 @@ All typed configuration, policy, profile, and recipe schemas across the Motion R
 3. **Engine, Biomechanical & Math Constants**: documented module-level `UPPER_SNAKE_CASE` constants enforced across all production modules under `scripts/` and `comfyui_nodes/` by an auto-discovering AST guard in `tests/test_contract_schemas.py`.
 
 ### Generic Core vs. Concrete Example Boundary
-- **Generic core**: `scripts/local/`, `configs/rig_profiles/*.json` (strictly unarmed templates), `configs/retarget_policies/humanoid_base.json`, `CORE_QUALITY_GATE_CONTRACTS` (`unarmed`, `weapon_carry`, `weapon_2hand`), `BUILTIN_WEAPON_STRATEGIES` (`wrist_diff`, `planar_fit`), `BUILTIN_POSTURE_MODIFIERS` (`head_forward_gaze`, `weapon_floor_clamp`), and `comfyui_nodes/` (empty `""` optional/example defaults). An AST guard enforces zero core → `examples/` or `showcase/` runtime reverse dependencies.
+- **Generic core**: `scripts/local/`, `configs/rig_profiles/*.json` (strictly unarmed templates), `configs/retarget_policies/humanoid_base.json`, `CORE_QUALITY_GATE_CONTRACTS` (`unarmed`, `weapon_carry`, `weapon_2hand`), `BUILTIN_WEAPON_STRATEGIES` (`wrist_diff`, `planar_fit`, `world_axis`), `BUILTIN_POSTURE_MODIFIERS` (`head_forward_gaze`, `weapon_floor_clamp`), and `comfyui_nodes/` (empty `""` optional/example defaults). An AST guard enforces zero core → `examples/` or `showcase/` runtime reverse dependencies.
 - **Concrete examples**: `configs/examples/rig_profiles/*.example.json`, `configs/examples/action_presets/*.example.json`, and `scripts/examples/polearm_combat_plugin.py` (7 `polearm:*` combat strategies + `polearm:overhead_torso_align` loaded via `--plugin`).
 
 ### Pre-v1.0 Breaking Changes Summary (Issues #49–#64)

@@ -693,9 +693,9 @@ def test_retargeting_source_profile_quality_gate_and_policy_contracts(tmp_path: 
     with pytest.raises(ValueError, match="unknown_solver_key"):
         cs.DEFAULT_HUMANOID_POLICY.with_overrides({"solver": {"unknown_solver_key": 1}})
 
-    # Generic move-agnostic Retargeting Domain weapon strategy defaults (combat moves extracted to polearm_combat_plugin in #57)
+    # Generic move-agnostic Retargeting Domain weapon strategy defaults (Issue #57, amended by #129/#130 to add world_axis)
     ws_pol = cs.DEFAULT_WEAPON_STRATEGY_POLICY
-    assert cs.BUILTIN_WEAPON_STRATEGIES == ("wrist_diff", "planar_fit")
+    assert cs.BUILTIN_WEAPON_STRATEGIES == ("wrist_diff", "planar_fit", "world_axis")
     assert ws_pol.arc_radius == 0.41
     assert ws_pol.min_sep == 0.28
     assert ws_pol.dir_smooth_planar_fit == 2.2
@@ -718,6 +718,58 @@ def test_retargeting_source_profile_quality_gate_and_policy_contracts(tmp_path: 
     # Policy fail-closed checks
     with pytest.raises(ValueError, match="clavicle"):
         cs.ClaviclePolicy(mode="invalid_mode")
+    with pytest.raises(ValueError, match="yaw_align_mode"):
+        cs.HumanoidSolverPolicy(yaw_align_mode="bad_mode")
+    assert cs.DEFAULT_HUMANOID_POLICY.solver.yaw_align_mode == "auto"
+
+    # Issue #130 recipe fail-closed checks: world_axis cannot combine with top-level anchor_mode, and FBX rejects world_axis
+    rec_wa = cs.MotionActionRecipe.from_dict(
+        {
+            "action": "test_world_axis",
+            "npz": "clip.npz",
+            "arm_mode": "weapon-2hand",
+            "weapon_strategy": "world_axis",
+            "yaw_align_mode": "start_pose",
+        }
+    )
+    assert rec_wa.yaw_align_mode == "start_pose"
+    assert rec_wa.to_dict()["yaw_align_mode"] == "start_pose"
+    with pytest.raises(ValueError, match="anchor_mode"):
+        cs.MotionActionRecipe.from_dict(
+            {
+                "action": "bad_world_axis_anchor",
+                "npz": "clip.npz",
+                "arm_mode": "weapon-2hand",
+                "weapon_strategy": "world_axis",
+                "anchor_mode": "wrist_r",
+            }
+        )
+    for bad_rail in ({"s_r_rail": -0.3}, {"s_l_rail_fixed": -0.6}):
+        with pytest.raises(ValueError, match="s_r_rail|s_l_rail_fixed"):
+            cs.MotionActionRecipe.from_dict(
+                {
+                    "action": "bad_world_axis_rail",
+                    "npz": "clip.npz",
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "world_axis",
+                    **bad_rail,
+                }
+            )
+    assert cs.VALID_WORLD_AXIS_ANCHOR_XY_MODES == ("start_midpoint", "mean_midpoint")
+    assert cs.VALID_WORLD_AXIS_ANCHOR_Z_MODES == ("floor_contact", "mean_midpoint")
+    assert cs.DEFAULT_WORLD_AXIS_VEC == (0.0, 0.0, 1.0)
+    assert cs.DEFAULT_WORLD_AXIS_MIN_BODY_CLEARANCE_M == 0.22
+    assert cs.AUTO_YAW_SPIN_SPAN_DEG == 120.0
+    assert cs.AUTO_YAW_START_FRAMES == 3
+    with pytest.raises(ValueError, match="retarget_fbx"):
+        cs.FbxActionRecipe.from_dict(
+            {
+                "action": "bad_fbx_world_axis",
+                "fbx": "clip.fbx",
+                "arm_mode": "weapon-2hand",
+                "weapon_strategy": "world_axis",
+            }
+        )
     with pytest.raises(ValueError, match="elev_limits_deg"):
         cs.ClaviclePolicy(elev_limits_deg=(20.0, -5.0))
     with pytest.raises(ValueError, match="tau_fast_s"):
@@ -1172,7 +1224,8 @@ def test_core_modules_and_generic_policies_contain_zero_combat_move_identifiers(
     """Issue #57 CI boundary guard: core scripts/local/ and configs/retarget_policies/ stay free of concrete combat moves."""
     import re
 
-    assert cs.BUILTIN_WEAPON_STRATEGIES == ("wrist_diff", "planar_fit")
+    # Issue #57 CI boundary guard (amended by #129/#130 to add generic geometric primitive `world_axis`)
+    assert cs.BUILTIN_WEAPON_STRATEGIES == ("wrist_diff", "planar_fit", "world_axis")
     assert cs.BUILTIN_POSTURE_MODIFIERS == ("head_forward_gaze", "weapon_floor_clamp")
     assert set(cs.CORE_QUALITY_GATE_CONTRACTS.keys()) == {"unarmed", "weapon_carry", "weapon_2hand"}
 
