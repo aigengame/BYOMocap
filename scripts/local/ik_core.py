@@ -735,6 +735,7 @@ def solve_arm_on_weapon_closed_loop(
     palm_weight=cs.DEFAULT_PALM_WEIGHT_NO_OBS,
     tw_free_deg=cs.DEFAULT_TW_FREE_DEG_NO_OBS,
     elbow_cont_weight=ARM_DEFAULT_ELBOW_CONT_WEIGHT,
+    use_spine_axis_clearance: bool = False,
 ):
     pb_u = arm.pose.bones[f"CTRL-upper_arm.{side}"]
     pb_f = arm.pose.bones[f"CTRL-forearm.{side}"]
@@ -809,7 +810,7 @@ def solve_arm_on_weapon_closed_loop(
 
                 torso_pen = 0.0
                 for pt_chk, min_r in ((E, ARM_TORSO_ELBOW_MIN_R_M), (E.lerp(W_c, 0.5), ARM_TORSO_FOREARM_MIN_R_M)):
-                    if torso_ax is not None and torso_p0 is not None:
+                    if use_spine_axis_clearance and torso_ax is not None and torso_p0 is not None:
                         u_sp = (pt_chk - torso_p0).dot(torso_ax) / torso_len
                         if ARM_TORSO_SPINE_U_MIN <= u_sp <= ARM_TORSO_SPINE_U_MAX:
                             proj_sp = torso_p0 + torso_ax * (u_sp * torso_len)
@@ -959,6 +960,7 @@ def place_weapon_and_solve_hands(
         grip_sign=r_grip_sign, pref_palm_w=pref_r_palm, prev_palm_w=prev_r, prev_pole_w=prev_rp,
         lock_palm=lock_r_palm, max_swivel_deg=max_swivel_deg,
         palm_weight=palm_weight, tw_free_deg=tw_free_deg,
+        use_spine_axis_clearance=pin_in_world,
     )
 
     if pin_in_world:
@@ -1014,6 +1016,7 @@ def place_weapon_and_solve_hands(
             grip_sign=l_grip_sign, pref_palm_w=pref_l_palm, prev_palm_w=prev_l, prev_pole_w=prev_lp,
             lock_palm=lock_l_palm, max_swivel_deg=max_swivel_deg,
             palm_weight=palm_weight, tw_free_deg=tw_free_deg,
+            use_spine_axis_clearance=pin_in_world,
         )
         if prev_palms is not None:
             prev_palms["L"] = palm_l
