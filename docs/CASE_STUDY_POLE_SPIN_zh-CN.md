@@ -23,13 +23,13 @@
 
 ### 跨阶段架构归属与职责分工
 
-本案例展示 BYOMocap 如何通过“核心管线 + 模块化扩展 + 下游 Blender 编排”跑通高难度闭链空中武打动作。继 Issue `#116` 的 `73f` `Leap Slam` 三路静态图可控性评估（第 1 阶段峰值显存 `8.00 GiB`）之后，本次 `107f` 实战案例进一步结合了待合入的竖棍第 4 阶段求解扩展与下游 Blender 蒙太奇脚本。由于相关配方与竖棍扩展尚未随 `configs/examples/` 内置分发，[CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks) 的 `v0.10.0` 基准表仅收录随仓内置预设。
+本案例展示 BYOMocap 如何通过“核心管线 + `--plugin` 修饰器 + 下游 Blender 编排”跑通高难度闭链空中武打动作。继 Issue `#116` 的 `73f` `Leap Slam` 三路静态图可控性评估（第 1 阶段峰值显存 `8.00 GiB`）之后，本次 `107f` 实战案例进一步结合了核心 `world_axis` / `yaw_align_mode` 第 4 阶段求解能力与下游 Blender 蒙太奇脚本。由于外部蒙太奇脚本与展示配方未随 `configs/examples/` 内置分发，[CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks) 的基准表仅收录随仓内置预设。
 
 | 层级 | 职责归属 | 所用机制与当前状态 |
 |---|---|---|
 | **上游运动引导** *（Blender）* | 固定机位几何、`107f` `0.5×` 慢放旋转时序、双腿反相节奏及 3 张 `Jet v2` 参考图 | 粗体块 3D 预演视频（3D previs，`107f @ 24 fps`）+ [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) + 第 `0` / `106` 帧关键帧锚点 *（未随仓内置）* |
-| **第 1–3 阶段（`v0.10.0` 核心）** *（本仓库，MIT）* | 在 **8 GB 消费级 CUDA 显卡** 本地运行 `Video Production Domain` → `Motion Recovery Domain` | `PipelineRecipe` 与 `PromptSpec`（`minimax_h3_ref2va`，`frames: 107`，`pins: "none,0,106"`）→ `tela_minimax_h3` INT8 `Ref2VA` → `2xNomosUni` `1080p SPAN` → `GEM-SOMA`（`CanonicalMotion v3`） |
-| **第 4 阶段（`v0.10.0` 核心 + 竖棍求解扩展）** | 无头 Blender 5.2 中的 `Retargeting Domain` | `v0.10.0` 核心 `weapon-2hand` 握持求解（`hand_sep: 0.52`、`Motion Quality Gate`、`.glb` 导出）+ **待合入竖棍扩展字段**（`yaw_align_mode: "auto"`、`weapon_strategy: "world_axis"`）+ **外部 `--plugin` `StrategyPlugin`**（`stylized:airborne_leg_contrast`） |
+| **第 1–3 阶段（核心）** *（本仓库，MIT）* | 在 **8 GB 消费级 CUDA 显卡** 本地运行 `Video Production Domain` → `Motion Recovery Domain` | `PipelineRecipe` 与 `PromptSpec`（`minimax_h3_ref2va`，`frames: 107`，`pins: "none,0,106"`）→ `tela_minimax_h3` INT8 `Ref2VA` → `2xNomosUni` `1080p SPAN` → `GEM-SOMA`（`CanonicalMotion v3`） |
+| **第 4 阶段（核心 + `--plugin`）** | 无头 Blender 5.2 中的 `Retargeting Domain` | 核心 `weapon-2hand` 握持求解（`hand_sep: 0.52`、`yaw_align_mode: "auto"`、`weapon_strategy: "world_axis"`、`Motion Quality Gate`、`.glb` 导出）+ **外部 `--plugin` `StrategyPlugin`**（`stylized:airborne_leg_contrast`） |
 | **下游场景编排** *（外部 Blender 脚本）* | 基于导出的 `.glb` / `.blend` 骨骼轨道完成连招组装、刚体碰撞物理与虚拟摄影机运镜 | `216f`（`60fps`）两圈八连踢时间轴切片组装（action montage）与根轨迹/偏航重映射（motion warping）、14 名布娃娃碰撞模拟及子弹时间运镜 |
 
 > **资产策略**：遵循仓库规范，本仓库不分发任何演示角色 `.blend` 或 `.glb` 网格。
@@ -114,13 +114,13 @@ video_gen:
 3. **旋转中段棍身穿头**；
 4. **刚性长棍上的双手间距漂移**。
 
-### 核心求解器、竖棍扩展与 `--plugin` 的分工
+### 核心求解器、`world_axis` 策略与 `--plugin` 的分工
 
-在 `v0.10.0` 核心代码中，内置 `weapon-2hand` 策略（`wrist_diff` 与 `planar_fit`）均从源手腕反推武器朝向与锚点。要同时解决水平插棍旋转的四项问题，本案例组合了 `v0.10.0` 核心求解器、两项待合入的竖棍扩展字段及一个外部 `--plugin` 模块：
+与从源手腕反推武器朝向的内置策略（`wrist_diff`、`planar_fit`）不同，插地竖棍旋转需要将武器轴线锁定在世界空间，并按起手朝向对齐大角度旋转片段。要同时解决水平插棍旋转的四项问题，本案例组合了 `retarget_motion.py` 核心 `Weapon IK`（内置 `weapon_strategy: "world_axis"` 与 `yaw_align_mode: "auto"`）及一个外部 `--plugin` 模块：
 
-- **问题 1（180° 朝向翻转）—— 待合入字段 `yaw_align_mode: "auto"`**：`ActionRecipe` 扩展选项，在身体进入水平悬空前自动对齐初始骨盆/躯干朝向。
-- **问题 2 与 3（垂直滑棍与棍身穿头）—— 待合入策略 `weapon_strategy: "world_axis"`**：世界轴武器扩展策略，配置为 `axis_world: [0.0, 0.0, 1.0]`、`anchor_xy_mode: "start_midpoint"`、`anchor_z_mode: "floor_contact"`、`axial_constraint_weight: 1.0`、`root_constraint_weight: 1.0`、`min_body_clearance_m: 0.22` 与 `orbit_plane_align_weight: 1.0`，将竖棍轴线锁死在地面接触点并维持 `0.22 m` 的躯干/头部径向净空。
-- **问题 4（握距漂移）—— `v0.10.0` 核心 `weapon-2hand` `Weapon IK`**：核心 `ik_core.place_weapon_and_solve_hands()` 配合 `hand_sep: 0.52`，将双手锁定在棍轴导轨上（实测左右握持误差 `0.00 / 0.00 cm`）。
+- **问题 1（180° 朝向翻转）—— 核心 `yaw_align_mode: "auto"`**：`ActionRecipe` 选项（默认 `"auto"`），当片段的展开偏航角跨度达到 `>= 120°` 时，自动按开场前 `min(3, T)` 帧的圆均值对齐初始骨盆/躯干朝向，避免大角度旋转在进入水平悬空前发生 `180°` 翻转。
+- **问题 2 与 3（垂直滑棍与棍身穿头）—— 核心 `weapon_strategy: "world_axis"`**：`retarget_motion.py` 内置世界轴武器策略，通过 `strategy_params` 配置 `axis_world: [0.0, 0.0, 1.0]`、`anchor_xy_mode: "start_midpoint"`、`anchor_z_mode: "floor_contact"` 与 `min_body_clearance_m: 0.22`，将竖棍轴线锁死在地面接触点并维持 `0.22 m` 的躯干/头部径向净空。
+- **问题 4（握距漂移）—— 核心 `weapon-2hand` `Weapon IK`**：核心 `ik_core.place_weapon_and_solve_hands()` 配合 `hand_sep: 0.52`，将双手锁定在棍轴导轨上（实测左右握持误差 `0.00 / 0.00 cm`）。
 - **双腿屈伸对比度与膝部避让 —— 外部 `--plugin` `StrategyPlugin`**：外部插件 `stylized_limb_contrast_plugin.py` 注册姿态修饰器 `stylized:airborne_leg_contrast`，在水平滞空帧将蹬出腿膝角拉直近 `2.5°`、令蓄力腿沿躯干水平面收腿，并保持 `>= 0.21 m` 的膝盖至棍轴径向净空。
 - **1:1 中间帧数导出（`target_frames: 107`）**：`4.42 s` 的源动作按默认 `60 fps` 导出会重采样为约 `265` 帧；配方显式设置 `target_frames: 107`，以 `60 fps` 标签导出 1:1 对应的 `107` 帧中间片段（直播时长 `1.77 s`，即源速的 `2.5×`），方便第 6 阶段按源帧号做子帧重映射。
 

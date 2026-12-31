@@ -1598,7 +1598,7 @@ DEFAULT_SOURCE_AXIAL_ALIGN_KEYS: tuple[str, ...] = (
     "hand.R",
 )
 
-BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = ("wrist_diff", "planar_fit")
+BUILTIN_WEAPON_STRATEGIES: tuple[str, ...] = ("wrist_diff", "planar_fit", "world_axis")
 
 # Reconciled Retargeting Domain Generic Weapon-Strategy & Coupling Policy Defaults (Move-Agnostic Core)
 DEFAULT_ARC_RADIUS_M = 0.41
@@ -1635,6 +1635,8 @@ DEFAULT_WEAPON_FLOOR_Z_M = 0.028
 DEFAULT_JUMP_SCALE = 1.0
 DEFAULT_AIRBORNE_THRESH_M = 0.015
 DEFAULT_XY_MOTION_SCALE = 0.35
+VALID_YAW_ALIGN_MODES: tuple[str, ...] = ("auto", "mid_clip", "start_pose")
+DEFAULT_YAW_ALIGN_MODE = "auto"
 DEFAULT_FPS_OUT = 60.0
 BLENDER_MAX_FPS = 32_767  # Blender 5.2 RenderSettings.fps RNA hard maximum
 DEFAULT_ROOT_XY_SCALE = 1.0
@@ -1733,6 +1735,7 @@ MOTION_RECIPE_KEYS: frozenset[str] = frozenset(
         "weapon_floor_z",
         "weapon_strategy",
         "xy_motion_scale",
+        "yaw_align_mode",
         "yaw_deg",
     }
 )
@@ -2480,6 +2483,7 @@ class HumanoidSolverPolicy:
     default_root_xy_scale: float = DEFAULT_ROOT_XY_SCALE
     default_loop_blend_frames: int = DEFAULT_LOOP_BLEND_FRAMES
     xy_motion_scale: float = DEFAULT_XY_MOTION_SCALE
+    yaw_align_mode: str = DEFAULT_YAW_ALIGN_MODE
     jump_scale: float = DEFAULT_JUMP_SCALE
     airborne_thresh_m: float = DEFAULT_AIRBORNE_THRESH_M
     head_forward_weight: float = DEFAULT_HEAD_FORWARD_WEIGHT
@@ -2494,6 +2498,11 @@ class HumanoidSolverPolicy:
         object.__setattr__(self, "default_root_xy_scale", validate_non_negative_float(self.default_root_xy_scale, "solver.default_root_xy_scale"))
         object.__setattr__(self, "default_loop_blend_frames", validate_int(self.default_loop_blend_frames, "solver.default_loop_blend_frames", min_value=0))
         object.__setattr__(self, "xy_motion_scale", validate_non_negative_float(self.xy_motion_scale, "solver.xy_motion_scale"))
+        if not isinstance(self.yaw_align_mode, str) or self.yaw_align_mode.strip() not in VALID_YAW_ALIGN_MODES:
+            raise ValueError(
+                f"Invalid solver.yaw_align_mode={self.yaw_align_mode!r}; expected one of {VALID_YAW_ALIGN_MODES}"
+            )
+        object.__setattr__(self, "yaw_align_mode", self.yaw_align_mode.strip())
         object.__setattr__(self, "jump_scale", validate_non_negative_float(self.jump_scale, "solver.jump_scale"))
         object.__setattr__(self, "airborne_thresh_m", validate_non_negative_float(self.airborne_thresh_m, "solver.airborne_thresh_m"))
         object.__setattr__(self, "head_forward_weight", validate_unit_interval(self.head_forward_weight, "solver.head_forward_weight"))
@@ -3006,6 +3015,7 @@ class MotionActionRecipe(_WeaponAnchorRecipeMixin):
     timing_knots: tuple[Any, ...] | None = None
     ping_pong_loop: bool = False
     yaw_deg: float | None = None
+    yaw_align_mode: str = DEFAULT_YAW_ALIGN_MODE
     xy_motion_scale: float = DEFAULT_XY_MOTION_SCALE
     use_hand_obs: bool = True
     use_finger_curl: bool = True
@@ -3061,6 +3071,15 @@ class MotionActionRecipe(_WeaponAnchorRecipeMixin):
         for bk in ("ping_pong_loop", "use_hand_obs", "use_finger_curl", "use_video_jump", "use_video_pitch", "conf_gate_palm"):
             _validate_strict_bool(getattr(self, bk), bk)
         object.__setattr__(self, "xy_motion_scale", validate_non_negative_float(self.xy_motion_scale, "xy_motion_scale"))
+        if not isinstance(self.yaw_align_mode, str) or self.yaw_align_mode.strip() not in VALID_YAW_ALIGN_MODES:
+            raise ValueError(
+                f"Invalid yaw_align_mode={self.yaw_align_mode!r}; expected one of {VALID_YAW_ALIGN_MODES}"
+            )
+        object.__setattr__(self, "yaw_align_mode", self.yaw_align_mode.strip())
+        if self.weapon_strategy == "world_axis" and self.anchor_mode is not None:
+            raise ValueError(
+                "weapon_strategy='world_axis' manages its own world anchor and cannot be combined with top-level anchor_mode."
+            )
         object.__setattr__(self, "jump_scale", validate_non_negative_float(self.jump_scale, "jump_scale"))
         object.__setattr__(self, "airborne_thresh_m", validate_non_negative_float(self.airborne_thresh_m, "airborne_thresh_m"))
         object.__setattr__(self, "smooth_sigma_explicit", _validate_opt_nonneg_float(self.smooth_sigma_explicit, "smooth_sigma"))
@@ -3236,6 +3255,7 @@ class MotionActionRecipe(_WeaponAnchorRecipeMixin):
             timing_knots=_parse_timing_knots(raw),
             ping_pong_loop=_validate_strict_bool(raw.get("ping_pong_loop", False), "ping_pong_loop"),
             yaw_deg=_validate_opt_finite_float(raw.get("yaw_deg"), "yaw_deg"),
+            yaw_align_mode=_parse_enum_str(raw, "yaw_align_mode", pol.solver.yaw_align_mode, VALID_YAW_ALIGN_MODES),
             xy_motion_scale=validate_non_negative_float(raw.get("xy_motion_scale", pol.solver.xy_motion_scale), "xy_motion_scale"),
             use_hand_obs=_validate_strict_bool(raw.get("use_hand_obs", True), "use_hand_obs"),
             use_finger_curl=_validate_strict_bool(raw.get("use_finger_curl", True), "use_finger_curl"),
@@ -3308,6 +3328,7 @@ class MotionActionRecipe(_WeaponAnchorRecipeMixin):
             "foot_contact_low": self.foot_contact.foot_contact_low,
             "foot_contact_high": self.foot_contact.foot_contact_high,
             "ping_pong_loop": self.ping_pong_loop,
+            "yaw_align_mode": self.yaw_align_mode,
             "xy_motion_scale": self.xy_motion_scale,
             "use_hand_obs": self.use_hand_obs,
             "use_finger_curl": self.use_finger_curl,
@@ -3441,6 +3462,10 @@ class FbxActionRecipe(_WeaponAnchorRecipeMixin):
             "fbx",
             _require_nonempty_str(self.fbx, "fbx", msg="Clip config requires a non-empty 'fbx' path."),
         )
+        if str(self.weapon_strategy).strip() == "world_axis":
+            raise ValueError(
+                "weapon_strategy='world_axis' is supported only in retarget_motion.py, not retarget_fbx.py."
+            )
         if not isinstance(self.finger_mode, str) or self.finger_mode.strip() not in VALID_FINGER_MODES:
             raise ValueError(f"Invalid finger_mode={self.finger_mode!r}; expected one of {VALID_FINGER_MODES}")
         object.__setattr__(self, "finger_mode", self.finger_mode.strip())
