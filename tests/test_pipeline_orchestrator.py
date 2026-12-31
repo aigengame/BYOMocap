@@ -718,3 +718,117 @@ def test_companion_ref2va_prompt_spec_example_compiles_with_turnaround_ref(
     assert "bright white rubber outsole rims" in compiled
     assert "[Shot 1] 0.00s-" not in compiled
 
+
+def test_pattern_d_blocking_guide_example_recipe_dry_run_and_pins_contract(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify #136 Pattern D example PipelineRecipe passes run_pipeline.py --dry-run and _validate_pins."""
+    import video_backends as vb
+
+    example_path = REPO_ROOT / "configs" / "examples" / "tela_pattern_d_blocking_guide.example.yaml"
+    assert example_path.is_file(), f"Missing Pattern D example recipe: {example_path}"
+
+    raw_text = example_path.read_text(encoding="utf-8")
+    assert "speed_factor" not in raw_text, "Pattern D example must not cite unused speed_factor"
+
+    recipe = rp.load_pipeline_recipe(example_path)
+    assert recipe.video_gen.backend == "tela_minimax_h3"
+    assert recipe.video_gen.mode == "ref2va"
+    assert recipe.video_gen.frames == 107
+    assert recipe.video_gen.pins == "none,0,106"
+
+    # Verify image-ref count equals pins token count and passes _validate_pins directly
+    resolved_refs = tuple(
+        rp._resolve_ref_spec(r, base_dir=example_path.parent) for r in recipe.video_gen.refs
+    )
+    _, image_refs, video_refs, audio_refs = vb._classify_refs(resolved_refs)
+    assert len(image_refs) == 3
+    assert len(video_refs) == 1
+    assert len(audio_refs) == 0
+    pin_tokens = [tok.strip() for tok in recipe.video_gen.pins.split(",")]
+    assert len(pin_tokens) == len(image_refs)
+    snapped_frames = cs.snap_h3_frame_count(recipe.video_gen.frames)
+    assert snapped_frames == 107
+    validated_pins = vb._validate_pins(
+        recipe.video_gen.pins,
+        num_image_refs=len(image_refs),
+        has_first_frame=bool(recipe.video_gen.start_image),
+        has_last_frame=bool(recipe.video_gen.end_image),
+        snapped_frames=snapped_frames,
+    )
+    assert validated_pins == "none,0,106"
+
+    # Verify all bundled image refs exist on disk
+    for img_ref in image_refs:
+        assert Path(img_ref).is_file(), f"Missing bundled image ref in Pattern D example: {img_ref}"
+
+    # Verify full 4-stage run_pipeline.py --dry-run succeeds and compiles PromptSpec + Stage 1 flags cleanly
+    out_dir = tmp_path / "pattern_d_out"
+    summary_json = tmp_path / "pattern_d_summary.json"
+    rc = rp.main(
+        [
+            "--recipe",
+            str(example_path),
+            "--out-dir",
+            str(out_dir),
+            "--tela-bin",
+            "/fake/tela",
+            "--dry-run",
+            "--summary-json",
+            str(summary_json),
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == json.loads(summary_json.read_text(encoding="utf-8"))
+    assert payload["active_stages"] == ["video_gen", "span_sr", "extract", "retarget"]
+
+    st_vg = payload["stages"][0]
+    assert st_vg["prompt_format"] == "minimax_h3_ref2va"
+    compiled = st_vg["compiled_prompt"]
+    assert "<Picture 1>" in compiled
+    assert "<Picture 2>" in compiled
+    assert "<Picture 3>" in compiled
+    assert "<Video 1>" in compiled
+    assert "0.5x slow motion" in compiled or "0.5x slow-motion" in compiled
+
+    vg_cmd = st_vg["commands"][0]
+    parsed_vg = rvg.build_arg_parser().parse_args(vg_cmd[2:])
+    assert parsed_vg.mode == "ref2va"
+    assert parsed_vg.frames == 107
+    assert parsed_vg.pins == "none,0,106"
+    assert len(parsed_vg.ref) == 4
+
+    # Verify Stage 1 run_video_gen.py --dry-run also passes end-to-end with compiled prompt
+    rc_vg = rvg.main(
+        [
+            "--backend",
+            "tela_minimax_h3",
+            "--mode",
+            "ref2va",
+            "--preset",
+            str(REPO_ROOT / recipe.video_gen.preset),
+            *[arg for r in resolved_refs for arg in ("--ref", r)],
+            "--pins",
+            recipe.video_gen.pins,
+            "--prompt",
+            compiled,
+            "--frames",
+            str(recipe.video_gen.frames),
+            "--seed",
+            str(recipe.video_gen.seed),
+            "--tela-bin",
+            "/fake/tela",
+            "--out-mp4",
+            str(tmp_path / "pattern_d_raw.mp4"),
+            "--dry-run",
+        ]
+    )
+    assert rc_vg == 0
+    vg_out = json.loads(capsys.readouterr().out)
+    assert vg_out["mode"] == "ref2va"
+    assert vg_out["resolved_frames"] == 107
+    tela_cmd = vg_out["commands"][0]
+    assert tela_cmd[tela_cmd.index("--pins") + 1] == "none,0,106"
+
+

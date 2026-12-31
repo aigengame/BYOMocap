@@ -1,0 +1,140 @@
+# BYOMocap Declarative Mode B (Standalone Modular CLI) PipelineRecipe Example — Pattern D (3D Blocking-Guide Synthesis)
+# Hardware Compatibility: Any CUDA GPU with 8 GB+ VRAM (Local Workstation or Cloud GPU via `runtime:` / CLI overrides)
+# Pattern D: 3D Blocking-Guide Ref2VA (3 image refs + 1 user-supplied 3D blocking-guide video, pins="none,0,106")
+#
+# Dry-run preview (CPU-only, zero GPU / model weights required):
+#   uv run --no-sync python scripts/local/run_pipeline.py \
+#     --recipe configs/examples/tela_pattern_d_blocking_guide.example.yaml \
+#     --dry-run --summary-json outputs/tela_pattern_d_blocking_guide/dry_run_summary.json
+#
+# Live execution: replace `path/to/blocking_guide_107f.mp4` with your rendered 3D blocking-guide clip
+# (limb-phase guide or volume-block guide matching the 17k+5 frame cadence) and replace `<Picture 2>` /
+# `<Picture 3>` with your action's start/end keyframe anchors (or omit `pins` and those two image refs
+# for an unpinned volume-block guide run like #116 Phase 1b).
+
+name: "tela_pattern_d_blocking_guide"
+tag: "tela_pattern_d"
+description: >-
+  Hardware-agnostic Mode B CLI PipelineRecipe illustrating Pattern D (3D Blocking-Guide Synthesis)
+  using existing tela_minimax_h3 ref2va refs and pins: Jet v2 3-view identity sheet (<Picture 1>,
+  unpinned), start keyframe anchor (<Picture 2>, pinned at frame 0), end keyframe anchor
+  (<Picture 3>, pinned at frame 106), and a user-supplied 107-frame 3D blocking-guide video
+  (<Video 1>), followed by 1080p SPAN SR, commercial-clean GEM-SOMA extraction, and headless
+  Blender AUTO_TEST_RIG (TestRig54) IK Retargeting.
+out_dir: "outputs/tela_pattern_d_blocking_guide"
+
+video_gen:
+  backend: "tela_minimax_h3"
+  mode: "ref2va"
+  preset: "configs/video_presets/tela_ref2va_spectral_int8.json"
+  refs:
+    - "showcase/actor_ref/proxy_actor_v2_turnaround_3view.png"
+    - "showcase/keyframes/leap_slam_key_a_launch_v2.png"
+    - "showcase/keyframes/leap_slam_key_c_impact_v2.png"
+    - "path/to/blocking_guide_107f.mp4"
+  pins: "none,0,106"
+  prompt_spec:
+    subjects:
+      - id: Subject 1
+        description: >-
+          Jet, the canonical virtual mocap actor from the three-view character sheet <Picture 1>:
+          short black hair, skin-tight matte dark charcoal compression long-sleeve shirt and
+          leggings with thin matte light-silver-gray torso seams and waistband, ten thin bright
+          cyan tracking bands at shoulders, elbows, wrists, knees, and ankles, bare hands, and
+          dark charcoal training shoes with bright white outsole rims, holding a straight rigid
+          wooden bo staff with bright orange end caps.
+        ref: "<Picture 1>"
+        retention: fully_preserved
+        retention_note: >-
+          preserve exact Jet v2 identity, dark charcoal compression suit with matte light-silver-gray
+          seams and waistband, 10 bright cyan joint bands, bare hands, and bright white shoe
+          outsole rims from <Picture 1>
+      - id: start_anchor
+        description: >-
+          Opening stance, camera framing, studio floor grid, and two-handed staff grip from
+          <Picture 2> pinned at frame 0.
+        ref: "<Picture 2>"
+        retention: partially_preserved
+        retention_note: >-
+          match opening stance, floor grid, and rigid staff orientation at frame 0 from <Picture 2>
+      - id: end_anchor
+        description: >-
+          Closing landing stance, studio floor grid, and two-handed staff grip from <Picture 3>
+          pinned at frame 106.
+        ref: "<Picture 3>"
+        retention: partially_preserved
+        retention_note: >-
+          match closing landing stance, floor grid, and rigid staff orientation at frame 106 from
+          <Picture 3>
+      - id: blocking_guide
+        description: >-
+          3D blocking-guide video in <Video 1> supplying locked camera geometry, full-body spatial
+          framing, and single-cycle slow-motion limb timing.
+        ref: "<Video 1>"
+        retention: attribute_transfer
+        retention_note: >-
+          transfer static camera framing, takeoff/airborne/landing timing, torso rotation, and
+          limb phase alternation from <Video 1> while replacing the simple 3D guide blocks with
+          realistic anatomy on <Subject 1>
+    camera:
+      angle: locked static full-body studio camera matching <Video 1>
+      motion: 100% static locked-off tripod; zero camera pan, zero zoom, zero tilt, zero cuts
+      framing: full body of <Subject 1> from head to white-soled shoes and rigid staff stay inside frame
+    scene: >-
+      Seamless light-gray cyclorama motion-capture studio with three-point diffuse lighting, one
+      clean grounded floor shadow, and a crisp diagonal light-gray perspective grid on the floor.
+    summary: >-
+      Single continuous 0.5x slow-motion studio capture of <Subject 1> performing the full-body
+      single-cycle motion timed by <Video 1>, starting cleanly from <Picture 2> and settling into
+      <Picture 3> with crisp anatomy, natural muscle tension, and zero motion blur.
+    timeline:
+      - start_s: 0.0
+        end_s: 0.7
+        action: >-
+          Starting from the pinned opening stance of <Picture 2>, <Subject 1> coils and initiates
+          the launch phase timed by <Video 1> in smooth 0.5x slow motion.
+      - start_s: 0.7
+        end_s: 3.8
+        action: >-
+          <Subject 1> executes the single-cycle airborne rotation and anti-phase limb motion timed
+          by <Video 1> in smooth 0.5x slow motion, keeping both bare hands locked on the straight
+          rigid staff and all 10 cyan tracking bands clearly visible.
+      - start_s: 3.8
+        end_s: 4.4
+        action: >-
+          <Subject 1> completes the landing phase timed by <Video 1> and settles smoothly into the
+          pinned closing stance of <Picture 3> on the floor grid.
+    constraints:
+      - Filmed in smooth 0.5x slow motion with sharp focus and minimal motion blur.
+      - Zero camera movement, no pan, no zoom, no tilt, no cuts.
+      - Straight rigid wooden staff with bright orange end caps and zero color bleed onto the actor or studio.
+      - Single person in an empty studio; no extra limbs, no text, and no watermarks.
+    soundscape: "N/A"
+    music: "N/A"
+  frames: 107
+  seed: 42
+
+super_resolution:
+  mode: "span"
+  model: "2xNomosUni_span_multijpg_ldl.safetensors"
+  target_resolution: "1920x1080"
+  crf: 15
+
+extract:
+  backend: "gem_soma"
+  camera_mode: "static"
+  commercial_only: true
+  postprocess: true
+  backends:
+    gem_soma:
+      device: "cuda"
+
+retarget:
+  rig_profile: "configs/examples/rig_profiles/testrig54_staff.example.json"
+  action_config: "configs/examples/thrust_leap_slam_gem_soma.json"
+  blend_in: "AUTO_TEST_RIG"
+  action_filter: "gemsoma_leap_slam"
+  plugin:
+    - "scripts/examples/polearm_combat_plugin.py"
+  render_qa: true
+  strict_quality_gate: false

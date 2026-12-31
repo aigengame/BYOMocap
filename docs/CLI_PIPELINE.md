@@ -93,6 +93,7 @@ Instead of hand-crafting brittle model-specific syntax, recipes and CLI calls ca
 - [`configs/prompt_templates/static_35deg_mocap.template.yaml`](../configs/prompt_templates/static_35deg_mocap.template.yaml) — Generic static 35° oblique mocap capture template (`i2v` / `flf2v`).
 - [`configs/prompt_templates/ref2va_inherit_camera.template.yaml`](../configs/prompt_templates/ref2va_inherit_camera.template.yaml) — Generic Ref2VA / Viggle Swap motion-transfer template (`<Picture 1>` + `<Video 1>`).
 - [`configs/examples/tela_thrust_gemsoma.example.yaml`](../configs/examples/tela_thrust_gemsoma.example.yaml) — Complete 4-stage `PipelineRecipe` with inline `prompt_spec`.
+- [`configs/examples/tela_pattern_d_blocking_guide.example.yaml`](../configs/examples/tela_pattern_d_blocking_guide.example.yaml) — Complete 4-stage Pattern D (3D Blocking-Guide Synthesis) `PipelineRecipe` using existing `refs` and `pins: "none,0,106"`.
 - [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](../configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml) — Complete Jet v2 Ref2VA `PromptSpec` example.
 
 ---
@@ -161,6 +162,31 @@ uv run --no-sync python scripts/local/run_video_gen.py \
   --prompt-spec configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml \
   --frames 73 --seed 42 \
   --out-mp4 outputs/jet_ref2va_motion_transfer/jet_v2_transfer.mp4 \
+  --dry-run
+```
+
+### 6.5 Pattern D: 3D Blocking-Guide Synthesis (Existing `--ref` and `--pins`)
+**Pattern D** runs a 3D blocking-guide video (**volume-block guide** or **limb-phase guide**, see [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md#2-capture-patterns-i2v-multi-stage-flf2v-external-video-ref2va-and-3d-blocking-guide-synthesis)) through the existing `tela_minimax_h3` `ref2va` path with zero new pipeline stages or flags. When pinning start/end keyframes, `--pins` requires **one entry per raw image `--ref`** (video `--ref`s are excluded; use `none` for unpinned images, or omit `--pins` when every image is unpinned):
+
+```bash
+# 4-stage Mode B dry-run using the Pattern D example PipelineRecipe (3 image refs -> pins "none,0,106", 107f):
+uv run --no-sync python scripts/local/run_pipeline.py \
+  --recipe configs/examples/tela_pattern_d_blocking_guide.example.yaml \
+  --dry-run \
+  --summary-json outputs/tela_pattern_d_blocking_guide/dry_run_summary.json
+
+# Direct Stage 1 invocation with 3 image refs + 1 user-supplied 107f blocking-guide video (remove --dry-run to execute):
+uv run --no-sync python scripts/local/run_video_gen.py \
+  --backend tela_minimax_h3 --mode ref2va \
+  --preset configs/video_presets/tela_ref2va_spectral_int8.json \
+  --ref showcase/actor_ref/proxy_actor_v2_turnaround_3view.png \
+  --ref showcase/keyframes/leap_slam_key_a_launch_v2.png \
+  --ref showcase/keyframes/leap_slam_key_c_impact_v2.png \
+  --ref path/to/blocking_guide_107f.mp4 \
+  --pins none,0,106 \
+  --frames 107 --seed 42 \
+  --prompt "Smooth 0.5x slow-motion studio capture matching <Video 1> on Jet from <Picture 1>, starting at <Picture 2> and ending at <Picture 3>." \
+  --out-mp4 outputs/tela_pattern_d_blocking_guide/pattern_d_raw.mp4 \
   --dry-run
 ```
 
