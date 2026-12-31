@@ -109,7 +109,7 @@ See [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) and [docs/CLI_PIPELINE.md
 #### 3.1 360° Pole-Spin Kick (Source A · 8 GB Local `Ref2VA` Jet v2 → `GEM-SOMA` → `Weapon IK` → Blender Montage)
 [![360-degree Pole-Spin 3-Act Pipeline Breakdown](showcase/videos/hero_polespin_breakdown.webp)](showcase/videos/breakdown_polespin_pipeline.mp4)
 
-- **Pipeline**: An upstream `107f` Blender 3D blocking guide (`3D previs`) and 3 `Jet v2` refs (`frames: 107`, `pins: "none,0,106"`) drove 8 GB `tela Ref2VA`. Stages 2–4 ran `1080p SPAN`, `GEM-SOMA` (`5.58 GiB` peak VRAM, `100%` hands), and `Weapon IK` (`0.00 / 0.00 cm` grip error). Downstream Blender scripts assembled the `216f` (`60fps`) 2-revolution 8-kick montage, 14-ragdoll physics, and bullet-time camera.
+- **Pipeline**: An upstream `107f` Blender `3D Previs` video and 3 `Jet v2` refs (`frames: 107`, `pins: "none,0,106"`) drove 8 GB `tela Ref2VA`. Stages 2–4 ran `1080p SPAN`, `GEM-SOMA` (`5.58 GiB` peak VRAM, `100%` hands), and `Weapon IK` (`0.00 / 0.00 cm` grip error). Downstream Blender scripts assembled the `216f` (`60fps`) 2-revolution 8-kick montage, 14-ragdoll physics, and bullet-time camera.
 - **Videos & Storyboard**: [3-Act Pipeline Breakdown MP4 (`8.2 s`)](showcase/videos/breakdown_polespin_pipeline.mp4) · [Stages 1–4 Retarget Side-by-Side MP4](showcase/videos/sidebyside_polespin_retarget.mp4) · [60fps One-Take Combat MP4 (`5.08 s`)](showcase/videos/combat_polespin_onetake.mp4) · [8-Frame Camera Storyboard](showcase/charts/story_polespin_onetake_8f.jpg)
 - **Case Study**: [docs/CASE_STUDY_POLE_SPIN.md](docs/CASE_STUDY_POLE_SPIN.md) *(end-to-end architecture, Stage 3–4 telemetry, Motion Quality Gate scorecard, and Blender composition)*
 

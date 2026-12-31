@@ -10,10 +10,6 @@ Modular motion-asset production pipeline that turns slow-motion virtual-actor vi
 The upstream capture stage that produces high-resolution slow-motion performance footage of the virtual mocap actor `Jet` via pluggable `VideoGenerationBackend` implementations (`i2v`, `flf2v`, `ref2va`, `viggle_swap`), declarative `PromptSpec` compilation, optional multi-segment splicing, and deterministic 1080p super-resolution.
 _Avoid_: Domain 1, domain1
 
-**3D Previs**:
-An upstream rough 3D previsualization video rendered from a locked virtual camera and supplied as `<Video 1>` to `ref2va` in Pattern D (`3D Previs Synthesis`), using either an unjointed `primitive blockout` (beveled body masses) or a simplified `articulated mannequin` to specify framing, camera geometry, and motion timing.
-_Avoid_: Proxy Actor (reserved strictly for Jet), volume-block guide, limb-phase guide, L1, L2
-
 **Motion Recovery Domain**:
 The 3D pose-estimation and fusion stage that converts monocular performance video into a skeleton-agnostic `CanonicalMotion` clip with optional hand orientations, virtual camera parameters, and foot-contact probabilities.
 _Avoid_: Domain 2, domain2
@@ -47,6 +43,10 @@ _Avoid_: raw prompt, h3 prompt, syntax template
 **PromptFormatter**:
 A pluggable compiler registered in `PromptFormatterRegistry` (`scripts/local/prompt_formatters.py`, e.g., `minimax_h3_fl2va`, `minimax_h3_ref2va`, `plain_timeline`) that translates a `PromptSpec` into a target video model's native prompt grammar.
 _Avoid_: prompt builder, template renderer
+
+**3D Previs**:
+A rough 3D previsualization video used to block camera framing, staging, and motion timing before final rendering. In BYOMocap Pattern D (`Previs-Guided Ref2VA`), an upstream locked-camera clip is passed as `<Video 1>` using a `primitive blockout` or an `articulated mannequin`.
+_Avoid_: 3D blocking guide, Proxy Actor (reserved strictly for Jet)
 
 ### Motion & Rig Contracts
 

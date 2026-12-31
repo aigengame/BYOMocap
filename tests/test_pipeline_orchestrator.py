@@ -758,9 +758,38 @@ def test_pattern_d_previs_example_recipe_dry_run_and_pins_contract(
     )
     assert validated_pins == "none,0,106"
 
-    # Verify all bundled image refs exist on disk
-    for img_ref in image_refs:
-        assert Path(img_ref).is_file(), f"Missing bundled image ref in Pattern D example: {img_ref}"
+    # Verify all bundled refs (images and 3D Previs video) exist on disk
+    for ref_path in (*image_refs, *video_refs):
+        assert Path(ref_path).is_file(), f"Missing bundled ref in Pattern D example: {ref_path}"
+
+    # Verify Stage 4 ActionRecipe validates fail-closed and matches action_filter + bundled NPZ
+    import validate_config as vc
+
+    assert recipe.retarget is not None
+    rig_profile_path = rp._resolve_path(recipe.retarget.rig_profile, base_dir=example_path.parent)
+    action_config_path = rp._resolve_path(recipe.retarget.action_config, base_dir=example_path.parent)
+    assert Path(action_config_path).is_file(), f"Missing Pattern D Stage 4 action_config: {action_config_path}"
+    vc_summary = vc.validate_configs(
+        rig_profiles=[rig_profile_path],
+        recipes=[action_config_path],
+        solver="motion",
+    )
+    assert vc_summary["ok"] is True
+    raw_actions = json.loads(Path(action_config_path).read_text(encoding="utf-8"))
+    if isinstance(raw_actions, dict):
+        raw_actions = [raw_actions]
+    matching_actions = [
+        a for a in raw_actions
+        if recipe.retarget.action_filter in (a.get("tag"), a.get("action"))
+    ]
+    assert len(matching_actions) == 1, (
+        f"Expected action_filter {recipe.retarget.action_filter!r} to match exactly 1 action in {action_config_path}"
+    )
+    matched_action = matching_actions[0]
+    assert matched_action["weapon_strategy"] == "world_axis"
+    assert matched_action["yaw_align_mode"] == "auto"
+    bundled_npz = rp._resolve_path(matched_action["npz"], base_dir=Path(action_config_path).parent)
+    assert Path(bundled_npz).is_file(), f"Missing bundled Stage 3 NPZ for Pattern D example: {bundled_npz}"
 
     # Verify full 4-stage run_pipeline.py --dry-run succeeds and compiles PromptSpec + Stage 1 flags cleanly
     out_dir = tmp_path / "pattern_d_out"

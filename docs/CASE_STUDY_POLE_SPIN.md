@@ -23,11 +23,11 @@ On an **8 GB consumer GPU**, monocular video-to-3D capture faces four failure mo
 
 ### Architectural Ownership Across Stages
 
-This case study shows how BYOMocap handles closed-chain aerial combat across core stages, `--plugin` modifiers, and downstream Blender choreography. Issue `#116` earlier evaluated `73f` `Leap Slam` controllability with three decoupled stills (`8.00 GiB` Stage 1 peak VRAM). This `107f` showcase pairs 3D-previs `Ref2VA` with core `world_axis` / `yaw_align_mode` Stage 4 retargeting and external Blender montage scripts. Because the external montage scripts and showcase recipe are not bundled in `configs/examples/`, [CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks) lists only bundled presets.
+This case study shows how BYOMocap handles closed-chain aerial combat across core stages, `--plugin` modifiers, and downstream Blender choreography. Issue `#116` earlier evaluated `73f` `Leap Slam` controllability with three decoupled stills (`8.00 GiB` Stage 1 peak VRAM). This `107f` showcase pairs Pattern D (`Previs-Guided Ref2VA`) with core `world_axis` / `yaw_align_mode` Stage 4 retargeting and external Blender montage scripts. A core `TestRig54` Pattern D example recipe ([`tela_pattern_d_previs.example.yaml`](../configs/examples/tela_pattern_d_previs.example.yaml)) and Stage 4 config ([`polespin_world_axis_gem_soma.example.json`](../configs/examples/polespin_world_axis_gem_soma.example.json)) are bundled under `configs/examples/`, while the external `--plugin` and downstream montage scripts remain external. Because the empirical showcase run used `BYORig64` with that external plugin, [CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks) lists only bundled live-verified benchmarks.
 
 | Layer | Ownership | Mechanism & Status |
 |---|---|---|
-| **Upstream Motion Guide** *(Blender)* | Static camera geometry, `107f` `0.5×` slow-motion timing, anti-phase kick rhythm, and 3 `Jet v2` reference images | Rough 3D blocking video (`3D previs`, `107f @ 24 fps`) + [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) + frame-`0` / frame-`106` keyframe anchors *(not bundled in repo)* |
+| **Upstream Motion Guide** *(Blender)* | Static camera geometry, `107f` `0.5×` slow-motion timing, anti-phase kick rhythm, and 3 `Jet v2` reference images | Bundled `107f @ 24 fps` `3D Previs` clip ([`previs_polespin_107f.mp4`](../showcase/videos/previs_polespin_107f.mp4)) + [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) + frame-`0` ([`polespin_start_anchor_v2.jpg`](../showcase/keyframes/polespin_start_anchor_v2.jpg)) / frame-`106` ([`polespin_end_anchor_v2.jpg`](../showcase/keyframes/polespin_end_anchor_v2.jpg)) anchors |
 | **Stages 1–3 (Core)** *(This Repo, MIT)* | `Video Production Domain` → `Motion Recovery Domain` on an **8 GB consumer CUDA GPU** | `PipelineRecipe` & `PromptSpec` (`minimax_h3_ref2va`, `frames: 107`, `pins: "none,0,106"`) → `tela_minimax_h3` INT8 `Ref2VA` → `2xNomosUni` `1080p SPAN` → `GEM-SOMA` (`CanonicalMotion v3`) |
 | **Stage 4 (Core + `--plugin`)** | `Retargeting Domain` in headless Blender 5.2 | Core `weapon-2hand` grip solver (`hand_sep: 0.52`, `yaw_align_mode: "auto"`, `weapon_strategy: "world_axis"`, `Motion Quality Gate`, `.glb` export) + **external `--plugin` `StrategyPlugin`** (`stylized:airborne_leg_contrast`) |
 | **Downstream Scene Composition** *(External Blender Scripts)* | Combo assembly, rigid-body encounter physics, and virtual camera over exported `.glb` / `.blend` tracks | `216f` (`60fps`) 2-revolution 8-kick timeline assembly (`action montage`) & root/yaw curve remapping (`motion warping`), 14-ragdoll collision simulation, and bullet-time camera |
@@ -69,16 +69,15 @@ video_gen:
   preset: "configs/video_presets/tela_ref2va_spectral_int8.json"
   refs:
     - "showcase/actor_ref/proxy_actor_v2_turnaround_3view.png"
-    - "<work-dir>/neo_pin_f00_start_anchor.jpg"
-    - "<work-dir>/neo_pin_f72_land_anchor.jpg"
-    - "<work-dir>/previs_v7_1rev_4kick_slowmo_107f.mp4"
+    - "showcase/keyframes/polespin_start_anchor_v2.jpg"
+    - "showcase/keyframes/polespin_end_anchor_v2.jpg"
+    - "showcase/videos/previs_polespin_107f.mp4"
   pins: "none,0,106"
-  prompt_spec: "<work-dir>/neo_polespin_v7_1rev_slowmo_ref2va.prompt.yaml"
   frames: 107
   seed: 42
 ```
 
-*(Issue `#116` Phase 1b avoided pose keyframes by combining three decoupled identity, studio, and prop stills. This showcase run instead pinned start and landing pose anchors to `f000` and `f106` alongside the 3-view sheet.)*
+*(See [`configs/examples/tela_pattern_d_previs.example.yaml`](../configs/examples/tela_pattern_d_previs.example.yaml) for the complete bundled `PipelineRecipe` with inline `prompt_spec`. Issue `#116` Phase 1b avoided pose keyframes by combining three decoupled identity, studio, and prop stills. This showcase run instead pinned start and landing pose anchors to `f000` and `f106` alongside the 3-view sheet.)*
 
 `PromptFormatter` (`minimax_h3_ref2va`) compiled the `PromptSpec` YAML for `tela` on the 8 GB GPU. Stage 2 then upscaled the `720p` output to `1920×1080` via `2xNomosUni SPAN` (`crf: 15`).
 
@@ -180,7 +179,7 @@ Separate declarative Blender Python scripts consumed the Stage 4 `.blend` / `.gl
    - Here, **action montage** means timeline slicing and clip assembly, and **motion warping** means remapping root timing and orbital yaw curves.
    - Frames `54.6–60.0` (`5.4` frames) of the `107`-frame Stage 4 clip bracket one half-cycle. It spans Pose A (`54.6–56.0`), leg swap (`56.0–58.0`), and Pose B (`58.0–60.0`). The montage script ping-ponged and time-warped that slice across **8 alternating kicks** and **2.0 counter-clockwise revolutions**, landing at `0.0°` camera-facing yaw.
    - Entry choreography adds a horse stance, a two-beat invite gesture, and a 3-phase staff plant (`6f` lift, `15f` coil, `4f` slam). The slam drives the staff tip **`0.24 m` into the ground** (`plant_depth_m: 0.24`), forming a cracked crater (`0.28 m` rim radius).
-   - During the spin, procedural mid-shaft deformation flexes the pole up to `0.105 m`. Landing transitions into a `26°` diagonal defensive guard (`0.72 m` hand separation).
+   - During the spin, procedural mid-shaft deformation flexes the pole up to `0.105 m`. The final landing pose does **not** reuse the vertical-pole landing stance from the AI reference video (`f106`, [`polespin_end_anchor_v2.jpg`](../showcase/keyframes/polespin_end_anchor_v2.jpg)). Instead, for combat performance readability, Blender 3D editing pulls the staff from the ground and transitions into a **two-handed diagonal defensive staff guard** (`26°` diagonal angle, `0.72 m` hand separation). This illustrates the complementary value of AI video capture and 3D skeletal editing: AI video supplies organic airborne momentum, while deterministic 3D editing reshapes entry and exit stances without regenerating video.
 2. **Swept Hitbox/Hurtbox collision and 14-ragdoll physics**:
    - The combat script spawned **14 articulated ragdoll opponents** (`12` ring grunts from `enemy_count: 12` plus `2` `featured_slots` camera-flyby rushers). Each `75 kg` opponent uses `11` Bullet 6-DOF rigid-body segments (**`14 × 11 = 154` rigid-body segments** in total).
    - Sprint start frames were back-solved from each kick's sweep azimuth (`2.25–3.00 m/s` ring grunts, `3.75–3.95 m/s` flyby rushers) under 4-substep swept Hitbox/Hurtbox detection.
@@ -195,5 +194,5 @@ Separate declarative Blender Python scripts consumed the Stage 4 `.blend` / `.gl
 ## 7. Engineering Takeaways
 
 1. **Match generator frame grids (`17k + 5` for `tela` MiniMax-H3) and budget enough slow-motion frames (`19f/kick` here) for high-speed limb swaps.**
-2. **Use `Ref2VA` + `GEM-SOMA` to capture one clean motion cycle**, then assemble multi-revolution speed ramps and stances in 3D skeletal space.
+2. **Combine AI video capture with deterministic 3D editing**: use `Ref2VA` + `GEM-SOMA` to capture one clean airborne cycle, then author multi-revolution speed ramps, entry gestures, and custom landing guards (such as the diagonal defensive staff stance) directly in 3D skeletal space without re-rolling video.
 3. **Keep core solvers generic**: vertical-pole axis locking (`world_axis`) and stylized leg shaping (`--plugin`) layer onto `Weapon IK` without hardcoding move rules into core retargeting.
