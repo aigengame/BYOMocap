@@ -119,7 +119,7 @@ video_gen:
 与从源手腕反推武器朝向的内置策略（`wrist_diff`、`planar_fit`）不同，`world_axis` 将武器轴线锁定在世界空间，`yaw_align_mode` 则按起手朝向对齐大角度旋转片段。下文记录的 `v7` 实战运行促使这两项能力沉淀入 `retarget_motion.py` 核心，并配合一个外部 `--plugin` 姿态修饰模块：
 
 - **问题 1（180° 朝向翻转）—— 核心 `yaw_align_mode: "auto"`**：`ActionRecipe` 选项（默认 `"auto"`），当片段的展开偏航角跨度达到 `>= 120°` 时，自动按开场前 `min(3, T)` 帧的圆均值对齐初始骨盆/躯干朝向，避免大角度旋转在进入水平悬空前发生 `180°` 翻转。
-- **问题 2 与 3（垂直滑棍与棍身穿头）—— 核心 `weapon_strategy: "world_axis"`**：`retarget_motion.py` 内置世界轴武器策略，通过 `strategy_params` 配置 `axis_world: [0.0, 0.0, 1.0]`、`anchor_xy_mode: "start_midpoint"`、`anchor_z_mode: "floor_contact"` 与 `min_body_clearance_m: 0.22`，将竖棍轴线锁定在地面接触点、按需平移角色根位置，并在臂展可达范围内维持 `0.22 m` 的躯干/头部径向净空（若受臂展所限未能达到则输出告警）。
+- **问题 2 与 3（垂直滑棍与棍身穿头）—— 核心 `weapon_strategy: "world_axis"`**：`retarget_motion.py` 内置世界轴武器策略，通过 `strategy_params` 配置 `axis_world: [0.0, 0.0, 1.0]`、`anchor_xy_mode: "start_midpoint"`、`anchor_z_mode: "floor_contact"` 与 `min_body_clearance_m: 0.22`，将竖棍轴线锁定在地面接触点、按需平移角色根位置并搜索满足 `0.22 m` 躯干/头部净空的位置（若求解器未找到满足 `min_body_clearance_m` 的位置，则携带动作名与实际最小净空输出告警）。
 - **问题 4（握距漂移）—— 核心 `weapon-2hand` `Weapon IK`**：核心 `ik_core.place_weapon_and_solve_hands()` 配合 `hand_sep: 0.52`（在下文记录的 `v7` 实战计分卡中取得左右 `0.00 / 0.00 cm` 握持误差）。
 - **双腿屈伸对比度与膝部避让 —— 外部 `--plugin` `StrategyPlugin`**：外部插件 `stylized_limb_contrast_plugin.py` 注册姿态修饰器 `stylized:airborne_leg_contrast`，在水平滞空帧将蹬出腿膝角拉直近 `2.5°`、令蓄力腿沿躯干水平面收腿，并保持 `>= 0.21 m` 的膝盖至棍轴径向净空。
 - **1:1 中间帧数导出（`target_frames: 107`）**：`4.42 s` 的源动作按默认 `60 fps` 导出会重采样为约 `265` 帧；配方显式设置 `target_frames: 107`，以 `60 fps` 标签导出 1:1 对应的 `107` 帧中间片段（直播时长 `1.77 s`，即源速的 `2.5×`），方便第 6 阶段按源帧号做子帧重映射。

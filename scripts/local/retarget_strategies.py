@@ -619,35 +619,26 @@ def resolve_facing_yaw_deg(
     *,
     yaw_deg: float | None = None,
     mode: str = cs.DEFAULT_YAW_ALIGN_MODE,
-    spin_span_deg: float = AUTO_YAW_SPIN_SPAN_DEG,
-    start_frames: int = AUTO_YAW_START_FRAMES,
 ) -> float:
     """Resolve Z-rotation (deg) for clip facing: explicit numeric `yaw_deg` always overrides `yaw_align_mode`."""
     if yaw_deg is not None:
         return cs.validate_finite_float(yaw_deg, "yaw_deg")
-    return compute_auto_facing_yaw_deg(
-        fwd_xy,
-        mode=mode,
-        spin_span_deg=spin_span_deg,
-        start_frames=start_frames,
-    )
+    return compute_auto_facing_yaw_deg(fwd_xy, mode=mode)
 
 
 def compute_auto_facing_yaw_deg(
     fwd_xy: np.ndarray,
     *,
     mode: str = cs.DEFAULT_YAW_ALIGN_MODE,
-    spin_span_deg: float = AUTO_YAW_SPIN_SPAN_DEG,
-    start_frames: int = AUTO_YAW_START_FRAMES,
 ) -> float:
     """Compute Z-rotation (deg) aligning horizontal character facing `(T, 2)` to canonical `-Y` forward.
 
     Modes:
       - ``"mid_clip"``: Legacy circular mean across `[20%..80%]` of the clip.
-      - ``"start_pose"``: Circular mean across the opening `min(start_frames, T)` frames (frames `0..2`).
+      - ``"start_pose"``: Circular mean across the opening `min(AUTO_YAW_START_FRAMES, T)` frames (`0..2`).
       - ``"auto"``: Computes the total unwrapped heading span across valid horizontal frames; uses
-        ``"mid_clip"`` when span `< spin_span_deg` (`120.0 deg`) and falls back to ``"start_pose"``
-        when span `>= spin_span_deg`.
+        ``"mid_clip"`` when span `< AUTO_YAW_SPIN_SPAN_DEG` (`120.0 deg`) and falls back to
+        ``"start_pose"`` when span `>= AUTO_YAW_SPIN_SPAN_DEG`.
     """
     if not isinstance(mode, str) or mode.strip() not in cs.VALID_YAW_ALIGN_MODES:
         raise ValueError(f"Invalid yaw_align_mode={mode!r}; expected one of {cs.VALID_YAW_ALIGN_MODES}")
@@ -670,7 +661,7 @@ def compute_auto_facing_yaw_deg(
                 cnt += 1
         return acc, cnt
 
-    start_end = max(1, min(int(start_frames), T))
+    start_end = max(1, min(AUTO_YAW_START_FRAMES, T))
     mid_start = T // AUTO_YAW_MID_WINDOW_DIV
     mid_end = max(mid_start + 1, ((AUTO_YAW_MID_WINDOW_DIV - 1) * T) // AUTO_YAW_MID_WINDOW_DIV)
 
@@ -689,7 +680,7 @@ def compute_auto_facing_yaw_deg(
             heading_span_deg = math.degrees(float(np.max(unwrapped) - np.min(unwrapped)))
         else:
             heading_span_deg = 0.0
-        if heading_span_deg >= float(spin_span_deg):
+        if heading_span_deg >= AUTO_YAW_SPIN_SPAN_DEG:
             start_acc, start_cnt = _window_sum(0, start_end)
             if start_cnt > 0 and math.hypot(float(start_acc[0]), float(start_acc[1])) > HORIZ_PROJ_EPS:
                 chosen = start_acc
@@ -857,6 +848,21 @@ def _compute_anatomical_posterior_perp(
     return -(cf_perp / cf_n)
 
 
+def _min_body_segments_clearance(
+    body_segments: Sequence[tuple[np.ndarray, np.ndarray]],
+    off_v: np.ndarray,
+    axis_origin: np.ndarray,
+    u_axis: np.ndarray,
+    max_abs_s: float | None,
+) -> float:
+    best_d = float("inf")
+    for seg_a, seg_b in body_segments:
+        d_val = _segment_axis_perp_distance(seg_a + off_v, seg_b + off_v, axis_origin, u_axis, max_abs_s)
+        if d_val < best_d:
+            best_d = d_val
+    return best_d
+
+
 def _resolve_world_axis_body_clearance(
     base_off: np.ndarray,
     c_r: np.ndarray,
@@ -871,15 +877,7 @@ def _resolve_world_axis_body_clearance(
     e_back: np.ndarray | None,
 ) -> np.ndarray:
     """Find minimum-norm root offset inside ``B(c_r, arm_reach) ∩ B(c_l, arm_reach)`` clearing ``body_segments``."""
-    def _min_dist_at(off_v: np.ndarray) -> float:
-        best_d = float("inf")
-        for seg_a, seg_b in body_segments:
-            d_val = _segment_axis_perp_distance(seg_a + off_v, seg_b + off_v, axis_origin, u_axis, max_abs_s)
-            if d_val < best_d:
-                best_d = d_val
-        return best_d
-
-    clr_base = _min_dist_at(base_off)
+    clr_base = _min_body_segments_clearance(body_segments, base_off, axis_origin, u_axis, max_abs_s)
     if clr_base >= min_clearance:
         return base_off
 
@@ -910,7 +908,7 @@ def _resolve_world_axis_body_clearance(
         for step_i in range(1, WORLD_AXIS_CLEARANCE_RAD_STEPS + 1):
             rad = rad_step * float(step_i)
             cand = _project_point_onto_two_balls(base_off + rad * v_dir, c_r, c_l, arm_reach)
-            c_val = _min_dist_at(cand)
+            c_val = _min_body_segments_clearance(body_segments, cand, axis_origin, u_axis, max_abs_s)
             if c_val > best_any_clr:
                 best_any_clr = c_val
                 best_any_off = cand
@@ -921,7 +919,7 @@ def _resolve_world_axis_body_clearance(
                 for _ in range(WORLD_AXIS_CLEARANCE_BISECT_ITERS):
                     mid_r = 0.5 * (lo_r + hi_r)
                     mid_off = _project_point_onto_two_balls(base_off + mid_r * v_dir, c_r, c_l, arm_reach)
-                    if _min_dist_at(mid_off) >= min_clearance:
+                    if _min_body_segments_clearance(body_segments, mid_off, axis_origin, u_axis, max_abs_s) >= min_clearance:
                         hi_r = mid_r
                         hi_off = mid_off
                     else:
@@ -949,21 +947,6 @@ def _build_world_axis_body_segments(kin_eff: BodyKinematicsInput, t: int) -> lis
     else:
         segs.append((kin_eff.C_ch[t], kin_eff.C_ch[t]))
     return segs
-
-
-def _min_body_segments_clearance(
-    body_segments: Sequence[tuple[np.ndarray, np.ndarray]],
-    off_v: np.ndarray,
-    axis_origin: np.ndarray,
-    u_axis: np.ndarray,
-    max_abs_s: float | None,
-) -> float:
-    best_d = float("inf")
-    for seg_a, seg_b in body_segments:
-        d_val = _segment_axis_perp_distance(seg_a + off_v, seg_b + off_v, axis_origin, u_axis, max_abs_s)
-        if d_val < best_d:
-            best_d = d_val
-    return best_d
 
 
 def _resolve_frame_clearance(
@@ -1010,6 +993,21 @@ def _resolve_frame_clearance(
     return resolved, _min_body_segments_clearance(body_segments, resolved, c_world, u_axis, max_abs_s)
 
 
+def _reject_world_axis_top_level_conflicts(cfg: Mapping[str, Any] | MotionActionRecipe | FbxActionRecipe) -> None:
+    """Fail closed when `world_axis` is combined with conflicting anchor or shaft-rail overrides."""
+    raw_am = cfg.anchor_mode if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("anchor_mode")
+    raw_sr = cfg.s_r_rail if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("s_r_rail")
+    raw_sl = cfg.s_l_rail_fixed if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("s_l_rail_fixed")
+    if raw_am is not None or (isinstance(cfg, Mapping) and "anchor_mode" in cfg and cfg["anchor_mode"] is not None):
+        raise ValueError(
+            "weapon_strategy='world_axis' manages its own world anchor and cannot be combined with top-level anchor_mode."
+        )
+    if raw_sr is not None or raw_sl is not None:
+        raise ValueError(
+            "weapon_strategy='world_axis' computes its own world-pinned shaft rails and cannot be combined with s_r_rail or s_l_rail_fixed."
+        )
+
+
 def solve_world_axis_with_aux(
     kin: BodyKinematicsInput,
     cfg: dict,
@@ -1017,14 +1015,7 @@ def solve_world_axis_with_aux(
 ) -> tuple[WeaponTrajectoryPlan, _WorldAxisSolverAux]:
     """Solve `world_axis` weapon trajectory and private internal solver data for `retarget_motion.py`."""
     params = _validate_world_axis_params(cfg["strategy_params"] if "strategy_params" in cfg else {})
-    if cfg.get("anchor_mode") is not None or ("anchor_mode" in cfg and cfg["anchor_mode"] is not None):
-        raise ValueError(
-            "weapon_strategy='world_axis' manages its own world anchor and cannot be combined with top-level anchor_mode."
-        )
-    if cfg.get("s_r_rail") is not None or cfg.get("s_l_rail_fixed") is not None:
-        raise ValueError(
-            "weapon_strategy='world_axis' computes its own world-pinned shaft rails and cannot be combined with s_r_rail or s_l_rail_fixed."
-        )
+    _reject_world_axis_top_level_conflicts(cfg)
     T = kin.num_frames
     u_axis = np.asarray(params["axis_world"], dtype=np.float64)
     front_hand = str(cfg.get("front_hand") or cs.DEFAULT_FRONT_HAND).upper()
@@ -1185,9 +1176,11 @@ def solve_world_axis_with_aux(
             min_achieved_clr = clr_f
 
     if min_clearance > 0.0 and min_achieved_clr < min_clearance - WORLD_AXIS_CLEARANCE_WARN_TOL_M:
+        action_lbl = str(cfg.get("action") or "").strip()
+        action_ctx = f" (action={action_lbl!r})" if action_lbl else ""
         warnings.warn(
-            f"world_axis could not achieve requested min_body_clearance_m={min_clearance:.3f} m within "
-            f"arm reach ({arm_reach:.3f} m); achieved minimum clearance is {min_achieved_clr:.3f} m.",
+            f"world_axis{action_ctx} did not find a root position meeting requested "
+            f"min_body_clearance_m={min_clearance:.3f} m; minimum achieved clearance is {min_achieved_clr:.3f} m.",
             UserWarning,
             stacklevel=2,
         )
@@ -1209,6 +1202,21 @@ def solve_world_axis_with_aux(
         s_r_rails=sm_s_r,
     )
     return plan, aux
+
+
+def dispatch_weapon_strategy(
+    strategy_fn: WeaponStrategyFn,
+    kin: BodyKinematicsInput,
+    cfg: dict[str, Any],
+    weapon_spec: WeaponSpec,
+    *,
+    floor_z: float,
+    dz_gnd: float,
+) -> tuple[WeaponTrajectoryPlan, _WorldAxisSolverAux | None]:
+    """Dispatch a resolved weapon strategy callable, returning private aux only for built-in `_strategy_world_axis`."""
+    if strategy_fn is _strategy_world_axis:
+        return solve_world_axis_with_aux(kin, {**cfg, "floor_z": floor_z, "dz_gnd": dz_gnd}, weapon_spec)
+    return strategy_fn(kin, cfg, weapon_spec), None
 
 
 def _strategy_world_axis(kin: BodyKinematicsInput, cfg: dict, weapon_spec: WeaponSpec) -> WeaponTrajectoryPlan:
@@ -1442,12 +1450,8 @@ def apply_recipe_plan_overrides(plan: WeaponTrajectoryPlan, cfg: dict | MotionAc
     """Apply declarative `ActionRecipe` overrides (such as `anchor_mode`) onto a validated plan."""
     raw_am = cfg.anchor_mode if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("anchor_mode")
     raw_ws = cfg.weapon_strategy if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("weapon_strategy")
-    raw_sr = cfg.s_r_rail if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("s_r_rail")
-    raw_sl = cfg.s_l_rail_fixed if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("s_l_rail_fixed")
-    if str(raw_ws or "").strip() == "world_axis" and (raw_sr is not None or raw_sl is not None):
-        raise ValueError(
-            "weapon_strategy='world_axis' computes its own world-pinned shaft rails and cannot be combined with s_r_rail or s_l_rail_fixed."
-        )
+    if str(raw_ws or "").strip() == "world_axis":
+        _reject_world_axis_top_level_conflicts(cfg)
     if raw_am is not None or (isinstance(cfg, Mapping) and "anchor_mode" in cfg):
         if str(raw_ws or "").strip() == "world_axis":
             raise ValueError(

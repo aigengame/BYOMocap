@@ -1512,13 +1512,17 @@ def test_world_axis_validation_normalization_and_non_vertical_axis() -> None:
     assert np.allclose(p_xy_mean.custom_anchors[:, :2], np.mean(g_raw_d[:, :2], axis=0), atol=1e-5)
     assert float(np.linalg.norm(p_xy_mean.custom_anchors[0, :2] - p_xy_start.custom_anchors[0, :2])) > 0.10
 
-    # Unreachable clearance emits UserWarning reporting actual achieved clearance
-    with pytest.warns(UserWarning, match="could not achieve requested min_body_clearance_m"):
-        fn(
-            kin,
-            {"hand_sep": 0.46, "strategy_params": {"min_body_clearance_m": 0.85}},
-            wspec,
-        )
+    # Unreachable clearance emits UserWarning per distinct action under default warning deduplication
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        fn(kin, {"action": "batch_clip_a", "hand_sep": 0.46, "strategy_params": {"min_body_clearance_m": 0.85}}, wspec)
+        fn(kin, {"action": "batch_clip_b", "hand_sep": 0.46, "strategy_params": {"min_body_clearance_m": 0.85}}, wspec)
+    clr_msgs = [str(w.message) for w in caught if "did not find a root position" in str(w.message)]
+    assert len(clr_msgs) == 2
+    assert any("batch_clip_a" in m for m in clr_msgs)
+    assert any("batch_clip_b" in m for m in clr_msgs)
 
     # Axis normalization BEFORE verticality check:
     # [0, 0, 0.5] normalizes to [0, 0, 1] -> vertical -> accepts floor_contact
@@ -1580,7 +1584,7 @@ def test_world_axis_validation_normalization_and_non_vertical_axis() -> None:
     for private_attr in ("root_offset_xyz", "body_tilt_rots", "s_r_rails", "pin_in_world"):
         assert not hasattr(p_horiz, private_attr)
 
-    # Custom replacement registered with overwrite=True replaces built-in identity
+    # Custom replacement registered with overwrite=True runs via dispatch_weapon_strategy (not bypassed by name)
     reg_ow = strat.create_default_registry()
     called = {"n": 0}
 
@@ -1588,7 +1592,26 @@ def test_world_axis_validation_normalization_and_non_vertical_axis() -> None:
         called["n"] += 1
         return p_horiz
 
+    plan_bi, aux_bi = strat.dispatch_weapon_strategy(
+        reg_ow.get_weapon_strategy("world_axis"),
+        kin_bar,
+        {"weapon_strategy": "world_axis", "hand_sep": 0.46, "front_hand": "L", "strategy_params": {"axis_world": [1.0, 0.0, 0.0]}},
+        wspec,
+        floor_z=0.002,
+        dz_gnd=0.0,
+    )
+    assert aux_bi is not None
+    assert plan_bi.anchor_mode == "custom"
+
     reg_ow.register_weapon_strategy("world_axis", _custom_world_axis, overwrite=True)
-    assert reg_ow.get_weapon_strategy("world_axis") is not strat._strategy_world_axis
-    reg_ow.get_weapon_strategy("world_axis")(kin_bar, {}, wspec)
+    plan_ow, aux_ow = strat.dispatch_weapon_strategy(
+        reg_ow.get_weapon_strategy("world_axis"),
+        kin_bar,
+        {"weapon_strategy": "world_axis"},
+        wspec,
+        floor_z=0.002,
+        dz_gnd=0.0,
+    )
+    assert aux_ow is None
+    assert plan_ow is p_horiz
     assert called["n"] == 1

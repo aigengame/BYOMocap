@@ -538,11 +538,14 @@ def retarget_decoupled_action(
             head_base=np.array([tuple(m["H_b"]) for m in mocap_frames], dtype=np.float64),
             head_top=np.array([tuple(m["H_t"]) for m in mocap_frames], dtype=np.float64),
         )
-        if strategy_fn is strat._strategy_world_axis:
-            strategy_cfg = {**cfg_dict, "floor_z": floor_z, "dz_gnd": dz_gnd}
-            plan, world_axis_aux = strat.solve_world_axis_with_aux(kin_in, strategy_cfg, weapon_spec)
-        else:
-            plan = strategy_fn(kin_in, cfg_dict, weapon_spec)
+        plan, world_axis_aux = strat.dispatch_weapon_strategy(
+            strategy_fn,
+            kin_in,
+            cfg_dict,
+            weapon_spec,
+            floor_z=floor_z,
+            dz_gnd=dz_gnd,
+        )
         strat.validate_weapon_trajectory_plan(plan, target_frames, strategy_name=weapon_strategy_name)
         strat.apply_recipe_plan_overrides(plan, cfg_dict)
 
