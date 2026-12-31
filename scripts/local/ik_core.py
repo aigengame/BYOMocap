@@ -985,25 +985,41 @@ def place_weapon_and_solve_hands(
         l_tgt = anchor_r_ref + s_ax * s_sep
         if (l_tgt - S_l).length > R_safe:
             sgn_sep = 1.0 if s_sep >= 0.0 else -1.0
-            rel_s = S_l - anchor_r_ref
-            s_proj = rel_s.dot(s_ax)
-            d_perp = (rel_s - s_ax * s_proj).length
-            if d_perp <= R_safe:
-                half_chord = math.sqrt(max(0.0, R_safe * R_safe - d_perp * d_perp))
-                if sgn_sep > 0.0:
-                    lo_s = max(HAND_SEP_SEARCH_MIN_M, s_proj - half_chord)
-                    hi_s = s_proj + half_chord
-                    best_sep = max(lo_s, min(hi_s, s_sep)) if lo_s <= hi_s else max(HAND_SEP_SEARCH_MIN_M, s_proj)
+            if pin_in_world:
+                rel_s = S_l - anchor_r_ref
+                s_proj = rel_s.dot(s_ax)
+                d_perp = (rel_s - s_ax * s_proj).length
+                if d_perp <= R_safe:
+                    half_chord = math.sqrt(max(0.0, R_safe * R_safe - d_perp * d_perp))
+                    if sgn_sep > 0.0:
+                        lo_s = max(HAND_SEP_SEARCH_MIN_M, s_proj - half_chord)
+                        hi_s = s_proj + half_chord
+                        best_sep = max(lo_s, min(hi_s, s_sep)) if lo_s <= hi_s else max(HAND_SEP_SEARCH_MIN_M, s_proj)
+                    else:
+                        lo_s = s_proj - half_chord
+                        hi_s = min(-HAND_SEP_SEARCH_MIN_M, s_proj + half_chord)
+                        best_sep = max(lo_s, min(hi_s, s_sep)) if lo_s <= hi_s else min(-HAND_SEP_SEARCH_MIN_M, s_proj)
                 else:
-                    lo_s = s_proj - half_chord
-                    hi_s = min(-HAND_SEP_SEARCH_MIN_M, s_proj + half_chord)
-                    best_sep = max(lo_s, min(hi_s, s_sep)) if lo_s <= hi_s else min(-HAND_SEP_SEARCH_MIN_M, s_proj)
+                    best_sep = (
+                        max(HAND_SEP_SEARCH_MIN_M, s_proj)
+                        if sgn_sep > 0.0
+                        else min(-HAND_SEP_SEARCH_MIN_M, s_proj)
+                    )
             else:
-                best_sep = (
-                    max(HAND_SEP_SEARCH_MIN_M, s_proj)
-                    if sgn_sep > 0.0
-                    else min(-HAND_SEP_SEARCH_MIN_M, s_proj)
-                )
+                abs_sep = abs(s_sep)
+                best_sep = sgn_sep * HAND_SEP_FALLBACK_MIN_M
+                best_d = SENTINEL_DIST_M
+                for k in range(HAND_SEP_SEARCH_STEPS + 1):
+                    sc = abs_sep * (1.0 - k / float(HAND_SEP_SEARCH_STEPS))
+                    if sc < HAND_SEP_SEARCH_MIN_M:
+                        break
+                    dc = ((anchor_r_ref + s_ax * (sgn_sep * sc)) - S_l).length
+                    if dc <= R_safe:
+                        best_sep = sgn_sep * sc
+                        break
+                    if dc < best_d:
+                        best_d = dc
+                        best_sep = sgn_sep * sc
             s_sep = best_sep
             l_tgt = anchor_r_ref + s_ax * s_sep
             pb_gl.location = Vector((0.0, float(s_R + s_sep) - grip_l_off, 0.0))

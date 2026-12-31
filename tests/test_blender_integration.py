@@ -3983,10 +3983,16 @@ for t in range(T):
 
     for jn, j_i in idx.items():
         R_j = R_body.copy()
-        if jn in ("upper_arm.L", "forearm.L", "hand.L"):
-            R_j = R_body @ rot_y(math.radians(-65.0)) @ rot_z(math.radians(-15.0))
-        elif jn in ("upper_arm.R", "forearm.R", "hand.R"):
-            R_j = R_body @ rot_y(math.radians(65.0)) @ rot_z(math.radians(15.0))
+        # Fold elbows so raw FK wrists sit ~0.10 m in front of chest; without clearance push-out
+        # the torso/head penetrates < 0.18 m into the pinned pole, proving clearance is actively enforced.
+        if jn == "upper_arm.L":
+            R_j = R_body @ rot_y(math.radians(5.0)) @ rot_z(math.radians(-20.0))
+        elif jn in ("forearm.L", "hand.L"):
+            R_j = R_body @ rot_y(math.radians(-150.0)) @ rot_z(math.radians(-10.0))
+        elif jn == "upper_arm.R":
+            R_j = R_body @ rot_y(math.radians(-5.0)) @ rot_z(math.radians(20.0))
+        elif jn in ("forearm.R", "hand.R"):
+            R_j = R_body @ rot_y(math.radians(150.0)) @ rot_z(math.radians(10.0))
         rot_w[t, j_i] = R_j.astype(np.float32)
         p_rel = rest[jn] - rest["hips"]
         p_j = body_c + R_body @ p_rel
@@ -4017,6 +4023,23 @@ mc.save_canonical_motion_v3(motion, Path({str(synth_npz)!r}))
         json.dumps(
             [
                 {
+                    "action": "test_world_axis_spin_360_noclr",
+                    "npz": str(synth_npz),
+                    "target_frames": 45,
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "world_axis",
+                    "yaw_align_mode": "auto",
+                    "front_hand": "R",
+                    "hand_sep": 0.48,
+                    "plant_both_feet": False,
+                    "strategy_params": {
+                        "axis_world": [0.0, 0.0, 1.0],
+                        "anchor_xy_mode": "start_midpoint",
+                        "anchor_z_mode": "floor_contact",
+                        "min_body_clearance_m": 0.0,
+                    },
+                },
+                {
                     "action": "test_world_axis_spin_360",
                     "npz": str(synth_npz),
                     "target_frames": 45,
@@ -4025,13 +4048,14 @@ mc.save_canonical_motion_v3(motion, Path({str(synth_npz)!r}))
                     "yaw_align_mode": "auto",
                     "front_hand": "R",
                     "hand_sep": 0.48,
+                    "plant_both_feet": False,
                     "strategy_params": {
                         "axis_world": [0.0, 0.0, 1.0],
                         "anchor_xy_mode": "start_midpoint",
                         "anchor_z_mode": "floor_contact",
                         "min_body_clearance_m": 0.22,
                     },
-                }
+                },
             ],
             indent=2,
         ),
@@ -4106,6 +4130,34 @@ w_def = profile.weapon_spec.weapon_socket
 half_len = profile.weapon_spec.half_length_m or 1.07
 target_axis = np.array([0.0, 0.0, 1.0], dtype=np.float64)
 
+def measure_action_clearance(action_name):
+    arm.animation_data.action = bpy.data.actions[action_name]
+    min_clr = 999.0
+    for fr in range(7, 40):
+        bpy.context.scene.frame_set(fr)
+        bpy.context.view_layer.update()
+        wm = mw @ arm.pose.bones[w_def].matrix
+        w_origin = np.array(wm.translation, dtype=np.float64)
+        w_y = np.array(wm.to_3x3() @ Vector((0.0, 1.0, 0.0)), dtype=np.float64)
+        w_y = w_y / np.linalg.norm(w_y)
+        shaft_a = w_origin - half_len * w_y
+        shaft_b = w_origin + half_len * w_y
+        pb_hips = np.array(mw @ arm.pose.bones["DEF-hips"].head, dtype=np.float64)
+        pb_sp1 = np.array(mw @ arm.pose.bones["DEF-spine.001"].head, dtype=np.float64)
+        pb_sp2 = np.array(mw @ arm.pose.bones["DEF-spine.002"].head, dtype=np.float64)
+        pb_neck = np.array(mw @ arm.pose.bones["DEF-neck"].head, dtype=np.float64)
+        pb_hh = np.array(mw @ arm.pose.bones["DEF-head"].head, dtype=np.float64)
+        pb_ht = np.array(mw @ arm.pose.bones["DEF-head"].tail, dtype=np.float64)
+        for sa, sb in ((pb_hips, pb_sp1), (pb_sp1, pb_sp2), (pb_sp2, pb_neck), (pb_neck, pb_hh), (pb_hh, pb_ht)):
+            min_clr = min(min_clr, seg_seg_dist(sa, sb, shaft_a, shaft_b))
+    return min_clr
+
+# Negative control: with min_body_clearance_m=0.0, fixture must genuinely penetrate < 0.18 m
+noclr_min = measure_action_clearance("test_world_axis_spin_360_noclr")
+assert noclr_min < 0.18, f"fixture did not stress body clearance: noclr_min={{noclr_min:.4f}} m >= 0.18"
+
+arm.animation_data.action = bpy.data.actions["test_world_axis_spin_360"]
+
 # Verify yaw_align_mode="auto" aligned opening frame (f01) facing toward -Y (instead of ~180-deg flip)
 bpy.context.scene.frame_set(1)
 bpy.context.view_layer.update()
@@ -4164,8 +4216,8 @@ assert max_ax_dev <= 0.5, f"axis deviation {{max_ax_dev:.3f}} deg > 0.5"
 assert xy_drift_cm <= 0.5, f"anchor XY drift {{xy_drift_cm:.3f}} cm > 0.5"
 assert axial_slide_cm <= 1.0, f"axial grip slide {{axial_slide_cm:.3f}} cm > 1.0"
 assert mean_sep_err_cm <= 0.5, f"mean hand_sep error {{mean_sep_err_cm:.3f}} cm > 0.5"
-assert min_body_clr >= 0.22 - 1e-3, f"torso/head clearance {{min_body_clr:.4f}} m < 0.22"
-print(f"WORLD_AXIS_360_OK yaw={{open_yaw_err_deg:.2f}} ax={{max_ax_dev:.3f}} xy={{xy_drift_cm:.3f}} slide={{axial_slide_cm:.3f}} sep_err={{mean_sep_err_cm:.3f}} clr={{min_body_clr:.4f}}")
+assert min_body_clr >= 0.22, f"torso/head clearance {{min_body_clr:.4f}} m < 0.22"
+print(f"WORLD_AXIS_360_OK yaw={{open_yaw_err_deg:.2f}} ax={{max_ax_dev:.3f}} xy={{xy_drift_cm:.3f}} slide={{axial_slide_cm:.3f}} sep_err={{mean_sep_err_cm:.3f}} noclr={{noclr_min:.4f}} clr={{min_body_clr:.4f}}")
 """,
         encoding="utf-8",
     )

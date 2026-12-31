@@ -1531,10 +1531,6 @@ def retarget_fbx_action(
                 E_r=np.array([tuple(pa["E_r"]) for pa in p1_arms], dtype=np.float64),
                 W_r=np.array([tuple(pa["W_r"]) for pa in p1_arms], dtype=np.float64),
             )
-            if recipe.weapon_strategy == "world_axis":
-                raise ValueError(
-                    "weapon_strategy='world_axis' is supported only in retarget_motion.py, not retarget_fbx.py."
-                )
             strategy_fn = reg.get_weapon_strategy(recipe.weapon_strategy)
             plan = strategy_fn(kin_in, cfg_dict, weapon_spec)
             strat.validate_weapon_trajectory_plan(plan, T, strategy_name=recipe.weapon_strategy)

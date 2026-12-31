@@ -1637,6 +1637,15 @@ DEFAULT_AIRBORNE_THRESH_M = 0.015
 DEFAULT_XY_MOTION_SCALE = 0.35
 VALID_YAW_ALIGN_MODES: tuple[str, ...] = ("auto", "mid_clip", "start_pose")
 DEFAULT_YAW_ALIGN_MODE = "auto"
+AUTO_YAW_MID_WINDOW_DIV = 5  # Mid-clip facing window denominator ([1/5..4/5] = 20%..80%)
+AUTO_YAW_SPIN_SPAN_DEG = 120.0  # Unwrapped heading span threshold (deg) selecting start_pose in auto mode
+AUTO_YAW_START_FRAMES = 3  # Opening frame count averaged by yaw_align_mode='start_pose'
+
+VALID_WORLD_AXIS_ANCHOR_XY_MODES: tuple[str, ...] = ("start_midpoint", "mean_midpoint")
+VALID_WORLD_AXIS_ANCHOR_Z_MODES: tuple[str, ...] = ("floor_contact", "mean_midpoint")
+DEFAULT_WORLD_AXIS_VEC: tuple[float, float, float] = (0.0, 0.0, 1.0)
+WORLD_AXIS_VERTICAL_DOT_MIN = 0.9  # Minimum |u_axis · (0,0,1)| classifying axis_world as vertical
+DEFAULT_WORLD_AXIS_MIN_BODY_CLEARANCE_M = 0.22  # Default minimum torso/head radial clearance from world_axis shaft (m)
 DEFAULT_FPS_OUT = 60.0
 BLENDER_MAX_FPS = 32_767  # Blender 5.2 RenderSettings.fps RNA hard maximum
 DEFAULT_ROOT_XY_SCALE = 1.0
@@ -3079,6 +3088,10 @@ class MotionActionRecipe(_WeaponAnchorRecipeMixin):
         if self.weapon_strategy == "world_axis" and self.anchor_mode is not None:
             raise ValueError(
                 "weapon_strategy='world_axis' manages its own world anchor and cannot be combined with top-level anchor_mode."
+            )
+        if self.weapon_strategy == "world_axis" and (self.s_r_rail is not None or self.s_l_rail_fixed is not None):
+            raise ValueError(
+                "weapon_strategy='world_axis' computes its own world-pinned shaft rails and cannot be combined with s_r_rail or s_l_rail_fixed."
             )
         object.__setattr__(self, "jump_scale", validate_non_negative_float(self.jump_scale, "jump_scale"))
         object.__setattr__(self, "airborne_thresh_m", validate_non_negative_float(self.airborne_thresh_m, "airborne_thresh_m"))

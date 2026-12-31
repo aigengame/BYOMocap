@@ -744,6 +744,23 @@ def test_retargeting_source_profile_quality_gate_and_policy_contracts(tmp_path: 
                 "anchor_mode": "wrist_r",
             }
         )
+    for bad_rail in ({"s_r_rail": -0.3}, {"s_l_rail_fixed": -0.6}):
+        with pytest.raises(ValueError, match="s_r_rail|s_l_rail_fixed"):
+            cs.MotionActionRecipe.from_dict(
+                {
+                    "action": "bad_world_axis_rail",
+                    "npz": "clip.npz",
+                    "arm_mode": "weapon-2hand",
+                    "weapon_strategy": "world_axis",
+                    **bad_rail,
+                }
+            )
+    assert cs.VALID_WORLD_AXIS_ANCHOR_XY_MODES == ("start_midpoint", "mean_midpoint")
+    assert cs.VALID_WORLD_AXIS_ANCHOR_Z_MODES == ("floor_contact", "mean_midpoint")
+    assert cs.DEFAULT_WORLD_AXIS_VEC == (0.0, 0.0, 1.0)
+    assert cs.DEFAULT_WORLD_AXIS_MIN_BODY_CLEARANCE_M == 0.22
+    assert cs.AUTO_YAW_SPIN_SPAN_DEG == 120.0
+    assert cs.AUTO_YAW_START_FRAMES == 3
     with pytest.raises(ValueError, match="retarget_fbx"):
         cs.FbxActionRecipe.from_dict(
             {

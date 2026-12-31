@@ -1400,27 +1400,35 @@ def test_yaw_align_mode_unwrapped_span_and_opening_window() -> None:
     assert yaw_420 == pytest.approx(yaw_420_start, abs=1e-6)
     assert abs(_wrap_deg_180(yaw_420 - 60.0)) <= 5.0
 
-    # 3. #125 pole-spin timing (107 frames): 16f launch ramp (~15 deg), 76f 322-deg spin, 15f landing
+    # 3. #125 pole-spin timing (107 frames): 16f launch (30 deg), 76f airborne spin (322 deg), 15f landing (8 deg) = 360 deg
     ang_125 = np.zeros(107, dtype=np.float64)
-    ang_125[:16] = np.linspace(20.0, 35.0, 16)
-    ang_125[16:92] = np.linspace(35.0, 357.0, 76)
-    ang_125[92:] = np.linspace(357.0, 360.0, 15)
+    ang_125[:16] = np.linspace(20.0, 50.0, 16)
+    ang_125[16:92] = np.linspace(50.0, 372.0, 76)
+    ang_125[92:] = np.linspace(372.0, 380.0, 15)
     yaw_125 = strat.compute_auto_facing_yaw_deg(_fwd_from_deg(ang_125), mode="auto")
     yaw_125_start = strat.compute_auto_facing_yaw_deg(_fwd_from_deg(ang_125), mode="start_pose")
     assert yaw_125 == pytest.approx(yaw_125_start, abs=1e-6)
     assert abs(_wrap_deg_180(yaw_125 + 20.0)) <= 5.0
 
-    # 4. Linear forward move (< 45 deg heading span) -> selects mid_clip
+    # 4. Linear forward move (< 45 deg heading span) -> selects mid_clip; explicit yaw_deg overrides yaw_align_mode
     ang_lin = np.linspace(10.0, 40.0, 60)
-    yaw_lin_auto = strat.compute_auto_facing_yaw_deg(_fwd_from_deg(ang_lin), mode="auto")
-    yaw_lin_mid = strat.compute_auto_facing_yaw_deg(_fwd_from_deg(ang_lin), mode="mid_clip")
-    yaw_lin_start = strat.compute_auto_facing_yaw_deg(_fwd_from_deg(ang_lin), mode="start_pose")
+    fwd_lin = _fwd_from_deg(ang_lin)
+    yaw_lin_auto = strat.compute_auto_facing_yaw_deg(fwd_lin, mode="auto")
+    yaw_lin_mid = strat.compute_auto_facing_yaw_deg(fwd_lin, mode="mid_clip")
+    yaw_lin_start = strat.compute_auto_facing_yaw_deg(fwd_lin, mode="start_pose")
     assert yaw_lin_auto == pytest.approx(yaw_lin_mid, abs=1e-6)
     assert abs(_wrap_deg_180(yaw_lin_auto - yaw_lin_start)) > 5.0
 
+    for mode_name in ("auto", "mid_clip", "start_pose"):
+        assert strat.resolve_facing_yaw_deg(fwd_lin, yaw_deg=123.5, mode=mode_name) == pytest.approx(123.5, abs=1e-9)
+        assert strat.resolve_facing_yaw_deg(_fwd_from_deg(ang_360), yaw_deg=-42.25, mode=mode_name) == pytest.approx(
+            -42.25, abs=1e-9
+        )
+    assert strat.resolve_facing_yaw_deg(fwd_lin, yaw_deg=None, mode="auto") == pytest.approx(yaw_lin_mid, abs=1e-6)
+
     # Invalid mode fails closed
     with pytest.raises(ValueError, match="yaw_align_mode"):
-        strat.compute_auto_facing_yaw_deg(_fwd_from_deg(ang_lin), mode="invalid")
+        strat.compute_auto_facing_yaw_deg(fwd_lin, mode="invalid")
 
 
 def test_world_axis_validation_normalization_and_non_vertical_axis() -> None:
@@ -1448,16 +1456,69 @@ def test_world_axis_validation_normalization_and_non_vertical_axis() -> None:
             reg.get_weapon_strategy(s_name)(kin, {"strategy_params": {"axis_world": [0, 0, 1]}}, wspec)
 
     # world_axis rejects unknown keys, retired weight keys, and duplicated top-level keys
-    for bad_key in ("unknown_param", "root_constraint_weight", "anchor_xy", "hand_sep", "front_hand", "anchor_mode"):
+    for bad_key in (
+        "unknown_param",
+        "root_constraint_weight",
+        "anchor_xy",
+        "hand_sep",
+        "front_hand",
+        "anchor_mode",
+        "s_r_rail",
+        "s_l_rail_fixed",
+    ):
         with pytest.raises(ValueError):
             fn(kin, {"strategy_params": {bad_key: 1.0}}, wspec)
 
-    # world_axis rejects conflicting top-level anchor_mode both directly and via apply_recipe_plan_overrides
+    # world_axis rejects conflicting top-level anchor_mode, s_r_rail, and s_l_rail_fixed
     plan_ok = fn(kin, {"hand_sep": 0.44, "front_hand": "L"}, wspec)
     with pytest.raises(ValueError, match="anchor_mode"):
         fn(kin, {"anchor_mode": "wrist_r", "hand_sep": 0.44}, wspec)
     with pytest.raises(ValueError, match="anchor_mode"):
         strat.apply_recipe_plan_overrides(plan_ok, {"weapon_strategy": "world_axis", "anchor_mode": "wrist_r"})
+    for bad_rail in ({"s_r_rail": -0.3}, {"s_l_rail_fixed": -0.6}):
+        with pytest.raises(ValueError, match="s_r_rail|s_l_rail_fixed"):
+            fn(kin, {**bad_rail, "hand_sep": 0.44}, wspec)
+        with pytest.raises(ValueError, match="s_r_rail|s_l_rail_fixed"):
+            strat.apply_recipe_plan_overrides(plan_ok, {"weapon_strategy": "world_axis", **bad_rail})
+
+    # Explicit hand_sep > default max_sep (0.56 m) is honored up to rail span without silent clamping
+    p_wide = fn(kin, {"hand_sep": 0.72, "front_hand": "L"}, wspec)
+    assert float(np.mean(p_wide.seps)) == pytest.approx(0.72, abs=1e-4)
+
+    # anchor_xy_mode="mean_midpoint" differs from "start_midpoint" when wrists drift in XY
+    drift = np.linspace(0.0, 0.30, kin.num_frames)[:, None] * np.array([[1.0, 0.5, 0.0]])
+    kin_drift = strat.BodyKinematicsInput(
+        C_ch=kin.C_ch + drift,
+        S_l=kin.S_l + drift,
+        E_l=kin.E_l + drift,
+        W_l=kin.W_l + drift,
+        S_r=kin.S_r + drift,
+        E_r=kin.E_r + drift,
+        W_r=kin.W_r + drift,
+        hips=kin.C_ch + drift - np.array([[0.0, 0.0, 0.30]]),
+    )
+    p_xy_start = fn(
+        kin_drift,
+        {"hand_sep": 0.44, "strategy_params": {"anchor_xy_mode": "start_midpoint"}},
+        wspec,
+    )
+    p_xy_mean = fn(
+        kin_drift,
+        {"hand_sep": 0.44, "strategy_params": {"anchor_xy_mode": "mean_midpoint"}},
+        wspec,
+    )
+    g_raw_d = 0.5 * (kin_drift.W_r + kin_drift.W_l)
+    assert np.allclose(p_xy_start.custom_anchors[:, :2], g_raw_d[0, :2], atol=1e-5)
+    assert np.allclose(p_xy_mean.custom_anchors[:, :2], np.mean(g_raw_d[:, :2], axis=0), atol=1e-5)
+    assert float(np.linalg.norm(p_xy_mean.custom_anchors[0, :2] - p_xy_start.custom_anchors[0, :2])) > 0.10
+
+    # Unreachable clearance emits UserWarning reporting actual achieved clearance
+    with pytest.warns(UserWarning, match="could not achieve requested min_body_clearance_m"):
+        fn(
+            kin,
+            {"hand_sep": 0.46, "strategy_params": {"min_body_clearance_m": 0.85}},
+            wspec,
+        )
 
     # Axis normalization BEFORE verticality check:
     # [0, 0, 0.5] normalizes to [0, 0, 1] -> vertical -> accepts floor_contact
@@ -1476,13 +1537,28 @@ def test_world_axis_validation_normalization_and_non_vertical_axis() -> None:
             wspec,
         )
 
-    # Non-vertical horizontal bar [1, 0, 0] with anchor_z_mode="mean_midpoint" (and default z-mode)
-    p_horiz = fn(
-        kin,
+    # Non-vertical horizontal bar [1, 0, 0]: verifies default anchor_z_mode='mean_midpoint',
+    # pinned line anchors, constant hand_sep, and active torso clearance push-out
+    T_h = 24
+    c_bar = np.tile(np.array([0.0, -0.05, 1.25]), (T_h, 1))
+    kin_bar = strat.BodyKinematicsInput(
+        C_ch=c_bar.copy(),
+        S_l=np.tile(np.array([+0.18, -0.05, 1.38]), (T_h, 1)),
+        E_l=np.tile(np.array([+0.22, -0.22, 1.20]), (T_h, 1)),
+        W_l=np.tile(np.array([+0.23, -0.18, 1.25]), (T_h, 1)),
+        S_r=np.tile(np.array([-0.18, -0.05, 1.38]), (T_h, 1)),
+        E_r=np.tile(np.array([-0.22, -0.22, 1.20]), (T_h, 1)),
+        W_r=np.tile(np.array([-0.23, -0.18, 1.25]), (T_h, 1)),
+        hips=np.tile(np.array([0.0, -0.05, 0.95]), (T_h, 1)),
+        head_base=np.tile(np.array([0.0, -0.05, 1.48]), (T_h, 1)),
+        head_top=np.tile(np.array([0.0, -0.05, 1.68]), (T_h, 1)),
+    )
+    p_horiz, aux_horiz = strat.solve_world_axis_with_aux(
+        kin_bar,
         {
             "hand_sep": 0.46,
             "front_hand": "L",
-            "strategy_params": {"axis_world": [1.0, 0.0, 0.0], "anchor_z_mode": "mean_midpoint"},
+            "strategy_params": {"axis_world": [1.0, 0.0, 0.0], "min_body_clearance_m": 0.22},
         },
         wspec,
     )
@@ -1490,7 +1566,29 @@ def test_world_axis_validation_normalization_and_non_vertical_axis() -> None:
     ang_dev_deg = np.rad2deg(np.arccos(dots))
     assert float(np.max(ang_dev_deg)) <= 0.5
     assert float(np.max(np.abs(p_horiz.seps - 0.46))) <= 0.005
+    # All anchors must lie strictly on the horizontal bar line (constant Y and mean_midpoint Z)
+    expected_yz = np.array([-0.18, 1.25])
+    assert np.allclose(p_horiz.custom_anchors[:, 1:], expected_yz[None, :], atol=1e-5)
+    # Without clearance push-out, chest sits at y=-0.05 (0.13 m from bar y=-0.18 < 0.22 m);
+    # with clearance active, solved chest+head distance to bar must be >= 0.22 m
+    assert aux_horiz.root_offset_xyz is not None
+    solved_chest = kin_bar.C_ch + aux_horiz.root_offset_xyz
+    bar_yz_dist = np.linalg.norm(solved_chest[:, 1:] - expected_yz[None, :], axis=1)
+    assert float(np.min(bar_yz_dist)) >= 0.22 - 1e-6
 
     # Public WeaponTrajectoryPlan remains unchanged (no undocumented world_axis fields exposed)
     for private_attr in ("root_offset_xyz", "body_tilt_rots", "s_r_rails", "pin_in_world"):
         assert not hasattr(p_horiz, private_attr)
+
+    # Custom replacement registered with overwrite=True replaces built-in identity
+    reg_ow = strat.create_default_registry()
+    called = {"n": 0}
+
+    def _custom_world_axis(k, c, ws):
+        called["n"] += 1
+        return p_horiz
+
+    reg_ow.register_weapon_strategy("world_axis", _custom_world_axis, overwrite=True)
+    assert reg_ow.get_weapon_strategy("world_axis") is not strat._strategy_world_axis
+    reg_ow.get_weapon_strategy("world_axis")(kin_bar, {}, wspec)
+    assert called["n"] == 1

@@ -25,6 +25,7 @@ import importlib.util
 import math
 import os
 import sys
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -150,8 +151,6 @@ class BodyKinematicsInput:
     j3_wrist_r: np.ndarray | None = None
     video_weapon_pitch_deg: np.ndarray | None = None
     hips: np.ndarray | None = None
-    knee_l: np.ndarray | None = None
-    knee_r: np.ndarray | None = None
     head_base: np.ndarray | None = None
     head_top: np.ndarray | None = None
 
@@ -165,9 +164,7 @@ class _WorldAxisSolverAux:
     """Private internal solver payload for `world_axis` consumed strictly by `retarget_motion.py`."""
 
     root_offset_xyz: np.ndarray | None = None
-    body_tilt_rots: np.ndarray | None = None
     s_r_rails: np.ndarray | None = None
-    pin_in_world: bool = True
 
 
 @dataclass
@@ -574,35 +571,29 @@ def _strategy_wrist_diff(kin: BodyKinematicsInput, cfg: dict, weapon_spec: Weapo
     )
 
 
-VALID_WORLD_AXIS_ANCHOR_XY_MODES: tuple[str, ...] = ("start_midpoint", "mean_midpoint")
-VALID_WORLD_AXIS_ANCHOR_Z_MODES: tuple[str, ...] = ("floor_contact", "mean_midpoint")
-DEFAULT_WORLD_AXIS_VEC: tuple[float, float, float] = (0.0, 0.0, 1.0)
-WORLD_AXIS_VERTICAL_DOT_MIN = 0.9
-DEFAULT_WORLD_AXIS_MIN_BODY_CLEARANCE_M = 0.22
-DEFAULT_WORLD_AXIS_ROOT_SMOOTH_SIGMA = 1.5
-DEFAULT_WORLD_AXIS_MIN_ARM_REACH_M = 0.35
-DEFAULT_WORLD_AXIS_MIN_SPAN_M = 0.05
-WORLD_AXIS_SMOOTH_REACH_SAFETY = 0.97
-WORLD_AXIS_BALL_FEASIBLE_EPS = 1e-9
-WORLD_AXIS_SEG_LEN_EPS = 1e-12
-WORLD_AXIS_CONE_ANGLE_STEPS = 10
-WORLD_AXIS_CLEARANCE_RAD_STEPS = 8
-WORLD_AXIS_CLEARANCE_MAX_RAD_SCALE = 2.0
-WORLD_AXIS_CLEARANCE_BISECT_ITERS = 6
-WORLD_AXIS_ORBIT_ALIGN_SPINE_LO = 0.45
-WORLD_AXIS_ORBIT_ALIGN_SPINE_HI = 0.72
-WORLD_AXIS_ORBIT_ALIGN_SMOOTH_SIGMA = 2.0
-WORLD_AXIS_ORBIT_ACTIVE_WEIGHT_MIN = 0.5
-WORLD_AXIS_ORBIT_UPRIGHT_ABORT_SIN = 0.88
-WORLD_AXIS_ORBIT_MAX_INTERIOR_GAP = 18
-WORLD_AXIS_ORBIT_ALIGN_MIN_FRAMES = 8
-WORLD_AXIS_ORBIT_ALIGN_MIN_SWEEP_DEG = 180.0
-WORLD_AXIS_ORBIT_ALIGN_MAX_TILT_DEG = 52.0
-WORLD_AXIS_ORBIT_ALIGN_SMOOTHSTEP_COEFF = 3.0
-WORLD_AXIS_REF_AXIS_THRESH = 0.9
-AUTO_YAW_MID_WINDOW_DIV = 5
-AUTO_YAW_SPIN_SPAN_DEG = 120.0
-AUTO_YAW_START_FRAMES = 3
+# Re-exported policy/enum SSOT constants from `contract_schemas.py`
+VALID_WORLD_AXIS_ANCHOR_XY_MODES = cs.VALID_WORLD_AXIS_ANCHOR_XY_MODES
+VALID_WORLD_AXIS_ANCHOR_Z_MODES = cs.VALID_WORLD_AXIS_ANCHOR_Z_MODES
+DEFAULT_WORLD_AXIS_VEC = cs.DEFAULT_WORLD_AXIS_VEC
+WORLD_AXIS_VERTICAL_DOT_MIN = cs.WORLD_AXIS_VERTICAL_DOT_MIN
+DEFAULT_WORLD_AXIS_MIN_BODY_CLEARANCE_M = cs.DEFAULT_WORLD_AXIS_MIN_BODY_CLEARANCE_M
+AUTO_YAW_MID_WINDOW_DIV = cs.AUTO_YAW_MID_WINDOW_DIV
+AUTO_YAW_SPIN_SPAN_DEG = cs.AUTO_YAW_SPIN_SPAN_DEG
+AUTO_YAW_START_FRAMES = cs.AUTO_YAW_START_FRAMES
+
+# Geometric & numerical solver constants for `world_axis` (Category 3)
+DEFAULT_WORLD_AXIS_ROOT_SMOOTH_SIGMA = 1.5  # Gaussian sigma smoothing per-frame root pinning offsets
+DEFAULT_WORLD_AXIS_MIN_ARM_REACH_M = 0.35  # Lower floor (m) on feasible arm-reach ball radius
+DEFAULT_WORLD_AXIS_MIN_SPAN_M = 0.05  # Minimum weapon rail span (m) preventing degenerate clamps
+WORLD_AXIS_SMOOTH_REACH_SAFETY = 0.97  # Safety shrink factor on arm-reach balls to preserve elbow bend
+WORLD_AXIS_BALL_FEASIBLE_EPS = 1e-9  # Tolerance for two-ball intersection non-emptiness check
+WORLD_AXIS_SEG_LEN_EPS = 1e-12  # Numerical floor for degenerate segment length checks
+WORLD_AXIS_CONE_ANGLE_STEPS = 10  # Angular search divisions between radial-out and anatomical-posterior vectors
+WORLD_AXIS_CLEARANCE_RAD_STEPS = 8  # Radial search steps up to max_rad during clearance push-out
+WORLD_AXIS_CLEARANCE_MAX_RAD_SCALE = 2.0  # Max radial search distance as a multiple of min_body_clearance_m
+WORLD_AXIS_CLEARANCE_BISECT_ITERS = 6  # Bisection iterations refining minimum-norm clearance push-out
+WORLD_AXIS_CLEARANCE_FP32_MARGIN_M = 5e-4  # Sub-millimeter (0.5 mm) guard against Blender float32 F-curve quantization
+WORLD_AXIS_CLEARANCE_WARN_TOL_M = 1e-4  # Tolerance (m) below min_body_clearance_m triggering a warning
 _WORLD_AXIS_PARAM_KEYS: frozenset[str] = frozenset(
     {
         "axis_world",
@@ -617,8 +608,29 @@ _TOP_LEVEL_RECIPE_KEYS_FORBIDDEN_IN_PARAMS: frozenset[str] = frozenset(
         "hand_sep",
         "front_hand",
         "anchor_mode",
+        "s_r_rail",
+        "s_l_rail_fixed",
     }
 )
+
+
+def resolve_facing_yaw_deg(
+    fwd_xy: np.ndarray,
+    *,
+    yaw_deg: float | None = None,
+    mode: str = cs.DEFAULT_YAW_ALIGN_MODE,
+    spin_span_deg: float = AUTO_YAW_SPIN_SPAN_DEG,
+    start_frames: int = AUTO_YAW_START_FRAMES,
+) -> float:
+    """Resolve Z-rotation (deg) for clip facing: explicit numeric `yaw_deg` always overrides `yaw_align_mode`."""
+    if yaw_deg is not None:
+        return cs.validate_finite_float(yaw_deg, "yaw_deg")
+    return compute_auto_facing_yaw_deg(
+        fwd_xy,
+        mode=mode,
+        spin_span_deg=spin_span_deg,
+        start_frames=start_frames,
+    )
 
 
 def compute_auto_facing_yaw_deg(
@@ -923,134 +935,6 @@ def _resolve_world_axis_body_clearance(
     return best_feasible_off if best_feasible_off is not None else best_any_off
 
 
-def _rodrigues_rot_mat(axis_unit: np.ndarray, angle_rad: float) -> np.ndarray:
-    """Build a 3x3 right-handed rotation matrix for rotation by ``angle_rad`` around unit ``axis_unit``."""
-    if abs(angle_rad) <= WORLD_AXIS_SEG_LEN_EPS:
-        return np.eye(3, dtype=np.float64)
-    ax = np.asarray(axis_unit, dtype=np.float64)
-    kx, ky, kz = float(ax[0]), float(ax[1]), float(ax[2])
-    k_mat = np.array(
-        [[0.0, -kz, ky], [kz, 0.0, -kx], [-ky, kx, 0.0]],
-        dtype=np.float64,
-    )
-    c = math.cos(angle_rad)
-    s = math.sin(angle_rad)
-    return np.eye(3, dtype=np.float64) + s * k_mat + (1.0 - c) * (k_mat @ k_mat)
-
-
-def _compute_orbit_plane_align_rots(
-    chest: np.ndarray,
-    hips: np.ndarray | None,
-    u_axis: np.ndarray,
-) -> np.ndarray | None:
-    """Estimate gravity-pitch calibration aligning a horizontal multi-azimuth orbit plane to ``u_axis``."""
-    if hips is None:
-        return None
-    T = int(len(chest))
-    if T < WORLD_AXIS_ORBIT_ALIGN_MIN_FRAMES:
-        return None
-
-    v_raw = chest - hips
-    norms = np.linalg.norm(v_raw, axis=1)
-    valid = norms > HORIZ_PROJ_EPS
-    if int(np.sum(valid)) < WORLD_AXIS_ORBIT_ALIGN_MIN_FRAMES:
-        return None
-    v_sp = np.zeros_like(v_raw)
-    v_sp[valid] = v_raw[valid] / norms[valid, None]
-
-    abs_ax = np.abs(np.sum(v_sp * u_axis[None, :], axis=1))
-    span_ax = max(HORIZ_PROJ_EPS, WORLD_AXIS_ORBIT_ALIGN_SPINE_HI - WORLD_AXIS_ORBIT_ALIGN_SPINE_LO)
-    u_lin = np.clip((WORLD_AXIS_ORBIT_ALIGN_SPINE_HI - abs_ax) / span_ax, 0.0, 1.0)
-    w_raw = u_lin * u_lin * (WORLD_AXIS_ORBIT_ALIGN_SMOOTHSTEP_COEFF - 2.0 * u_lin)
-    w_raw = np.where(valid, w_raw, 0.0)
-
-    seed_idx = np.flatnonzero(w_raw > WORLD_AXIS_ORBIT_ACTIVE_WEIGHT_MIN)
-    if len(seed_idx) < WORLD_AXIS_ORBIT_ALIGN_MIN_FRAMES:
-        return None
-
-    ref_v = (
-        np.array([1.0, 0.0, 0.0], dtype=np.float64)
-        if abs(float(u_axis[0])) < WORLD_AXIS_REF_AXIS_THRESH
-        else np.array([0.0, 1.0, 0.0], dtype=np.float64)
-    )
-    b1 = ref_v - float(np.dot(ref_v, u_axis)) * u_axis
-    b1 = b1 / float(np.linalg.norm(b1))
-    b2 = np.cross(u_axis, b1)
-    b2 = b2 / float(np.linalg.norm(b2))
-
-    seed_vecs = v_sp[seed_idx]
-    az_seed = np.arctan2(seed_vecs @ b2, seed_vecs @ b1)
-    sweep_deg = math.degrees(float(np.max(np.unwrap(az_seed)) - np.min(np.unwrap(az_seed))))
-    if sweep_deg < WORLD_AXIS_ORBIT_ALIGN_MIN_SWEEP_DEG:
-        return None
-
-    w_filled = w_raw.copy()
-    for k in range(len(seed_idx) - 1):
-        g0 = int(seed_idx[k])
-        g1 = int(seed_idx[k + 1])
-        gap = g1 - g0 - 1
-        if 0 < gap <= WORLD_AXIS_ORBIT_MAX_INTERIOR_GAP:
-            seg_ax = abs_ax[g0 + 1 : g1]
-            if bool(np.all(valid[g0 + 1 : g1])) and float(np.max(seg_ax)) < WORLD_AXIS_ORBIT_UPRIGHT_ABORT_SIN:
-                w_filled[g0 : g1 + 1] = np.maximum(w_filled[g0 : g1 + 1], 1.0)
-
-    w_orb = gaussian_smooth_1d(w_filled[:, None], sigma=WORLD_AXIS_ORBIT_ALIGN_SMOOTH_SIGMA)[:, 0]
-    w_orb = np.clip(w_orb, 0.0, 1.0)
-    orbit_idx = np.flatnonzero(w_orb > WORLD_AXIS_ORBIT_ACTIVE_WEIGHT_MIN)
-    if len(orbit_idx) < WORLD_AXIS_ORBIT_ALIGN_MIN_FRAMES:
-        return None
-    orb_vecs = v_sp[seed_idx]
-
-    max_rad = math.radians(WORLD_AXIS_ORBIT_ALIGN_MAX_TILT_DEG)
-    centered = orb_vecs - np.mean(orb_vecs, axis=0, keepdims=True)
-    _, _, vt = np.linalg.svd(centered, full_matrices=False)
-    n_plane = vt[-1]
-    if float(np.dot(n_plane, u_axis)) < 0.0:
-        n_plane = -n_plane
-    n_norm = float(np.linalg.norm(n_plane))
-    cal_axis = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-    cal_angle = 0.0
-    if n_norm > HORIZ_PROJ_EPS:
-        n_plane = n_plane / n_norm
-        raw_ax = np.cross(n_plane, u_axis)
-        sin_a = float(np.linalg.norm(raw_ax))
-        if sin_a > HORIZ_PROJ_EPS:
-            cal_axis = raw_ax / sin_a
-            cos_a = max(-1.0, min(1.0, float(np.dot(n_plane, u_axis))))
-            cal_angle = min(max_rad, math.atan2(sin_a, cos_a))
-
-    r_pca_full = _rodrigues_rot_mat(cal_axis, cal_angle)
-    v_after_pca = (r_pca_full @ v_sp.T).T
-    max_res_sin = float(np.max(np.abs(v_after_pca[orbit_idx] @ u_axis)))
-    if cal_angle <= HORIZ_PROJ_EPS and max_res_sin <= HORIZ_PROJ_EPS:
-        return None
-
-    rots = np.zeros((T, 3, 3), dtype=np.float64)
-    for t in range(T):
-        w_t = float(w_orb[t])
-        if not valid[t] or w_t <= HORIZ_PROJ_EPS:
-            rots[t] = np.eye(3, dtype=np.float64)
-            continue
-        r1 = _rodrigues_rot_mat(cal_axis, cal_angle * w_t)
-        v1 = r1 @ v_sp[t]
-        v_perp = v1 - float(np.dot(v1, u_axis)) * u_axis
-        p_nrm = float(np.linalg.norm(v_perp))
-        raw_res_ang = math.asin(max(-1.0, min(1.0, float(np.dot(v1, u_axis)))))
-        res_ang = max(-max_rad, min(max_rad, raw_res_ang)) * w_t
-        if p_nrm <= HORIZ_PROJ_EPS or abs(res_ang) <= HORIZ_PROJ_EPS:
-            rots[t] = r1
-            continue
-        v_perp = v_perp / p_nrm
-        hinge = np.cross(u_axis, v_perp)
-        h_nrm = float(np.linalg.norm(hinge))
-        if h_nrm <= HORIZ_PROJ_EPS:
-            rots[t] = r1
-            continue
-        r2 = _rodrigues_rot_mat(hinge / h_nrm, res_ang)
-        rots[t] = r2 @ r1
-    return rots
-
-
 def _build_world_axis_body_segments(kin_eff: BodyKinematicsInput, t: int) -> list[tuple[np.ndarray, np.ndarray]]:
     segs: list[tuple[np.ndarray, np.ndarray]] = []
     if kin_eff.head_base is not None and kin_eff.head_top is not None:
@@ -1067,6 +951,65 @@ def _build_world_axis_body_segments(kin_eff: BodyKinematicsInput, t: int) -> lis
     return segs
 
 
+def _min_body_segments_clearance(
+    body_segments: Sequence[tuple[np.ndarray, np.ndarray]],
+    off_v: np.ndarray,
+    axis_origin: np.ndarray,
+    u_axis: np.ndarray,
+    max_abs_s: float | None,
+) -> float:
+    best_d = float("inf")
+    for seg_a, seg_b in body_segments:
+        d_val = _segment_axis_perp_distance(seg_a + off_v, seg_b + off_v, axis_origin, u_axis, max_abs_s)
+        if d_val < best_d:
+            best_d = d_val
+    return best_d
+
+
+def _resolve_frame_clearance(
+    base_off: np.ndarray,
+    c_r: np.ndarray,
+    c_l: np.ndarray,
+    arm_reach: float,
+    kin_eff: BodyKinematicsInput,
+    t: int,
+    c_world: np.ndarray,
+    u_axis: np.ndarray,
+    min_clearance: float,
+    max_abs_s: float | None,
+) -> tuple[np.ndarray, float]:
+    """Push `base_off` out of the `world_axis` shaft within arm reach and return `(offset, achieved_clearance)`."""
+    body_segments = _build_world_axis_body_segments(kin_eff, t)
+    if min_clearance <= 0.0:
+        return base_off, _min_body_segments_clearance(body_segments, base_off, c_world, u_axis, max_abs_s)
+    body_ref = (kin_eff.hips[t] if kin_eff.hips is not None else kin_eff.C_ch[t]) + base_off
+    out_vec = (body_ref - c_world) - float(np.dot(body_ref - c_world, u_axis)) * u_axis
+    out_n = float(np.linalg.norm(out_vec))
+    e_out = (out_vec / out_n) if out_n > HORIZ_PROJ_EPS else None
+    e_back = _compute_anatomical_posterior_perp(
+        kin_eff.S_l[t],
+        kin_eff.S_r[t],
+        kin_eff.C_ch[t],
+        kin_eff.hips[t] if kin_eff.hips is not None else None,
+        u_axis,
+    )
+    target_clearance = min_clearance + WORLD_AXIS_CLEARANCE_FP32_MARGIN_M
+    resolved = _resolve_world_axis_body_clearance(
+        base_off,
+        c_r,
+        c_l,
+        arm_reach,
+        body_segments,
+        c_world,
+        u_axis,
+        target_clearance,
+        max_abs_s,
+        e_out,
+        e_back,
+    )
+    return resolved, _min_body_segments_clearance(body_segments, resolved, c_world, u_axis, max_abs_s)
+
+
 def solve_world_axis_with_aux(
     kin: BodyKinematicsInput,
     cfg: dict,
@@ -1078,39 +1021,38 @@ def solve_world_axis_with_aux(
         raise ValueError(
             "weapon_strategy='world_axis' manages its own world anchor and cannot be combined with top-level anchor_mode."
         )
+    if cfg.get("s_r_rail") is not None or cfg.get("s_l_rail_fixed") is not None:
+        raise ValueError(
+            "weapon_strategy='world_axis' computes its own world-pinned shaft rails and cannot be combined with s_r_rail or s_l_rail_fixed."
+        )
     T = kin.num_frames
     u_axis = np.asarray(params["axis_world"], dtype=np.float64)
     front_hand = str(cfg.get("front_hand") or cs.DEFAULT_FRONT_HAND).upper()
     min_sep = _cfg_float(cfg, "min_sep", _WS_POL.min_sep)
     max_sep = _cfg_float(cfg, "max_sep", _WS_POL.max_sep)
     floor_z = _cfg_float(cfg, "floor_z", cs.DEFAULT_FLOOR_Z_M)
+    dz_gnd = _cfg_float(cfg, "dz_gnd", 0.0)
 
-    body_tilt_rots = _compute_orbit_plane_align_rots(kin.C_ch, kin.hips, u_axis)
-    if body_tilt_rots is not None:
-        piv = 0.5 * (kin.W_r + kin.W_l)
+    if abs(dz_gnd) > 0.0:
+        gnd_v = np.array([0.0, 0.0, dz_gnd], dtype=np.float64)
 
-        def _rot_arr(arr: np.ndarray | None) -> np.ndarray | None:
-            if arr is None:
-                return None
-            rel = arr - piv
-            return piv + np.einsum("tij,tj->ti", body_tilt_rots, rel)
+        def _shift_z(arr: np.ndarray | None) -> np.ndarray | None:
+            return None if arr is None else (arr + gnd_v)
 
         kin_eff = BodyKinematicsInput(
-            C_ch=_rot_arr(kin.C_ch),
-            S_l=_rot_arr(kin.S_l),
-            E_l=_rot_arr(kin.E_l),
-            W_l=_rot_arr(kin.W_l),
-            S_r=_rot_arr(kin.S_r),
-            E_r=_rot_arr(kin.E_r),
-            W_r=_rot_arr(kin.W_r),
+            C_ch=kin.C_ch + gnd_v,
+            S_l=kin.S_l + gnd_v,
+            E_l=kin.E_l + gnd_v,
+            W_l=kin.W_l + gnd_v,
+            S_r=kin.S_r + gnd_v,
+            E_r=kin.E_r + gnd_v,
+            W_r=kin.W_r + gnd_v,
             j3_wrist_l=kin.j3_wrist_l,
             j3_wrist_r=kin.j3_wrist_r,
             video_weapon_pitch_deg=kin.video_weapon_pitch_deg,
-            hips=_rot_arr(kin.hips),
-            knee_l=_rot_arr(kin.knee_l),
-            knee_r=_rot_arr(kin.knee_r),
-            head_base=_rot_arr(kin.head_base),
-            head_top=_rot_arr(kin.head_top),
+            hips=_shift_z(kin.hips),
+            head_base=_shift_z(kin.head_base),
+            head_top=_shift_z(kin.head_top),
         )
     else:
         kin_eff = kin
@@ -1125,8 +1067,17 @@ def solve_world_axis_with_aux(
         ax_x, ax_y = float(g_raw[0, 0]), float(g_raw[0, 1])
 
     z_mode = params["anchor_z_mode"]
-    if z_mode == "floor_contact" and weapon_spec.enabled and weapon_spec.length_m is not None and abs(float(u_axis[2])) > HORIZ_PROJ_EPS:
-        ax_z = floor_z + weapon_spec.half_length_m * abs(float(u_axis[2]))
+    if z_mode == "floor_contact":
+        if weapon_spec.enabled and weapon_spec.length_m is not None and abs(float(u_axis[2])) > HORIZ_PROJ_EPS:
+            ax_z = floor_z + weapon_spec.half_length_m * abs(float(u_axis[2]))
+        else:
+            warnings.warn(
+                "world_axis anchor_z_mode='floor_contact' requires an enabled WeaponSpec with length_m; "
+                "falling back to mean wrist midpoint height.",
+                UserWarning,
+                stacklevel=2,
+            )
+            ax_z = float(np.mean(g_raw[:, 2]))
     else:
         ax_z = float(np.mean(g_raw[:, 2]))
 
@@ -1155,11 +1106,22 @@ def solve_world_axis_with_aux(
     g_axial_ref = np.mean(g_raw, axis=0) if xy_mode == "mean_midpoint" else g_raw[0]
     explicit_hand_sep = float(cfg["hand_sep"]) if cfg.get("hand_sep") is not None else None
     raw_proj_seps = np.abs(np.sum((kin_eff.W_r - kin_eff.W_l) * u_axis[None, :], axis=1))
-    sep_ref = (
-        max(min_sep, min(max_sep, explicit_hand_sep))
-        if explicit_hand_sep is not None
-        else max(min_sep, min(max_sep, float(np.median(raw_proj_seps))))
-    )
+    if explicit_hand_sep is not None:
+        sep_lo = float(cfg["min_sep"]) if cfg.get("min_sep") is not None else DEFAULT_WORLD_AXIS_MIN_SPAN_M
+        sep_hi = float(cfg["max_sep"]) if cfg.get("max_sep") is not None else explicit_hand_sep
+        sep_ref = max(sep_lo, min(sep_hi, explicit_hand_sep))
+    else:
+        sep_lo, sep_hi = min_sep, max_sep
+        sep_ref = max(min_sep, min(max_sep, float(np.median(raw_proj_seps))))
+    if rail_lo is not None and rail_hi is not None:
+        max_span = max(DEFAULT_WORLD_AXIS_MIN_SPAN_M, rail_hi - rail_lo)
+        if sep_ref > max_span:
+            warnings.warn(
+                f"world_axis clamped hand_sep={sep_ref:.3f} m to weapon rail span {max_span:.3f} m.",
+                UserWarning,
+                stacklevel=2,
+            )
+            sep_ref = max_span
     raw_root_off = np.zeros((T, 3), dtype=np.float64)
     raw_s_r = np.zeros(T, dtype=np.float64)
     raw_seps = np.zeros(T, dtype=np.float64)
@@ -1177,8 +1139,6 @@ def solve_world_axis_with_aux(
         s_mid = 0.5 * (sr_proj + sl_proj)
         sep_t = sep_ref
         if rail_lo is not None and rail_hi is not None:
-            max_span = max(DEFAULT_WORLD_AXIS_MIN_SPAN_M, rail_hi - rail_lo)
-            sep_t = min(sep_t, max_span)
             s_mid = max(rail_lo + 0.5 * sep_t, min(rail_hi - 0.5 * sep_t, s_mid))
         s_r_t = (s_mid + 0.5 * sep_t) if front_hand == "R" else (s_mid - 0.5 * sep_t)
         s_l_t = (s_mid - 0.5 * sep_t) if front_hand == "R" else (s_mid + 0.5 * sep_t)
@@ -1188,33 +1148,9 @@ def solve_world_axis_with_aux(
         c_r = p_r - kin_eff.S_r[t]
         c_l = p_l - kin_eff.S_l[t]
         feasible_off = _project_point_onto_two_balls(off_t, c_r, c_l, arm_reach)
-
-        if min_clearance > 0.0:
-            body_segments = _build_world_axis_body_segments(kin_eff, t)
-            body_ref = (kin_eff.hips[t] if kin_eff.hips is not None else kin_eff.C_ch[t]) + feasible_off
-            out_vec = (body_ref - c_world) - float(np.dot(body_ref - c_world, u_axis)) * u_axis
-            out_n = float(np.linalg.norm(out_vec))
-            e_out = (out_vec / out_n) if out_n > HORIZ_PROJ_EPS else None
-            e_back = _compute_anatomical_posterior_perp(
-                kin_eff.S_l[t],
-                kin_eff.S_r[t],
-                kin_eff.C_ch[t],
-                kin_eff.hips[t] if kin_eff.hips is not None else None,
-                u_axis,
-            )
-            feasible_off = _resolve_world_axis_body_clearance(
-                feasible_off,
-                c_r,
-                c_l,
-                arm_reach,
-                body_segments,
-                c_world,
-                u_axis,
-                min_clearance,
-                max_abs_s,
-                e_out,
-                e_back,
-            )
+        feasible_off, _ = _resolve_frame_clearance(
+            feasible_off, c_r, c_l, arm_reach, kin_eff, t, c_world, u_axis, min_clearance, max_abs_s
+        )
 
         raw_root_off[t] = feasible_off
         raw_s_r[t] = s_r_t
@@ -1225,14 +1161,15 @@ def solve_world_axis_with_aux(
     sm_s_r = gaussian_smooth_1d(raw_s_r, sigma=SMOOTH_SIGMA_SEP_STD)
     if rail_lo is not None and rail_hi is not None:
         max_span = max(DEFAULT_WORLD_AXIS_MIN_SPAN_M, rail_hi - rail_lo)
-        sm_seps = np.clip(sm_seps, min(min_sep, max_span), min(max_sep, max_span))
+        sm_seps = np.clip(sm_seps, min(sep_lo, max_span), min(sep_hi, max_span))
         if front_hand == "R":
             sm_s_r = np.clip(sm_s_r, rail_lo + sm_seps, rail_hi)
         else:
             sm_s_r = np.clip(sm_s_r, rail_lo, rail_hi - sm_seps)
     else:
-        sm_seps = np.clip(sm_seps, min_sep, max_sep)
+        sm_seps = np.clip(sm_seps, sep_lo, sep_hi)
 
+    min_achieved_clr = float("inf")
     for t in range(T):
         s_r_f = float(sm_s_r[t])
         sep_f = float(sm_seps[t])
@@ -1240,33 +1177,20 @@ def solve_world_axis_with_aux(
         c_r_f = (c_world + s_r_f * u_axis) - kin_eff.S_r[t]
         c_l_f = (c_world + s_l_f * u_axis) - kin_eff.S_l[t]
         proj_f = _project_point_onto_two_balls(sm_root_off[t], c_r_f, c_l_f, arm_reach)
-        if min_clearance > 0.0:
-            body_segments = _build_world_axis_body_segments(kin_eff, t)
-            body_ref = (kin_eff.hips[t] if kin_eff.hips is not None else kin_eff.C_ch[t]) + proj_f
-            out_vec = (body_ref - c_world) - float(np.dot(body_ref - c_world, u_axis)) * u_axis
-            out_n = float(np.linalg.norm(out_vec))
-            e_out = (out_vec / out_n) if out_n > HORIZ_PROJ_EPS else None
-            e_back = _compute_anatomical_posterior_perp(
-                kin_eff.S_l[t],
-                kin_eff.S_r[t],
-                kin_eff.C_ch[t],
-                kin_eff.hips[t] if kin_eff.hips is not None else None,
-                u_axis,
-            )
-            proj_f = _resolve_world_axis_body_clearance(
-                proj_f,
-                c_r_f,
-                c_l_f,
-                arm_reach,
-                body_segments,
-                c_world,
-                u_axis,
-                min_clearance,
-                max_abs_s,
-                e_out,
-                e_back,
-            )
+        proj_f, clr_f = _resolve_frame_clearance(
+            proj_f, c_r_f, c_l_f, arm_reach, kin_eff, t, c_world, u_axis, min_clearance, max_abs_s
+        )
         sm_root_off[t] = proj_f
+        if clr_f < min_achieved_clr:
+            min_achieved_clr = clr_f
+
+    if min_clearance > 0.0 and min_achieved_clr < min_clearance - WORLD_AXIS_CLEARANCE_WARN_TOL_M:
+        warnings.warn(
+            f"world_axis could not achieve requested min_body_clearance_m={min_clearance:.3f} m within "
+            f"arm reach ({arm_reach:.3f} m); achieved minimum clearance is {min_achieved_clr:.3f} m.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     dirs = np.tile(u_axis, (T, 1))
     custom_anchors = c_world[None, :] + sm_s_r[:, None] * u_axis[None, :]
@@ -1282,9 +1206,7 @@ def solve_world_axis_with_aux(
     )
     aux = _WorldAxisSolverAux(
         root_offset_xyz=sm_root_off,
-        body_tilt_rots=body_tilt_rots,
         s_r_rails=sm_s_r,
-        pin_in_world=True,
     )
     return plan, aux
 
@@ -1520,6 +1442,12 @@ def apply_recipe_plan_overrides(plan: WeaponTrajectoryPlan, cfg: dict | MotionAc
     """Apply declarative `ActionRecipe` overrides (such as `anchor_mode`) onto a validated plan."""
     raw_am = cfg.anchor_mode if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("anchor_mode")
     raw_ws = cfg.weapon_strategy if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("weapon_strategy")
+    raw_sr = cfg.s_r_rail if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("s_r_rail")
+    raw_sl = cfg.s_l_rail_fixed if isinstance(cfg, (MotionActionRecipe, FbxActionRecipe)) else cfg.get("s_l_rail_fixed")
+    if str(raw_ws or "").strip() == "world_axis" and (raw_sr is not None or raw_sl is not None):
+        raise ValueError(
+            "weapon_strategy='world_axis' computes its own world-pinned shaft rails and cannot be combined with s_r_rail or s_l_rail_fixed."
+        )
     if raw_am is not None or (isinstance(cfg, Mapping) and "anchor_mode" in cfg):
         if str(raw_ws or "").strip() == "world_axis":
             raise ValueError(

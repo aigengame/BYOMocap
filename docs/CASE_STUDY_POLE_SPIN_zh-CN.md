@@ -106,7 +106,7 @@ video_gen:
 
 ---
 
-## 5. 第 4 阶段（`Retargeting Domain`）：求解配置、竖棍扩展与门禁计分卡
+## 5. 第 4 阶段（`Retargeting Domain`）：求解配置、`world_axis` 与门禁计分卡
 
 用面向地面站立招式的通用参数将水平绕棍旋转重定向到 64 骨 `Pure-LBS` 武者骨架（`BYORig64`）时，暴露出四项问题：
 1. **水平俯仰时的 180° 朝向翻转**（`Jet` 朝向镜头，目标角色背对镜头）；
@@ -116,11 +116,11 @@ video_gen:
 
 ### 核心求解器、`world_axis` 策略与 `--plugin` 的分工
 
-与从源手腕反推武器朝向的内置策略（`wrist_diff`、`planar_fit`）不同，插地竖棍旋转需要将武器轴线锁定在世界空间，并按起手朝向对齐大角度旋转片段。要同时解决水平插棍旋转的四项问题，本案例组合了 `retarget_motion.py` 核心 `Weapon IK`（内置 `weapon_strategy: "world_axis"` 与 `yaw_align_mode: "auto"`）及一个外部 `--plugin` 模块：
+与从源手腕反推武器朝向的内置策略（`wrist_diff`、`planar_fit`）不同，`world_axis` 将武器轴线锁定在世界空间，`yaw_align_mode` 则按起手朝向对齐大角度旋转片段。下文记录的 `v7` 实战运行促使这两项能力沉淀入 `retarget_motion.py` 核心，并配合一个外部 `--plugin` 姿态修饰模块：
 
 - **问题 1（180° 朝向翻转）—— 核心 `yaw_align_mode: "auto"`**：`ActionRecipe` 选项（默认 `"auto"`），当片段的展开偏航角跨度达到 `>= 120°` 时，自动按开场前 `min(3, T)` 帧的圆均值对齐初始骨盆/躯干朝向，避免大角度旋转在进入水平悬空前发生 `180°` 翻转。
-- **问题 2 与 3（垂直滑棍与棍身穿头）—— 核心 `weapon_strategy: "world_axis"`**：`retarget_motion.py` 内置世界轴武器策略，通过 `strategy_params` 配置 `axis_world: [0.0, 0.0, 1.0]`、`anchor_xy_mode: "start_midpoint"`、`anchor_z_mode: "floor_contact"` 与 `min_body_clearance_m: 0.22`，将竖棍轴线锁死在地面接触点并维持 `0.22 m` 的躯干/头部径向净空。
-- **问题 4（握距漂移）—— 核心 `weapon-2hand` `Weapon IK`**：核心 `ik_core.place_weapon_and_solve_hands()` 配合 `hand_sep: 0.52`，将双手锁定在棍轴导轨上（实测左右握持误差 `0.00 / 0.00 cm`）。
+- **问题 2 与 3（垂直滑棍与棍身穿头）—— 核心 `weapon_strategy: "world_axis"`**：`retarget_motion.py` 内置世界轴武器策略，通过 `strategy_params` 配置 `axis_world: [0.0, 0.0, 1.0]`、`anchor_xy_mode: "start_midpoint"`、`anchor_z_mode: "floor_contact"` 与 `min_body_clearance_m: 0.22`，将竖棍轴线锁定在地面接触点、按需平移角色根位置，并在臂展可达范围内维持 `0.22 m` 的躯干/头部径向净空（若受臂展所限未能达到则输出告警）。
+- **问题 4（握距漂移）—— 核心 `weapon-2hand` `Weapon IK`**：核心 `ik_core.place_weapon_and_solve_hands()` 配合 `hand_sep: 0.52`（在下文记录的 `v7` 实战计分卡中取得左右 `0.00 / 0.00 cm` 握持误差）。
 - **双腿屈伸对比度与膝部避让 —— 外部 `--plugin` `StrategyPlugin`**：外部插件 `stylized_limb_contrast_plugin.py` 注册姿态修饰器 `stylized:airborne_leg_contrast`，在水平滞空帧将蹬出腿膝角拉直近 `2.5°`、令蓄力腿沿躯干水平面收腿，并保持 `>= 0.21 m` 的膝盖至棍轴径向净空。
 - **1:1 中间帧数导出（`target_frames: 107`）**：`4.42 s` 的源动作按默认 `60 fps` 导出会重采样为约 `265` 帧；配方显式设置 `target_frames: 107`，以 `60 fps` 标签导出 1:1 对应的 `107` 帧中间片段（直播时长 `1.77 s`，即源速的 `2.5×`），方便第 6 阶段按源帧号做子帧重映射。
 
@@ -196,4 +196,4 @@ video_gen:
 
 1. **对齐视频生成器的原生帧数网格（`tela` MiniMax-H3 为 `17k + 5`），并为高速肢体交替留足慢放帧数（本例每脚 `19.0` 帧）。**
 2. **对高难复合动作，用 `Ref2VA` + `GEM-SOMA` 采集单个稳定周期**，再回到 3D 骨骼空间编排多圈变速与起落架势。
-3. **保持核心求解器通用**：竖棍世界轴锁定（`world_axis` 扩展策略）与腿部风格化修饰（`--plugin`）均分层叠加在 `Weapon IK` 之上，无需向核心代码硬编码单一招式规则。
+3. **保持核心求解器通用**：竖棍世界轴锁定（`world_axis` 核心策略）与腿部风格化修饰（`--plugin`）均分层叠加在 `Weapon IK` 之上，无需向核心代码硬编码单一招式规则。
