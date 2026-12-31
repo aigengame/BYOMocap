@@ -1,27 +1,27 @@
-# BYOMocap Declarative Mode B (Standalone Modular CLI) PipelineRecipe Example — Pattern D (3D Blocking-Guide Synthesis)
+# BYOMocap Declarative Mode B (Standalone Modular CLI) PipelineRecipe Example — Pattern D (3D Previs Synthesis)
 # Hardware Compatibility: Any CUDA GPU with 8 GB+ VRAM (Local Workstation or Cloud GPU via `runtime:` / CLI overrides)
-# Pattern D: 3D Blocking-Guide Ref2VA (3 image refs + 1 user-supplied 3D blocking-guide video, pins="none,0,106")
+# Pattern D: 3D Previs Ref2VA (3 image refs + 1 user-supplied 3D Previs video, pins="none,0,106")
 #
 # Dry-run preview (CPU-only, zero GPU / model weights required):
 #   uv run --no-sync python scripts/local/run_pipeline.py \
-#     --recipe configs/examples/tela_pattern_d_blocking_guide.example.yaml \
-#     --dry-run --summary-json outputs/tela_pattern_d_blocking_guide/dry_run_summary.json
+#     --recipe configs/examples/tela_pattern_d_previs.example.yaml \
+#     --dry-run --summary-json outputs/tela_pattern_d_previs/dry_run_summary.json
 #
-# Live execution: replace `path/to/blocking_guide_107f.mp4` with your rendered 3D blocking-guide clip
-# (limb-phase guide or volume-block guide matching the 17k+5 frame cadence) and replace `<Picture 2>` /
-# `<Picture 3>` with your action's start/end keyframe anchors (or omit `pins` and those two image refs
-# for an unpinned volume-block guide run like #116 Phase 1b).
+# Live execution: replace `path/to/previs_107f.mp4` with your rendered 3D Previs clip
+# (articulated mannequin or primitive blockout matching the 17k+5 frame cadence) and replace
+# `<Picture 2>` / `<Picture 3>` with your action's start/end keyframe anchors (or omit `pins`
+# and those two image refs for an unpinned primitive-blockout previs run like #116 Phase 1b).
 
-name: "tela_pattern_d_blocking_guide"
+name: "tela_pattern_d_previs"
 tag: "tela_pattern_d"
 description: >-
-  Hardware-agnostic Mode B CLI PipelineRecipe illustrating Pattern D (3D Blocking-Guide Synthesis)
+  Hardware-agnostic Mode B CLI PipelineRecipe illustrating Pattern D (3D Previs Synthesis)
   using existing tela_minimax_h3 ref2va refs and pins: Jet v2 3-view identity sheet (<Picture 1>,
   unpinned), start keyframe anchor (<Picture 2>, pinned at frame 0), end keyframe anchor
-  (<Picture 3>, pinned at frame 106), and a user-supplied 107-frame 3D blocking-guide video
+  (<Picture 3>, pinned at frame 106), and a user-supplied 107-frame 3D Previs video
   (<Video 1>), followed by 1080p SPAN SR, commercial-clean GEM-SOMA extraction, and headless
   Blender AUTO_TEST_RIG (TestRig54) IK Retargeting.
-out_dir: "outputs/tela_pattern_d_blocking_guide"
+out_dir: "outputs/tela_pattern_d_previs"
 
 video_gen:
   backend: "tela_minimax_h3"
@@ -31,7 +31,7 @@ video_gen:
     - "showcase/actor_ref/proxy_actor_v2_turnaround_3view.png"
     - "showcase/keyframes/leap_slam_key_a_launch_v2.png"
     - "showcase/keyframes/leap_slam_key_c_impact_v2.png"
-    - "path/to/blocking_guide_107f.mp4"
+    - "path/to/previs_107f.mp4"
   pins: "none,0,106"
   prompt_spec:
     subjects:
@@ -66,16 +66,16 @@ video_gen:
         retention_note: >-
           match closing landing stance, floor grid, and rigid staff orientation at frame 106 from
           <Picture 3>
-      - id: blocking_guide
+      - id: previs_guide
         description: >-
-          3D blocking-guide video in <Video 1> supplying locked camera geometry, full-body spatial
-          framing, and single-cycle slow-motion limb timing.
+          3D Previs video in <Video 1> supplying locked camera geometry, full-body spatial
+          framing, and single-cycle slow-motion timing.
         ref: "<Video 1>"
         retention: attribute_transfer
         retention_note: >-
           transfer static camera framing, takeoff/airborne/landing timing, torso rotation, and
-          limb phase alternation from <Video 1> while replacing the simple 3D guide blocks with
-          realistic anatomy on <Subject 1>
+          alternating limb cadence from <Video 1> while replacing the simplified 3D previs
+          stand-in with realistic anatomy on <Subject 1>
     camera:
       angle: locked static full-body studio camera matching <Video 1>
       motion: 100% static locked-off tripod; zero camera pan, zero zoom, zero tilt, zero cuts
@@ -96,7 +96,7 @@ video_gen:
       - start_s: 0.7
         end_s: 3.8
         action: >-
-          <Subject 1> executes the single-cycle airborne rotation and anti-phase limb motion timed
+          <Subject 1> executes the single-cycle airborne rotation and alternating limb motion timed
           by <Video 1> in smooth 0.5x slow motion, keeping both bare hands locked on the straight
           rigid staff and all 10 cyan tracking bands clearly visible.
       - start_s: 3.8

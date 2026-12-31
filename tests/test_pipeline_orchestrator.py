@@ -719,13 +719,13 @@ def test_companion_ref2va_prompt_spec_example_compiles_with_turnaround_ref(
     assert "[Shot 1] 0.00s-" not in compiled
 
 
-def test_pattern_d_blocking_guide_example_recipe_dry_run_and_pins_contract(
+def test_pattern_d_previs_example_recipe_dry_run_and_pins_contract(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Verify #136 Pattern D example PipelineRecipe passes run_pipeline.py --dry-run and _validate_pins."""
+    """Verify #136 Pattern D (3D Previs) example PipelineRecipe passes run_pipeline.py --dry-run and _validate_pins."""
     import video_backends as vb
 
-    example_path = REPO_ROOT / "configs" / "examples" / "tela_pattern_d_blocking_guide.example.yaml"
+    example_path = REPO_ROOT / "configs" / "examples" / "tela_pattern_d_previs.example.yaml"
     assert example_path.is_file(), f"Missing Pattern D example recipe: {example_path}"
 
     raw_text = example_path.read_text(encoding="utf-8")
