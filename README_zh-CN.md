@@ -109,7 +109,7 @@
 #### 3.1 360° 绕棍旋踢（源 A · 8 GB 本地 `Ref2VA` Jet v2 → `GEM-SOMA` → `Weapon IK` → Blender 蒙太奇）
 [![360 度绕棍旋踢三幕全管线拆解](showcase/videos/hero_polespin_breakdown.webp)](showcase/videos/breakdown_polespin_pipeline.mp4)
 
-- **管线链路**：上游 `107f` Blender `3D Previs` 预演视频与 3 张 `Jet v2` 参考图（`frames: 107`、`pins: "none,0,106"`）在 8 GB 显卡上驱动 `tela Ref2VA`，串联第 2–4 阶段 `1080p SPAN`、`GEM-SOMA`（峰值显存 `5.58 GiB`、`100%` 双手有效）与 `Weapon IK`（`0.00 / 0.00 cm` 握持误差）；再由下游 Blender 脚本编排为 `216f`（`60fps`）两圈八连踢蒙太奇、14 名布娃娃碰撞物理与子弹时间运镜。
+- **管线链路**：上游 `107f` Blender `3D Previs` 视频与 3 张 `Jet v2` 参考图（`frames: 107`、`pins: "none,0,106"`）在 8 GB 显卡上驱动 `tela Ref2VA`，串联第 2–4 阶段 `1080p SPAN`、`GEM-SOMA`（峰值显存 `5.58 GiB`、`100%` 双手有效）与 `Weapon IK`（`0.00 / 0.00 cm` 握持误差）；再由下游 Blender 脚本编排为 `216f`（`60fps`）两圈八连踢蒙太奇、14 名布娃娃碰撞物理与子弹时间运镜。
 - **视频与运镜分镜**：[三幕全管线拆解 MP4（`8.2 s`）](showcase/videos/breakdown_polespin_pipeline.mp4) · [第 1–4 阶段同步重定向对比 MP4](showcase/videos/sidebyside_polespin_retarget.mp4) · [60fps 一镜到底群战 MP4（`5.08 s`）](showcase/videos/combat_polespin_onetake.mp4) · [8 帧连续运镜分镜图](showcase/charts/story_polespin_onetake_8f.jpg)
 - **工程复盘**：[docs/CASE_STUDY_POLE_SPIN_zh-CN.md](docs/CASE_STUDY_POLE_SPIN_zh-CN.md) *（完整架构分工、第 3–4 阶段遥测、Motion Quality Gate 计分卡及下游 Blender 编排细节）*
 
