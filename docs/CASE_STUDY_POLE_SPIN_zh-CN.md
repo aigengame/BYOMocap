@@ -23,7 +23,7 @@
 
 ### 跨阶段架构归属与职责分工
 
-本案例展示 BYOMocap 如何通过“核心管线 + `--plugin` 修饰器 + 下游 Blender 编排”跑通高难度闭链空中武打动作。继 Issue `#116` 的 `73f` `Leap Slam` 三路静态图可控性评估（第 1 阶段峰值显存 `8.00 GiB`）之后，本次 `107f` 实战案例进一步结合了 Pattern D（`Previs-Guided Ref2VA`）、核心 `world_axis` / `yaw_align_mode` 第 4 阶段求解能力与下游 Blender 蒙太奇脚本。仓库已在 `configs/examples/` 中内置面向核心 `TestRig54` 的 Pattern D 示例配方（[`tela_pattern_d_previs.example.yaml`](../configs/examples/tela_pattern_d_previs.example.yaml)）与第 4 阶段配置（[`polespin_world_axis_gem_soma.example.json`](../configs/examples/polespin_world_axis_gem_soma.example.json)）；`--plugin` 姿态修饰器与下游蒙太奇脚本仍保留在仓外。由于本案例的实测记录是在 `BYORig64` 搭配该插件下跑出的，[CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks) 基准表仅收录随仓实机验证基准。
+本案例展示 BYOMocap 如何通过“核心管线 + `--plugin` 修饰器 + 下游 Blender 编排”跑通高难度闭链空中武打动作。继 Issue `#116` 的 `73f` `Leap Slam` 三路静态图可控性评估（第 1 阶段峰值显存 `8.00 GiB`）之后，本次 `107f` 实战案例进一步结合了 Pattern D（`Previs-Guided Ref2VA`）、核心 `world_axis` / `yaw_align_mode` 第 4 阶段求解能力与下游 Blender 蒙太奇脚本。仓库已在 `configs/examples/` 中内置面向核心 `TestRig54` 的 Pattern D 示例配方（[`tela_pattern_d_previs.example.yaml`](../configs/examples/tela_pattern_d_previs.example.yaml)）与第 4 阶段配置（[`polespin_world_axis_gem_soma.example.json`](../configs/examples/polespin_world_axis_gem_soma.example.json)），其 8 GB 显卡 4 阶段 `TestRig54` 实测基准收录在 [CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks)；`--plugin` 姿态修饰器与下游蒙太奇脚本仍保留在仓外。
 
 | 层级 | 职责归属 | 所用机制与当前状态 |
 |---|---|---|
