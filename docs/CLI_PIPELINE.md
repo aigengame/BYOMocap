@@ -93,6 +93,7 @@ Instead of hand-crafting brittle model-specific syntax, recipes and CLI calls ca
 - [`configs/prompt_templates/static_35deg_mocap.template.yaml`](../configs/prompt_templates/static_35deg_mocap.template.yaml) — Generic static 35° oblique mocap capture template (`i2v` / `flf2v`).
 - [`configs/prompt_templates/ref2va_inherit_camera.template.yaml`](../configs/prompt_templates/ref2va_inherit_camera.template.yaml) — Generic Ref2VA / Viggle Swap motion-transfer template (`<Picture 1>` + `<Video 1>`).
 - [`configs/examples/tela_thrust_gemsoma.example.yaml`](../configs/examples/tela_thrust_gemsoma.example.yaml) — Complete 4-stage `PipelineRecipe` with inline `prompt_spec`.
+- [`configs/examples/tela_pattern_d_previs.example.yaml`](../configs/examples/tela_pattern_d_previs.example.yaml) — Complete 4-stage Pattern D (`Previs-Guided Ref2VA`) `PipelineRecipe` for Pole-Spin Kick using bundled `refs` and `pins: "none,0,106"`.
 - [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](../configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml) — Complete Jet v2 Ref2VA `PromptSpec` example.
 
 ---
@@ -161,6 +162,31 @@ uv run --no-sync python scripts/local/run_video_gen.py \
   --prompt-spec configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml \
   --frames 73 --seed 42 \
   --out-mp4 outputs/jet_ref2va_motion_transfer/jet_v2_transfer.mp4 \
+  --dry-run
+```
+
+### 6.5 Pattern D: Previs-Guided Ref2VA (Existing `--ref` and `--pins`)
+**Pattern D** runs an upstream **`3D Previs`** video through the existing `tela_minimax_h3` `ref2va` path. See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md#2-capture-patterns-i2v-multi-stage-flf2v-external-video-ref2va-and-previs-guided-ref2va) for `primitive blockout` and `articulated mannequin` guidance. When pinning keyframes, `--pins` requires **one comma-separated entry per raw image `--ref`** (video `--ref`s are excluded). Use `none` for unpinned images, or omit `--pins` when every image ref is unpinned. The bundled Pole-Spin Kick example below is validated by `--dry-run` and Stage 4 schema checks:
+
+```bash
+# 4-stage Mode B dry-run using the bundled Pattern D Pole-Spin Kick recipe (pins "none,0,106", 107f):
+uv run --no-sync python scripts/local/run_pipeline.py \
+  --recipe configs/examples/tela_pattern_d_previs.example.yaml \
+  --dry-run \
+  --summary-json outputs/tela_pattern_d_previs/dry_run_summary.json
+
+# Direct Stage 1 invocation with bundled Pole-Spin Kick refs (remove --dry-run to execute):
+uv run --no-sync python scripts/local/run_video_gen.py \
+  --backend tela_minimax_h3 --mode ref2va \
+  --preset configs/video_presets/tela_ref2va_spectral_int8.json \
+  --ref showcase/actor_ref/proxy_actor_v2_turnaround_3view.png \
+  --ref showcase/keyframes/polespin_start_anchor_v2.jpg \
+  --ref showcase/keyframes/polespin_end_anchor_v2.jpg \
+  --ref showcase/videos/previs_polespin_107f.mp4 \
+  --pins none,0,106 \
+  --frames 107 --seed 42 \
+  --prompt "Smooth 0.5x slow-motion studio capture matching <Video 1> on Jet from <Picture 1>, starting at <Picture 2> and ending at <Picture 3>." \
+  --out-mp4 outputs/tela_pattern_d_previs/pattern_d_raw.mp4 \
   --dry-run
 ```
 

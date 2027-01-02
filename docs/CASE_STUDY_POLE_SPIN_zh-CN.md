@@ -23,11 +23,11 @@
 
 ### 跨阶段架构归属与职责分工
 
-本案例展示 BYOMocap 如何通过“核心管线 + `--plugin` 修饰器 + 下游 Blender 编排”跑通高难度闭链空中武打动作。继 Issue `#116` 的 `73f` `Leap Slam` 三路静态图可控性评估（第 1 阶段峰值显存 `8.00 GiB`）之后，本次 `107f` 实战案例进一步结合了核心 `world_axis` / `yaw_align_mode` 第 4 阶段求解能力与下游 Blender 蒙太奇脚本。由于外部蒙太奇脚本与展示配方未随 `configs/examples/` 内置分发，[CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks) 的基准表仅收录随仓内置预设。
+本案例展示 BYOMocap 如何通过“核心管线 + `--plugin` 修饰器 + 下游 Blender 编排”跑通高难度闭链空中武打动作。继 Issue `#116` 的 `73f` `Leap Slam` 三路静态图可控性评估（第 1 阶段峰值显存 `8.00 GiB`）之后，本次 `107f` 实战案例进一步结合了 Pattern D（`Previs-Guided Ref2VA`）、核心 `world_axis` / `yaw_align_mode` 第 4 阶段求解能力与下游 Blender 蒙太奇脚本。仓库已在 `configs/examples/` 中内置面向核心 `TestRig54` 的 Pattern D 示例配方（[`tela_pattern_d_previs.example.yaml`](../configs/examples/tela_pattern_d_previs.example.yaml)）与第 4 阶段配置（[`polespin_world_axis_gem_soma.example.json`](../configs/examples/polespin_world_axis_gem_soma.example.json)）；`--plugin` 姿态修饰器与下游蒙太奇脚本仍保留在仓外。由于本案例的实测记录是在 `BYORig64` 搭配该插件下跑出的，[CLI_PIPELINE.md](CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks) 基准表仅收录随仓实机验证基准。
 
 | 层级 | 职责归属 | 所用机制与当前状态 |
 |---|---|---|
-| **上游运动引导** *（Blender）* | 固定机位几何、`107f` `0.5×` 慢放旋转时序、双腿反相节奏及 3 张 `Jet v2` 参考图 | 粗体块 3D 预演视频（3D previs，`107f @ 24 fps`）+ [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) + 第 `0` / `106` 帧关键帧锚点 *（未随仓内置）* |
+| **上游 `3D Previs` 与锚点** *（Blender）* | 固定机位几何、`107f` `0.5×` 慢放旋转时序、双腿反相节奏及 3 张 `Jet v2` 参考图 | 随仓内置 `107f @ 24 fps` `3D Previs` 视频（[`previs_polespin_107f.mp4`](../showcase/videos/previs_polespin_107f.mp4)）+ [`proxy_actor_v2_turnaround_3view.png`](../showcase/actor_ref/proxy_actor_v2_turnaround_3view.png) + 第 `0` 帧（[`polespin_start_anchor_v2.jpg`](../showcase/keyframes/polespin_start_anchor_v2.jpg)）/ 第 `106` 帧（[`polespin_end_anchor_v2.jpg`](../showcase/keyframes/polespin_end_anchor_v2.jpg)）关键帧锚点 |
 | **第 1–3 阶段（核心）** *（本仓库，MIT）* | 在 **8 GB 消费级 CUDA 显卡** 本地运行 `Video Production Domain` → `Motion Recovery Domain` | `PipelineRecipe` 与 `PromptSpec`（`minimax_h3_ref2va`，`frames: 107`，`pins: "none,0,106"`）→ `tela_minimax_h3` INT8 `Ref2VA` → `2xNomosUni` `1080p SPAN` → `GEM-SOMA`（`CanonicalMotion v3`） |
 | **第 4 阶段（核心 + `--plugin`）** | 无头 Blender 5.2 中的 `Retargeting Domain` | 核心 `weapon-2hand` 握持求解（`hand_sep: 0.52`、`yaw_align_mode: "auto"`、`weapon_strategy: "world_axis"`、`Motion Quality Gate`、`.glb` 导出）+ **外部 `--plugin` `StrategyPlugin`**（`stylized:airborne_leg_contrast`） |
 | **下游场景编排** *（外部 Blender 脚本）* | 基于导出的 `.glb` / `.blend` 骨骼轨道完成连招组装、刚体碰撞物理与虚拟摄影机运镜 | `216f`（`60fps`）两圈八连踢时间轴切片组装（action montage）与根轨迹/偏航重映射（motion warping）、14 名布娃娃碰撞模拟及子弹时间运镜 |
@@ -36,15 +36,15 @@
 
 ---
 
-## 2. 上游 3D Previs：单圈慢放体块引导
+## 2. 上游 `3D Previs`：单圈慢放动作输入
 
-文中的 **3D previs（三维预演）** 指用简易 3D 体块假人渲染出运动引导视频供 `Ref2VA` 参考。早期迭代暴露出两类典型问题：
+本案例使用简化的关节假人（`articulated mannequin`）渲染上游 [`3D Previs`](../CONTEXT.md#video-generation--cli-composition-contracts) 视频，作为 `Ref2VA` 的输入。早期迭代暴露出两类典型问题：
 1. 同时钉死 4 张中间关键帧会过度约束生成模型，导致第 3 帧背景跳变、空中踢腿僵硬漂浮。
 2. 在约 100 帧视频里强塞两圈高速旋转与 6–8 次踢腿，会导致腿部糊成残影甚至长出第 3 条腿。
 
 明确划分职责后，两类问题同时化解：
-- **3D previs 负责**：固定相机内外参、空间构图、起跳/滞空/落地帧数及双腿反相交替时序。
-- **3D previs 留白**：肌肉张力与自然次级动态，交由 `Ref2VA` 在 `Jet v2` 身上合成。
+- **3D Previs 负责**：固定相机内外参、空间构图、起跳/滞空/落地帧数及双腿反相交替时序。
+- **3D Previs 留白**：肌肉张力与自然次级动态，交由 `Ref2VA` 在 `Jet v2` 身上合成。
 
 实测采用的预演参数：
 - **帧数网格（`17k + 5`）**：`107` 帧 @ `24 fps`（`17 × 6 + 5`，严格匹配 `scripts/local/contract_schemas.py` 中的 `H3_TELA_FRAME_MIN = 5` 与 `H3_TELA_FRAME_STRIDE = 17`）。
@@ -69,16 +69,15 @@ video_gen:
   preset: "configs/video_presets/tela_ref2va_spectral_int8.json"
   refs:
     - "showcase/actor_ref/proxy_actor_v2_turnaround_3view.png"
-    - "<work-dir>/neo_pin_f00_start_anchor.jpg"
-    - "<work-dir>/neo_pin_f72_land_anchor.jpg"
-    - "<work-dir>/previs_v7_1rev_4kick_slowmo_107f.mp4"
+    - "showcase/keyframes/polespin_start_anchor_v2.jpg"
+    - "showcase/keyframes/polespin_end_anchor_v2.jpg"
+    - "showcase/videos/previs_polespin_107f.mp4"
   pins: "none,0,106"
-  prompt_spec: "<work-dir>/neo_polespin_v7_1rev_slowmo_ref2va.prompt.yaml"
   frames: 107
   seed: 42
 ```
 
-*（注：这与 Issue `#116` Phase 1b 采用“角色表 + 空影棚 + 独立木棍”三路静态参考、完全免手绘姿势关键帧的路线不同；本案例采用了无帧绑定的三视图身份图配合 `f000` / `f106` 首尾关键帧锚点。）*
+*（注：含完整内联 `prompt_spec` 的随仓配方见 [`configs/examples/tela_pattern_d_previs.example.yaml`](../configs/examples/tela_pattern_d_previs.example.yaml)。这与 Issue `#116` Phase 1b 采用“角色表 + 空影棚 + 独立木棍”三路静态参考、完全免手绘姿势关键帧的路线不同；本案例采用了无帧绑定的三视图身份图配合 `f000` / `f106` 首尾关键帧锚点。）*
 
 `PromptFormatter`（`minimax_h3_ref2va`）将 `PromptSpec` YAML 编译后交由 `tela` 在 8 GB 显卡本地生成 `720p` 慢放视频，再由第 2 阶段 `2xNomosUni SPAN`（`crf: 15`）超分至 `1920×1080`。
 
@@ -180,7 +179,7 @@ video_gen:
    - 文中 **action montage（动作蒙太奇）** 指时间轴片段切片与重组，**motion warping（运动扭曲）** 指根骨骼时序与轨道偏航曲线重映射。
    - 在第 4 阶段导出的 `107` 帧动作时间轴上，`f54.6–f60.0`（共 `5.4` 帧）截取了一组峰值到峰值的半周期窗口：姿态 A 蹬直保持（`54.6–56.0`）→ 双腿快速换腿（`56.0–58.0`）→ 反向姿态 B 蹬直保持（`58.0–60.0`）。蒙太奇脚本将该窗口往返镜像并变速展开为 **2.0 圈逆时针旋转** 中的 **8 次交替踢击**，落地朝向收正于 `0.0°`。
    - 起手段加入前后马步、右手两次翻掌“请”手势与三段式插棍（`6f` 快提 → `15f` 最高点蓄势 → `4f` 猛插），使棍尖**刺入地面 `0.24 m` 深**（`plant_depth_m: 0.24`），并生成边缘半径 `0.28 m` 的龟裂砸坑。
-   - 旋转段叠加最大 `0.105 m` 的离心棍身弯曲；落地拔棍后收于 `26°` 斜横持棍防守架势（握距 `0.72 m`）。
+   - 旋转段叠加最大 `0.105 m` 的离心棍身弯曲。成片最终落地**并未**沿用 AI 参考视频的竖棍姿态（`f106`，[`polespin_end_anchor_v2.jpg`](../showcase/keyframes/polespin_end_anchor_v2.jpg)），而是在 Blender 中将拔棍后的收势调整为双手斜横持棍防守架势（`26°` 倾角，`0.72 m` 握距）。这种分工让 AI 视频承担空中旋踢动势，由 3D 编辑灵活调整起落架势。
 2. **扫掠式 Hitbox/Hurtbox 碰撞与 14 人布娃娃物理**：
    - 群战脚本共生成 **14 名关节布娃娃对手**（`enemy_count: 12` 名围攻白模 + `2` 名 `featured_slots` 贴镜飞出冲锋者）；每名 `75 kg` 对手由 `11` 节 Bullet 6-DOF 刚体组成（总计 **`14 × 11 = 154` 个刚体构件**）。
    - 脚本根据每一脚扫过对应方位的帧号倒推冲锋起跑帧（围攻者 `2.25–3.00 m/s`，贴镜冲锋者 `3.75–3.95 m/s`），以 4 子步扫掠碰撞触发击飞。
@@ -195,5 +194,5 @@ video_gen:
 ## 7. 工程经验小结
 
 1. **对齐视频生成器的原生帧数网格（`tela` MiniMax-H3 为 `17k + 5`），并为高速肢体交替留足慢放帧数（本例每脚 `19.0` 帧）。**
-2. **对高难复合动作，用 `Ref2VA` + `GEM-SOMA` 采集单个稳定周期**，再回到 3D 骨骼空间编排多圈变速与起落架势。
+2. **用 `Ref2VA` + `GEM-SOMA` 采集单个稳定空中周期**，再在 3D 骨骼空间中调整变速、起手动作与落地防守架势（见第 6 节），无需重新生成视频。
 3. **保持核心求解器通用**：竖棍世界轴锁定（`world_axis` 核心策略）与腿部风格化修饰（`--plugin`）均分层叠加在 `Weapon IK` 之上，无需向核心代码硬编码单一招式规则。

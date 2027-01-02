@@ -44,6 +44,10 @@ _Avoid_: raw prompt, h3 prompt, syntax template
 A pluggable compiler registered in `PromptFormatterRegistry` (`scripts/local/prompt_formatters.py`, e.g., `minimax_h3_fl2va`, `minimax_h3_ref2va`, `plain_timeline`) that translates a `PromptSpec` into a target video model's native prompt grammar.
 _Avoid_: prompt builder, template renderer
 
+**3D Previs**:
+A rough 3D previsualization video used to block camera framing, staging, and motion timing before final rendering. In BYOMocap Pattern D (`Previs-Guided Ref2VA`), an upstream locked-camera clip is passed as `<Video 1>` using a `primitive blockout` or an `articulated mannequin`.
+_Avoid_: 3D blocking guide, Proxy Actor (reserved strictly for Jet)
+
 ### Motion & Rig Contracts
 
 **CanonicalMotion**:

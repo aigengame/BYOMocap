@@ -1,0 +1,41 @@
+[
+  {
+    "tag": "gemsoma_polespin",
+    "action": "staff_skill_polespin_gemsoma",
+    "npz": "showcase/data/polespin_gem_soma_canonical_v3.npz",
+    "timing_knots": [[0.00, 0.00], [1.00, 1.00]],
+    "target_frames": 107,
+    "yaw_align_mode": "auto",
+    "arm_mode": "weapon-2hand",
+    "weapon_strategy": "world_axis",
+    "strategy_params": {
+      "axis_world": [0.0, 0.0, 1.0],
+      "anchor_xy_mode": "start_midpoint",
+      "anchor_z_mode": "floor_contact",
+      "min_body_clearance_m": 0.22
+    },
+    "front_hand": "R",
+    "r_grip_sign": 1.0,
+    "l_grip_sign": 1.0,
+    "hand_sep": 0.52,
+    "min_sep": 0.35,
+    "max_sep": 0.85,
+    "xy_motion_scale": 0.60,
+    "denoise_mode": "fixed",
+    "smooth_sigma": 0.45,
+    "palm_weight": 4.0,
+    "conf_gate_palm": true,
+    "tw_free_deg": 175.0,
+    "l_reach_ratio": 0.96,
+    "r_preset": "Grip_Tight",
+    "l_preset": "Grip_Tight",
+    "use_hand_obs": true,
+    "use_finger_curl": true,
+    "use_video_jump": false,
+    "use_video_pitch": false,
+    "plant_both_feet": false,
+    "use_foot_contact_grounding": true,
+    "clavicle_mode": "ik_elevate",
+    "notes": "Commercial-clean GEM-SOMA 360-degree pole-spin kick example using core world_axis Weapon IK and yaw_align_mode=auto (zero external plugins). Passes dry-run and schema checks only; a live Stage 4 run on TestRig54 leaves the character about 0.5 m above the floor (min_sole_cm=49.7 cm)."
+  }
+]
