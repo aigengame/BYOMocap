@@ -43,10 +43,10 @@
 
 | 8 GB 本地实测场景 | 实测总耗时 | 显存峰值（视频生成 / 3D HMR） | 核心实测结果 |
 |---|---:|---:|---|
-| **方案 A — 单段 I2V（`Staff Thrust` 弓步直刺，`#109`）** | **`4m36s`**（`275.8 s`，4 阶段全流程） | `7.38 GiB` / `4.21 GiB` | `floor_drift 1.11 cm`、`weapon_lock PASS`（`0.0/0.0 cm`）、未调参 `TestRig54` `biomechanics FAIL`、`100%` 手部有效，输出 60fps `.glb` |
-| **方案 B — 两段式 FLF2V + 拼接（`Leap Slam v2` 腾空下劈，`#112`）** | **`8m20s`**（`499.5 s`，第 1–3 阶段） | `7.67 GiB` / `4.73 GiB` | `128f @ 24 fps` 连续拼接、**`floor_drift 0.47 cm`**、Jet v2 10/10 青带达标、`100%` 手部有效 *（仅第 1–3 阶段）* |
-| **方案 C — Ref2VA 动作迁移（`Basketball Drill` 运球训练，`#113`）** | **`~5m04s`**（`~304 s`，4 阶段全流程） | `7.46 GiB` / `4.85 GiB` | 外部视频 → Jet v2 → **`demo martial-arts character rig (BYORig64)`** 徒手 IK **`overall_pass: true`** |
-| **方案 D — Previs 引导 Ref2VA（`Pole-Spin Kick` 绕棍旋踢，`#142`）** | **`9m00s`**（`540.1 s`，4 阶段全流程） | `8.00 GiB` / `4.23 GiB` | `107f` `3D Previs` + `pins="none,0,106"` → `floor_drift 12.4 cm`、`100%` 手部有效、`weapon_lock PASS`（`0.0/0.0 cm`）、`min_sole 1.1 cm`、`biomechanics FAIL`（直立默认手腕折角上限），输出 60fps `.glb` |
+| **方案 A — 单段 I2V（`Staff Thrust` 弓步直刺）** | **`4m36s`**（`275.8 s`，4 阶段全流程） | `7.38 GiB` / `4.21 GiB` | `floor_drift 1.11 cm`、`weapon_lock PASS`（`0.0/0.0 cm`）、未调参 `TestRig54` `biomechanics FAIL`、`100%` 手部有效，输出 60fps `.glb` |
+| **方案 B — 两段式 FLF2V + 拼接（`Leap Slam v2` 腾空下劈）** | **`8m20s`**（`499.5 s`，第 1–3 阶段） | `7.67 GiB` / `4.73 GiB` | `128f @ 24 fps` 连续拼接、**`floor_drift 0.47 cm`**、Jet v2 10/10 青带达标、`100%` 手部有效 *（仅第 1–3 阶段）* |
+| **方案 C — Ref2VA 动作迁移（`Basketball Drill` 运球训练）** | **`~5m04s`**（`~304 s`，4 阶段全流程） | `7.46 GiB` / `4.85 GiB` | 外部视频 → Jet v2 → **`demo martial-arts character rig (BYORig64)`** 徒手 IK **`overall_pass: true`** |
+| **方案 D — Previs 引导 Ref2VA（`Pole-Spin Kick` 绕棍旋踢）** | **`9m00s`**（`540.1 s`，4 阶段全流程） | `8.00 GiB` / `4.23 GiB` | `107f` `3D Previs` + `pins="none,0,106"` → `floor_drift 12.4 cm`、`100%` 手部有效、`weapon_lock PASS`（`0.0/0.0 cm`）、`min_sole 1.1 cm`、`biomechanics FAIL`（直立默认手腕折角上限），输出 60fps `.glb` |
 
 基于 **三层正交架构**，编排方式、推理后端与硬件算力彼此完全解耦（详见[端到端管线](#端到端管线)）：
 - **第一层 · 双模式编排**：支持 **模式 A（ComfyUI 可视化节点图）** 与 **模式 B（声明式模块化 CLI）**，零代码重复。
@@ -94,7 +94,7 @@
 </details>
 
 - **方案 C — 单通 Ref2VA 外部视频动作迁移（`外部真人视频 → Jet v2`）**：将空手 Jet v2 三视图参考（`<Picture 1>`）与任意静态机位真人参考视频（`<Video 1>`）搭配 `tela_ref2va_spectral_int8.json`（`8 GB+` 显存，约 `3m04s`），无需手工制作关键帧即可将步法、身体律动与节奏直接迁移到干净棚拍的 `Jet v2` 身上，直连下游 `GEM-SOMA` 与 Blender 重定向（见下文 §3.2 与 [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml)）。
-- **方案 D — Previs 引导 Ref2VA（`3D Previs → Jet v2`）**：将上游 `3D Previs` 视频（`<Video 1>`，[`previs_polespin_107f.mp4`](showcase/videos/previs_polespin_107f.mp4)）与 Jet v2 三视图（`<Picture 1>`）及首尾帧锚点（[`polespin_start_anchor_v2.jpg`](showcase/keyframes/polespin_start_anchor_v2.jpg)、[`polespin_end_anchor_v2.jpg`](showcase/keyframes/polespin_end_anchor_v2.jpg)，`pins: "none,0,106"`）组合输入 `Ref2VA`，用于采集真实世界缺少参考视频的定制空中招式。随仓核心 `TestRig54` 配方见 [`configs/examples/tela_pattern_d_previs.example.yaml`](configs/examples/tela_pattern_d_previs.example.yaml)（`#142`，第 3 阶段峰值显存 `4.23 GiB`）；下文 §3.1 展示的是早期搭配外部 `--plugin` 与下游蒙太奇的 `BYORig64` 实测（`#125`，第 3 阶段峰值显存 `5.58 GiB`）。
+- **方案 D — Previs 引导 Ref2VA（`3D Previs → Jet v2`）**：将上游 `3D Previs` 视频（`<Video 1>`，[`previs_polespin_107f.mp4`](showcase/videos/previs_polespin_107f.mp4)）与 Jet v2 三视图（`<Picture 1>`）及首尾帧锚点（[`polespin_start_anchor_v2.jpg`](showcase/keyframes/polespin_start_anchor_v2.jpg)、[`polespin_end_anchor_v2.jpg`](showcase/keyframes/polespin_end_anchor_v2.jpg)，`pins: "none,0,106"`）组合输入 `Ref2VA`，用于采集真实世界缺少参考视频的定制空中招式。随仓核心 `TestRig54` 配方见 [`configs/examples/tela_pattern_d_previs.example.yaml`](configs/examples/tela_pattern_d_previs.example.yaml)，搭配外部 `--plugin` 与下游蒙太奇的 `BYORig64` 展示见下文 §3.1。
 
 完整 `PromptSpec` 模板、负向提示词与两段式 FLF2V 拼接配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) 与 [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md)。
 
