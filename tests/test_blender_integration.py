@@ -2027,9 +2027,9 @@ for an in ("ci_fc_no_vjump", "ci_fc_with_vjump"):
     bpy.context.view_layer.update()
     hips_z[an] = (mw @ arm.pose.bones["DEF-hips"].head).z
 assert hips_z["ci_fc_with_vjump"] > hips_z["ci_fc_no_vjump"] + 0.12, f"jump_lift cancelled: {{hips_z}}"
-# On f01 unlifted sole_r is ~-13 cm; +20 cm jump_lift puts true post-lift sole at ~+6.9 cm (unpinned).
+# On f01 with pose-invariant leg scaling, +20 cm jump_lift puts true post-lift sole at ~+16.2 cm (unpinned).
 # If unlifted penetration falsely triggered floor-plant IK before hoisting, sole_r would jump to ~+20.2 cm!
-assert 0.04 < sole_r_f1["ci_fc_with_vjump"] < 0.12, f"f01 unlifted penetration falsely floor-planted before jump_lift: {{sole_r_f1}}"
+assert 0.04 < sole_r_f1["ci_fc_with_vjump"] < 0.19, f"f01 unlifted penetration falsely floor-planted before jump_lift: {{sole_r_f1}}"
 print("FC_VJUMP_OK=1")
 """,
         encoding="utf-8",
@@ -3560,10 +3560,10 @@ def test_headless_blender_pre_weapon_solve_and_polearm_combat_plugin(tmp_path: P
     assert sc_leap["weapon_lock"]["max_ge_R_cm"] <= 0.1
     assert sc_leap["weapon_lock"]["max_ge_L_cm"] <= 1.0
     assert sc_leap["biomechanics"]["min_sole_cm"] >= 0.0
-    # P1-2 parity lock: DEF-spine.003 upper-chest yaw lookup matches pre-extraction biomechanics baseline (69.3 / 102.0 deg, 15.4 cm)
+    # P1-2 parity lock: DEF-spine.003 upper-chest yaw lookup matches pre-extraction biomechanics baseline (69.3 / 102.0 deg, 16.9 cm after #140 leg-span fix)
     assert sc_leap["biomechanics"]["max_wb_R_deg"] == pytest.approx(69.3, abs=0.5)
     assert sc_leap["biomechanics"]["max_wb_L_deg"] == pytest.approx(102.0, abs=0.5)
-    assert sc_leap["biomechanics"]["min_chest_cm"] == pytest.approx(15.4, abs=0.5)
+    assert sc_leap["biomechanics"]["min_chest_cm"] == pytest.approx(16.9, abs=0.5)
 
     # 3. Verify generic `pre_weapon_solve` hook on retarget_fbx.py (both valid mutation & fail-closed rejection)
     synth_script = tmp_path / "make_synth_hook_fbx.py"

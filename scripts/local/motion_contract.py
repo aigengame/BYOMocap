@@ -64,7 +64,7 @@ MAX_MISSING_JOINTS_PREVIEW = 8  # Maximum missing SOMA hand joint names shown in
 HAND_SEGMENT_MIN_M = 1e-3  # Minimum 3D palm/metacarpal segment length (m) for valid hand frame
 DEFAULT_SOMA_FPS = 30.0  # Default frame rate for SOMA-77 sequences
 
-DEFAULT_MIN_LEG_SPAN_M = 0.35  # Lower clamp on median vertical hip-to-ankle leg span (m)
+DEFAULT_MIN_LEG_SPAN_M = 0.35  # Guard lower bound on bilateral 3D thigh+shin leg length (m)
 DEFAULT_CAMERA_SENSOR_WIDTH_MM = 36.0  # Full-frame 35 mm Blender camera sensor width (mm)
 
 REQUIRED_CORE_JOINTS: frozenset[str] = frozenset(CANONICAL_JOINT_NAMES)
@@ -946,13 +946,21 @@ def gate_foot_contact_by_height(
 
 
 def compute_motion_leg_span_m(motion: CanonicalMotion, *, min_span_m: float = DEFAULT_MIN_LEG_SPAN_M) -> float:
-    """Compute canonical median vertical hip-to-ankle span (meters) shared by retargeting and SourceCam QA."""
-    idx_h = motion.joint_index("hips")
+    """Compute pose-invariant bilateral 3D thigh+shin bone length (meters) shared by retargeting and SourceCam QA."""
+    idx_tl = motion.joint_index("thigh.L")
+    idx_sl = motion.joint_index("shin.L")
     idx_fl = motion.joint_index("foot.L")
+    idx_tr = motion.joint_index("thigh.R")
+    idx_sr = motion.joint_index("shin.R")
     idx_fr = motion.joint_index("foot.R")
-    src_hip_y = float(np.median(motion.joint_pos_world[:, idx_h, 1]))
-    src_ank_y = float(np.median(np.minimum(motion.joint_pos_world[:, idx_fl, 1], motion.joint_pos_world[:, idx_fr, 1])))
-    return max(src_hip_y - src_ank_y, float(min_span_m))
+    pos = np.asarray(motion.joint_pos_world, dtype=np.float64)
+    left_len = np.linalg.norm(pos[:, idx_tl] - pos[:, idx_sl], axis=-1) + np.linalg.norm(
+        pos[:, idx_sl] - pos[:, idx_fl], axis=-1
+    )
+    right_len = np.linalg.norm(pos[:, idx_tr] - pos[:, idx_sr], axis=-1) + np.linalg.norm(
+        pos[:, idx_sr] - pos[:, idx_fr], axis=-1
+    )
+    return max(float(np.median(0.5 * (left_len + right_len))), float(min_span_m))
 
 
 def canonical_camera_to_blender_pose(

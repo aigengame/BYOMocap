@@ -799,7 +799,6 @@ def render_sourcecam_comparison_sheet(
         f_end = max(f_start + 1, int(round(act.frame_range[1])))
 
         hips_def = prof_sc.resolve_def_bone("hips")
-        foot_l_def = prof_sc.resolve_def_bone("foot.L")
         mw = arm.matrix_world
         scene.frame_set(f_start)
         bpy.context.view_layer.update()
@@ -809,18 +808,13 @@ def render_sourcecam_comparison_sheet(
             else Vector((0.0, 0.0, SOURCECAM_FALLBACK_HIP_Z_M)),
             dtype=np.float64,
         )
-        ws_hip_z = (
-            float((mw @ arm.data.bones[hips_def].head_local).z)
-            if hips_def in arm.data.bones
-            else SOURCECAM_FALLBACK_HIP_Z_M
-        )
-        ws_ank_z = (
-            float((mw @ arm.data.bones[foot_l_def].head_local).z)
-            if foot_l_def in arm.data.bones
-            else SOURCECAM_FALLBACK_ANKLE_Z_M
+        dst_leg_span = base.compute_rig_leg_span_m(
+            arm,
+            prof_sc,
+            fallback_m=SOURCECAM_FALLBACK_HIP_Z_M - SOURCECAM_FALLBACK_ANKLE_Z_M,
         )
         idx_h = motion.joint_index("hips")
-        leg_ratio = (ws_hip_z - ws_ank_z) / mc.compute_motion_leg_span_m(motion)
+        leg_ratio = dst_leg_span / mc.compute_motion_leg_span_m(motion)
 
         # Anchor on canonical pelvis joint_pos_world at the recipe's actual first source frame
         # (avoids SMPL transl vs. pelvis J0_rest bias and honors f_start > 0).

@@ -1,9 +1,9 @@
 # BYOMocap Declarative Mode B (Standalone Modular CLI) PipelineRecipe Example — Pattern D (Previs-Guided Ref2VA)
 # Hardware Compatibility: Any CUDA GPU with 8 GB+ VRAM (Local Workstation or Cloud GPU via `runtime:` / CLI overrides)
 # Action: 360-degree Pole-Spin Kick (107f, pins="none,0,106", core `world_axis` Weapon IK on `TestRig54`)
-# Validation note: This example passes `--dry-run` and Stage 4 schema checks only. A live Stage 4 run
-#   on `TestRig54` leaves the character about 0.5 m above the floor (`min_sole_cm: 49.7 cm`, `max_ge: 0.0 cm`);
-#   see `docs/CASE_STUDY_POLE_SPIN.md` for the `BYORig64` showcase run with an external plugin.
+# Validation note: Stages 1-3 are validated by `--dry-run`; live Stage 4 on `TestRig54` with the bundled NPZ
+#   gives `min_sole_cm: 0.8 cm` and `max_ge: 0.0 cm` (`overall_pass: false` under upright default wrist-bend limits).
+#   See `docs/CASE_STUDY_POLE_SPIN.md` for the `BYORig64` showcase run with an external plugin.
 #
 # Dry-run preview (CPU-only, zero GPU / model weights required):
 #   uv run --no-sync python scripts/local/run_pipeline.py \

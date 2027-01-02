@@ -260,6 +260,40 @@ def reset_all_ctrl_bones(arm):
     bpy.context.view_layer.update()
 
 
+def compute_rig_leg_span_m(
+    arm,
+    profile: cs.RigProfile,
+    *,
+    fallback_m: float | None = None,
+    min_span_m: float = mc.DEFAULT_MIN_LEG_SPAN_M,
+) -> float:
+    """Compute target rig bilateral rest-pose 3D thigh+shin bone length (meters).
+
+    Matches the anatomical segment (`|shin - thigh| + |foot - shin|`) measured by
+    `motion_contract.compute_motion_leg_span_m()` so `leg_ratio` is invariant to
+    both source pose and target pelvis-origin placement.
+    """
+    mw = arm.matrix_world
+    bones = arm.data.bones
+    leg_lens: list[float] = []
+    for side in ("L", "R"):
+        thigh_bn = profile.resolve_def_bone(f"thigh.{side}")
+        shin_bn = profile.resolve_def_bone(f"shin.{side}")
+        foot_bn = profile.resolve_def_bone(f"foot.{side}")
+        if thigh_bn in bones and shin_bn in bones and foot_bn in bones:
+            p_thigh = mw @ bones[thigh_bn].head_local
+            p_shin = mw @ bones[shin_bn].head_local
+            p_foot = mw @ bones[foot_bn].head_local
+            leg_lens.append((p_shin - p_thigh).length + (p_foot - p_shin).length)
+    if leg_lens:
+        return max(sum(leg_lens) / len(leg_lens), float(min_span_m))
+    if fallback_m is not None:
+        return max(float(fallback_m), float(min_span_m))
+    raise ValueError(
+        f"Armature {arm.name!r} is missing required leg deform bones (thigh/shin/foot) to measure leg span."
+    )
+
+
 def set_pose_bone_world_rot(arm, pb, desired_rot_world_3x3):
     bpy.context.view_layer.update()
     bone = pb.bone
