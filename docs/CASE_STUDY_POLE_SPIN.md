@@ -43,8 +43,8 @@ This showcase uses a rough `articulated mannequin` clip as an upstream [`3D Prev
 2. Packing two fast revolutions and 6–8 kicks into ~100 video frames blurred the legs and caused three-legged hallucinations.
 
 Separating responsibilities resolved both problems:
-- **3D previs controls**: static camera geometry, spatial framing, takeoff/airborne/landing frame counts, and anti-phase leg timing.
-- **3D previs omits**: anatomical muscle tension and cloth/secondary motion, which `Ref2VA` synthesizes onto `Jet v2`.
+- **3D Previs controls**: static camera geometry, spatial framing, takeoff/airborne/landing frame counts, and anti-phase leg timing.
+- **3D Previs omits**: anatomical muscle tension and cloth/secondary motion, which `Ref2VA` synthesizes onto `Jet v2`.
 
 Verified previs settings:
 - **Frame cadence (`17k + 5`)**: `107` frames at `24 fps` (`17 × 6 + 5`, matching `H3_TELA_FRAME_MIN = 5` and `H3_TELA_FRAME_STRIDE = 17` in `scripts/local/contract_schemas.py`).
