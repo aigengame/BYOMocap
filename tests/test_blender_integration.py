@@ -2027,9 +2027,9 @@ for an in ("ci_fc_no_vjump", "ci_fc_with_vjump"):
     bpy.context.view_layer.update()
     hips_z[an] = (mw @ arm.pose.bones["DEF-hips"].head).z
 assert hips_z["ci_fc_with_vjump"] > hips_z["ci_fc_no_vjump"] + 0.12, f"jump_lift cancelled: {{hips_z}}"
-# On f01 unlifted sole_r is ~-13 cm; +20 cm jump_lift puts true post-lift sole at ~+6.9 cm (unpinned).
+# On f01 with pose-invariant leg length, +20 cm jump_lift puts true post-lift sole at ~+16.2 cm (unpinned).
 # If unlifted penetration falsely triggered floor-plant IK before hoisting, sole_r would jump to ~+20.2 cm!
-assert 0.04 < sole_r_f1["ci_fc_with_vjump"] < 0.12, f"f01 unlifted penetration falsely floor-planted before jump_lift: {{sole_r_f1}}"
+assert 0.04 < sole_r_f1["ci_fc_with_vjump"] < 0.19, f"f01 unlifted penetration falsely floor-planted before jump_lift: {{sole_r_f1}}"
 print("FC_VJUMP_OK=1")
 """,
         encoding="utf-8",
@@ -2447,6 +2447,17 @@ for side in ("L", "R"):
             arm.data.edit_bones[f"{{pref}}{{seg}}.{{side}}"].roll += math.pi
 bpy.ops.object.mode_set(mode="POSE")
 _verify_leg_ik_on_current_rolls("flipped_pi_heterogeneous", -1.0)
+
+# Issue #140: verify target rest-pose leg length (mean left/right thigh+shin) is 0.850 m (not 0.870 m hip-to-ankle height)
+# and small rigs (0.3x -> 0.255 m) are NOT clamped to the 0.35 m source lower bound.
+rig_leg_len = base.compute_rig_leg_length_m(arm, profile)
+assert abs(rig_leg_len - 0.8501) < 0.002, f"Unexpected TestRig54 leg length: {{rig_leg_len}}"
+arm.scale = (0.3, 0.3, 0.3)
+bpy.context.view_layer.update()
+small_rig_leg_len = base.compute_rig_leg_length_m(arm, profile)
+assert abs(small_rig_leg_len - 0.2550) < 0.002, f"Small rig leg length was clamped or mismeasured: {{small_rig_leg_len}}"
+arm.scale = (1.0, 1.0, 1.0)
+bpy.context.view_layer.update()
 
 print("SUPERSET_CONTRACT_OK=1")
 """,
@@ -3560,10 +3571,10 @@ def test_headless_blender_pre_weapon_solve_and_polearm_combat_plugin(tmp_path: P
     assert sc_leap["weapon_lock"]["max_ge_R_cm"] <= 0.1
     assert sc_leap["weapon_lock"]["max_ge_L_cm"] <= 1.0
     assert sc_leap["biomechanics"]["min_sole_cm"] >= 0.0
-    # P1-2 parity lock: DEF-spine.003 upper-chest yaw lookup matches pre-extraction biomechanics baseline (69.3 / 102.0 deg, 15.4 cm)
+    # P1-2 parity lock: DEF-spine.003 upper-chest yaw lookup (69.3 / 102.0 deg wrist bend; min_chest_cm=16.9 cm after #140 leg-length fix)
     assert sc_leap["biomechanics"]["max_wb_R_deg"] == pytest.approx(69.3, abs=0.5)
     assert sc_leap["biomechanics"]["max_wb_L_deg"] == pytest.approx(102.0, abs=0.5)
-    assert sc_leap["biomechanics"]["min_chest_cm"] == pytest.approx(15.4, abs=0.5)
+    assert sc_leap["biomechanics"]["min_chest_cm"] == pytest.approx(16.9, abs=0.5)
 
     # 3. Verify generic `pre_weapon_solve` hook on retarget_fbx.py (both valid mutation & fail-closed rejection)
     synth_script = tmp_path / "make_synth_hook_fbx.py"

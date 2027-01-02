@@ -330,3 +330,44 @@ def test_fuse_body_hands_preserves_and_aligns_camera_metadata(tmp_path: Path) ->
     p_cam_orig = R_w2c_gv @ p_gv + t_w2c_gv
     p_cam_fused = fused.cam_R_w2c @ p_fh + fused.cam_t_w2c
     assert np.allclose(p_cam_fused, p_cam_orig, atol=1e-4)
+
+
+def test_compute_motion_leg_length_m_is_pose_invariant() -> None:
+    """Verify #140: mean left/right 3D leg length is invariant under rigid 3D pose rotation."""
+    src = mc.load_canonical_motion(REPO_ROOT / "showcase" / "data" / "thrust_gem_soma_canonical_v3.npz")
+    upright_len = mc.compute_motion_leg_length_m(src)
+    assert upright_len == pytest.approx(0.800, abs=0.01)
+
+    # Rotate the entire clip 80 degrees around X (near-horizontal) — leg length must not change
+    rad = math.radians(80.0)
+    R_pitch = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, math.cos(rad), -math.sin(rad)],
+            [0.0, math.sin(rad), math.cos(rad)],
+        ],
+        dtype=np.float64,
+    )
+    rotated = mc.CanonicalMotion(
+        joint_names=src.joint_names,
+        joint_rot_world=np.einsum("ij,tkjl->tkil", R_pitch, src.joint_rot_world),
+        joint_pos_world=np.einsum("ij,tkj->tki", R_pitch, src.joint_pos_world),
+        root_transl=np.einsum("ij,tj->ti", R_pitch, src.root_transl),
+        fps=src.fps,
+    )
+    horizontal_len = mc.compute_motion_leg_length_m(rotated)
+    assert horizontal_len == pytest.approx(upright_len, rel=1e-6)
+
+    # Near-horizontal pole-spin clip must return its ~0.81 m leg length, not the 0.35 m guard
+    polespin = mc.load_canonical_motion(REPO_ROOT / "showcase" / "data" / "polespin_gem_soma_canonical_v3.npz")
+    assert mc.compute_motion_leg_length_m(polespin) == pytest.approx(0.809, abs=0.01)
+
+    # Lower guard still protects against degenerate sub-threshold skeletons
+    tiny = mc.CanonicalMotion(
+        joint_names=src.joint_names,
+        joint_rot_world=src.joint_rot_world,
+        joint_pos_world=src.joint_pos_world * 0.1,
+        root_transl=src.root_transl * 0.1,
+        fps=src.fps,
+    )
+    assert mc.compute_motion_leg_length_m(tiny) == pytest.approx(mc.DEFAULT_MIN_LEG_LENGTH_M, abs=1e-9)
