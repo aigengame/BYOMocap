@@ -2027,7 +2027,7 @@ for an in ("ci_fc_no_vjump", "ci_fc_with_vjump"):
     bpy.context.view_layer.update()
     hips_z[an] = (mw @ arm.pose.bones["DEF-hips"].head).z
 assert hips_z["ci_fc_with_vjump"] > hips_z["ci_fc_no_vjump"] + 0.12, f"jump_lift cancelled: {{hips_z}}"
-# On f01 with pose-invariant leg scaling, +20 cm jump_lift puts true post-lift sole at ~+16.2 cm (unpinned).
+# On f01 with pose-invariant leg length, +20 cm jump_lift puts true post-lift sole at ~+16.2 cm (unpinned).
 # If unlifted penetration falsely triggered floor-plant IK before hoisting, sole_r would jump to ~+20.2 cm!
 assert 0.04 < sole_r_f1["ci_fc_with_vjump"] < 0.19, f"f01 unlifted penetration falsely floor-planted before jump_lift: {{sole_r_f1}}"
 print("FC_VJUMP_OK=1")
