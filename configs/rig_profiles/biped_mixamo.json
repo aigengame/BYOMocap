@@ -57,9 +57,11 @@
     "thigh.L": "mixamorig:LeftUpLeg",
     "shin.L": "mixamorig:LeftLeg",
     "foot.L": "mixamorig:LeftFoot",
+    "toe.L": "mixamorig:LeftToeBase",
     "thigh.R": "mixamorig:RightUpLeg",
     "shin.R": "mixamorig:RightLeg",
-    "foot.R": "mixamorig:RightFoot"
+    "foot.R": "mixamorig:RightFoot",
+    "toe.R": "mixamorig:RightToeBase"
   },
   "engine_contract": {
     "def_prefix": "mixamorig:",

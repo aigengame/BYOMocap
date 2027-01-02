@@ -380,6 +380,7 @@ def test_retarget_fbx_strict_quality_gate_aborts_before_export_and_preserves_tel
     fake_ik.load_rig_profile = lambda p: cs.RigProfile(name="hero", character_mesh_prefix="Hero_")
     fake_ik.resolve_armature = lambda p: arm
     fake_ik.measure_rest_sole_offsets = lambda a, f, **kw: {}
+    fake_ik.measure_rest_toe_sole_offsets = lambda a, p, **kw: {}
     grip_measured: list[str] = []
     fake_ik.measure_curled_grip_data = lambda a, s, **kw: (grip_measured.append(s) or {})
     fake_ik.push_all_actions_to_nla = lambda a, acts: None

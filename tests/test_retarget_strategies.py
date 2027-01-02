@@ -486,6 +486,7 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
         "thigh.L", "shin.L", "foot.L",
         "thigh.R", "shin.R", "foot.R",
     ]
+    optional_def_keys = {"toe.L", "toe.R"}
     templates_dir = REPO_ROOT / "configs" / "rig_profiles"
     examples_dir = REPO_ROOT / "configs" / "examples" / "rig_profiles"
     bundled_profiles = sorted(templates_dir.glob("*.json")) + sorted(examples_dir.glob("*.json"))
@@ -493,18 +494,25 @@ def test_showcase_example_recipes_conform_to_ubiquitous_language() -> None:
     for prof_path in bundled_profiles:
         prof_name = prof_path.name
         p_data = json.loads(prof_path.read_text(encoding="utf-8"))
-        strat.validate_rig_profile_contract(p_data, source=prof_name)
+        prof_obj = strat.validate_rig_profile_contract(p_data, source=prof_name)
         assert "smpl_to_ctrl" not in p_data
         assert list(p_data["ctrl_bones"].keys()) == expected_ctrl_keys
-        assert list(p_data["def_bones"].keys()) == expected_def_keys
+        actual_def_keys = list(p_data["def_bones"].keys())
+        assert [k for k in actual_def_keys if k not in optional_def_keys] == expected_def_keys
+        assert set(actual_def_keys) <= (set(expected_def_keys) | optional_def_keys)
         assert "body_ctrl" in p_data["ctrl_prefixes"]
         if prof_name == "biped_mixamo.json":
             # Standard Mixamo has no separate Root bone; root_ctrl must NOT alias hips
             assert not p_data.get("root_ctrl")
             assert "engine_contract" in p_data
+            assert prof_obj.resolve_def_bone("toe.L") == "mixamorig:LeftToeBase"
+            assert prof_obj.resolve_def_bone("toe.R") == "mixamorig:RightToeBase"
         else:
             assert p_data.get("root_ctrl")
             assert p_data["root_ctrl"] != p_data["ctrl_bones"]["hips"]
+        if prof_name == "biped_byorig.json":
+            assert prof_obj.resolve_def_bone("toe.L") == "DEF-toe.L"
+            assert prof_obj.resolve_def_bone("toe.R") == "DEF-toe.R"
         if prof_path.parent == templates_dir:
             # Generic templates under configs/rig_profiles/ are strictly unarmed
             assert strat.resolve_weapon_spec(p_data).enabled is False

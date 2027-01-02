@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import sys
+from typing import Any
 import numpy as np
 import bpy
 from mathutils import Euler, Matrix, Quaternion, Vector
@@ -52,6 +53,7 @@ GRIP_FINGER_PINKY_WEIGHT = 0.20
 GRIP_AXIS_FORWARD_BIAS = 0.34
 GRIP_MIN_RADIUS_CLEARANCE_M = 0.0025
 MIN_SOLE_OFFSET_M = 0.02
+METERS_TO_CM = 100.0
 
 ARM_MAX_REACH_RATIO = 0.985
 ARM_MIN_REACH_MARGIN_M = 0.055
@@ -656,46 +658,122 @@ def measure_curled_grip_data(arm, side: str = "R", *, grip_radius_m: float):
     }
 
 
+def _measure_rest_floor_z(
+    arm,
+    side: str,
+    footwear_meshes: Mapping[str, str],
+    deps,
+    fallback_cache: list[float] | None = None,
+) -> float:
+    """Measure rest-pose sole floor Z (meters) for one foot side from footwear mesh or bound meshes."""
+    mesh_name = footwear_meshes.get(side, "")
+    if mesh_name and mesh_name in bpy.data.objects:
+        obj = bpy.data.objects[mesh_name]
+        ev = obj.evaluated_get(deps)
+        me = ev.to_mesh()
+        min_z = min((ev.matrix_world @ v.co).z for v in me.vertices) if me.vertices else None
+        ev.to_mesh_clear()
+        if min_z is not None:
+            return min_z
+
+    if fallback_cache is not None and fallback_cache:
+        return fallback_cache[0]
+
+    # Generic fallback: lowest vertex across all armature-bound meshes near floor
+    zs = []
+    for o in bpy.data.objects:
+        if o.type == "MESH" and any(m.type == "ARMATURE" and m.object == arm for m in o.modifiers):
+            ev = o.evaluated_get(deps)
+            me = ev.to_mesh()
+            if me.vertices:
+                zs.append(min((ev.matrix_world @ v.co).z for v in me.vertices))
+            ev.to_mesh_clear()
+    fallback_min_z = min(zs) if zs else 0.0
+    if fallback_cache is not None:
+        fallback_cache.append(fallback_min_z)
+    return fallback_min_z
+
+
 def measure_rest_sole_offsets(
     arm,
     footwear_meshes: Mapping[str, str] | None = None,
     def_bones: Mapping[str, str] | None = None,
-) -> dict:
+) -> dict[str, float]:
     """Measure exact ankle-to-sole vertical offset at rest pose (profile mesh or auto-fallback)."""
     reset_all_ctrl_bones(arm)
     mw = arm.matrix_world
     deps = bpy.context.evaluated_depsgraph_get()
     fm = footwear_meshes or {}
     db = def_bones or {}
-    info = {}
+    fallback_cache: list[float] = []
+    info: dict[str, float] = {}
     for side in ("L", "R"):
         foot_bn = db.get(f"foot.{side}", f"DEF-foot.{side}")
         if foot_bn not in arm.pose.bones:
             raise KeyError(f"Foot bone {foot_bn!r} not found in armature {arm.name!r}")
         ankle_z = (mw @ arm.pose.bones[foot_bn].head).z
-        mesh_name = fm.get(side, "")
-        min_z = None
-        if mesh_name and mesh_name in bpy.data.objects:
-            obj = bpy.data.objects[mesh_name]
-            ev = obj.evaluated_get(deps)
-            me = ev.to_mesh()
-            if me.vertices:
-                min_z = min((ev.matrix_world @ v.co).z for v in me.vertices)
-            ev.to_mesh_clear()
-        if min_z is None:
-            # Generic fallback: lowest vertex across all armature-bound meshes near floor
-            zs = []
-            for o in bpy.data.objects:
-                if o.type == "MESH" and any(m.type == "ARMATURE" and m.object == arm for m in o.modifiers):
-                    ev = o.evaluated_get(deps)
-                    me = ev.to_mesh()
-                    if me.vertices:
-                        zs.append(min((ev.matrix_world @ v.co).z for v in me.vertices))
-                    ev.to_mesh_clear()
-            min_z = min(zs) if zs else 0.0
+        min_z = _measure_rest_floor_z(arm, side, fm, deps, fallback_cache=fallback_cache)
         info[side] = max(MIN_SOLE_OFFSET_M, ankle_z - min_z)
         print(f"[SOLE .{side}] rest ankle_z={ankle_z:.4f}m, sole_min_z={min_z:.4f}m -> offset={info[side]:.4f}m", flush=True)
     return info
+
+
+def measure_rest_toe_sole_offsets(
+    arm,
+    profile: cs.RigProfile | Mapping[str, Any],
+    *,
+    reset_pose: bool = True,
+) -> dict[str, float]:
+    """Measure rest-pose vertical offset from each resolved toe bone envelope to the sole floor."""
+    prof = profile if isinstance(profile, cs.RigProfile) else cs.coerce_rig_profile(profile)
+    if reset_pose:
+        reset_all_ctrl_bones(arm)
+    mw = arm.matrix_world
+    deps = bpy.context.evaluated_depsgraph_get()
+    fm = prof.footwear_meshes or {}
+    fallback_cache: list[float] = []
+    info: dict[str, float] = {}
+    for side in ("L", "R"):
+        toe_bn = prof.resolve_def_bone(f"toe.{side}")
+        if toe_bn not in arm.pose.bones:
+            continue
+        pb_toe = arm.pose.bones[toe_bn]
+        toe_rest_min_z = min((mw @ pb_toe.head).z, (mw @ pb_toe.tail).z)
+        min_z = _measure_rest_floor_z(arm, side, fm, deps, fallback_cache=fallback_cache)
+        info[side] = max(0.0, toe_rest_min_z - min_z)
+        print(
+            f"[TOE-SOLE .{side}] rest toe_min_z={toe_rest_min_z:.4f}m, sole_min_z={min_z:.4f}m -> offset={info[side]:.4f}m",
+            flush=True,
+        )
+    return info
+
+
+def compute_frame_min_sole_cm(
+    arm,
+    profile: cs.RigProfile | Mapping[str, Any],
+    sole_offsets: Mapping[str, float],
+    toe_sole_offsets: Mapping[str, float] | None = None,
+    *,
+    fallback_sole_offset_m: float | None = None,
+) -> float | None:
+    """Compute current-frame minimum sole clearance (cm) across ankle heads and resolved toe bone envelopes."""
+    prof = profile if isinstance(profile, cs.RigProfile) else cs.coerce_rig_profile(profile)
+    mw = arm.matrix_world
+    samples_cm: list[float] = []
+    for side in ("L", "R"):
+        foot_bn = prof.resolve_def_bone(f"foot.{side}")
+        if foot_bn in arm.pose.bones:
+            ankle_off = sole_offsets.get(side, fallback_sole_offset_m)
+            if ankle_off is not None:
+                ankle_z = (mw @ arm.pose.bones[foot_bn].head).z
+                samples_cm.append((ankle_z - ankle_off) * METERS_TO_CM)
+        if toe_sole_offsets and side in toe_sole_offsets:
+            toe_bn = prof.resolve_def_bone(f"toe.{side}")
+            if toe_bn in arm.pose.bones:
+                pb_toe = arm.pose.bones[toe_bn]
+                toe_z = min((mw @ pb_toe.head).z, (mw @ pb_toe.tail).z)
+                samples_cm.append((toe_z - toe_sole_offsets[side]) * METERS_TO_CM)
+    return min(samples_cm) if samples_cm else None
 
 
 def decompose_forearm_hand_angles(R_forearm_w, R_hand_w, R_hand_to_forearm_rest):
