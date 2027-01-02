@@ -148,7 +148,7 @@
 | **`running`（奔跑）** | `43f` · `0.00 cm` 接缝 | `weapon-carry`（`0°` yaw / `+22°` pitch IK）+ `ground` | `0.2 cm` | **`0.47 cm`** | `32.3° / 20.1°` | `24.6 cm` | **PASS**（`weapon_carry`） |
 | **`dodging`（站立前滚翻）** | `143f` · 单次动作 | `weapon-carry`（`hand-follow`）+ `ground` | `0.2 cm` | **`0.00 cm`** | `30.0° / 55.3°`* | `32.0 cm` | **PASS**（内联 `max_wb_deg: 60.0`*） |
 
-> \* `walking` 与 `running` 使用 `retarget_fbx.py` 原生通用的三轴（`carry_yaw_deg` / `carry_pitch_deg` / 刀斧等定向武器可选 `carry_roll_deg`）+ 侧向净空（`carry_min_lateral_m`）单手 IK 持械（相对平滑骨盆朝向），消除徒手摆臂内收导致的长柄武器斜穿胸前问题（水平 `yaw` 极差 `0.0°`）；`dodging` 保持默认 `hand-follow` 随翻滚贴手，并通过单条声明式 `quality_gate` 覆写（`{"preset": "weapon_carry", "max_wb_deg": 60.0}`）放行徒手左手撑地时的 `55.3°` 背伸（持械右腕保持 `30.0° ≤ 35.0°` 默认 `weapon_carry` 阈值）。上表记录的“最低脚底高度”是在引入脚趾骨头尾离地检测前基于踝关节测得的结果。
+> \* `walking` 与 `running` 使用 `retarget_fbx.py` 原生通用的三轴（`carry_yaw_deg` / `carry_pitch_deg` / 刀斧等定向武器可选 `carry_roll_deg`）+ 侧向净空（`carry_min_lateral_m`）单手 IK 持械（相对平滑骨盆朝向），消除徒手摆臂内收导致的长柄武器斜穿胸前问题（水平 `yaw` 极差 `0.0°`）；`dodging` 保持默认 `hand-follow` 随翻滚贴手，并通过单条声明式 `quality_gate` 覆写（`{"preset": "weapon_carry", "max_wb_deg": 60.0}`）放行徒手左手撑地时的 `55.3°` 背伸（持械右腕保持 `30.0° ≤ 35.0°` 默认 `weapon_carry` 阈值）。上表的“最低脚底高度”测于质量门禁计入脚趾骨骼头尾两点之前，只计脚踝。
 >
 > **合规说明**：本仓库**不分发任何原始 Mixamo `.fbx` 文件**。用户请自行从 [Mixamo](https://www.mixamo.com/) 下载对应动作，并在 `configs/examples/fbx_locomotion_showcase.json` 中填入本地 `.fbx` 路径。
 
@@ -202,7 +202,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | **腾空下劈 Leap Slam** — 慢侧脚踝速度代理 P95（FPS 归一化） | `—` | `37.98 cm/s` | **`26.33 cm/s`** *（较 FlowHMR -30.7%）* |
 | **腾空下劈 Leap Slam** — 22 骨全身加速度 RMS（去噪前） | `—` *（历史 9.06 mm/f²）* | **`5.73 m/s²`** *（9.96 mm/f²）* | `10.14 m/s²` *（11.27 mm/f²）* |
 | **腾空下劈 Leap Slam** — 手部有效率（L / R） | `—` *（WiLoR，未在 v3 复测）* | `58.1% / 65.6%` *（conf > 0.5）* | `100.0% / 100.0%` *（几何）* |
-| **未调参质量门禁与适用场景** | 已被替代的外部基线（未随仓内置） | **研究 / 原型默认**：BYORig64 纯 3D 腾空下劈动作质量评估门禁 **PASS**；直刺手腕略超 `4°` | **商业游戏发行**（`--backend gem_soma --commercial-only`）：未调参直刺胸距 `7.2 cm`、腾空右腕 `85.3°` / 脚底 `-3.8 cm` 未过生物力学检查，建议按条微调配方 |
+| **未调参质量门禁与适用场景** | 已被替代的外部基线（未随仓内置） | **研究 / 原型默认**：BYORig64 纯 3D 腾空下劈动作质量评估门禁 **PASS** *（历史口径，只计脚踝）*；直刺手腕略超 `4°` | **商业游戏发行**（`--backend gem_soma --commercial-only`）：未调参直刺胸距 `7.2 cm`、腾空右腕 `85.3°` / 脚底 `-3.8 cm` *（只计脚踝）* 未过生物力学检查，建议按条微调配方 |
 
 <details>
 <summary>展开指标口径与数据来源</summary>

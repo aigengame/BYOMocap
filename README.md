@@ -202,7 +202,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | **Leap Slam** — Slower-Ankle Speed Proxy (P95, FPS-normalized) | `—` | `37.98 cm/s` | **`26.33 cm/s`** *(-30.7% vs. FlowHMR)* |
 | **Leap Slam** — 22-Joint Body Accel RMS (Pre-Denoise) | `—` *(9.06 mm/f² hist.)* | **`5.73 m/s²`** *(9.96 mm/f²)* | `10.14 m/s²` *(11.27 mm/f²)* |
 | **Leap Slam** — Hand Validity (L / R) | `—` *(WiLoR, not re-logged on v3)* | `58.1% / 65.6%` *(conf > 0.5)* | `100.0% / 100.0%` *(geom)* |
-| **Untuned Quality Gate & Recommended Use** | Superseded baseline (not bundled) | **Research / prototyping default**: pure-3D Leap Slam Motion Quality Gate **PASS** on BYORig64; Thrust misses wrist bound by `4°` | **Commercial shipping** (`--backend gem_soma --commercial-only`): untuned clips fail Biomechanics on Thrust (`min_chest=7.2 cm`) & Leap (`wb_R=85.3°`, `min_sole=-3.8 cm`) and benefit from per-clip tuning |
+| **Untuned Quality Gate & Recommended Use** | Superseded baseline (not bundled) | **Research / prototyping default**: pure-3D Leap Slam Motion Quality Gate **PASS** on BYORig64 *(historical ankle-only sole check)*; Thrust misses wrist bound by `4°` | **Commercial shipping** (`--backend gem_soma --commercial-only`): untuned clips fail Biomechanics on Thrust (`min_chest=7.2 cm`) & Leap (`wb_R=85.3°`, `min_sole=-3.8 cm`, *ankle-only*) and benefit from per-clip tuning |
 
 <details>
 <summary>Expand Metric Definitions &amp; Provenance</summary>

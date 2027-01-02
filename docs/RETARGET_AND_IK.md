@@ -54,7 +54,7 @@ Generic unarmed skeleton templates live in `configs/rig_profiles/*.json` (strict
   },
   "def_bones": {
     "hips": "DEF-hips",
-    "...": "... (17 required canonical deformation bone keys, plus optional toe.L / toe.R)"
+    "...": "... (17 canonical deformation bone keys, plus optional toe.L / toe.R)"
   },
   "clavicle_auto_bones": {
     "L": "MCH-clavicle_auto.L",
