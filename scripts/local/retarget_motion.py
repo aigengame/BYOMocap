@@ -401,14 +401,14 @@ def retarget_decoupled_action(
                 flush=True,
             )
 
-    src_leg_span = mc.compute_motion_leg_span_m(motion)
+    src_leg_len = mc.compute_motion_leg_length_m(motion)
     mw = arm.matrix_world
     chest_def = profile.resolve_def_bone("chest")
     foot_l_def = profile.resolve_def_bone("foot.L")
     foot_r_def = profile.resolve_def_bone("foot.R")
 
     default_chest_z = (mw @ arm.data.bones[chest_def].head_local).z
-    leg_ratio = base.compute_rig_leg_span_m(arm, profile) / src_leg_span
+    leg_ratio = base.compute_rig_leg_length_m(arm, profile) / src_leg_len
 
     fwd_xy_arr = np.zeros((target_frames, 2), dtype=np.float64)
     if recipe.yaw_deg is None:

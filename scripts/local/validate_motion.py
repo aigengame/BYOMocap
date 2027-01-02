@@ -808,13 +808,13 @@ def render_sourcecam_comparison_sheet(
             else Vector((0.0, 0.0, SOURCECAM_FALLBACK_HIP_Z_M)),
             dtype=np.float64,
         )
-        dst_leg_span = base.compute_rig_leg_span_m(
+        dst_leg_len = base.compute_rig_leg_length_m(
             arm,
             prof_sc,
             fallback_m=SOURCECAM_FALLBACK_HIP_Z_M - SOURCECAM_FALLBACK_ANKLE_Z_M,
         )
         idx_h = motion.joint_index("hips")
-        leg_ratio = dst_leg_span / mc.compute_motion_leg_span_m(motion)
+        leg_ratio = dst_leg_len / mc.compute_motion_leg_length_m(motion)
 
         # Anchor on canonical pelvis joint_pos_world at the recipe's actual first source frame
         # (avoids SMPL transl vs. pelvis J0_rest bias and honors f_start > 0).

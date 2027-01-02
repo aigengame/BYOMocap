@@ -332,13 +332,13 @@ def test_fuse_body_hands_preserves_and_aligns_camera_metadata(tmp_path: Path) ->
     assert np.allclose(p_cam_fused, p_cam_orig, atol=1e-4)
 
 
-def test_compute_motion_leg_span_m_is_pose_invariant() -> None:
-    """Verify #140: bilateral 3D thigh+shin leg span is invariant under rigid 3D pose rotation."""
+def test_compute_motion_leg_length_m_is_pose_invariant() -> None:
+    """Verify #140: mean left/right 3D leg length is invariant under rigid 3D pose rotation."""
     src = mc.load_canonical_motion(REPO_ROOT / "showcase" / "data" / "thrust_gem_soma_canonical_v3.npz")
-    upright_span = mc.compute_motion_leg_span_m(src)
-    assert upright_span == pytest.approx(0.800, abs=0.01)
+    upright_len = mc.compute_motion_leg_length_m(src)
+    assert upright_len == pytest.approx(0.800, abs=0.01)
 
-    # Rotate the entire clip 80 degrees around X (near-horizontal) — skeleton lengths must not change
+    # Rotate the entire clip 80 degrees around X (near-horizontal) — leg length must not change
     rad = math.radians(80.0)
     R_pitch = np.array(
         [
@@ -355,12 +355,12 @@ def test_compute_motion_leg_span_m_is_pose_invariant() -> None:
         root_transl=np.einsum("ij,tj->ti", R_pitch, src.root_transl),
         fps=src.fps,
     )
-    horizontal_span = mc.compute_motion_leg_span_m(rotated)
-    assert horizontal_span == pytest.approx(upright_span, rel=1e-6)
+    horizontal_len = mc.compute_motion_leg_length_m(rotated)
+    assert horizontal_len == pytest.approx(upright_len, rel=1e-6)
 
-    # Near-horizontal pole-spin clip must return its anatomical ~0.81 m bone length, not the 0.35 m guard
+    # Near-horizontal pole-spin clip must return its ~0.81 m leg length, not the 0.35 m guard
     polespin = mc.load_canonical_motion(REPO_ROOT / "showcase" / "data" / "polespin_gem_soma_canonical_v3.npz")
-    assert mc.compute_motion_leg_span_m(polespin) == pytest.approx(0.809, abs=0.01)
+    assert mc.compute_motion_leg_length_m(polespin) == pytest.approx(0.809, abs=0.01)
 
     # Lower guard still protects against degenerate sub-threshold skeletons
     tiny = mc.CanonicalMotion(
@@ -370,4 +370,4 @@ def test_compute_motion_leg_span_m_is_pose_invariant() -> None:
         root_transl=src.root_transl * 0.1,
         fps=src.fps,
     )
-    assert mc.compute_motion_leg_span_m(tiny) == pytest.approx(mc.DEFAULT_MIN_LEG_SPAN_M, abs=1e-9)
+    assert mc.compute_motion_leg_length_m(tiny) == pytest.approx(mc.DEFAULT_MIN_LEG_LENGTH_M, abs=1e-9)
