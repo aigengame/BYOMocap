@@ -54,7 +54,7 @@ Generic unarmed skeleton templates live in `configs/rig_profiles/*.json` (strict
   },
   "def_bones": {
     "hips": "DEF-hips",
-    "...": "... (all 17 canonical deformation bone keys)"
+    "...": "... (17 required canonical deformation bone keys, plus optional toe.L / toe.R)"
   },
   "clavicle_auto_bones": {
     "L": "MCH-clavicle_auto.L",
@@ -134,7 +134,7 @@ blender -b --factory-startup --python-exit-code 1 animated.blend --python script
 | Pillar | Enforced Pass/Fail Thresholds (`overall_pass`) | Diagnostic Metrics (Logged, Non-Gating) | Why It Matters |
 |---|---|---|---|
 | **Gameplay Contract (`gameplay_contract`)** | Horizontal sweep azimuth span, active-phase elevation `abs(pitch)`, peak weapon-tip angular velocity (skipped when `weapon_required` is `False`) | Forward (`-Y`) tip reach (`max_tip_forward_m`), `mean_active_elev_deg`, `apex_frame` | Prevents "mathematically valid but weak gameplay" animations |
-| **Biomechanics (`biomechanics`)** | Max wrist bend `max_wb_R_deg` / `max_wb_L_deg`, forearm-to-chest clearance `min_chest_cm`, floor grounding `min_sole_cm` | Forearm twist `max_tw_R_deg` / `max_tw_L_deg` | Catches broken wrists, mesh clipping, and foot penetration |
+| **Biomechanics (`biomechanics`)** | Max wrist bend `max_wb_R_deg` / `max_wb_L_deg`, forearm-to-chest clearance `min_chest_cm`, floor grounding `min_sole_cm` (minimum clearance across ankle heads and resolved toe bone head/tail) | Forearm twist `max_tw_R_deg` / `max_tw_L_deg` | Catches broken wrists, mesh clipping, and foot/toe penetration |
 | **Weapon Lock (`weapon_lock`)** | Radial grip cavity error `max_ge` on applicable `weapon_hands` against configured `max_ge_cm` (default `1.2 cm`, e.g., `1.5 cm` in `vertical_cleave`; skipped when unarmed) | `mean_hand_sep_cm`, `mean_palm_Z_R` / `L`, `mean_palm_cos_R` / `L` | Keeps gripping hands within the configured weapon-shaft tolerance |
 
 **Optional Visual QA (Non-Gating — 4-View & `SourceCam`)**: Auto-renders `Front34 / Side / TopDown / GameCam` across 4 phase frames via Blender EEVEE (configurable with `--render-mode {all,4view,sourcecam,none}` on `validate_motion.py`, `--render --render-mode {all,4view,sourcecam}` on `retarget_motion.py`, plus `--tile-res >= 64` and `--render-samples >= 1`). When a `CanonicalMotion v3` `.npz` carries virtual camera metadata (`cam_K`, `cam_R_w2c`, `cam_t_w2c`, `cam_wh`), pass `--motion-npz` + `--source-video` (+ optional `--source-cam-mode {both,side_by_side,overlay}` and `--yaw-deg`) to `validate_motion.py`—or pass `--render --source-video` (with `--action-filter` on multi-clip batch configs) to `retarget_motion.py`—to render matched `SourceCam` side-by-side and 50/50 overlay sheets (note: `xy_motion_scale < 1.0` compresses character XY travel relative to a static camera). Visual QA outputs do not affect `overall_pass`.

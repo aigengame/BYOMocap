@@ -36,6 +36,6 @@
     "plant_both_feet": false,
     "use_foot_contact_grounding": true,
     "clavicle_mode": "ik_elevate",
-    "notes": "Commercial-clean GEM-SOMA 360-degree pole-spin kick example using core world_axis Weapon IK and yaw_align_mode=auto (zero external plugins). Live Stage 4 on TestRig54 gives min_sole_cm=0.8 cm and max_ge=0.0 cm (overall_pass=false under upright default wrist-bend limits)."
+    "notes": "Commercial-clean GEM-SOMA 360-degree pole-spin kick example using core world_axis Weapon IK and yaw_align_mode=auto (zero external plugins). Live Stage 4 on TestRig54 gives min_sole_cm=0.7 cm and max_ge=0.0 cm (overall_pass=false under upright default wrist-bend limits)."
   }
 ]

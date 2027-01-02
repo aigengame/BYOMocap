@@ -5,7 +5,8 @@ Enforced pass/fail pillars (governing `overall_pass`):
     active-phase elevation `abs(pitch)`, and peak weapon-tip angular velocity.
     (Diagnostic only: forward `-Y` attack tip reach `max_tip_forward_m`.)
   - Biomechanics (`biomechanics.pass`): wrist bend `wb`, forearm-to-chest
-    clearance `min_chest_cm`, and sole floor grounding `min_sole_cm`.
+    clearance `min_chest_cm`, and sole floor grounding `min_sole_cm`
+    (minimum clearance across ankle heads and resolved toe bone head/tail).
     (Diagnostic only: forearm twist `max_tw_R_deg` / `max_tw_L_deg`.)
   - Weapon Lock (`weapon_lock.pass`): hand-to-weapon radial grip error `max_ge`
     on applicable `weapon_hands`.
@@ -141,6 +142,10 @@ def evaluate_action(
     prof = cs.coerce_rig_profile(profile)
     weapon_spec = prof.weapon_spec
     chest_def = prof.resolve_def_bone("chest")
+    for side in ("L", "R"):
+        foot_bn = prof.resolve_def_bone(f"foot.{side}")
+        if foot_bn not in arm.pose.bones:
+            raise KeyError(f"Foot bone {foot_bn!r} not found in armature {arm.name!r}")
     weapon_def = weapon_spec.weapon_socket
 
     require_weapon = resolved_contract.require_weapon
@@ -231,8 +236,9 @@ def evaluate_action(
             tip_fwd_list.append(0.0)
 
         frame_sole_cm = base.compute_frame_min_sole_cm(arm, prof, sole_off, toe_sole_off)
-        if frame_sole_cm is not None:
-            min_sole_cm = min(min_sole_cm, frame_sole_cm)
+        if frame_sole_cm is None:
+            raise KeyError(f"Failed to compute sole clearance on frame {fr} for armature {arm.name!r}")
+        min_sole_cm = min(min_sole_cm, frame_sole_cm)
 
         fr_rec = {"frame": fr, "az_deg": round(az_deg, 1), "elev_deg": round(elev_deg, 1)}
         for side, gd in (("R", grip_r), ("L", grip_l)):
