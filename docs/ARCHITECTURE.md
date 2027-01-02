@@ -16,11 +16,11 @@ To avoid coupling pipeline responsibilities to specific hardware or cloud hosts,
 3. **Tier 2 — Pluggable Stage Backends & Lightweight `RuntimeConfig`**:
    - Each stage swaps implementations cleanly (`VideoBackendRegistry`, `PromptFormatterRegistry`, `ExtractionBackendRegistry`, `StrategyRegistry`, all extensible via `--plugin`) while `RuntimeConfig` (`tela_bin`, `tela_models_dir`, `gpu_python`, `blender_bin`, `model_cache_root`, `work_dir`) isolates per-stage binaries and model roots via subprocess boundaries so VRAM is fully reclaimed between stages.
 4. **Tier 3 — Compute & Deployment Topology (Compute-Agnostic)**:
-   - Both Mode A and Mode B run locally or in the cloud. With `tela_minimax_h3` (INT8 block-streamed DiT) + `2xNomosUni SPAN` + `gem_soma`, the **entire 4-stage E2E pipeline fits cleanly on an `8 GB` consumer CUDA GPU** (`4m36s` I2V Thrust / `~5m04s` Ref2VA Drill on an 8 GB RTX 4060 Laptop, zero OOM). `flowhmr_wilor` targets `16 GB+` CUDA / Colab T4/L4 (`~2 min` L4 / `~3.5 min` T4), and ComfyUI `MiniMax-H3` targets `24 GB+` VRAM (`L4 / RTX 3090 / 4090`).
+   - Both Mode A and Mode B run locally or in the cloud. With `tela_minimax_h3` (INT8 block-streamed DiT) + `2xNomosUni SPAN` + `gem_soma`, the **entire 4-stage E2E pipeline fits cleanly on an `8 GB` consumer CUDA GPU** (`4m36s` 73f I2V Thrust / `~5m04s` 73f Ref2VA Drill / `9m00s` 107f Pattern D Pole-Spin on an 8 GB RTX 4060 Laptop, zero OOM). `flowhmr_wilor` targets `16 GB+` CUDA / Colab T4/L4 (`~2 min` L4 / `~3.5 min` T4), and ComfyUI `MiniMax-H3` targets `24 GB+` VRAM (`L4 / RTX 3090 / 4090`).
 
 | Topology | GPU Workloads | Blender IK & glTF Export | Best For |
 |---|---|---|---|
-| **8 GB+ All-Local Workstation (Mode B `tela` + `gem_soma`)** | Local consumer CUDA GPU (`8 GB+` VRAM; Stage 1 `~7.38–7.67 GiB`, Stage 3 `~4.21–4.85 GiB`, zero OOM) | Same machine (Headless Blender 5.2) | Indie developers on laptops/desktops, offline local runs ([CLI_PIPELINE.md](CLI_PIPELINE.md)) |
+| **8 GB+ All-Local Workstation (Mode B `tela` + `gem_soma`)** | Local consumer CUDA GPU (`8 GB+` VRAM; Stage 1 `~7.38–8.00 GiB`, Stage 3 `~4.21–4.85 GiB`, zero OOM) | Same machine (Headless Blender 5.2) | Indie developers on laptops/desktops, offline local runs ([CLI_PIPELINE.md](CLI_PIPELINE.md)) |
 | **16–24 GB+ Local Workstation (Mode A or B)** | Local CUDA GPU (`16 GB+` for `flowhmr_wilor`; `24 GB+` for ComfyUI `MiniMax-H3`) | Same machine (Headless Blender 5.2) | Visual ComfyUI graph editing, FlowHMR+WiLoR research runs |
 | **Colab / Cloud Hybrid (Mode A or B)** | Google Colab T4 (16 GB) / L4 (23 GB) running ComfyUI or Mode B CLI (`tela` on Colab is not yet live-tested; T4 `sm_75` requires building `tela` from source) | Any local machine (macOS / Linux / Windows) | Developers without a dedicated local CUDA GPU |
 
@@ -92,7 +92,7 @@ All typed configuration, policy, profile, and recipe schemas across the Motion R
 3. **Engine, Biomechanical & Math Constants**: documented module-level `UPPER_SNAKE_CASE` constants enforced across all production modules under `scripts/` and `comfyui_nodes/` by an auto-discovering AST guard in `tests/test_contract_schemas.py`.
 
 ### Generic Core vs. Concrete Example Boundary
-- **Generic core**: `scripts/local/`, `configs/rig_profiles/*.json` (strictly unarmed templates), `configs/retarget_policies/humanoid_base.json`, `CORE_QUALITY_GATE_CONTRACTS` (`unarmed`, `weapon_carry`, `weapon_2hand`), `BUILTIN_WEAPON_STRATEGIES` (`wrist_diff`, `planar_fit`), `BUILTIN_POSTURE_MODIFIERS` (`head_forward_gaze`, `weapon_floor_clamp`), and `comfyui_nodes/` (empty `""` optional/example defaults). An AST guard enforces zero core → `examples/` or `showcase/` runtime reverse dependencies.
+- **Generic core**: `scripts/local/`, `configs/rig_profiles/*.json` (strictly unarmed templates), `configs/retarget_policies/humanoid_base.json`, `CORE_QUALITY_GATE_CONTRACTS` (`unarmed`, `weapon_carry`, `weapon_2hand`), `BUILTIN_WEAPON_STRATEGIES` (`wrist_diff`, `planar_fit`, `world_axis`), `BUILTIN_POSTURE_MODIFIERS` (`head_forward_gaze`, `weapon_floor_clamp`), and `comfyui_nodes/` (empty `""` optional/example defaults). An AST guard enforces zero core → `examples/` or `showcase/` runtime reverse dependencies.
 - **Concrete examples**: `configs/examples/rig_profiles/*.example.json`, `configs/examples/action_presets/*.example.json`, and `scripts/examples/polearm_combat_plugin.py` (7 `polearm:*` combat strategies + `polearm:overhead_torso_align` loaded via `--plugin`).
 
 ### Pre-v1.0 Breaking Changes Summary (Issues #49–#64)

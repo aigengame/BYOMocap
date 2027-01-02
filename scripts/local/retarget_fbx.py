@@ -926,6 +926,8 @@ def evaluate_fbx_action(
     sole_offsets: dict,
     grip_r: dict | None,
     grip_l: dict | None,
+    *,
+    toe_sole_offsets: Mapping[str, float] | None = None,
 ) -> dict:
     """Compute generic biomechanical, root-motion, finger, and weapon-grip telemetry for any FBX clip."""
     bpy, Vector, Matrix, Euler, Quaternion, base = _import_blender_deps()
@@ -948,9 +950,10 @@ def evaluate_fbx_action(
     mw = arm.matrix_world
     root_def = rig_profile.resolve_def_bone("root")
     hips_def = rig_profile.resolve_def_bone("hips")
-    foot_l_def = rig_profile.resolve_def_bone("foot.L")
-    foot_r_def = rig_profile.resolve_def_bone("foot.R")
     weapon_def = rig_profile.weapon_spec.weapon_socket
+
+    if toe_sole_offsets is None:
+        toe_sole_offsets = base.measure_rest_toe_sole_offsets(arm, rig_profile)
 
     arm.animation_data.use_nla = False
     arm.animation_data.action = act
@@ -982,10 +985,15 @@ def evaluate_fbx_action(
         bpy.context.scene.frame_set(fr)
         bpy.context.view_layer.update()
 
-        if foot_l_def in arm.pose.bones and foot_r_def in arm.pose.bones:
-            zl = ((mw @ arm.pose.bones[foot_l_def].head).z - sole_offsets.get("L", FALLBACK_SOLE_OFFSET_M)) * METERS_TO_CM
-            zr = ((mw @ arm.pose.bones[foot_r_def].head).z - sole_offsets.get("R", FALLBACK_SOLE_OFFSET_M)) * METERS_TO_CM
-            min_sole_cm = min(min_sole_cm, zl, zr)
+        frame_sole_cm = base.compute_frame_min_sole_cm(
+            arm,
+            rig_profile,
+            sole_offsets,
+            toe_sole_offsets,
+            fallback_sole_offset_m=FALLBACK_SOLE_OFFSET_M,
+        )
+        if frame_sole_cm is not None:
+            min_sole_cm = min(min_sole_cm, frame_sole_cm)
 
         if root_def in arm.pose.bones:
             rp = mw @ arm.pose.bones[root_def].head
@@ -1075,6 +1083,7 @@ def retarget_fbx_action(
     grip_r: dict | None,
     grip_l: dict | None,
     *,
+    toe_sole_offsets: Mapping[str, float] | None = None,
     registry: strat.StrategyRegistry | None = None,
     base_policy: cs.HumanoidRetargetPolicy | None = None,
     config_dir: Path | None = None,
@@ -2388,7 +2397,16 @@ def retarget_fbx_action(
         _set_action_linear_interpolation(dst_act)
         arm.animation_data.action = None
 
-        report = evaluate_fbx_action(arm, action_name, recipe, rig_profile, sole_offsets, grip_r, grip_l)
+        report = evaluate_fbx_action(
+            arm,
+            action_name,
+            recipe,
+            rig_profile,
+            sole_offsets,
+            grip_r,
+            grip_l,
+            toe_sole_offsets=toe_sole_offsets,
+        )
         print(
             f"[FBX->RIG] Built `{action_name}` ({T}f @ {fps_out:.0f}fps, src={src_fps:.0f}fps, "
             f"yaw={yaw_deg:+.0f}°, arm={arm_mode}, clavicle={clavicle_mode}, fingers={finger_mode}, "
@@ -2469,7 +2487,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--weapon-strategy",
         default="wrist_diff",
-        help="Registered weapon_strategy for --arm-mode weapon-2hand (core built-ins: wrist_diff, planar_fit; or a custom --plugin strategy)",
+        help=(
+            "Registered weapon_strategy for --arm-mode weapon-2hand "
+            "(core built-ins: wrist_diff, planar_fit; world_axis is not supported in retarget_fbx.py; "
+            "or a custom --plugin strategy)"
+        ),
     )
     ap.add_argument(
         "--r-preset",
@@ -2629,6 +2651,11 @@ def main() -> None:
         rig_profile.footwear_meshes,
         def_bones=rig_profile.def_bones,
     )
+    toe_sole_offsets = base.measure_rest_toe_sole_offsets(
+        arm,
+        rig_profile,
+        reset_pose=False,
+    )
     grip_r = grip_l = None
     if weapon_spec.enabled:
         assert weapon_spec.grip_radius_m is not None
@@ -2652,6 +2679,7 @@ def main() -> None:
             sole_offsets,
             grip_r,
             grip_l,
+            toe_sole_offsets=toe_sole_offsets,
             registry=registry,
             base_policy=base_policy,
             config_dir=cfg_dir,

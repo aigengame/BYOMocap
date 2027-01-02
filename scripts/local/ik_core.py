@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import sys
+from typing import Any
 import numpy as np
 import bpy
 from mathutils import Euler, Matrix, Quaternion, Vector
@@ -52,6 +53,7 @@ GRIP_FINGER_PINKY_WEIGHT = 0.20
 GRIP_AXIS_FORWARD_BIAS = 0.34
 GRIP_MIN_RADIUS_CLEARANCE_M = 0.0025
 MIN_SOLE_OFFSET_M = 0.02
+METERS_TO_CM = 100.0
 
 ARM_MAX_REACH_RATIO = 0.985
 ARM_MIN_REACH_MARGIN_M = 0.055
@@ -67,6 +69,8 @@ ARM_TORSO_ELBOW_MIN_R_M = 0.24
 ARM_TORSO_FOREARM_MIN_R_M = 0.23
 ARM_TORSO_CLEARANCE_Z_MIN_M = 0.72
 ARM_TORSO_CLEARANCE_Z_MAX_M = 1.48
+ARM_TORSO_SPINE_U_MIN = -0.25
+ARM_TORSO_SPINE_U_MAX = 1.15
 ARM_TORSO_PENALTY_GAIN = 2400.0
 ARM_TWIST_LINEAR_WEIGHT = 0.06
 ARM_TWIST_EXCESS_WEIGHT = 6.0
@@ -256,6 +260,38 @@ def reset_all_ctrl_bones(arm):
         pb.rotation_mode = 'XYZ'
         pb.rotation_euler = (0.0, 0.0, 0.0)
     bpy.context.view_layer.update()
+
+
+def compute_rig_leg_length_m(
+    arm,
+    profile: cs.RigProfile,
+    *,
+    fallback_m: float | None = None,
+) -> float:
+    """Compute target rig rest-pose leg length (meters) as the mean of the left and right thigh+shin lengths.
+
+    Matches the segment (`|shin - thigh| + |foot - shin|`) measured by
+    `motion_contract.compute_motion_leg_length_m()` without clamping small rigs.
+    """
+    mw = arm.matrix_world
+    bones = arm.data.bones
+    leg_lens: list[float] = []
+    for side in ("L", "R"):
+        thigh_bn = profile.resolve_def_bone(f"thigh.{side}")
+        shin_bn = profile.resolve_def_bone(f"shin.{side}")
+        foot_bn = profile.resolve_def_bone(f"foot.{side}")
+        if thigh_bn in bones and shin_bn in bones and foot_bn in bones:
+            p_thigh = mw @ bones[thigh_bn].head_local
+            p_shin = mw @ bones[shin_bn].head_local
+            p_foot = mw @ bones[foot_bn].head_local
+            leg_lens.append((p_shin - p_thigh).length + (p_foot - p_shin).length)
+    if leg_lens:
+        return sum(leg_lens) / len(leg_lens)
+    if fallback_m is not None:
+        return float(fallback_m)
+    raise ValueError(
+        f"Armature {arm.name!r} is missing required leg deform bones (thigh/shin/foot) to measure leg length."
+    )
 
 
 def set_pose_bone_world_rot(arm, pb, desired_rot_world_3x3):
@@ -622,46 +658,122 @@ def measure_curled_grip_data(arm, side: str = "R", *, grip_radius_m: float):
     }
 
 
+def _measure_footwear_mesh_min_z(mesh_name: str, deps) -> float | None:
+    """Return lowest evaluated world Z (meters) of a named footwear mesh, or None if unavailable."""
+    if not mesh_name or mesh_name not in bpy.data.objects:
+        return None
+    obj = bpy.data.objects[mesh_name]
+    ev = obj.evaluated_get(deps)
+    me = ev.to_mesh()
+    min_z = min((ev.matrix_world @ v.co).z for v in me.vertices) if me.vertices else None
+    ev.to_mesh_clear()
+    return min_z
+
+
+def _measure_bound_meshes_min_z(arm, deps) -> float:
+    """Return lowest evaluated world Z (meters) across all meshes bound to `arm`, or 0.0 if none."""
+    zs = []
+    for o in bpy.data.objects:
+        if o.type == "MESH" and any(m.type == "ARMATURE" and m.object == arm for m in o.modifiers):
+            ev = o.evaluated_get(deps)
+            me = ev.to_mesh()
+            if me.vertices:
+                zs.append(min((ev.matrix_world @ v.co).z for v in me.vertices))
+            ev.to_mesh_clear()
+    return min(zs) if zs else 0.0
+
+
+def _toe_bone_min_z(mw: Matrix, pb_toe) -> float:
+    """Return the lower world Z (meters) of a toe pose bone's head and tail."""
+    return min((mw @ pb_toe.head).z, (mw @ pb_toe.tail).z)
+
+
 def measure_rest_sole_offsets(
     arm,
     footwear_meshes: Mapping[str, str] | None = None,
     def_bones: Mapping[str, str] | None = None,
-) -> dict:
+) -> dict[str, float]:
     """Measure exact ankle-to-sole vertical offset at rest pose (profile mesh or auto-fallback)."""
     reset_all_ctrl_bones(arm)
     mw = arm.matrix_world
     deps = bpy.context.evaluated_depsgraph_get()
     fm = footwear_meshes or {}
     db = def_bones or {}
-    info = {}
+    bound_min_z: float | None = None
+    info: dict[str, float] = {}
     for side in ("L", "R"):
         foot_bn = db.get(f"foot.{side}", f"DEF-foot.{side}")
         if foot_bn not in arm.pose.bones:
             raise KeyError(f"Foot bone {foot_bn!r} not found in armature {arm.name!r}")
         ankle_z = (mw @ arm.pose.bones[foot_bn].head).z
-        mesh_name = fm.get(side, "")
-        min_z = None
-        if mesh_name and mesh_name in bpy.data.objects:
-            obj = bpy.data.objects[mesh_name]
-            ev = obj.evaluated_get(deps)
-            me = ev.to_mesh()
-            if me.vertices:
-                min_z = min((ev.matrix_world @ v.co).z for v in me.vertices)
-            ev.to_mesh_clear()
+        min_z = _measure_footwear_mesh_min_z(fm.get(side, ""), deps)
         if min_z is None:
-            # Generic fallback: lowest vertex across all armature-bound meshes near floor
-            zs = []
-            for o in bpy.data.objects:
-                if o.type == "MESH" and any(m.type == "ARMATURE" and m.object == arm for m in o.modifiers):
-                    ev = o.evaluated_get(deps)
-                    me = ev.to_mesh()
-                    if me.vertices:
-                        zs.append(min((ev.matrix_world @ v.co).z for v in me.vertices))
-                    ev.to_mesh_clear()
-            min_z = min(zs) if zs else 0.0
+            if bound_min_z is None:
+                bound_min_z = _measure_bound_meshes_min_z(arm, deps)
+            min_z = bound_min_z
         info[side] = max(MIN_SOLE_OFFSET_M, ankle_z - min_z)
         print(f"[SOLE .{side}] rest ankle_z={ankle_z:.4f}m, sole_min_z={min_z:.4f}m -> offset={info[side]:.4f}m", flush=True)
     return info
+
+
+def measure_rest_toe_sole_offsets(
+    arm,
+    profile: cs.RigProfile | Mapping[str, Any],
+    *,
+    reset_pose: bool = True,
+) -> dict[str, float]:
+    """Measure rest-pose vertical offset from each resolved toe bone head/tail to the sole floor."""
+    prof = cs.coerce_rig_profile(profile)
+    if reset_pose:
+        reset_all_ctrl_bones(arm)
+    mw = arm.matrix_world
+    deps = bpy.context.evaluated_depsgraph_get()
+    fm = prof.footwear_meshes or {}
+    bound_min_z: float | None = None
+    info: dict[str, float] = {}
+    for side in ("L", "R"):
+        toe_bn = prof.resolve_def_bone(f"toe.{side}")
+        if toe_bn not in arm.pose.bones:
+            continue
+        toe_rest_min_z = _toe_bone_min_z(mw, arm.pose.bones[toe_bn])
+        min_z = _measure_footwear_mesh_min_z(fm.get(side, ""), deps)
+        if min_z is None:
+            if bound_min_z is None:
+                bound_min_z = _measure_bound_meshes_min_z(arm, deps)
+            min_z = bound_min_z
+        info[side] = max(0.0, toe_rest_min_z - min_z)
+        print(
+            f"[TOE-SOLE .{side}] rest toe_min_z={toe_rest_min_z:.4f}m, sole_min_z={min_z:.4f}m -> offset={info[side]:.4f}m",
+            flush=True,
+        )
+    return info
+
+
+def compute_frame_min_sole_cm(
+    arm,
+    profile: cs.RigProfile | Mapping[str, Any],
+    sole_offsets: Mapping[str, float],
+    toe_sole_offsets: Mapping[str, float] | None = None,
+    *,
+    fallback_sole_offset_m: float | None = None,
+) -> float | None:
+    """Compute current-frame minimum sole clearance (cm) across ankle heads and resolved toe bone head/tail."""
+    prof = cs.coerce_rig_profile(profile)
+    mw = arm.matrix_world
+    samples_cm: list[float] = []
+    for side in ("L", "R"):
+        foot_bn = prof.resolve_def_bone(f"foot.{side}")
+        if foot_bn in arm.pose.bones:
+            ankle_off = sole_offsets.get(side, fallback_sole_offset_m)
+            if ankle_off is not None:
+                ankle_z = (mw @ arm.pose.bones[foot_bn].head).z
+                samples_cm.append((ankle_z - ankle_off) * METERS_TO_CM)
+        if toe_sole_offsets and side in toe_sole_offsets:
+            toe_bn = prof.resolve_def_bone(f"toe.{side}")
+            if toe_bn in arm.pose.bones:
+                toe_z = _toe_bone_min_z(mw, arm.pose.bones[toe_bn])
+                samples_cm.append((toe_z - toe_sole_offsets[side]) * METERS_TO_CM)
+    return min(samples_cm) if samples_cm else None
 
 
 def decompose_forearm_hand_angles(R_forearm_w, R_hand_w, R_hand_to_forearm_rest):
@@ -733,6 +845,7 @@ def solve_arm_on_weapon_closed_loop(
     palm_weight=cs.DEFAULT_PALM_WEIGHT_NO_OBS,
     tw_free_deg=cs.DEFAULT_TW_FREE_DEG_NO_OBS,
     elbow_cont_weight=ARM_DEFAULT_ELBOW_CONT_WEIGHT,
+    use_spine_axis_clearance: bool = False,
 ):
     pb_u = arm.pose.bones[f"CTRL-upper_arm.{side}"]
     pb_f = arm.pose.bones[f"CTRL-forearm.{side}"]
@@ -761,6 +874,13 @@ def solve_arm_on_weapon_closed_loop(
         bpy.context.view_layer.update()
         S = mw @ def_u.head
         C_chest = mw @ arm.pose.bones["DEF-spine.002"].head
+        pb_sp1 = arm.pose.bones.get("DEF-spine.001")
+        pb_sp3 = arm.pose.bones.get("DEF-spine.003")
+        torso_p0 = (mw @ pb_sp1.head) if pb_sp1 is not None else None
+        torso_p1 = (mw @ pb_sp3.tail) if pb_sp3 is not None else None
+        torso_vec = (torso_p1 - torso_p0) if (torso_p0 is not None and torso_p1 is not None) else None
+        torso_len = torso_vec.length if torso_vec is not None else 0.0
+        torso_ax = (torso_vec / torso_len) if torso_len > EPS_NORM else None
 
         def eval_cand(palm_c, sw_list):
             R_h_w = build_explicit_grip_hand_rot(s_ax, float(grip_sign), palm_c, grip_data)
@@ -800,7 +920,14 @@ def solve_arm_on_weapon_closed_loop(
 
                 torso_pen = 0.0
                 for pt_chk, min_r in ((E, ARM_TORSO_ELBOW_MIN_R_M), (E.lerp(W_c, 0.5), ARM_TORSO_FOREARM_MIN_R_M)):
-                    if ARM_TORSO_CLEARANCE_Z_MIN_M <= pt_chk.z <= ARM_TORSO_CLEARANCE_Z_MAX_M:
+                    if use_spine_axis_clearance and torso_ax is not None and torso_p0 is not None:
+                        u_sp = (pt_chk - torso_p0).dot(torso_ax) / torso_len
+                        if ARM_TORSO_SPINE_U_MIN <= u_sp <= ARM_TORSO_SPINE_U_MAX:
+                            proj_sp = torso_p0 + torso_ax * (u_sp * torso_len)
+                            r_torso = (pt_chk - proj_sp).length
+                            if r_torso < min_r:
+                                torso_pen += (min_r - r_torso) * ARM_TORSO_PENALTY_GAIN
+                    elif ARM_TORSO_CLEARANCE_Z_MIN_M <= pt_chk.z <= ARM_TORSO_CLEARANCE_Z_MAX_M:
                         r_xy = math.hypot(pt_chk.x - C_chest.x, pt_chk.y - C_chest.y)
                         if r_xy < min_r:
                             torso_pen += (min_r - r_xy) * ARM_TORSO_PENALTY_GAIN
@@ -916,6 +1043,7 @@ def place_weapon_and_solve_hands(
     mch_grip_l_bone=cs.DEFAULT_MCH_GRIP_L_BONE,
     *,
     grip_l_rest_offset_y: float,
+    pin_in_world: bool = False,
 ):
     grip_l_off = cs.validate_finite_float(grip_l_rest_offset_y, "grip_l_rest_offset_y")
     mw = arm.matrix_world
@@ -942,12 +1070,17 @@ def place_weapon_and_solve_hands(
         grip_sign=r_grip_sign, pref_palm_w=pref_r_palm, prev_palm_w=prev_r, prev_pole_w=prev_rp,
         lock_palm=lock_r_palm, max_swivel_deg=max_swivel_deg,
         palm_weight=palm_weight, tw_free_deg=tw_free_deg,
+        use_spine_axis_clearance=pin_in_world,
     )
 
-    live_r_grip = (mw @ arm.pose.bones["DEF-hand.R"].matrix) @ grip_r["grip_ctr_loc"]
-    C_weapon_live = live_r_grip - s_ax * float(s_R)
-    set_pose_bone_world_transform(arm, pb_w, C_weapon_live, R_weapon_w)
-    bpy.context.view_layer.update()
+    if pin_in_world:
+        anchor_r_ref = r_grip_world
+    else:
+        live_r_grip = (mw @ arm.pose.bones["DEF-hand.R"].matrix) @ grip_r["grip_ctr_loc"]
+        C_weapon_live = live_r_grip - s_ax * float(s_R)
+        set_pose_bone_world_transform(arm, pb_w, C_weapon_live, R_weapon_w)
+        bpy.context.view_layer.update()
+        anchor_r_ref = live_r_grip
 
     if prev_palms is not None:
         prev_palms["R"] = palm_r
@@ -959,25 +1092,46 @@ def place_weapon_and_solve_hands(
         L2_l = (mw @ arm.data.bones["DEF-forearm.L"].tail_local - mw @ arm.data.bones["DEF-forearm.L"].head_local).length
         R_safe = (L1_l + L2_l) * float(l_reach_ratio)
         s_sep = float(s_L - s_R)
-        l_tgt = live_r_grip + s_ax * s_sep
+        l_tgt = anchor_r_ref + s_ax * s_sep
         if (l_tgt - S_l).length > R_safe:
             sgn_sep = 1.0 if s_sep >= 0.0 else -1.0
-            abs_sep = abs(s_sep)
-            best_sep = sgn_sep * HAND_SEP_FALLBACK_MIN_M
-            best_d = SENTINEL_DIST_M
-            for k in range(HAND_SEP_SEARCH_STEPS + 1):
-                sc = abs_sep * (1.0 - k / float(HAND_SEP_SEARCH_STEPS))
-                if sc < HAND_SEP_SEARCH_MIN_M:
-                    break
-                dc = ((live_r_grip + s_ax * (sgn_sep * sc)) - S_l).length
-                if dc <= R_safe:
-                    best_sep = sgn_sep * sc
-                    break
-                if dc < best_d:
-                    best_d = dc
-                    best_sep = sgn_sep * sc
+            if pin_in_world:
+                rel_s = S_l - anchor_r_ref
+                s_proj = rel_s.dot(s_ax)
+                d_perp = (rel_s - s_ax * s_proj).length
+                if d_perp <= R_safe:
+                    half_chord = math.sqrt(max(0.0, R_safe * R_safe - d_perp * d_perp))
+                    if sgn_sep > 0.0:
+                        lo_s = max(HAND_SEP_SEARCH_MIN_M, s_proj - half_chord)
+                        hi_s = s_proj + half_chord
+                        best_sep = max(lo_s, min(hi_s, s_sep)) if lo_s <= hi_s else max(HAND_SEP_SEARCH_MIN_M, s_proj)
+                    else:
+                        lo_s = s_proj - half_chord
+                        hi_s = min(-HAND_SEP_SEARCH_MIN_M, s_proj + half_chord)
+                        best_sep = max(lo_s, min(hi_s, s_sep)) if lo_s <= hi_s else min(-HAND_SEP_SEARCH_MIN_M, s_proj)
+                else:
+                    best_sep = (
+                        max(HAND_SEP_SEARCH_MIN_M, s_proj)
+                        if sgn_sep > 0.0
+                        else min(-HAND_SEP_SEARCH_MIN_M, s_proj)
+                    )
+            else:
+                abs_sep = abs(s_sep)
+                best_sep = sgn_sep * HAND_SEP_FALLBACK_MIN_M
+                best_d = SENTINEL_DIST_M
+                for k in range(HAND_SEP_SEARCH_STEPS + 1):
+                    sc = abs_sep * (1.0 - k / float(HAND_SEP_SEARCH_STEPS))
+                    if sc < HAND_SEP_SEARCH_MIN_M:
+                        break
+                    dc = ((anchor_r_ref + s_ax * (sgn_sep * sc)) - S_l).length
+                    if dc <= R_safe:
+                        best_sep = sgn_sep * sc
+                        break
+                    if dc < best_d:
+                        best_d = dc
+                        best_sep = sgn_sep * sc
             s_sep = best_sep
-            l_tgt = live_r_grip + s_ax * s_sep
+            l_tgt = anchor_r_ref + s_ax * s_sep
             pb_gl.location = Vector((0.0, float(s_R + s_sep) - grip_l_off, 0.0))
             bpy.context.view_layer.update()
 
@@ -988,6 +1142,7 @@ def place_weapon_and_solve_hands(
             grip_sign=l_grip_sign, pref_palm_w=pref_l_palm, prev_palm_w=prev_l, prev_pole_w=prev_lp,
             lock_palm=lock_l_palm, max_swivel_deg=max_swivel_deg,
             palm_weight=palm_weight, tw_free_deg=tw_free_deg,
+            use_spine_axis_clearance=pin_in_world,
         )
         if prev_palms is not None:
             prev_palms["L"] = palm_l

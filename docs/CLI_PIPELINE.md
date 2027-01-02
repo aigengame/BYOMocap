@@ -93,6 +93,7 @@ Instead of hand-crafting brittle model-specific syntax, recipes and CLI calls ca
 - [`configs/prompt_templates/static_35deg_mocap.template.yaml`](../configs/prompt_templates/static_35deg_mocap.template.yaml) — Generic static 35° oblique mocap capture template (`i2v` / `flf2v`).
 - [`configs/prompt_templates/ref2va_inherit_camera.template.yaml`](../configs/prompt_templates/ref2va_inherit_camera.template.yaml) — Generic Ref2VA / Viggle Swap motion-transfer template (`<Picture 1>` + `<Video 1>`).
 - [`configs/examples/tela_thrust_gemsoma.example.yaml`](../configs/examples/tela_thrust_gemsoma.example.yaml) — Complete 4-stage `PipelineRecipe` with inline `prompt_spec`.
+- [`configs/examples/tela_pattern_d_previs.example.yaml`](../configs/examples/tela_pattern_d_previs.example.yaml) — Complete 4-stage Pattern D (`Previs-Guided Ref2VA`) `PipelineRecipe` for Pole-Spin Kick using bundled `refs` and `pins: "none,0,106"`.
 - [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](../configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml) — Complete Jet v2 Ref2VA `PromptSpec` example.
 
 ---
@@ -164,24 +165,55 @@ uv run --no-sync python scripts/local/run_video_gen.py \
   --dry-run
 ```
 
+### 6.5 Pattern D: Previs-Guided Ref2VA (Existing `--ref` and `--pins`)
+**Pattern D** runs an upstream **`3D Previs`** video through the existing `tela_minimax_h3` `ref2va` path. See [VIDEO_GEN_GUIDE.md](VIDEO_GEN_GUIDE.md#2-capture-patterns-i2v-multi-stage-flf2v-external-video-ref2va-and-previs-guided-ref2va) for `primitive blockout` and `articulated mannequin` guidance. When pinning keyframes, `--pins` requires **one comma-separated entry per raw image `--ref`** (video `--ref`s are excluded). Use `none` for unpinned images, or omit `--pins` when every image ref is unpinned. The bundled `tela_pattern_d_previs.example.yaml` recipe below is verified end-to-end on an 8 GB GPU (see [§7.1](#71-summary-across-all-four-verified-scenarios)); the standalone `run_video_gen.py` command uses a shortened prompt and is dry-run validated only:
+
+```bash
+# 4-stage Mode B dry-run using the bundled Pattern D Pole-Spin Kick recipe (pins "none,0,106", 107f):
+uv run --no-sync python scripts/local/run_pipeline.py \
+  --recipe configs/examples/tela_pattern_d_previs.example.yaml \
+  --dry-run \
+  --summary-json outputs/tela_pattern_d_previs/dry_run_summary.json
+
+# Direct Stage 1 invocation with bundled Pole-Spin Kick refs (remove --dry-run to execute):
+uv run --no-sync python scripts/local/run_video_gen.py \
+  --backend tela_minimax_h3 --mode ref2va \
+  --preset configs/video_presets/tela_ref2va_spectral_int8.json \
+  --ref showcase/actor_ref/proxy_actor_v2_turnaround_3view.png \
+  --ref showcase/keyframes/polespin_start_anchor_v2.jpg \
+  --ref showcase/keyframes/polespin_end_anchor_v2.jpg \
+  --ref showcase/videos/previs_polespin_107f.mp4 \
+  --pins none,0,106 \
+  --frames 107 --seed 42 \
+  --prompt "Smooth 0.5x slow-motion studio capture matching <Video 1> on Jet from <Picture 1>, starting at <Picture 2> and ending at <Picture 3>." \
+  --out-mp4 outputs/tela_pattern_d_previs/pattern_d_raw.mp4 \
+  --dry-run
+```
+
 ---
 
 ## 7. Verified Empirical 8 GB Local CUDA Benchmarks
 
-Two workflows below ran all 4 stages end-to-end (`#109`, `#113`) and one (`#112`) ran Stages 1–3 on a consumer **8 GB VRAM laptop GPU** (`NVIDIA GeForce RTX 4060 Laptop GPU`, `8188 MiB`, `sm_89`, `sfumato - tela v0.5.26`, Windows 11, 64 GB host RAM) with **zero OOM** and full subprocess VRAM reclamation between stages.
+Three workflows below ran all 4 stages end-to-end (`#109`, `#113`, `#142`) and one (`#112`) ran Stages 1–3 on a consumer **8 GB VRAM laptop GPU** (`NVIDIA GeForce RTX 4060 Laptop GPU`, `8188 MiB`, `sm_89`, `sfumato - tela v0.5.26`, Windows 11, 64 GB host RAM) with **zero OOM** and full subprocess VRAM reclamation between stages.
 
-### 7.1 Summary Across All Three Verified Scenarios
+### 7.1 Summary Across All Four Verified Scenarios
 
 | Scenario & Run | Stage 1 (`video_gen`) | Stage 2 (`span_sr`) | Stage 3 (`gem_soma`) | Stage 4 (`retarget`) | Total Wall-Clock | Peak VRAM (Stage 1 / Stage 3) | Key Result |
 |---|---|---:|---:|---:|---:|---:|---|
 | **1. Single-Stage I2V — Jet v2 Staff Thrust** (`#109`, `tela_thrust_gemsoma.example.yaml`) | `170.8 s` (`73f @ 24 fps`) | `13.3 s` | `76.8 s` (`T=91 @ 30 fps`) | `~15 s` (`TestRig54` + QA) | **`4m36s`** (`275.8 s`, 4 stages) | **`7.38 GiB`** / **`4.21 GiB`** | `floor_drift 1.11 cm`, `100%` hands; `gameplay_contract` & `weapon_lock` (`0.0/0.0 cm`) **PASS**, `biomechanics` **FAIL** on untuned `TestRig54` |
 | **2. Two-Stage FLF2V + Splice — Jet v2 Leap Slam** (`#112`, `input_leap_slam_v2_1080p.mp4`) | `350.8 s` (S1 `73f` `195.0 s` + S2 `56f` `151.0 s` → `128f @ 24 fps`) | `29.7 s` (`4.08 MB`) | `119.0 s` (`T=160 @ 30 fps`) | *(not run; Stages 1–3 only)* | **`8m20s`** (`499.5 s`, Stages 1–3) | **`7.67 GiB`** / **`4.73 GiB`** | Continuous `f70–75` splice, 10/10 cyan bands, **`floor_drift 0.47 cm`**, `100%` hands (see caveats below) |
 | **3. Ref2VA Motion Transfer — Jet v2 Basketball Drill** (`#113`, `ref2va_jet_v2_basketball_drill_1080p.mp4`) | `184.3 s` (`1312×736`, `73f @ 24 fps`, Pika 6-step + `--spectral speed`) | `~15 s` (`2.20 MB`) | `86.3 s` (`T=91 @ 30 fps`) | `18.2 s` (`BYORig64`) / `~20 s` (`TestRig54`) | **`~5m04s`** (`~304 s`, 4 stages on `BYORig64`) | **`7.46 GiB`** / **`4.85 GiB`** | Zero sparkles, full-body framing, `floor_drift 2.81 cm`, `100%` hands; unarmed `Motion Quality Gate` **`overall_pass: true`** on both rigs |
+| **4. Previs-Guided Ref2VA — Jet v2 Pole-Spin Kick** (`#142`, `tela_pattern_d_previs.example.yaml`) | `338.5 s` (`1312×736`, `107f @ 24 fps`, Pika 6-step + `--spectral speed`, `pins="none,0,106"`) | `41.3 s` (`3.05 MB`) | `146.6 s` (`T=134 @ 30 fps`) | `13.4 s` (`TestRig54` + QA) | **`9m00s`** (`540.1 s`, 4 stages) | **`8.00 GiB`** / **`4.23 GiB`** | `floor_drift 12.4 cm`, `100%` hands, `weapon_lock` (`0.0/0.0 cm`) **PASS**, `min_sole 1.1 cm`, `min_chest 24.3 cm`, `biomechanics` **FAIL** under upright default wrist-bend limits, `.glb` exported |
 
 **Detailed Scorecards & Honest Caveats**:
 - **Scenario 1 (Staff Thrust, `#109` vs. `#102` Run C)**: In `#109` (`PromptSpec` via `minimax_h3_fl2va`), `pelvis_lunge_span_m = 0.3608 m`; untuned `TestRig54` failed `biomechanics` (`max_wb_R = 32.7° > 32°`, `max_wb_L = 67.2°`, `min_chest_cm = 17.1 cm < 22 cm`). Earlier `#102` Run C (raw prose prompt) completed all 4 stages in `283.7 s` (`4m44s`: `168.8 s` / `19.1 s` / `87.0 s` / `8.8 s`, peak `7.37 GiB` / `4.29 GiB`, `floor_drift_cm = 0.20 cm`, `pelvis_lunge_span_m = 0.3583 m`, same `biomechanics` FAIL on untuned `TestRig54`).
 - **Scenario 2 (Leap Slam v2, `#112`)**: Ran Stages 1–3 only (`pelvis_lunge_span_m = 0.3263 m`). Observed visual caveats: subtle front-shaft flex across `f106–113` (noticeable `f108–111`, peak `2.11%` at `f110` vs. `0.80%` still baseline), and the raised staff tip crosses the top frame edge in `35/128` frames (`f29–51`, `f84–95`).
-- **Scenario 3 (Basketball Drill Ref2VA, `#113`)**: Passed unarmed `Motion Quality Gate` on both rigs (`BYORig64`: `min_chest = 20.1 cm`, `min_sole = 0.2 cm`). Caveats: unarmed `ik-hand` transfers wrist position + thumb/index curl (not wrist rotation; `max_wb = 0°` and `mean_palm_Z = 1.0` are solver/fallback constants), and rear-foot toes clip slightly below floor in `f7–12` (`min_sole_cm` measures ankle head, not pitched toes).
+- **Scenario 3 (Basketball Drill Ref2VA, `#113`)**: Passed unarmed `Motion Quality Gate` on both rigs (`BYORig64`: `min_chest = 20.1 cm`, `min_sole = 0.2 cm`). Caveats: unarmed `ik-hand` transfers wrist position + thumb/index curl (not wrist rotation; `max_wb = 0°` and `mean_palm_Z = 1.0` are solver/fallback constants), and rear-foot toes clip slightly below floor in `f7–12` (at the time of `#113`, `min_sole_cm` measured only ankle head, not pitched toes).
+- **Scenario 4 (Pole-Spin Kick Previs-Guided Ref2VA, `#142`)**: Ran `configs/examples/tela_pattern_d_previs.example.yaml` end-to-end on commit `1e31e08` (after the `#140` / `#141` leg-length fix). Stage 1 generation took `336.7 s` (`tela` reported `peak_vram=8.00 GiB`; `nvidia-smi` observed `6.89 GiB`, zero OOM). Stage 2 SPAN encode took `20.9 s` (`41.3 s` wall-clock). Stage 3 `gem_soma` took `144.5 s` internal (`122.9 s` infer, `4.23 GiB`, `100%` hands). Stage 4 exported a `0.28 MB` 60fps `.glb` on `TestRig54` (`weapon_lock PASS` at `0.0/0.0 cm`, `min_chest_cm = 24.3 cm`, `min_sole_cm = 1.1 cm`, `gameplay_contract PASS`). Caveats:
+  - **Vertical floor drift (`12.4 cm`)**: The opening stance sits `12.4 cm` higher than the landing in the recovered clip; `min_sole_cm = 1.1 cm` reports only the clip minimum.
+  - **Wrist-bend limit**: `biomechanics` failed upright defaults (`max_wb_R = 46.1°`, `max_wb_L = 54.4°` > `35.0°`), and `gameplay_contract PASS` is uninformative on a stationary vertical pole.
+  - **Camera roll error (`9.6°`)**: Estimated static `cam_R_w2c` has `-9.59°` roll (`-19.29°` pitch), which rotates the `SourceCam` overlay.
+  - **No leg-contrast plugin**: Airborne leg chambering is looser than in [CASE_STUDY_POLE_SPIN.md](CASE_STUDY_POLE_SPIN.md) (`#125`, `BYORig64` + external `stylized:airborne_leg_contrast` plugin, `5.58 GiB` Stage 3 peak).
 
 ### 7.2 Practical Lessons for 8 GB Workstations & Cloud GPUs
 - **Keep `LightX2V 8-step` LoRA for I2V / FLF2V**: Controlled A/B tests in `#102` (using a timestamped 4-beat raw text prompt and `thrust_start_anchor_v2.png`) confirmed `LightX2V 8-step` runs **~2× faster** than 20-step undistilled `res_multistep` (`2m49s` vs `5m32s`) while delivering comparable explosive strike amplitude (`pelvis_lunge_span_m = 0.358 m` vs `0.366 m`, within `~2%`).

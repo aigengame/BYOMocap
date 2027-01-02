@@ -64,7 +64,7 @@ MAX_MISSING_JOINTS_PREVIEW = 8  # Maximum missing SOMA hand joint names shown in
 HAND_SEGMENT_MIN_M = 1e-3  # Minimum 3D palm/metacarpal segment length (m) for valid hand frame
 DEFAULT_SOMA_FPS = 30.0  # Default frame rate for SOMA-77 sequences
 
-DEFAULT_MIN_LEG_SPAN_M = 0.35  # Lower clamp on median vertical hip-to-ankle leg span (m)
+DEFAULT_MIN_LEG_LENGTH_M = 0.35  # Guard lower bound on source thigh+shin leg length (m)
 DEFAULT_CAMERA_SENSOR_WIDTH_MM = 36.0  # Full-frame 35 mm Blender camera sensor width (mm)
 
 REQUIRED_CORE_JOINTS: frozenset[str] = frozenset(CANONICAL_JOINT_NAMES)
@@ -945,14 +945,21 @@ def gate_foot_contact_by_height(
     return (gated[0], gated[1])
 
 
-def compute_motion_leg_span_m(motion: CanonicalMotion, *, min_span_m: float = DEFAULT_MIN_LEG_SPAN_M) -> float:
-    """Compute canonical median vertical hip-to-ankle span (meters) shared by retargeting and SourceCam QA."""
-    idx_h = motion.joint_index("hips")
-    idx_fl = motion.joint_index("foot.L")
-    idx_fr = motion.joint_index("foot.R")
-    src_hip_y = float(np.median(motion.joint_pos_world[:, idx_h, 1]))
-    src_ank_y = float(np.median(np.minimum(motion.joint_pos_world[:, idx_fl, 1], motion.joint_pos_world[:, idx_fr, 1])))
-    return max(src_hip_y - src_ank_y, float(min_span_m))
+def compute_motion_leg_length_m(
+    motion: CanonicalMotion, *, min_length_m: float = DEFAULT_MIN_LEG_LENGTH_M
+) -> float:
+    """Compute pose-invariant source leg length (meters) as the frame median of the mean left/right thigh+shin length."""
+    pos = np.asarray(motion.joint_pos_world, dtype=np.float64)
+    side_lens = []
+    for side in ("L", "R"):
+        idx_t = motion.joint_index(f"thigh.{side}")
+        idx_s = motion.joint_index(f"shin.{side}")
+        idx_f = motion.joint_index(f"foot.{side}")
+        side_lens.append(
+            np.linalg.norm(pos[:, idx_t] - pos[:, idx_s], axis=-1)
+            + np.linalg.norm(pos[:, idx_s] - pos[:, idx_f], axis=-1)
+        )
+    return max(float(np.median(0.5 * (side_lens[0] + side_lens[1]))), float(min_length_m))
 
 
 def canonical_camera_to_blender_pose(

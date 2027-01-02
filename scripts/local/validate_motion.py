@@ -5,7 +5,8 @@ Enforced pass/fail pillars (governing `overall_pass`):
     active-phase elevation `abs(pitch)`, and peak weapon-tip angular velocity.
     (Diagnostic only: forward `-Y` attack tip reach `max_tip_forward_m`.)
   - Biomechanics (`biomechanics.pass`): wrist bend `wb`, forearm-to-chest
-    clearance `min_chest_cm`, and sole floor grounding `min_sole_cm`.
+    clearance `min_chest_cm`, and sole floor grounding `min_sole_cm`
+    (minimum clearance across ankle heads and resolved toe bone head/tail).
     (Diagnostic only: forearm twist `max_tw_R_deg` / `max_tw_L_deg`.)
   - Weapon Lock (`weapon_lock.pass`): hand-to-weapon radial grip error `max_ge`
     on applicable `weapon_hands`.
@@ -141,8 +142,10 @@ def evaluate_action(
     prof = cs.coerce_rig_profile(profile)
     weapon_spec = prof.weapon_spec
     chest_def = prof.resolve_def_bone("chest")
-    foot_l_def = prof.resolve_def_bone("foot.L")
-    foot_r_def = prof.resolve_def_bone("foot.R")
+    for side in ("L", "R"):
+        foot_bn = prof.resolve_def_bone(f"foot.{side}")
+        if foot_bn not in arm.pose.bones:
+            raise KeyError(f"Foot bone {foot_bn!r} not found in armature {arm.name!r}")
     weapon_def = weapon_spec.weapon_socket
 
     require_weapon = resolved_contract.require_weapon
@@ -183,6 +186,11 @@ def evaluate_action(
         arm,
         prof.footwear_meshes,
         def_bones=prof.def_bones,
+    )
+    toe_sole_off = base.measure_rest_toe_sole_offsets(
+        arm,
+        prof,
+        reset_pose=False,
     )
 
     arm.animation_data.use_nla = False
@@ -227,9 +235,10 @@ def evaluate_action(
             elev_list.append(0.0)
             tip_fwd_list.append(0.0)
 
-        zl = ((mw @ arm.pose.bones[foot_l_def].head).z - sole_off["L"]) * METERS_TO_CM
-        zr = ((mw @ arm.pose.bones[foot_r_def].head).z - sole_off["R"]) * METERS_TO_CM
-        min_sole_cm = min(min_sole_cm, zl, zr)
+        frame_sole_cm = base.compute_frame_min_sole_cm(arm, prof, sole_off, toe_sole_off)
+        if frame_sole_cm is None:
+            raise KeyError(f"Failed to compute sole clearance on frame {fr} for armature {arm.name!r}")
+        min_sole_cm = min(min_sole_cm, frame_sole_cm)
 
         fr_rec = {"frame": fr, "az_deg": round(az_deg, 1), "elev_deg": round(elev_deg, 1)}
         for side, gd in (("R", grip_r), ("L", grip_l)):
@@ -799,7 +808,6 @@ def render_sourcecam_comparison_sheet(
         f_end = max(f_start + 1, int(round(act.frame_range[1])))
 
         hips_def = prof_sc.resolve_def_bone("hips")
-        foot_l_def = prof_sc.resolve_def_bone("foot.L")
         mw = arm.matrix_world
         scene.frame_set(f_start)
         bpy.context.view_layer.update()
@@ -809,18 +817,13 @@ def render_sourcecam_comparison_sheet(
             else Vector((0.0, 0.0, SOURCECAM_FALLBACK_HIP_Z_M)),
             dtype=np.float64,
         )
-        ws_hip_z = (
-            float((mw @ arm.data.bones[hips_def].head_local).z)
-            if hips_def in arm.data.bones
-            else SOURCECAM_FALLBACK_HIP_Z_M
-        )
-        ws_ank_z = (
-            float((mw @ arm.data.bones[foot_l_def].head_local).z)
-            if foot_l_def in arm.data.bones
-            else SOURCECAM_FALLBACK_ANKLE_Z_M
+        dst_leg_len = base.compute_rig_leg_length_m(
+            arm,
+            prof_sc,
+            fallback_m=SOURCECAM_FALLBACK_HIP_Z_M - SOURCECAM_FALLBACK_ANKLE_Z_M,
         )
         idx_h = motion.joint_index("hips")
-        leg_ratio = (ws_hip_z - ws_ank_z) / mc.compute_motion_leg_span_m(motion)
+        leg_ratio = dst_leg_len / mc.compute_motion_leg_length_m(motion)
 
         # Anchor on canonical pelvis joint_pos_world at the recipe's actual first source frame
         # (avoids SMPL transl vs. pelvis J0_rest bias and honors f_start > 0).

@@ -19,7 +19,7 @@
     },
     "plane_z": 0.92,
     "plane_z_blend": 0.45,
-    "xy_motion_scale": 0.65,
+    "xy_motion_scale": 0.96,
     "denoise_mode": "adaptive",
     "palm_weight": 70.0,
     "conf_gate_palm": true,
@@ -49,7 +49,7 @@
     "s_l_rail_fixed": -0.82,
     "min_sep": 0.22,
     "max_sep": 0.58,
-    "xy_motion_scale": 0.55,
+    "xy_motion_scale": 0.83,
     "denoise_mode": "adaptive",
     "palm_weight": 80.0,
     "conf_gate_palm": true,
@@ -66,6 +66,6 @@
     "clavicle_mode": "ik_elevate",
     "posture_modifiers": ["polearm:overhead_torso_align", "weapon_floor_clamp"],
     "quality_gate": "configs/examples/action_presets/combat_quality_gates.example.json#vertical_cleave",
-    "notes": "Commercial-clean GEM-SOMA pure-3D leap slam example (zero external 2D video jump/pitch priors; speed-adaptive zero-phase denoise + native foot_contact_prob C1 grounding brings min_sole_cm within Motion Quality Gate bounds while preserving airborne leap arc)."
+    "notes": "Commercial-clean GEM-SOMA pure-3D leap slam example (zero external 2D video jump/pitch priors; speed-adaptive zero-phase denoise + native foot_contact_prob C1 grounding eliminates ankle floor penetration while preserving airborne leap arc)."
   }
 ]
