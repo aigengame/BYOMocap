@@ -1112,6 +1112,7 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
         encoding="utf-8",
     )
 
+    leap_prior_blend = tmp_path / "leap_prior.blend"
     leap_prior_glb = tmp_path / "anim_leap_prior.glb"
     eval_leap_prior = tmp_path / "eval_leap_prior"
     _run_blender(
@@ -1128,6 +1129,9 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
             str(canonical_profile),
             "--plugin",
             str(REPO_ROOT / "scripts" / "examples" / "polearm_combat_plugin.py"),
+            "--blend-out",
+            str(leap_prior_blend),
+            "--save",
             "--anims-out",
             str(leap_prior_glb),
             "--eval-dir",
@@ -1157,7 +1161,42 @@ def test_headless_blender_canonical_v3_smpl_free_retarget(tmp_path: Path) -> Non
     assert sc_gem_pr["gameplay_contract"]["max_active_elev_deg"] >= sc_gem_no["gameplay_contract"]["max_active_elev_deg"] + 35.0
     assert sc_gem_pr["gameplay_contract"]["max_active_elev_deg"] >= 80.0
     bio_pr = sc_gem_pr["biomechanics"]
-    assert bio_pr["min_sole_cm"] >= -0.5
+    # Verify the 2D weapon prior does not alter sole clearance relative to noprior, FlowHMR Leap Slam
+    # stays >= -0.5 cm, and contact-guided ankle clearance on GEM-SOMA Leap Slam stays >= -0.5 cm
+    # (guards against regressions in `use_foot_contact_grounding` even when toe head/tail dips at takeoff).
+    assert abs(bio_pr["min_sole_cm"] - sc_gem_no["biomechanics"]["min_sole_cm"]) <= 0.5
+    assert sc_flow_pr["biomechanics"]["min_sole_cm"] >= -0.5
+    leap_ankle_probe = tmp_path / "probe_leap_prior_ankle.py"
+    leap_ankle_probe.write_text(
+        f"""\
+import sys
+import bpy
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import ik_core as base
+
+prof = base.load_rig_profile({str(canonical_profile)!r})
+arm = base.resolve_armature(prof)
+sole_off = base.measure_rest_sole_offsets(arm, prof.footwear_meshes, def_bones=prof.def_bones)
+act = bpy.data.actions["ci_gem_leap_prior"]
+arm.animation_data.use_nla = False
+arm.animation_data.action = act
+if getattr(act, "slots", None):
+    arm.animation_data.action_slot = act.slots[0]
+f0, f1 = int(round(act.frame_range[0])), int(round(act.frame_range[1]))
+ankle_min_cm = 999.0
+for fr in range(f0, f1 + 1):
+    bpy.context.scene.frame_set(fr)
+    bpy.context.view_layer.update()
+    c = base.compute_frame_min_sole_cm(arm, prof, sole_off, None)
+    assert c is not None
+    ankle_min_cm = min(ankle_min_cm, c)
+assert ankle_min_cm >= -0.5, f"GEM-SOMA Leap Slam ankle clearance regressed: {{ankle_min_cm:.2f}} cm < -0.5 cm"
+print(f"LEAP_PRIOR_ANKLE_OK={{ankle_min_cm:.2f}}")
+""",
+        encoding="utf-8",
+    )
+    la_proc = _run_blender(blender_bin, [str(leap_prior_blend), "--python", str(leap_ankle_probe)])
+    assert "LEAP_PRIOR_ANKLE_OK=" in la_proc.stdout
     assert bio_pr["min_chest_cm"] >= 10.0
     for ang_key in ("max_wb_R_deg", "max_wb_L_deg", "max_tw_R_deg", "max_tw_L_deg"):
         assert 0.0 <= bio_pr[ang_key] < 180.0, f"Degenerate biomechanics angle {ang_key}={bio_pr[ang_key]}"
@@ -1734,10 +1773,10 @@ print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
     assert "CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1" in cproc.stdout
 
     # 10. Native Foot-Contact-Guided Grounding (Issue #36 Slice 4):
-    #     - On real GEM-SOMA Leap Slam (which shows ~-4.9 cm baseline floor penetration on this 54-bone
+    #     - On real GEM-SOMA Leap Slam (which shows ~-4.9 cm baseline ankle floor penetration on this 54-bone
     #       procedural test rig, vs -3.8 cm on external BYORig in docs/EXTRACTION_BACKENDS.md),
-    #       contact-guided C1 grounding brings min_sole_cm >= -2.0 cm while preserving native airborne jump lift
-    #       (unlike naive plant_both_feet=True which pins airborne frames to the floor).
+    #       contact-guided C1 grounding brings ankle clearance >= -2.0 cm (verified by `air_res`) while
+    #       preserving native airborne jump lift (unlike naive plant_both_feet=True which pins airborne frames).
     #     - Verifies asymmetric single-foot grounding (REV-1), QUATERNION-mode Tier-3 safety (REV-4),
     #       use_video_jump + use_foot_contact_grounding composition (REV-2), and graceful degradation.
     real_gem_leap_npz = REPO_ROOT / "showcase" / "data" / "leap_slam_gem_soma_canonical_v3.npz"
@@ -1862,14 +1901,18 @@ print("CLI_DEFAULT_RENDER_SAVE_PRESERVED_OK=1")
 
     sc_fc_base = json.loads((eval_fc / "ci_fc_ci_fc_base_scorecard.json").read_text(encoding="utf-8"))
     sc_fc_real_guided = json.loads((eval_fc / "ci_fc_ci_fc_real_guided_scorecard.json").read_text(encoding="utf-8"))
+    sc_fc_naive_plant = json.loads((eval_fc / "ci_fc_ci_fc_naive_plant_scorecard.json").read_text(encoding="utf-8"))
     sc_fc_guided = json.loads((eval_fc / "ci_fc_ci_fc_guided_scorecard.json").read_text(encoding="utf-8"))
     sc_fc_degrade = json.loads((eval_fc / "ci_fc_ci_fc_degrade_scorecard.json").read_text(encoding="utf-8"))
 
     # Baseline reproduces GEM-SOMA Leap Slam landing/stance penetration (< -2.0 cm)
     assert sc_fc_base["biomechanics"]["min_sole_cm"] < -2.0
-    # Real Colab L4 GEM-X foot_contact_prob AND synthetic ramp both bring min_sole_cm within Motion Quality Gate bounds (>= -2.0 cm)
-    assert sc_fc_real_guided["biomechanics"]["min_sole_cm"] >= -2.0
-    assert sc_fc_guided["biomechanics"]["min_sole_cm"] >= -2.0
+    # Flat-planted feet pass the Motion Quality Gate floor check cleanly (>= -0.5 cm).
+    # Contact-guided grounding eliminates ankle crouch/landing penetration (verified below via
+    # `air_res[...]["min_min_sole_m"] >= -0.02`) and must not worsen overall `min_sole_cm`.
+    assert sc_fc_naive_plant["biomechanics"]["min_sole_cm"] >= -0.5
+    assert sc_fc_real_guided["biomechanics"]["min_sole_cm"] >= sc_fc_base["biomechanics"]["min_sole_cm"] - 0.2
+    assert sc_fc_guided["biomechanics"]["min_sole_cm"] > sc_fc_base["biomechanics"]["min_sole_cm"]
     # Graceful degradation without foot_contact_prob matches legacy baseline min_sole_cm
     assert sc_fc_degrade["biomechanics"]["min_sole_cm"] == pytest.approx(
         sc_fc_base["biomechanics"]["min_sole_cm"], abs=0.2
@@ -2083,6 +2126,7 @@ print("FC_AIR_PROBE=" + json.dumps(res))
     air_res = json.loads(air_line.split("=", 1)[1])
     # Naive plant_both_feet pins the entire jump near floor (~0.2 cm), while both real & synthetic
     # contact-guided grounding eliminate crouch penetration AND preserve sustained mid-air apex lift!
+    assert air_res["ci_fc_base"]["min_min_sole_m"] < -0.02
     assert air_res["ci_fc_naive_plant"]["max_min_sole_m"] < 0.02
     assert air_res["ci_fc_naive_plant"]["apex_med_min_sole_m"] < 0.02
     assert air_res["ci_fc_guided"]["max_min_sole_m"] >= 0.06
@@ -4237,6 +4281,200 @@ print(f"WORLD_AXIS_360_OK yaw={{open_yaw_err_deg:.2f}} ax={{max_ax_dev:.3f}} xy=
     for line in aproc.stdout.splitlines():
         if "WORLD_AXIS_360_OK" in line:
             print(line)
+
+
+def test_motion_quality_gate_toe_sole_clearance_and_fallback(tmp_path: Path) -> None:
+    """Issue #137: verify toe bone head/tail sole clearance across validate_motion & retarget_fbx, plus fallbacks."""
+    blender_bin = _resolve_blender()
+    test_rig = tmp_path / "test_rig.blend"
+    rig_profile_path = REPO_ROOT / "configs" / "examples" / "rig_profiles" / "testrig54_staff.example.json"
+    arp_profile_path = REPO_ROOT / "configs" / "rig_profiles" / "biped_arp_native.json"
+    _run_blender(
+        blender_bin,
+        [
+            "--python",
+            str(SCRIPTS_LOCAL / "generate_test_rig.py"),
+            "--",
+            "--out",
+            str(test_rig),
+            "--rig-profile",
+            str(rig_profile_path),
+        ],
+    )
+
+    verify_script = tmp_path / "verify_toe_sole_137.py"
+    verify_script.write_text(
+        f"""\
+import math
+import sys
+import bpy
+from mathutils import Matrix
+
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import contract_schemas as cs
+import ik_core as base
+import retarget_fbx as rfbx
+import validate_motion as vm
+
+profile = base.load_rig_profile({str(rig_profile_path)!r})
+arm = base.resolve_armature(profile)
+mw = arm.matrix_world
+
+# 1. Rest-pose parity (AC #4): measure_rest_sole_offsets preserves {{"L", "R"}} contract and matches toe clearance within 0.1 cm
+sole_off = base.measure_rest_sole_offsets(arm, profile.footwear_meshes, def_bones=profile.def_bones)
+assert set(sole_off.keys()) == {{"L", "R"}}, f"Unexpected sole_off keys: {{sole_off}}"
+toe_off = base.measure_rest_toe_sole_offsets(arm, profile, reset_pose=False)
+assert set(toe_off.keys()) == {{"L", "R"}}, f"Unexpected toe_off keys: {{toe_off}}"
+
+for side in ("L", "R"):
+    ankle_z = (mw @ arm.pose.bones[profile.resolve_def_bone(f"foot.{{side}}")].head).z
+    pb_toe = arm.pose.bones[profile.resolve_def_bone(f"toe.{{side}}")]
+    toe_z = min((mw @ pb_toe.head).z, (mw @ pb_toe.tail).z)
+    ankle_clr_cm = (ankle_z - sole_off[side]) * 100.0
+    toe_clr_cm = (toe_z - toe_off[side]) * 100.0
+    diff_cm = abs(toe_clr_cm - ankle_clr_cm)
+    assert diff_cm <= 0.1, f"Rest-pose toe vs ankle clearance mismatch on .{{side}}: {{diff_cm:.4f}} cm > 0.1 cm"
+
+# 2. Synthetic pitched-toe fixture (AC #1 & #5):
+#    Lift CTRL-root so ankle clearance sits at +2.0 cm, then pitch CTRL-foot.R downward until
+#    effective toe-sole height reaches -3.0 cm.
+base.reset_all_ctrl_bones(arm)
+ankle_rest_clr_m = (mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_off["R"]
+root_lift_m = 0.020 - ankle_rest_clr_m
+
+pb_root = arm.pose.bones["CTRL-root"]
+pb_foot_r = arm.pose.bones["CTRL-foot.R"]
+pb_root.location = (0.0, 0.0, root_lift_m)
+bpy.context.view_layer.update()
+
+# Binary-search foot pitch around world +X so DEF-toe.R reaches effective sole height -3.0 cm
+# while DEF-foot.R ankle head remains at +2.0 cm.
+foot_rest_rot = (mw @ arm.data.bones["CTRL-foot.R"].matrix_local).to_3x3()
+lo_deg, hi_deg = 0.0, 60.0
+for _ in range(30):
+    mid_deg = 0.5 * (lo_deg + hi_deg)
+    rot_w = Matrix.Rotation(math.radians(mid_deg), 3, "X") @ foot_rest_rot
+    base.set_pose_bone_world_rot(arm, pb_foot_r, rot_w)
+    bpy.context.view_layer.update()
+    pb_toe_r = arm.pose.bones["DEF-toe.R"]
+    toe_clr_m = min((mw @ pb_toe_r.head).z, (mw @ pb_toe_r.tail).z) - toe_off["R"]
+    if toe_clr_m > -0.030:
+        lo_deg = mid_deg
+    else:
+        hi_deg = mid_deg
+
+bpy.context.view_layer.update()
+ankle_r_cm = ((mw @ arm.pose.bones["DEF-foot.R"].head).z - sole_off["R"]) * 100.0
+ankle_l_cm = ((mw @ arm.pose.bones["DEF-foot.L"].head).z - sole_off["L"]) * 100.0
+pb_toe_r = arm.pose.bones["DEF-toe.R"]
+toe_r_cm = (min((mw @ pb_toe_r.head).z, (mw @ pb_toe_r.tail).z) - toe_off["R"]) * 100.0
+assert abs(ankle_r_cm - 2.0) <= 0.1, f"Expected ankle R clearance ~+2.0 cm, got {{ankle_r_cm:.3f}} cm"
+assert abs(ankle_l_cm - 2.0) <= 0.1, f"Expected ankle L clearance ~+2.0 cm, got {{ankle_l_cm:.3f}} cm"
+assert abs(toe_r_cm - (-3.0)) <= 0.1, f"Expected toe R clearance ~-3.0 cm, got {{toe_r_cm:.3f}} cm"
+
+# Bake into a 5-frame Action
+act = bpy.data.actions.new(name="test_pitched_toe_clip")
+if arm.animation_data is None:
+    arm.animation_data_create()
+arm.animation_data.action = act
+for fr in range(1, 6):
+    bpy.context.scene.frame_set(fr)
+    pb_root.keyframe_insert(data_path="location", frame=fr)
+    pb_foot_r.keyframe_insert(data_path="rotation_euler", frame=fr)
+
+# 2a. validate_motion.evaluate_action must fail biomechanics with min_sole_cm <= -2.5 cm
+vm_rep = vm.evaluate_action(arm, "test_pitched_toe_clip", contract="unarmed", profile=profile)
+assert vm_rep["biomechanics"]["min_sole_cm"] <= -2.5, f"validate_motion missed pitched toe: {{vm_rep['biomechanics']}}"
+assert vm_rep["biomechanics"]["pass"] is False, f"Expected biomechanics FAIL: {{vm_rep['biomechanics']}}"
+assert vm_rep["overall_pass"] is False, f"Expected overall_pass False: {{vm_rep}}"
+
+# 2b. retarget_fbx.evaluate_fbx_action must match (both explicit toe_sole_offsets and default None auto-measure)
+fbx_cfg = {{
+    "arm_mode": "fk",
+    "carry_hand": "R",
+    "finger_mode": "none",
+    "root_motion": "in-place",
+    "foot_ik": "off",
+}}
+fbx_rep_explicit = rfbx.evaluate_fbx_action(
+    arm, "test_pitched_toe_clip", fbx_cfg, profile, sole_off, None, None, toe_sole_offsets=toe_off
+)
+assert fbx_rep_explicit["metrics"]["min_sole_cm"] <= -2.5, f"retarget_fbx explicit missed pitched toe: {{fbx_rep_explicit}}"
+fbx_rep_auto = rfbx.evaluate_fbx_action(
+    arm, "test_pitched_toe_clip", fbx_cfg, profile, sole_off, None, None
+)
+assert fbx_rep_auto["metrics"]["min_sole_cm"] <= -2.5, f"retarget_fbx auto missed pitched toe: {{fbx_rep_auto}}"
+
+# 3. Missing toe-bone fallback (AC #3): profile without resolved toe bones on armature falls back cleanly to ankle (+2.0 cm)
+no_toe_dict = profile.to_json_dict()
+no_toe_dict["def_bones"] = dict(no_toe_dict["def_bones"])
+no_toe_dict["def_bones"]["toe.L"] = "DEF-missing_toe.L"
+no_toe_dict["def_bones"]["toe.R"] = "DEF-missing_toe.R"
+no_toe_profile = cs.coerce_rig_profile(no_toe_dict)
+assert base.measure_rest_toe_sole_offsets(arm, no_toe_profile) == {{}}, "Expected empty toe offsets for missing toe bones"
+
+vm_fallback = vm.evaluate_action(arm, "test_pitched_toe_clip", contract="unarmed", profile=no_toe_profile)
+assert abs(vm_fallback["biomechanics"]["min_sole_cm"] - 2.0) <= 0.1, f"Fallback validate_motion mismatch: {{vm_fallback['biomechanics']}}"
+assert vm_fallback["biomechanics"]["pass"] is True, f"Expected fallback biomechanics PASS: {{vm_fallback['biomechanics']}}"
+
+fbx_fallback = rfbx.evaluate_fbx_action(
+    arm, "test_pitched_toe_clip", fbx_cfg, no_toe_profile, sole_off, None, None
+)
+assert abs(fbx_fallback["metrics"]["min_sole_cm"] - 2.0) <= 0.1, f"Fallback retarget_fbx mismatch: {{fbx_fallback['metrics']}}"
+
+# 4. Fail-closed check: missing foot def_bones with wrong def_prefix must raise KeyError (no 999.0 false pass)
+bad_foot_dict = profile.to_json_dict()
+bad_foot_dict["def_bones"] = {{k: v for k, v in bad_foot_dict["def_bones"].items() if k not in ("foot.L", "foot.R")}}
+bad_foot_dict["engine_contract"] = dict(bad_foot_dict["engine_contract"], def_prefix="BAD_")
+bad_foot_profile = cs.coerce_rig_profile(bad_foot_dict)
+try:
+    vm.evaluate_action(arm, "test_pitched_toe_clip", contract="unarmed", profile=bad_foot_profile)
+except KeyError:
+    pass
+else:
+    raise AssertionError("Expected KeyError when foot bones do not resolve on armature")
+
+# 5. End-to-end ARP profile fallback: rename bones on TestRig54 to biped_arp_native def_bones
+#    and verify both validate_motion and retarget_fbx fall back cleanly to ankle (+2.0 cm).
+arp_profile = base.load_rig_profile({str(arp_profile_path)!r})
+assert base.measure_rest_toe_sole_offsets(arm, arp_profile) == {{}}, "Expected empty toe offsets for biped_arp_native on non-ARP rig"
+arp_rename = {{
+    "DEF-root": arp_profile.def_bones["root"],
+    "DEF-hips": arp_profile.def_bones["hips"],
+    "DEF-spine.002": arp_profile.def_bones["chest"],
+    "DEF-forearm.L": arp_profile.def_bones["forearm.L"],
+    "DEF-hand.L": arp_profile.def_bones["hand.L"],
+    "DEF-forearm.R": arp_profile.def_bones["forearm.R"],
+    "DEF-hand.R": arp_profile.def_bones["hand.R"],
+    "DEF-foot.L": arp_profile.def_bones["foot.L"],
+    "DEF-foot.R": arp_profile.def_bones["foot.R"],
+}}
+for old_name, new_name in arp_rename.items():
+    if old_name in arm.data.bones:
+        arm.data.bones[old_name].name = new_name
+bpy.context.view_layer.update()
+arp_sole_off = base.measure_rest_sole_offsets(arm, arp_profile.footwear_meshes, def_bones=arp_profile.def_bones)
+assert base.measure_rest_toe_sole_offsets(arm, arp_profile, reset_pose=False) == {{}}
+vm_arp = vm.evaluate_action(arm, "test_pitched_toe_clip", contract="unarmed", profile=arp_profile)
+assert abs(vm_arp["biomechanics"]["min_sole_cm"] - 2.0) <= 0.1, f"ARP validate_motion fallback mismatch: {{vm_arp['biomechanics']}}"
+assert vm_arp["biomechanics"]["pass"] is True
+fbx_arp = rfbx.evaluate_fbx_action(arm, "test_pitched_toe_clip", fbx_cfg, arp_profile, arp_sole_off, None, None)
+assert abs(fbx_arp["metrics"]["min_sole_cm"] - 2.0) <= 0.1, f"ARP retarget_fbx fallback mismatch: {{fbx_arp['metrics']}}"
+
+print(
+    f"TOE_SOLE_137_OK ankle_r={{ankle_r_cm:.2f}} toe_r={{toe_r_cm:.2f}} "
+    f"vm={{vm_rep['biomechanics']['min_sole_cm']}} fbx={{fbx_rep_explicit['metrics']['min_sole_cm']}} "
+    f"fallback={{vm_fallback['biomechanics']['min_sole_cm']}} arp={{vm_arp['biomechanics']['min_sole_cm']}}"
+)
+""",
+        encoding="utf-8",
+    )
+    proc = _run_blender(blender_bin, [str(test_rig), "--python", str(verify_script)])
+    assert "TOE_SOLE_137_OK" in proc.stdout
+    for line in proc.stdout.splitlines():
+        if "TOE_SOLE_137_OK" in line:
+            print(line)
+
 
 
 
