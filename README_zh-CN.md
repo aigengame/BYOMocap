@@ -39,13 +39,14 @@
 
 ### 8 GB 消费级显卡本地实测（分钟级出片、零 OOM、商用友好 `GEM-SOMA`）
 
-以下三类核心场景中，两项（`Staff Thrust`、`Basketball Drill`）已跑通全部 4 阶段、一项（`Leap Slam v2`）已跑通第 1–3 阶段，均在一台 **8 GB RTX 4060 笔记本显卡**上通过 **模式 B 声明式 CLI**（`tela_minimax_h3` INT8 + `2xNomosUni SPAN` 1080p + `gem_soma` + headless Blender 5.2）本地实机完成（完整评分卡与已知局限见 [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks)）：
+以下四类核心场景中，三项（`Staff Thrust`、`Basketball Drill`、`Pole-Spin Kick`）已跑通全部 4 阶段、一项（`Leap Slam v2`）已跑通第 1–3 阶段，均在一台 **8 GB RTX 4060 笔记本显卡**上通过 **模式 B 声明式 CLI**（`tela_minimax_h3` INT8 + `2xNomosUni SPAN` 1080p + `gem_soma` + headless Blender 5.2）本地实机完成（完整评分卡与已知局限见 [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md#7-verified-empirical-8-gb-local-cuda-benchmarks)）：
 
 | 8 GB 本地实测场景 | 实测总耗时 | 显存峰值（视频生成 / 3D HMR） | 核心实测结果 |
 |---|---:|---:|---|
-| **方案 A — 单段 I2V（`Staff Thrust` 弓步直刺，`#109`）** | **`4m36s`**（`275.8 s`，4 阶段全流程） | `7.38 GiB` / `4.21 GiB` | `floor_drift 1.11 cm`、`weapon_lock PASS`（`0.0/0.0 cm`）、未调参 `TestRig54` `biomechanics FAIL`、`100%` 手部有效，输出 60fps `.glb` |
-| **方案 B — 两段式 FLF2V + 拼接（`Leap Slam v2` 腾空下劈，`#112`）** | **`8m20s`**（`499.5 s`，第 1–3 阶段） | `7.67 GiB` / `4.73 GiB` | `128f @ 24 fps` 连续拼接、**`floor_drift 0.47 cm`**、Jet v2 10/10 青带达标、`100%` 手部有效 *（仅第 1–3 阶段）* |
-| **方案 C — Ref2VA 动作迁移（`Basketball Drill` 运球训练，`#113`）** | **`~5m04s`**（`~304 s`，4 阶段全流程） | `7.46 GiB` / `4.85 GiB` | 外部视频 → Jet v2 → **`demo martial-arts character rig (BYORig64)`** 徒手 IK **`overall_pass: true`** |
+| **方案 A — 单段 I2V（`Staff Thrust` 弓步直刺）** | **`4m36s`**（`275.8 s`，4 阶段全流程） | `7.38 GiB` / `4.21 GiB` | `floor_drift 1.11 cm`、`weapon_lock PASS`（`0.0/0.0 cm`）、未调参 `TestRig54` `biomechanics FAIL`、`100%` 手部有效，输出 60fps `.glb` |
+| **方案 B — 两段式 FLF2V + 拼接（`Leap Slam v2` 腾空下劈）** | **`8m20s`**（`499.5 s`，第 1–3 阶段） | `7.67 GiB` / `4.73 GiB` | `128f @ 24 fps` 连续拼接、**`floor_drift 0.47 cm`**、Jet v2 10/10 青带达标、`100%` 手部有效 *（仅第 1–3 阶段）* |
+| **方案 C — Ref2VA 动作迁移（`Basketball Drill` 运球训练）** | **`~5m04s`**（`~304 s`，4 阶段全流程） | `7.46 GiB` / `4.85 GiB` | 外部视频 → Jet v2 → **`demo martial-arts character rig (BYORig64)`** 徒手 IK **`overall_pass: true`** |
+| **方案 D — Previs 引导 Ref2VA（`Pole-Spin Kick` 绕棍旋踢）** | **`9m00s`**（`540.1 s`，4 阶段全流程） | `8.00 GiB` / `4.23 GiB` | `107f` `3D Previs` + `pins="none,0,106"` → `floor_drift 12.4 cm`、`100%` 手部有效、`weapon_lock PASS`（`0.0/0.0 cm`）、`min_sole 1.1 cm`、`biomechanics FAIL`（直立默认手腕折角上限），输出 60fps `.glb` |
 
 基于 **三层正交架构**，编排方式、推理后端与硬件算力彼此完全解耦（详见[端到端管线](#端到端管线)）：
 - **第一层 · 双模式编排**：支持 **模式 A（ComfyUI 可视化节点图）** 与 **模式 B（声明式模块化 CLI）**，零代码重复。
@@ -93,6 +94,7 @@
 </details>
 
 - **方案 C — 单通 Ref2VA 外部视频动作迁移（`外部真人视频 → Jet v2`）**：将空手 Jet v2 三视图参考（`<Picture 1>`）与任意静态机位真人参考视频（`<Video 1>`）搭配 `tela_ref2va_spectral_int8.json`（`8 GB+` 显存，约 `3m04s`），无需手工制作关键帧即可将步法、身体律动与节奏直接迁移到干净棚拍的 `Jet v2` 身上，直连下游 `GEM-SOMA` 与 Blender 重定向（见下文 §3.2 与 [`configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml`](configs/examples/jet_ref2va_motion_transfer.prompt.example.yaml)）。
+- **方案 D — Previs 引导 Ref2VA（`3D Previs → Jet v2`）**：将上游 `3D Previs` 视频（`<Video 1>`，[`previs_polespin_107f.mp4`](showcase/videos/previs_polespin_107f.mp4)）与 Jet v2 三视图（`<Picture 1>`）及首尾帧锚点（[`polespin_start_anchor_v2.jpg`](showcase/keyframes/polespin_start_anchor_v2.jpg)、[`polespin_end_anchor_v2.jpg`](showcase/keyframes/polespin_end_anchor_v2.jpg)，`pins: "none,0,106"`）组合输入 `Ref2VA`，用于采集真实世界缺少参考视频的定制空中招式。随仓核心 `TestRig54` 配方见 [`configs/examples/tela_pattern_d_previs.example.yaml`](configs/examples/tela_pattern_d_previs.example.yaml)，搭配外部 `--plugin` 与下游蒙太奇的 `BYORig64` 展示见下文 §3.1。
 
 完整 `PromptSpec` 模板、负向提示词与两段式 FLF2V 拼接配方详见 [docs/VIDEO_GEN_GUIDE.md](docs/VIDEO_GEN_GUIDE.md) 与 [docs/CLI_PIPELINE.md](docs/CLI_PIPELINE.md)。
 
@@ -241,7 +243,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/retarge
 | **3D HMR（动作恢复）** | 光学/惯性硬件或多机位标定 | 常规单目恢复在腾空/低弓步易出现地面高度漂移 | **可插拔 3D HMR 后端**：声明为 `commercial_clean` 的 **`GEM-SOMA`**（`SOMA-77` 全身单阶段恢复；实测样本上逐帧间隔慢侧脚踝 P95 水平速度代理较 `FlowHMR` 降 `17%–31%`，几何有效手部 `100%`）或研究默认 **`FlowHMR (base_static)`**（较 `GVHMR` 直刺高度极差降 `80%`、腾空下劈落地漂移降 `97%`；可选 `--checkpoint rl_smooth` 或 `--checkpoint both`，其中 `both` 复用 Colab L4 缓存特征跑第二遍约 `+1.3 s`，实测样本抖动约降 `26%`） |
 | **手部精度** | 专用动捕手套 | 遮挡或高速运动下手部常缺失或朝向翻转 | **双路径手部恢复**：`GEM-SOMA` 原生 `SOMA-77` 全身含手（实测样本二值几何校验 `100%` 有效、零 MANO），或 `FlowHMR` 配合 **`WiLoR-mini (<=1280 + 3D 腕点 ROI)`**（以检测置信度 `hand_conf > 0.5` 计有效率，并经世界水平朝向圆均值对齐融合） |
 | **重定向与质检** | 依赖动画师在 DCC 软件中逐帧手动清理（Mocap Cleanup） | 直接 FK 拷贝易出现滑步、穿模或双手脱械 | **双阶段 IK 重定向与 Weapon IK**（解析 Two-Bone IK / Foot IK + 武器轨迹锁定）+ **自动化动作质量评估门禁**（生物力学与玩法契约） |
-| **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **从 `8 GB` 起步、不限算力平台**：**`8 GB+` 本地消费级 CUDA**（`tela` + `GEM-SOMA` `4m36s`–`5m04s` 零云费跑通全 4 阶段）、`16 GB+` CUDA / Colab T4（`FlowHMR + WiLoR`）或 `24 GB+` / Colab L4（ComfyUI `MiniMax-H3`）+ 跨平台 headless Blender → 网格/动画解耦 glTF 2.0 |
+| **成本与平台** | 需专业棚拍设备 | 常绑定固定本地显卡或单一操作系统 | **从 `8 GB` 起步、不限算力平台**：**`8 GB+` 本地消费级 CUDA**（`tela` + `GEM-SOMA` `4m36s`–`9m00s` 零云费跑通全 4 阶段）、`16 GB+` CUDA / Colab T4（`FlowHMR + WiLoR`）或 `24 GB+` / Colab L4（ComfyUI `MiniMax-H3`）+ 跨平台 headless Blender → 网格/动画解耦 glTF 2.0 |
 
 ### 场景与硬件选型速查
 
